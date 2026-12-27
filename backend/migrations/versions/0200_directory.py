@@ -1,18 +1,14 @@
 """Who is who: the people of the company directory (`oc8.directory`).
 
 A row of `directory_person` is typed by an administrator (`hand`) or fetched from the
-directory of the company; `there` is its id there. `directory_hidden` has every key a
-hidden person was ever known by, until an administrator shows them again
-(`oc8.directory.hiding`).
-
-A member's address is written in many places, so a trigger keeps the old and the new one
-of who is hidden, by either or by themselves. It costs one look at an index, and only when
-the address changes.
+directory of the company; `there` is its id there. `directory_hidden` has the ids of
+hidden persons, until an administrator shows them again (`oc8.directory.hiding`).
 
 No statistics on the tenant, as for the tables of the map (0195): one that has just
 filled its directory would be taken for one with no people.
 
-The tables are new and empty; a downgrade drops them with their people.
+The tables are new and empty; a downgrade drops them with their people. It also switches
+the directory off: who was hidden is not known any more.
 
 Revision ID: 0200
 Revises: 0198
@@ -45,7 +41,6 @@ def upgrade() -> None:
             department text,
             job_title text,
             member_id uuid REFERENCES org_member(id) ON DELETE SET NULL,
-            mail text,
             CONSTRAINT uq_directory_person_there UNIQUE (tenant_id, source, there),
             CONSTRAINT ck_directory_person_source CHECK (source IN ('hand','microsoft')),
             CONSTRAINT ck_directory_person_name CHECK (char_length(name) BETWEEN 1 AND 200),
@@ -61,12 +56,17 @@ def upgrade() -> None:
         "CREATE INDEX IF NOT EXISTS ix_directory_person_member_id "
         "ON directory_person (member_id) WHERE member_id IS NOT NULL"
     )
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_directory_person_typed_member "
+        "ON directory_person (tenant_id, member_id) "
+        "WHERE source = 'hand' AND member_id IS NOT NULL"
+    )
     op.execute("""
         CREATE TABLE IF NOT EXISTS directory_hidden (
             id uuid PRIMARY KEY,
             tenant_id uuid NOT NULL,
-            person uuid NOT NULL,
             key text NOT NULL,
+            member_id uuid,
             CONSTRAINT uq_directory_hidden_key UNIQUE (tenant_id, key)
         )
     """)
@@ -90,40 +90,11 @@ def upgrade() -> None:
             END $$
         """)
 
-    op.execute("""
-        CREATE OR REPLACE FUNCTION oc8_keep_member_hidden()
-        RETURNS trigger LANGUAGE plpgsql AS $$
-        DECLARE
-          theirs text[] := ARRAY[
-            'member:' || NEW.id,
-            'mail:' || nullif(lower(btrim(OLD.email)), ''),
-            'mail:' || nullif(lower(btrim(NEW.email)), '')
-          ];
-          who uuid;
-        BEGIN
-          SELECT h.person INTO who FROM directory_hidden h
-            WHERE h.tenant_id = NEW.tenant_id AND h.key = ANY(theirs)
-            ORDER BY h.person LIMIT 1;
-          IF who IS NOT NULL THEN
-            INSERT INTO directory_hidden (id, tenant_id, person, key)
-              SELECT gen_random_uuid(), NEW.tenant_id, who, one
-              FROM unnest(theirs) one WHERE one IS NOT NULL
-              ON CONFLICT ON CONSTRAINT uq_directory_hidden_key DO NOTHING;
-          END IF;
-          RETURN NULL;
-        END $$
-    """)
-    op.execute("DROP TRIGGER IF EXISTS trg_org_member_keep_hidden ON org_member")
-    op.execute(
-        "CREATE TRIGGER trg_org_member_keep_hidden AFTER UPDATE OF email ON org_member "
-        "FOR EACH ROW WHEN (OLD.email IS DISTINCT FROM NEW.email) "
-        "EXECUTE FUNCTION oc8_keep_member_hidden()"
-    )
-
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
-    op.execute("DROP TRIGGER IF EXISTS trg_org_member_keep_hidden ON org_member")
-    op.execute("DROP FUNCTION IF EXISTS oc8_keep_member_hidden()")
+    op.execute(
+        "UPDATE organization SET settings = settings - 'directory' WHERE settings ? 'directory'"
+    )
     for table in _TABLES:
         op.execute(f"DROP TABLE IF EXISTS {table}")

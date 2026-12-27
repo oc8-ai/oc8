@@ -1,13 +1,12 @@
 """The one place that tells of colleagues: name, department, job title and nothing else.
 
-What oc8 knows of its members (by name alone) and what the directory says are put
-together here, for display only: nothing is stored of it and nobody's right hangs on it.
-A person is told once, by the link an entry has to a member, else by an equal address
-that exactly one entry of its source and one member have.
+An entry with a link to a member is one person with them, and nothing else is: neither a
+name nor an address says so. The members without one are told, by name alone, only while
+nobody was fetched. From then on the directory of the company is the list, with what was
+typed.
 
-Hidden wins, in doubt over one person too many (`directory.hiding`): that an address is
-not one person's alone matters only for what is shown together. With a member who was
-removed goes what was typed of them; whom the company's directory still has, works there.
+With a member who was removed goes what was typed of them; whom the company's directory
+still has, works there. Who is hidden is not told (`directory.hiding`).
 
 An `id` is made for the answer. The one of a member would say that they have access to
 oc8, and since when.
@@ -49,7 +48,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.directory.hiding import hashed, hidden_ids
+from oc8.directory.hiding import hashed, hidden_keys, member_key, own_key
 from oc8.directory.texts import ADDRESS, UNSEEN
 from oc8.models.directory import DIRECTORY_CHARS
 from oc8.world.paging import sealed_bytes, unsealed_bytes
@@ -147,14 +146,15 @@ def place_in(cursor: str | None, question: Sequence[object]) -> tuple[str, uuid.
 def shown(column: ColumnElement[Any] | InstrumentedAttribute[Any]) -> ColumnElement[Any]:
     """NULL for what nobody can read, and for what has an address in it: many accounts are
     named by theirs, which is told to nobody."""
+    text = func.left(column, DIRECTORY_CHARS)
     return case(
         (
             and_(
-                column.regexp_match(f"[^{UNSEEN}]"),
+                text.regexp_match(f"[^{UNSEEN}]"),
                 # The first costs nothing, and is true of nearly all.
                 or_(func.strpos(column, "@") == 0, not_(column.regexp_match(ADDRESS))),
             ),
-            func.left(column, DIRECTORY_CHARS),
+            text,
         ),
         else_=null(),
     )
@@ -172,107 +172,37 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
     """One row for each person who may be shown: `id` (of what is known first), `name`
     (NULL: none is known), `department`, `job_title`."""
     row, account = m.DirectoryPerson, m.OrgMember
-    entry = (
-        select(
-            row.id,
-            row.source,
-            row.name,
-            row.department,
-            row.job_title,
-            row.member_id,
-            row.mail,
-            func.count().over(partition_by=(row.source, row.mail)).label("same"),
-        )
-        .where(row.tenant_id == tenant_id)
-        .cte("entry")
-    )
-    address = func.nullif(func.lower(func.btrim(account.email)), "")
-    member = (
-        select(
-            account.id,
-            account.display_name.label("name"),
-            address.label("mail"),
-            func.count().over(partition_by=address).label("same"),
-        )
-        .where(account.tenant_id == tenant_id, account.deleted_at.is_(None))
-        .cte("member")
-    )
-
-    # An entry and a member of the same address, unless either is linked already.
-    linked = (
-        select(entry.c.member_id, entry.c.source)
-        .where(entry.c.member_id.is_not(None))
-        .distinct()
-        .cte("linked")
-    )
-    by_mail = (
-        select(
-            entry.c.id.label("entry_id"),
-            member.c.id.label("member_id"),
-        )
-        .join(member, member.c.mail == entry.c.mail)
-        .outerjoin(
-            linked, and_(linked.c.member_id == member.c.id, linked.c.source == entry.c.source)
-        )
-        .where(
-            entry.c.member_id.is_(None),
-            linked.c.member_id.is_(None),
-            entry.c.same == 1,
-            member.c.same == 1,
-        )
-        .cte("by_mail")
-    )
-
-    out = hidden_ids(tenant_id)
-    placed = (
-        select(entry, func.coalesce(entry.c.member_id, by_mail.c.member_id).label("person"))
-        .outerjoin(by_mail, by_mail.c.entry_id == entry.c.id)
-        .cte("placed")
-    )
-    # Typed and fetched, of one address.
-    other = placed.alias("other")
-    typed = placed.c.source == "hand"
-    key = func.coalesce(placed.c.person, other.c.person, case((typed, other.c.id)), placed.c.id)
+    hidden = hidden_keys(tenant_id)
+    typed = row.source == "hand"
+    works_here = and_(account.tenant_id == tenant_id, account.deleted_at.is_(None))
     entries = (
         select(
-            key.label("key"),
+            func.coalesce(row.member_id, row.id).label("key"),
             # The company's directory says it first.
             case((typed, 1), else_=0).label("rank"),
-            placed.c.id,
-            shown(placed.c.name).label("name"),
-            shown(placed.c.department).label("department"),
-            shown(placed.c.job_title).label("job_title"),
-            placed.c.id.in_(out).label("out"),
+            row.id,
+            shown(row.name).label("name"),
+            shown(row.department).label("department"),
+            shown(row.job_title).label("job_title"),
+            own_key().in_(hidden).label("out"),
         )
-        .outerjoin(
-            other,
-            and_(
-                other.c.mail == placed.c.mail,
-                other.c.same == 1,
-                placed.c.same == 1,
-                # An inequality of two sources, said so that it can be hashed.
-                case((other.c.source == "hand", 1), else_=0) == case((typed, 0), else_=1),
-            ),
-        )
-        .outerjoin(member, member.c.id == placed.c.member_id)
-        # What was typed of a member goes with them. Who was fetched still works there.
+        .outerjoin(account, and_(account.id == row.member_id, works_here))
         .where(
-            or_(
-                placed.c.source != "hand",
-                placed.c.member_id.is_(None),
-                member.c.id.is_not(None),
-            )
+            row.tenant_id == tenant_id,
+            # What was typed of a member goes with them. Who was fetched still works there.
+            or_(not_(typed), row.member_id.is_(None), account.id.is_not(None)),
         )
     )
+    is_fetched = select(row.id).where(row.tenant_id == tenant_id, not_(typed)).exists()
     members = select(
-        member.c.id,
+        account.id,
         literal(2, Integer),
-        member.c.id,
-        shown(member.c.name),
+        account.id,
+        shown(account.display_name),
         cast(null(), Text),
         cast(null(), Text),
-        member.c.id.in_(out),
-    )
+        member_key(account.id).in_(hidden),
+    ).where(works_here, not_(is_fetched))
     part = union_all(entries, members).cte("part")
 
     def first(column: ColumnElement[Any]) -> Any:

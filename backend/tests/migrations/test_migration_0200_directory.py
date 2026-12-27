@@ -28,23 +28,26 @@ def _one(conn: sa.Connection, query: str) -> Any:
 
 
 TABLES = {"directory_person": m.DirectoryPerson, "directory_hidden": m.DirectoryHidden}
-TRIGGER = "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_org_member_keep_hidden'"
+ON = "SELECT count(*) FROM organization WHERE settings ? 'directory'"
 
 
 def test_the_tables_come_and_go(pg_url: str) -> None:
     engine = sa.create_engine(pg_url)
     module = _module()
     with engine.connect() as conn:
+        settings = {"directory": True, "kept": 1}
+        conn.execute(sa.insert(m.Organization).values(slug="x0200", name="X", settings=settings))
         with Operations.context(MigrationContext.configure(conn)):
             module.downgrade()
+            # Who was hidden is known no more, so nobody is shown before it is on again.
+            assert _one(conn, ON) == 0
+            assert _one(conn, "SELECT settings FROM organization WHERE slug = 'x0200'") == {
+                "kept": 1
+            }
             for table in TABLES:
                 assert _one(conn, f"SELECT to_regclass('{table}')") is None
-            assert _one(conn, TRIGGER) == 0
-            # A member's address can still be changed.
-            conn.execute(sa.text("UPDATE org_member SET email = 'x' || coalesce(email, '')"))
             module.upgrade()
             module.upgrade()  # may run twice
-        assert _one(conn, TRIGGER) == 1
         for table, model in TABLES.items():
             of = f"FROM pg_class WHERE relname = '{table}'"
             assert _one(conn, f"SELECT relrowsecurity {of}") is True

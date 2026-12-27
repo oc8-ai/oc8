@@ -10,8 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from oc8 import models as m
-from oc8.auth.principal import Principal
-from oc8.backup.service import restore_from_archive
+from oc8.backup.service import RestoreResult, preview_restore, restore_from_archive
 from oc8.directory.store import FetchedPerson, replace_fetched
 from tests.backup.test_oscar_chats_stay_out import _export, _read
 from tests.backup.test_restore_service import _kek  # noqa: F401
@@ -29,13 +28,9 @@ async def _read_in(acme: Firm, *persons: FetchedPerson) -> None:
         await replace_fetched(db, acme.tenant, "microsoft", persons)
 
 
-def _admin(acme: Firm) -> Principal:
-    return Principal(subject="admin", tenant_id=acme.tenant, role="org_admin", kind="operator")
-
-
-async def _restore(acme: Firm, data: bytes) -> None:
+async def _restore(acme: Firm, data: bytes) -> RestoreResult:
     async with acme.app_session(acme.tenant) as db:
-        await restore_from_archive(
+        return await restore_from_archive(
             db,
             tenant_id=acme.tenant,
             archive_bytes=data,
@@ -59,7 +54,7 @@ async def test_a_reading_replaces_the_one_before(
     anna = await acme.member("Anna")
     await _read_in(
         acme,
-        FetchedPerson("1", "Anna  Klein", "Sales", "Lead", ANNA.upper(), anna),
+        FetchedPerson("1", "Anna  Klein", "Sales", "Lead", anna),
         FetchedPerson("2", "Ben", "IT"),
     )
     assert await acme.shown() == [
@@ -69,41 +64,21 @@ async def test_a_reading_replaces_the_one_before(
     ]
     await _read_in(acme, FetchedPerson("1", "Anna Maier", "x" * 300))
     names = [(name, len(department or "")) for name, department, _ in await acme.shown()]
-    assert names == [("Anna", 0), ("Anna Maier", 200), ("Typed", 0)]
+    assert names == [("Anna Maier", 200), ("Typed", 0)]
     await _read_in(acme)
     assert await acme.shown() == [("Anna", None, None), ("Typed", None, None)]
     assert await other.shown() == [("Theirs", None, None)]
-
-
-async def test_who_was_hidden_stays_so(acme: Firm) -> None:
-    await acme.member("Anna", ANNA)
-    await acme.fetched("Anna Klein", there="1", mail=ANNA, department="Sales", hidden=True)
-    again = FetchedPerson("1", "Anna Maier", mail=ANNA)
-    await _read_in(acme, again)
-    assert await acme.shown() == []
-    # Gone from there, but still a member, and back again.
-    await _read_in(acme)
-    assert await acme.shown() == []
-    assert await _rows(acme) == {}
-    await _read_in(acme, again)
-    assert await acme.shown() == []
 
 
 async def test_a_name_nobody_can_read_is_left_out(acme: Firm) -> None:
     """And breaks nothing."""
     names = [" ", "\0", "\u200b", "\u3164", "\x01\x02", "\ud800", ANNA, f"Anna <{ANNA}>"]
     odd = [FetchedPerson(str(n), name) for n, name in enumerate(names)]
-    ben = FetchedPerson("ben", "Ben\0 \ud800Maier", f"x {BEN}", f"\u200b\t{'x' * 200} {BEN}", BEN)
+    ben = FetchedPerson("ben", "Ben\0 \ud800Maier", f"x {BEN}", f"\u200b\t{'x' * 200} {BEN}")
     async with acme.app_session(acme.tenant) as db:
         assert await replace_fetched(db, acme.tenant, "microsoft", [*odd, ben]) == len(names)
     [row] = (await _rows(acme)).values()
-    assert (row.name, row.department, row.job_title, row.mail) == ("Ben Maier", None, None, BEN)
-
-
-async def test_a_fetched_address_is_compared_in_lower_case(acme: Firm) -> None:
-    await acme.member("Anna", ANNA)
-    await _read_in(acme, FetchedPerson("1", "Anna Klein", mail=f" {ANNA.upper()} "))
-    assert await acme.shown() == [("Anna Klein", None, None)]
+    assert (row.name, row.department, row.job_title) == ("Ben Maier", None, None)
 
 
 async def test_what_the_table_takes(acme: Firm) -> None:
@@ -119,6 +94,12 @@ async def test_what_the_table_takes(acme: Firm) -> None:
     with pytest.raises(IntegrityError):
         await acme.entry("Anna", there="1")
     await acme.fetched("Anna", there="1")
+    ben = await acme.member("Ben")
+    for _ in range(2):
+        await acme.fetched("Ben", member_id=ben)
+    await acme.entry("Ben", member_id=ben)
+    with pytest.raises(IntegrityError):
+        await acme.entry("Ben", member_id=ben)
 
 
 async def test_a_deleted_member_leaves_the_entry(acme: Firm) -> None:
@@ -132,14 +113,13 @@ async def test_a_deleted_member_leaves_the_entry(acme: Firm) -> None:
 async def test_backed_up_is_what_was_typed_and_who_is_hidden(
     acme: Firm, app_session: AppSessionFactory
 ) -> None:
-    await acme.member("Anna", ANNA)
-    await acme.member("Ben", BEN)
+    anna, ben = await acme.member("Anna", ANNA), await acme.member("Ben", BEN)
     await acme.entry("Carl", there="c", department="Sales", job_title="Lead")
     await acme.entry("Dora", there="d", hidden=True)
-    await acme.entry("Benjamin", there="b", mail=BEN)
-    await acme.fetched("FETCHED Anna", there="1", mail=ANNA, department="FETCHED", hidden=True)
-    await acme.fetched("FETCHED Emil", there="2", mail="emil@acme.test", hidden=True)
-    await acme.fetched("FETCHED Ben", there="3", mail=BEN, department="FETCHED")
+    await acme.entry("Benjamin", there="b", member_id=ben)
+    await acme.fetched("FETCHED Anna", there="1", member_id=anna, hidden=True)
+    await acme.fetched("FETCHED Emil", there="2", hidden=True)
+    await acme.fetched("FETCHED Ben", there="3", member_id=ben, department="FETCHED")
     assert len(await acme.shown()) == 2
 
     data = await _export(app_session, acme.tenant)
@@ -151,23 +131,32 @@ async def test_backed_up_is_what_was_typed_and_who_is_hidden(
         ("d", "Dora"),
         ("b", "Benjamin"),
     }
-    hidden = [row["key"] for row in tables["directory_hidden"] if "member:" not in row["key"]]
-    assert sorted(hidden) == [
-        "hand:d",
-        f"mail:{ANNA}",
-        "mail:emil@acme.test",
-        "microsoft:1",
-        "microsoft:2",
-    ]
+    hidden = [row["key"] for row in tables["directory_hidden"]]
+    assert sorted(hidden) == ["hand:d", f"member:{anna}", "microsoft:1", "microsoft:2"]
 
     await _restore(acme, data)
-    shown = [("Benjamin", None, None), ("Carl", "Sales", "Lead")]
-    assert await acme.shown() == shown
+    assert await acme.shown() == [("Benjamin", None, None), ("Carl", "Sales", "Lead")]
     # Fetched again, and nobody who was hidden is back.
     await _read_in(
         acme,
-        FetchedPerson("1", "Anna", mail=ANNA),
+        FetchedPerson("1", "Anna"),
         FetchedPerson("2", "Emil"),
-        FetchedPerson("3", "Ben", "IT", mail=BEN),
+        FetchedPerson("3", "Ben", "IT", member_id=ben),
     )
-    assert await acme.shown() == [("Ben", "IT", None), shown[1]]
+    assert await acme.shown() == [("Ben", "IT", None), ("Carl", "Sales", "Lead")]
+
+
+async def test_no_number_of_hidden_people_is_told(
+    acme: Firm, app_session: AppSessionFactory
+) -> None:
+    await acme.entry("Anna", hidden=True)
+    data = await _export(app_session, acme.tenant)
+    async with app_session(acme.tenant) as db:
+        told = await preview_restore(db, tenant_id=acme.tenant, archive_bytes=data)
+    assert "directory_person" in told.table_counts
+    assert "directory_hidden" not in told.table_counts
+    done = await _restore(acme, data)
+    assert "directory_person" in done.tables and "directory_hidden" not in done.tables
+    async with app_session(acme.tenant) as db:
+        said = [str(one) for one in await db.scalars(select(m.AuditEvent.resource))]
+    assert said and "directory_hidden" not in str(said)

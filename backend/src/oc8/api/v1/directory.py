@@ -45,6 +45,8 @@ def _problems() -> Iterator[None]:
         yield
     except store.Fetched:
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "fetched"}) from None
+    except store.MemberHasEntry:
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "member_has_entry"}) from None
     except store.UnknownMember:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "unknown_member"}

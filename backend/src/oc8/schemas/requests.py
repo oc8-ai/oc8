@@ -1714,23 +1714,17 @@ _PersonText = Annotated[
     Annotated[str, Field(max_length=200), AfterValidator(_no_address)] | None,
     BeforeValidator(_one_line),
 ]
-_PersonMail = Annotated[
-    Annotated[str, Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+$"), AfterValidator(str.lower)]
-    | None,
-    BeforeValidator(_one_line),
-]
 
 
 class AddDirectoryEntryRequest(CamelModel):
-    """A colleague, typed by hand. `mail` and `memberId` say who of oc8 it is, and are not
-    given out again."""
+    """A colleague, typed by hand. `memberId` says who of oc8 it is, and is not given out
+    again. A member has one such entry at most."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: _PersonName
     department: _PersonText = None
     job_title: _PersonText = None
-    mail: _PersonMail = None
     member_id: uuid.UUID | None = None
     hidden: StrictBool = False
 
@@ -1743,6 +1737,5 @@ class ChangeDirectoryEntryRequest(CamelModel):
     name: _PersonName = ""
     department: _PersonText = None
     job_title: _PersonText = None
-    mail: _PersonMail = None
     member_id: uuid.UUID | None = None
     hidden: StrictBool = False

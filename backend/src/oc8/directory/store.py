@@ -1,8 +1,5 @@
 """What an administrator types, hides and has fetched of the company directory. Adds and
-flushes only; the caller owns the commit.
-
-That a typed address is also another's is told to nobody, the administrator included:
-the entry is taken as any other."""
+flushes only; the caller owns the commit."""
 
 from __future__ import annotations
 
@@ -12,7 +9,9 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy import (
+    ARRAY,
     Text,
+    Uuid,
     and_,
     case,
     cast,
@@ -25,7 +24,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -37,11 +36,10 @@ from oc8.db.lists import one_of
 from oc8.directory.hiding import (
     entry_key,
     hashed,
-    hidden_ids,
+    hidden_keys,
     hide,
     one_at_a_time,
     own_key,
-    person_of,
     settle,
     show,
 )
@@ -60,11 +58,15 @@ HAND: Final = "hand"
 MICROSOFT: Final = "microsoft"
 
 #: The columns an administrator may type.
-TYPED: Final = ("name", "department", "job_title", "mail", "member_id", "hidden")
+TYPED: Final = ("name", "department", "job_title", "member_id", "hidden")
 
 
 class UnknownMember(ValueError):
     """The entry was to be of a member there is not."""
+
+
+class MemberHasEntry(ValueError):
+    """The entry was to be of a member who has a typed one."""
 
 
 class Fetched(ValueError):
@@ -92,7 +94,7 @@ class FetchedPerson:
     name: str
     department: str | None = None
     job_title: str | None = None
-    mail: str | None = None
+    #: By that person's own login, and by nothing else.
     member_id: uuid.UUID | None = None
 
 
@@ -140,14 +142,14 @@ async def entries(
         said[1].label("department"),
         said[2].label("job_title"),
         row.source,
-        row.id.in_(hidden_ids(tenant_id)).label("hidden"),
+        own_key().in_(hidden_keys(tenant_id)).label("hidden"),
         func.lower(func.coalesce(said[0], "")).label("place"),
     ).where(row.tenant_id == tenant_id, *matching(wanted, *said))
     nothing = cast(null(), Text)
     typed = func.bool_and(kept.key.not_like(f"{MICROSOFT}:%"))
     nameless = (
         select(
-            kept.person,
+            func.array_agg(aggregate_order_by(kept.id, kept.id), type_=ARRAY(Uuid))[1],
             nothing,
             nothing,
             nothing,
@@ -157,7 +159,7 @@ async def entries(
         )
         .outerjoin(row, and_(row.tenant_id == tenant_id, own_key() == kept.key))
         .where(kept.tenant_id == tenant_id)
-        .group_by(kept.person)
+        .group_by(func.coalesce(kept.member_id, kept.id))
         .having(func.count(row.id) == 0)
     )
     found = (named if wanted else union_all(named, nameless)).subquery()
@@ -184,7 +186,7 @@ async def entries(
 async def add(db: AsyncSession, principal: Principal, typed: Mapping[str, Any]) -> Entry:
     tenant_id = principal.tenant_id
     await one_at_a_time(db, tenant_id)
-    await _known_member(db, tenant_id, typed.get("member_id"))
+    await _may_be_of(db, tenant_id, typed.get("member_id"))
     id_ = uuid7()
     said = {name: value for name, value in typed.items() if name != "hidden"}
     row = m.DirectoryPerson(id=id_, tenant_id=tenant_id, source=HAND, there=str(id_), **said)
@@ -204,7 +206,6 @@ async def change(
     """None: there is none. Showing one again shows the whole person."""
     tenant_id = principal.tenant_id
     await one_at_a_time(db, tenant_id)
-    await settle(db, tenant_id)
     row = await _entry(db, tenant_id, id_)
     if row is None:
         return await _change_nameless(db, principal, id_, typed)
@@ -218,7 +219,7 @@ async def change(
     }
     if not changed:
         return before
-    await _known_member(db, tenant_id, changed.get("member_id"))
+    await _may_be_of(db, tenant_id, changed.get("member_id"))
     for name in changed.keys() - {"hidden"}:
         setattr(row, name, changed[name])
     await db.flush()
@@ -228,24 +229,25 @@ async def change(
     else:
         await settle(db, tenant_id)
     if changed.get("hidden") is False:
-        await show(db, tenant_id, await person_of(db, tenant_id, key))
+        await show(db, tenant_id, key, row.member_id)
     await _audit(db, principal, "directory.entry.changed", id_, sorted(changed))
     return await _told(db, row)
 
 
 async def _change_nameless(
-    db: AsyncSession, principal: Principal, person: uuid.UUID, typed: Mapping[str, Any]
+    db: AsyncSession, principal: Principal, id_: uuid.UUID, typed: Mapping[str, Any]
 ) -> Entry | None:
-    source = await _nameless(db, principal.tenant_id, person)
-    if source is None:
+    found = await _nameless(db, principal.tenant_id, id_)
+    if found is None:
         return None
+    source, one = found
     if set(typed) - {"hidden"}:
         raise Fetched
     hidden = typed.get("hidden", True)
     if not hidden:
-        await show(db, principal.tenant_id, person)
-        await _audit(db, principal, "directory.entry.changed", person, ["hidden"])
-    return Entry(person, None, None, None, source, hidden)
+        await show(db, principal.tenant_id, one.key, one.member_id)
+        await _audit(db, principal, "directory.entry.changed", id_, ["hidden"])
+    return Entry(id_, None, None, None, source, hidden)
 
 
 async def remove(db: AsyncSession, principal: Principal, id_: uuid.UUID) -> bool:
@@ -259,7 +261,6 @@ async def remove(db: AsyncSession, principal: Principal, id_: uuid.UUID) -> bool
         return False
     if row.source != HAND:
         raise Fetched
-    await settle(db, tenant_id)
     await db.delete(row)
     await db.flush()
     await _audit(db, principal, "directory.entry.removed", id_)
@@ -275,7 +276,6 @@ async def replace_fetched(
     row = m.DirectoryPerson
     mine = (row.tenant_id == tenant_id, row.source == source)
     await one_at_a_time(db, tenant_id)
-    await settle(db, tenant_id)
     read = {
         one.there: {
             "id": uuid7(),
@@ -285,7 +285,6 @@ async def replace_fetched(
             "name": name,
             "department": fetched(one.department),
             "job_title": fetched(one.job_title),
-            "mail": (one.mail or "").strip().lower() or None,
             "member_id": one.member_id,
         }
         for one in persons
@@ -296,7 +295,7 @@ async def replace_fetched(
     await db.execute(delete(row).where(*mine, one_of(row.id, gone)))
     if read:
         new = insert(row)
-        said = ("name", "department", "job_title", "mail", "member_id")
+        said = ("name", "department", "job_title", "member_id")
         known = new.on_conflict_do_update(
             constraint="uq_directory_person_there",
             set_={name: new.excluded[name] for name in said},
@@ -307,23 +306,28 @@ async def replace_fetched(
 
 
 async def _told(db: AsyncSession, row: m.DirectoryPerson) -> Entry:
-    """Once settled."""
-    person = await person_of(db, row.tenant_id, entry_key(row.source, row.there))
-    return Entry(
-        row.id, row.name, row.department, row.job_title, row.source, hidden=person is not None
-    )
+    theirs = m.DirectoryHidden.key == entry_key(row.source, row.there)
+    hidden = await db.scalar(hidden_keys(row.tenant_id).where(theirs)) is not None
+    return Entry(row.id, row.name, row.department, row.job_title, row.source, hidden)
 
 
-async def _nameless(db: AsyncSession, tenant_id: uuid.UUID, person: uuid.UUID) -> str | None:
-    """Where a hidden person of whom no entry is left was from. None: there is none."""
-    kept = m.DirectoryHidden
-    theirs = select(kept.key).where(kept.tenant_id == tenant_id, kept.person == person)
-    keys = list(await db.scalars(theirs))
-    row = m.DirectoryPerson
-    still = select(row.id).where(row.tenant_id == tenant_id, one_of(own_key(), keys)).limit(1)
-    if not keys or await db.scalar(still) is not None:
+async def _nameless(
+    db: AsyncSession, tenant_id: uuid.UUID, id_: uuid.UUID
+) -> tuple[str, m.DirectoryHidden] | None:
+    """A hidden person of whom no entry is left, and where they were from. None: there is
+    none."""
+    kept, row = m.DirectoryHidden, m.DirectoryPerson
+    one = await db.scalar(select(kept).where(kept.tenant_id == tenant_id, kept.id == id_))
+    if one is None:
         return None
-    return MICROSOFT if any(key.startswith(f"{MICROSOFT}:") for key in keys) else HAND
+    keys = [one.key]
+    if one.member_id is not None:
+        theirs = hidden_keys(tenant_id).where(kept.member_id == one.member_id)
+        keys = list(await db.scalars(theirs))
+    still = select(row.id).where(row.tenant_id == tenant_id, one_of(own_key(), keys)).limit(1)
+    if await db.scalar(still) is not None:
+        return None
+    return MICROSOFT if any(key.startswith(f"{MICROSOFT}:") for key in keys) else HAND, one
 
 
 async def _entry(
@@ -336,17 +340,21 @@ async def _entry(
     return found
 
 
-async def _known_member(
-    db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID | None
-) -> None:
+async def _may_be_of(db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID | None) -> None:
+    """Of a new link."""
     if member_id is None:
         return
-    member = m.OrgMember
+    member, row = m.OrgMember, m.DirectoryPerson
     known = select(member.id).where(
         member.id == member_id, member.tenant_id == tenant_id, member.deleted_at.is_(None)
     )
     if await db.scalar(known) is None:
         raise UnknownMember
+    typed = select(row.id).where(
+        row.tenant_id == tenant_id, row.source == HAND, row.member_id == member_id
+    )
+    if await db.scalar(typed) is not None:
+        raise MemberHasEntry
 
 
 async def _audit(

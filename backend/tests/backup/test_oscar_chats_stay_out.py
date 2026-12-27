@@ -1325,7 +1325,7 @@ _NAMES_NO_CHAT = frozenset(
     "event_target_oauth_connection_id expectation_by flow_id flow_run_id flow_version_id "
     "granted_by grantee_id handoff_type_id idempotency_key input_by installed_on_connect_by "
     "login_id member_id model_config_id model_override_id oauth_connection_id "
-    "owner_member_id owner_user_id person project_id published_by released_by resource_id role_id "
+    "owner_member_id owner_user_id project_id published_by released_by resource_id role_id "
     "row_id set_by_member_id shipped_version_id skill_id skill_version_id source_department_id "
     "started_by started_by_trigger_id subject_uuid target_department_id team_lead_agent_id "
     "user_id version_id".split()

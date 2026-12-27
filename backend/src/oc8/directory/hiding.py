@@ -1,25 +1,23 @@
-"""Who an administrator has hidden: `directory_hidden` keeps every key such a person was
-ever known by, until they are shown again.
+"""Who an administrator has hidden: `directory_hidden` keeps the ids of such a person until
+they are shown again.
 
-A key is an entry (its source and id there), a member, or an address. Whoever has one of
-them is hidden, with all they are known by themselves, and so on: in doubt one person too
-many. As it is kept, no later change of an address, link or entry shows anybody.
+A key is the id of an entry (its source and id there) or of a member. An entry linked to a
+member is the same person: hidden is the member then, with every entry of theirs. That
+goes one step and no further, and never by a name or an address, which people give
+themselves.
 
-A change can only part what belongs together, so `settle` keeps it before one as well as
-after. Of members only the address matters: it is written in many places, and a trigger
-(migration 0200) keeps the old and the new one. What becomes known in between is worked
-out by `hidden_ids` with each answer.
+`settle` follows each change of an entry or link, so a key of its own is kept for all who
+are hidden, whatever is changed next.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy import (
-    CTE,
     ColumnElement,
     Select,
     Text,
@@ -27,16 +25,21 @@ from sqlalchemy import (
     delete,
     func,
     literal,
+    or_,
     select,
+    union,
     union_all,
     update,
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from oc8 import models as m
 from oc8.db.base import uuid7
+
+_UNIQUE = "uq_directory_hidden_key"
 
 
 def entry_key(source: str, there: str) -> str:
@@ -48,41 +51,13 @@ def own_key() -> ColumnElement[str]:
     return m.DirectoryPerson.source + ":" + m.DirectoryPerson.there
 
 
-def known_by(tenant_id: uuid.UUID) -> CTE:
-    """`id` of each entry and member, also a removed one, with each `key` of theirs."""
-    row, account = m.DirectoryPerson, m.OrgMember
-    entries = row.tenant_id == tenant_id
-    accounts = account.tenant_id == tenant_id
-    # As in `oc8_keep_member_hidden` of migration 0200.
-    address = func.lower(func.btrim(account.email))
-    member = literal("member:")
-    mail = literal("mail:")
-    return union_all(
-        select(row.id, own_key().label("key")).where(entries),
-        select(row.id, mail + row.mail).where(entries, row.mail.is_not(None)),
-        select(row.id, member + cast(row.member_id, Text)).where(
-            entries, row.member_id.is_not(None)
-        ),
-        select(account.id, member + cast(account.id, Text)).where(accounts),
-        select(account.id, mail + address).where(accounts, func.nullif(address, "").is_not(None)),
-    ).cte("known")
+def member_key(id_: ColumnElement[Any] | InstrumentedAttribute[Any]) -> ColumnElement[str]:
+    return literal("member:") + cast(id_, Text)
 
 
-def _all_keys(tenant_id: uuid.UUID, known: CTE) -> CTE:
-    """All that leads to a hidden person. By keys and not by rows: with an address that
-    many have, each step stays as long as they are."""
+def hidden_keys(tenant_id: uuid.UUID) -> Select[tuple[str]]:
     kept = m.DirectoryHidden
-    found = select(kept.key).where(kept.tenant_id == tenant_id).cte("hidden_keys", recursive=True)
-    has, too = known.alias("has"), known.alias("too")
-    return found.union(
-        select(too.c.key).join(has, has.c.id == too.c.id).join(found, found.c.key == has.c.key)
-    )
-
-
-def hidden_ids(tenant_id: uuid.UUID) -> Select[tuple[uuid.UUID]]:
-    """Of entries and members."""
-    known = known_by(tenant_id)
-    return select(known.c.id).where(known.c.key.in_(select(_all_keys(tenant_id, known).c.key)))
+    return select(kept.key).where(kept.tenant_id == tenant_id)
 
 
 @asynccontextmanager
@@ -102,73 +77,62 @@ async def one_at_a_time(db: AsyncSession, tenant_id: uuid.UUID) -> None:
 
 
 async def settle(db: AsyncSession, tenant_id: uuid.UUID) -> None:
-    """Keep all that hidden persons are known by now. Two found to be one become one."""
-    kept = m.DirectoryHidden
-    known = known_by(tenant_id)
-    hit = known.alias("hit")
-    hidden = select(hit.c.id).join(kept, kept.key == hit.c.key).where(kept.tenant_id == tenant_id)
-    theirs = (
-        select(known.c.id, known.c.key, kept.person)
-        .outerjoin(kept, (kept.key == known.c.key) & (kept.tenant_id == tenant_id))
-        .where(known.c.id.in_(hidden))
+    """Hide the whole person of whom one id is hidden, as entries are linked now."""
+    row, kept = m.DirectoryPerson, m.DirectoryHidden
+    linked = (row.tenant_id == tenant_id, row.member_id.is_not(None))
+    members = union(
+        select(row.member_id.label("id")).where(*linked, own_key().in_(hidden_keys(tenant_id))),
+        select(kept.member_id).where(
+            kept.tenant_id == tenant_id, kept.key == member_key(kept.member_id)
+        ),
+    ).cte("members")
+    theirs = union_all(
+        select(member_key(members.c.id).label("key"), members.c.id.label("member_id")),
+        select(own_key(), row.member_id).where(*linked, row.member_id.in_(select(members.c.id))),
+    ).subquery()
+    new = insert(kept).from_select(
+        ["id", "tenant_id", "key", "member_id"],
+        select(func.gen_random_uuid(), literal(tenant_id), theirs.c.key, theirs.c.member_id),
     )
-    while await db.scalar(select(kept.id).where(kept.tenant_id == tenant_id).limit(1)):
-        keys: dict[uuid.UUID, set[str]] = defaultdict(set)
-        persons: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
-        async with hashed(db):
-            found = (await db.execute(theirs)).tuples().all()
-        for id_, key, person in found:
-            if person is None:
-                keys[id_].add(key)
-            else:
-                persons[id_].add(person)
-        now: dict[uuid.UUID, uuid.UUID] = {}
-
-        def who(person: uuid.UUID, now: dict[uuid.UUID, uuid.UUID] = now) -> uuid.UUID:
-            while person in now:
-                person = now[person]
-            return person
-
-        for same in persons.values():
-            first, *others = sorted({who(person) for person in same})
-            now.update(dict.fromkeys(others, first))
-        for person in now:
-            await db.execute(
-                update(kept)
-                .where(kept.tenant_id == tenant_id, kept.person == person)
-                .values(person=who(person))
-                .execution_options(synchronize_session=False)
+    async with hashed(db):
+        await db.execute(
+            new.on_conflict_do_update(
+                constraint=_UNIQUE,
+                set_={"member_id": new.excluded.member_id},
+                where=kept.member_id.is_distinct_from(new.excluded.member_id),
             )
-        new = {key: who(min(persons[id_])) for id_, more in keys.items() for key in more}
-        if not new:
-            return
-        await _keep(db, tenant_id, new)
+        )
+        # Of an entry that is there still, but nobody's now.
+        await db.execute(
+            update(kept)
+            .where(
+                kept.tenant_id == tenant_id,
+                kept.member_id.is_not(None),
+                kept.key.in_(
+                    select(own_key()).where(row.tenant_id == tenant_id, row.member_id.is_(None))
+                ),
+            )
+            .values(member_id=None)
+            .execution_options(synchronize_session=False)
+        )
 
 
 async def hide(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> None:
-    await _keep(db, tenant_id, {key: uuid7()})
+    new = insert(m.DirectoryHidden).values(id=uuid7(), tenant_id=tenant_id, key=key)
+    await db.execute(new.on_conflict_do_nothing(constraint=_UNIQUE))
     await settle(db, tenant_id)
 
 
-async def show(db: AsyncSession, tenant_id: uuid.UUID, person: uuid.UUID | None) -> None:
+async def show(
+    db: AsyncSession, tenant_id: uuid.UUID, key: str, member_id: uuid.UUID | None
+) -> None:
+    """The entry of this key and, once settled, all else of the member it is linked to."""
     kept = m.DirectoryHidden
-    await db.execute(delete(kept).where(kept.tenant_id == tenant_id, kept.person == person))
-
-
-async def person_of(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> uuid.UUID | None:
-    """The hidden person whose key this is, once settled."""
-    kept = m.DirectoryHidden
-    found: uuid.UUID | None = await db.scalar(
-        select(kept.person).where(kept.tenant_id == tenant_id, kept.key == key)
+    theirs = kept.key == key
+    if member_id is not None:
+        theirs = or_(theirs, kept.member_id == member_id)
+    await db.execute(
+        delete(kept)
+        .where(kept.tenant_id == tenant_id, theirs)
+        .execution_options(synchronize_session=False)
     )
-    return found
-
-
-async def _keep(db: AsyncSession, tenant_id: uuid.UUID, persons: Mapping[str, uuid.UUID]) -> None:
-    """`persons`: whose key it is, by key."""
-    new = insert(m.DirectoryHidden).on_conflict_do_nothing(constraint="uq_directory_hidden_key")
-    rows = [
-        {"id": uuid7(), "tenant_id": tenant_id, "person": person, "key": key}
-        for key, person in persons.items()
-    ]
-    await db.execute(new, rows)

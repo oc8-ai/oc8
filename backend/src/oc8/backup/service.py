@@ -61,6 +61,8 @@ async def preview_restore(
     parsed, problems = parse_archive(archive_bytes, current_revision=current_revision, strict=False)
     counts: dict[str, dict[str, int]] = {}
     for name in exported_tables():
+        if name == ADDED_TO:
+            continue
         table = table_by_name(name)
         current = (
             await db.execute(
@@ -123,7 +125,6 @@ async def restore_from_archive(
     # is already out of `exported_tables()` (see EXCLUDED_TABLES), because a
     # table the app may not DELETE cannot be replaced, only merged into.
     await one_at_a_time(db, tenant_id)
-    await settle(db, tenant_id)
     for name in reversed(order):
         if name == ADDED_TO:
             continue
@@ -164,7 +165,8 @@ async def restore_from_archive(
             await db.execute(known, payload)
         elif payload:
             await db.execute(insert(table), payload)
-        rows_written[name] = len(payload)
+        if name != ADDED_TO:
+            rows_written[name] = len(payload)
 
     await settle(db, tenant_id)
 

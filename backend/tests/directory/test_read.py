@@ -6,10 +6,9 @@ import dataclasses
 import datetime as dt
 import time
 import uuid
-from typing import Any
 
 import pytest
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from oc8 import models as m
@@ -27,14 +26,15 @@ NOW = dt.datetime(2026, 12, 27, tzinfo=dt.UTC)
 
 async def test_a_colleague_is_these_fields_and_no_more(acme: Firm) -> None:
     member = await acme.member("Anna", ANNA)
-    entry = await acme.fetched("Ben", department="Sales", job_title="Lead", mail="ben@acme.test")
+    entry = await acme.fetched("Ben", department="Sales", job_title="Lead", member_id=member)
     assert {field.name for field in dataclasses.fields(Colleague)} == {
         "id",
         "name",
         "department",
         "job_title",
     }
-    assert await acme.shown() == [("Anna", None, None), ("Ben", "Sales", "Lead")]
+    await acme.entry("Carl")
+    assert await acme.shown() == [("Ben", "Sales", "Lead"), ("Carl", None, None)]
     # An id of the rows would say who has access to oc8, and since when.
     told = [one.id for one in await acme.people()]
     assert not {member, entry} & set(told)
@@ -43,9 +43,11 @@ async def test_a_colleague_is_these_fields_and_no_more(acme: Firm) -> None:
 
 
 async def test_the_id_does_not_say_that_somebody_got_access(acme: Firm) -> None:
-    await acme.fetched("Anna", mail=ANNA)
+    entry = await acme.fetched("Anna")
     [before] = await acme.people()
-    await acme.member("Anna", ANNA)
+    member = await acme.member("Anna", ANNA)
+    async with acme.app_session(acme.tenant) as db:
+        (await db.get_one(m.DirectoryPerson, entry)).member_id = member
     assert await acme.people() == [before]
 
 
@@ -53,137 +55,64 @@ async def test_the_id_does_not_say_that_somebody_got_access(acme: Firm) -> None:
 
 
 async def test_a_member_and_their_entry_are_one(acme: Firm) -> None:
-    linked = await acme.member("Anna K.")
-    await acme.fetched("Anna Klein", member_id=linked, department="Sales")
-    await acme.member("Ben M.", " Ben@ACME.test ")
-    await acme.fetched("Ben Maier", mail="ben@acme.test", job_title="Buyer")
+    anna, ben = await acme.member("Anna K."), await acme.member("Ben M.")
+    await acme.fetched("Anna Klein", member_id=anna, department="Sales")
+    await acme.entry("Ben Maier", member_id=ben, job_title="Buyer")
     assert await acme.shown() == [("Anna Klein", "Sales", None), ("Ben Maier", None, "Buyer")]
 
 
-async def test_two_with_the_same_name_are_two(acme: Firm) -> None:
+async def test_nobody_is_one_by_their_name(acme: Firm) -> None:
     await acme.member("Anna Klein", ANNA)
-    await acme.fetched("Anna Klein", department="Sales", mail="anna.klein@acme.test")
     await acme.entry("Anna Klein", department="IT")
     assert sorted(await acme.shown(), key=str) == [
         ("Anna Klein", "IT", None),
-        ("Anna Klein", "Sales", None),
         ("Anna Klein", None, None),
+    ]
+    await acme.fetched("Anna Klein", department="Sales")
+    assert sorted(await acme.shown(), key=str) == [
+        ("Anna Klein", "IT", None),
+        ("Anna Klein", "Sales", None),
     ]
 
 
-@pytest.mark.parametrize(
-    "how", ["linked", "by mail", "one each", "over the typed one", "no member"]
-)
-async def test_what_was_typed_fills_only_what_the_fetched_one_leaves_empty(
-    acme: Firm, how: str
-) -> None:
-    anna = None
-    if how != "no member":
-        anna = await acme.member("Anni", None if how == "over the typed one" else ANNA)
-    by_link: dict[str, Any] = {"member_id": anna}
-    by_mail: dict[str, Any] = {"mail": ANNA}
-    typed, fetched = {
-        "linked": (by_link, by_link),
-        "by mail": (by_mail, by_mail),
-        "one each": (by_link, by_mail),
-        "over the typed one": (by_link | by_mail, by_mail),
-        "no member": (by_mail, by_mail),
-    }[how]
-    await acme.entry("Anna", department="Typed", job_title="Lead", **typed)
-    await acme.fetched("Anna Klein", department="Sales", **fetched)
+async def test_what_was_typed_fills_only_what_the_fetched_one_leaves_empty(acme: Firm) -> None:
+    anna = await acme.member("Anni", ANNA)
+    await acme.entry("Anna", department="Typed", job_title="Lead", member_id=anna)
+    await acme.fetched("Anna Klein", department="Sales", member_id=anna)
     assert await acme.shown() == [("Anna Klein", "Sales", "Lead")]
     assert await acme.shown("typed") == []
 
 
-async def test_the_link_goes_before_the_address(acme: Firm) -> None:
-    anna = await acme.member("Anna", ANNA)
-    await acme.fetched("Anna Klein", member_id=anna, mail="other@acme.test")
-    await acme.fetched("Reception", mail=ANNA)
-    assert await acme.shown() == [("Anna Klein", None, None), ("Reception", None, None)]
-
-
-async def test_an_address_that_is_not_one_persons_joins_nobody(acme: Firm) -> None:
-    await acme.member("Info", "info@acme.test")
-    await acme.fetched("Ben", mail="info@acme.test")
-    await acme.fetched("Carl", mail="info@acme.test")
-    await acme.member("Dora", "shop@acme.test")
-    await acme.member("Emil", "shop@acme.test")
-    await acme.fetched("Shop", mail="shop@acme.test")
-    names = [name for name, _, _ in await acme.shown()]
-    assert names == ["Ben", "Carl", "Dora", "Emil", "Info", "Shop"]
-
-
-@pytest.mark.parametrize("two", ["hand", "microsoft"])
-async def test_an_address_two_entries_have_joins_neither(acme: Firm, two: str) -> None:
-    one = "hand" if two == "microsoft" else "microsoft"
-    await acme.entry("Anna", one, mail=ANNA)
-    await acme.entry("Ben", two, mail=ANNA, department="Sales")
-    await acme.entry("Carl", two, mail=ANNA)
-    names = [("Anna", None, None), ("Ben", "Sales", None), ("Carl", None, None)]
-    assert await acme.shown() == names
-
-
-async def test_rows_without_an_address_are_not_one(acme: Firm) -> None:
-    await acme.member("Anna", None)
-    await acme.member("Ben", " ")
+async def test_members_are_the_list_until_somebody_was_fetched(acme: Firm) -> None:
+    anna = await acme.member("Anna")
+    await acme.member("Ben")
     await acme.entry("Carl")
-    await acme.fetched("Dora")
-    assert [name for name, _, _ in await acme.shown()] == ["Anna", "Ben", "Carl", "Dora"]
+    names = [name for name, _, _ in await acme.shown()]
+    assert names == ["Anna", "Ben", "Carl"]
+    # One that nobody sees is one too: who is hidden cannot be told by it.
+    await acme.fetched("Dora", hidden=True)
+    assert [name for name, _, _ in await acme.shown()] == ["Carl"]
+    await acme.entry("Anna K.", member_id=anna)
+    assert [name for name, _, _ in await acme.shown()] == ["Anna K.", "Carl"]
 
 
 # ------------------------------------------------------------------ who is not told
 
 
 @pytest.mark.parametrize("source", ["hand", "microsoft"])
-@pytest.mark.parametrize("how", ["linked", "by mail"])
-async def test_a_hidden_entry_hides_the_person(acme: Firm, how: str, source: str) -> None:
+async def test_a_hidden_entry_hides_the_person(acme: Firm, source: str) -> None:
     anna = await acme.member("Anna", ANNA)
-    link = {"member_id": anna} if how == "linked" else {"mail": ANNA}
-    await acme.entry("Anna Klein", source, hidden=True, **link)
     other = "hand" if source == "microsoft" else "microsoft"
-    await acme.entry("Anna K.", other, mail=ANNA, department="Sales")
+    await acme.entry("Anna K.", other, member_id=anna, department="Sales")
+    await acme.entry("Anna Klein", source, member_id=anna, hidden=True)
     assert await acme.shown() == []
 
 
-@pytest.mark.parametrize("hidden", ["hand", "microsoft"])
-@pytest.mark.parametrize("account", [True, False])
-async def test_a_hidden_address_hides_everybody_who_has_it(
-    acme: Firm, hidden: str, account: bool
-) -> None:
-    if account:
-        await acme.member("Anna", ANNA)
-    await acme.entry("Anna K.", hidden, mail=ANNA, hidden=True)
-    for source in ("hand", "microsoft"):
-        for name in ("Anna Klein", "A. Klein"):
-            await acme.entry(name, source, mail=ANNA)
-    await acme.fetched("Ben")
-    assert await acme.shown() == [("Ben", None, None)]
-
-
-async def test_hiding_goes_on_over_what_is_the_same_person(acme: Firm) -> None:
-    """Hidden by one address, a link leads to the member, and theirs to the next entry."""
-    anna = await acme.member("Anna", ANNA)
-    await acme.fetched("A. K.", mail="old@acme.test", hidden=True)
-    await acme.entry("Anna K.", member_id=anna, mail="old@acme.test")
-    await acme.fetched("Anna Klein", mail=ANNA)
-    await acme.fetched("A. Klein", mail=ANNA)
-    assert await acme.shown() == []
-
-
-async def test_a_linked_member_is_hidden_by_an_address_too(acme: Firm) -> None:
-    anna = await acme.member("Anna", ANNA)
-    await acme.fetched("Anna Klein", member_id=anna)
-    await acme.fetched("Reception", mail=ANNA, hidden=True)
-    assert await acme.shown() == []
-
-
-async def test_a_hidden_one_without_an_address_hides_nobody_else(acme: Firm) -> None:
-    await acme.fetched("Anna", hidden=True)
-    await acme.entry("Ben", hidden=True)
-    await acme.member("Carl", None)
-    await acme.entry("Dora")
-    await acme.fetched("Emil")
-    assert [name for name, _, _ in await acme.shown()] == ["Carl", "Dora", "Emil"]
+async def test_a_hidden_one_hides_nobody_else(acme: Firm) -> None:
+    await acme.entry("Anna", hidden=True)
+    await acme.entry("Anna")
+    await acme.member("Anna", None)
+    assert await acme.shown() == [("Anna", None, None)] * 2
 
 
 async def test_a_typed_entry_goes_with_its_removed_member(acme: Firm) -> None:
@@ -192,13 +121,11 @@ async def test_a_typed_entry_goes_with_its_removed_member(acme: Firm) -> None:
     assert await acme.shown() == []
 
 
-@pytest.mark.parametrize("how", ["linked", "by mail"])
-async def test_a_fetched_one_stays_and_takes_nothing_of_the_typed_one(acme: Firm, how: str) -> None:
+async def test_a_fetched_one_stays_and_takes_nothing_of_the_typed_one(acme: Firm) -> None:
     anna = await acme.member("Anna", ANNA, deleted_at=NOW)
-    link: dict[str, Any] = {"member_id": anna} if how == "linked" else {"mail": ANNA}
-    await acme.fetched("Anna Klein", department="Sales", **link)
+    await acme.fetched("Anna Klein", department="Sales", member_id=anna)
     typed = uuid.uuid4()
-    await acme.entry("Anni", there=str(typed), member_id=anna, mail=ANNA, job_title="Typed")
+    await acme.entry("Anni", there=str(typed), member_id=anna, job_title="Typed")
     assert await acme.shown() == [("Anna Klein", "Sales", None)]
     # Hidden is hidden, whoever was removed.
     async with acme.app_session(acme.tenant) as db:
@@ -208,19 +135,29 @@ async def test_a_fetched_one_stays_and_takes_nothing_of_the_typed_one(acme: Firm
 
 @pytest.mark.parametrize("name", ["", "  ", ANNA, f"Anna <{ANNA}>", ANNA.upper()])
 async def test_a_member_named_by_their_address_is_not_told(acme: Firm, name: str) -> None:
-    await acme.member(name, ANNA)
+    anna = await acme.member(name, ANNA)
     assert await acme.shown() == []
-    await acme.fetched("Anna Klein", mail=ANNA)
+    await acme.fetched("Anna Klein", member_id=anna)
     assert await acme.shown() == [("Anna Klein", None, None)]
 
 
-BLANK = ("\t\n", "\u00a0", "\u200b", "\u2060 \ufeff", "\u3164", "\x01", "\u202e")
+BLANK = (
+    "\t\n",
+    "\u00a0",
+    "\u200b",
+    "\u2060 \ufeff",
+    "\u3164",
+    "\x01",
+    "\u202e",
+    "\u200b" * 200 + "Anna",
+)
 
 
 @pytest.mark.parametrize("name", BLANK)
 async def test_no_blank_rows(acme: Firm, name: str) -> None:
     await acme.member(name, ANNA)
-    await acme.fetched(name)
+    assert await acme.shown() == []
+    await acme.fetched(name[:200])
     assert await acme.shown() == []
 
 
@@ -245,10 +182,10 @@ async def test_nobody_of_another_organisation(
 ) -> None:
     other = await firm(app_session)
     await other.member("Theirs", ANNA)
-    await other.fetched("Theirs too", mail=ANNA)
+    await other.fetched("Theirs too")
     await acme.member("Anna", ANNA)
     assert await acme.shown() == [("Anna", None, None)]
-    await acme.entry("Anna", mail=ANNA)
+    await acme.entry("Ben")
     # Nor without the row security.
     engine = create_async_engine(pg_url.replace("psycopg2", "asyncpg"))
     async with AsyncSession(engine) as db:
@@ -260,11 +197,11 @@ async def test_nobody_of_another_organisation(
         )
         assert await db.scalar(both) == 2
         found = await people(db, text=None, after=None, limit=200)
-        assert [one.name for one in found.items] == ["Anna"]
+        assert [one.name for one in found.items] == ["Anna", "Ben"]
     await engine.dispose()
     # Nor by a link that should not be there.
     await acme.fetched("Carl", member_id=await other.member("Theirs again"))
-    assert await acme.shown() == [("Anna", None, None), ("Carl", None, None)]
+    assert await acme.shown() == [("Ben", None, None), ("Carl", None, None)]
 
 
 async def test_no_department_of_oc8_is_told(acme: Firm) -> None:
@@ -294,7 +231,7 @@ async def test_no_department_of_oc8_is_told(acme: Firm) -> None:
 
 async def test_searching(acme: Firm) -> None:
     await acme.fetched("Anna Klein", department="Sales 100%", job_title="Team_lead")
-    await acme.fetched("Ben Maier", department="Sales 1000", job_title="Teamlead", mail=ANNA)
+    await acme.fetched("Ben Maier", department="Sales 1000", job_title="Teamlead")
     for wanted, names in {
         "": ["Anna Klein", "Ben Maier"],
         "KLEIN": ["Anna Klein"],
@@ -315,8 +252,8 @@ async def test_searching(acme: Firm) -> None:
 
 
 async def test_what_is_not_shown_is_not_found(acme: Firm) -> None:
-    await acme.member("Anna Geheim", ANNA)
-    await acme.fetched("Anna Klein", mail=ANNA)
+    anna = await acme.member("Anna Geheim", ANNA)
+    await acme.fetched("Anna Klein", member_id=anna)
     assert await acme.shown("geheim") == []
 
 
@@ -360,21 +297,24 @@ async def test_a_cursor_is_for_its_question(acme: Firm, app_session: AppSessionF
 
 async def test_twenty_thousand_within_a_second(acme: Firm) -> None:
     many = range(20_000)
+    members = [uuid7() for _ in many]
     async with acme.app_session(acme.tenant) as db:
         await db.execute(
             insert(m.OrgMember),
             [
                 {
-                    "id": uuid7(),
+                    "id": members[n],
                     "tenant_id": acme.tenant,
                     "subject": f"s{n}",
                     "subject_uuid": uuid.uuid4(),
-                    "display_name": f"Member {n}",
-                    "email": f"p{n}@acme.test",
+                    "display_name": f"Person {n}",
                 }
                 for n in many
             ],
         )
+    asked: list[tuple[str | None, int]] = [(None, 200), ("person 19999", 1), ("nobody", 0)]
+    await _in_time(acme, asked)
+    async with acme.app_session(acme.tenant) as db:
         await db.execute(
             insert(m.DirectoryPerson),
             [
@@ -385,31 +325,24 @@ async def test_twenty_thousand_within_a_second(acme: Firm) -> None:
                     "there": f"{n}",
                     "name": f"Person {n}",
                     "department": f"Team {n % 50}",
-                    "mail": f"p{n}@acme.test",
+                    "member_id": members[n],
                 }
                 for n in many
                 for source in ("hand", "microsoft")
             ],
         )
-    asked: list[tuple[str | None, int]] = [(None, 200), ("person 19999", 1), ("nobody", 0)]
     await _in_time(acme, asked)
-    # Some hidden, and one address that thousands have.
-    row = m.DirectoryPerson
     async with acme.app_session(acme.tenant) as db:
         await db.execute(
             insert(m.DirectoryHidden),
             [
-                {"tenant_id": acme.tenant, "person": uuid7(), "key": entry_key("hand", str(n))}
-                for n in range(77, 20_000, 100)
+                {"tenant_id": acme.tenant, "key": entry_key("hand", str(n))}
+                for n in range(0, 20_000, 2)
             ],
         )
         await _settled_in_time(db, acme)
-        await db.execute(update(row).where(row.there.like("%5")).values(mail="info@acme.test"))
-    await _in_time(acme, asked)
-    async with acme.app_session(acme.tenant) as db:
-        await hide(db, acme.tenant, entry_key("hand", "5"))
         await _settled_in_time(db, acme)
-    await _in_time(acme, [*asked, ("person 19995", 0), ("person 19996", 1)])
+    await _in_time(acme, [*asked, ("person 19998", 0)])
 
 
 async def _settled_in_time(db: AsyncSession, acme: Firm) -> None:

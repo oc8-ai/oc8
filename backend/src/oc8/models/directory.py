@@ -1,8 +1,8 @@
 """The company directory (`oc8.directory`): who works here, in which department, as what.
 
-Nobody's right is derived from it. `mail` and `member_id` only say which rows are one
-person, and like `source` and `there` are never given out: `directory.read.people` is the
-one place that tells members of anybody."""
+Nobody's right is derived from it. `member_id` only says which rows are one person, and
+like `source` and `there` is never given out: `directory.read.people` is the one place that
+tells members of anybody. No e-mail address is kept: people give themselves theirs."""
 
 from __future__ import annotations
 
@@ -31,11 +31,10 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
     #: As it is written there, never a department of oc8.
     department: Mapped[str | None] = mapped_column(Text)
     job_title: Mapped[str | None] = mapped_column(Text)
+    #: By the login of that person, or as an administrator chose.
     member_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="SET NULL")
     )
-    #: In lower case.
-    mail: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "source", "there", name="uq_directory_person_there"),
@@ -52,19 +51,26 @@ class DirectoryPerson(Base, PkMixin, TenantMixin):
             "member_id",
             postgresql_where=sql_text("member_id IS NOT NULL"),
         ),
+        Index(
+            "uq_directory_person_typed_member",
+            "tenant_id",
+            "member_id",
+            unique=True,
+            postgresql_where=sql_text("source = 'hand' AND member_id IS NOT NULL"),
+        ),
     )
 
 
 class DirectoryHidden(Base, PkMixin, TenantMixin):
-    """One key of somebody who is told to nobody (`directory.hiding`): an entry of theirs, a
-    member or an address. It stays when what it is of changes or goes."""
+    """One id of somebody who is told to nobody (`directory.hiding`). It stays when what it
+    is of goes."""
 
     __tablename__ = "directory_hidden"
 
-    #: The same for all keys of one person, who are shown again together.
-    person: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
-    #: `hand:` or `microsoft:` and the entry's `there`, `member:` and an id, or `mail:` and
-    #: an address in lower case.
+    #: `hand:` or `microsoft:` and the entry's `there`, or `member:` and an id.
     key: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Whose it is, or was when it went: they are shown again together. No foreign key, as
+    #: it outlasts a restore.
+    member_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
     __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_directory_hidden_key"),)
