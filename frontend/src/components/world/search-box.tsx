@@ -9,9 +9,14 @@ import { LONGEST_WORD, TYPING_MS, wordOf } from "./overview-search";
 export function SearchBox({
   word,
   onWord,
+  label,
+  placeholder,
 }: {
   word: string | undefined;
   onWord: (word: string | undefined) => void;
+  /** Without them it searches the company overview. */
+  label?: string;
+  placeholder?: string;
 }) {
   const t = useT();
   const [typed, setTyped] = useState(word ?? "");
@@ -57,8 +62,8 @@ export function SearchBox({
         maxLength={LONGEST_WORD}
         value={typed}
         onChange={(event) => setTyped(event.target.value)}
-        aria-label={t("Search the company overview", "In der Firmenübersicht suchen")}
-        placeholder={t("Name, email or VAT number", "Name, E-Mail oder USt-IdNr.")}
+        aria-label={label ?? t("Search the company overview", "In der Firmenübersicht suchen")}
+        placeholder={placeholder ?? t("Name, email or VAT number", "Name, E-Mail oder USt-IdNr.")}
         className="w-full rounded-md border border-border bg-background/40 py-2 pl-9 pr-3 text-sm"
       />
     </form>

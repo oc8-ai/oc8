@@ -1,0 +1,691 @@
+// "Who's who": what everybody sees of a colleague, and beside it what only who manages
+// the members sees and does.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { api, toast } = vi.hoisted(() => ({
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  api,
+}));
+vi.mock("sonner", () => ({ toast }));
+
+import { ApiError } from "@/lib/api";
+import type { Colleague, DirectoryEntry, DirectorySource } from "@/lib/directory-api";
+import { LanguageProvider } from "@/lib/i18n";
+import { DirectoryPage } from "./directory-page";
+
+const colleague = (id: string, over: Partial<Colleague> = {}): Colleague => ({
+  id,
+  name: `Person ${id}`,
+  department: null,
+  jobTitle: null,
+  ...over,
+});
+const entry = (id: string, over: Partial<DirectoryEntry> = {}): DirectoryEntry => ({
+  ...colleague(id),
+  hidden: false,
+  source: "hand",
+  ...over,
+});
+const microsoft = (over: Partial<DirectorySource> = {}): DirectorySource => ({
+  state: "ready",
+  readAt: "2026-12-27T01:14:00Z",
+  people: 120,
+  found: null,
+  ...over,
+});
+const refused = (status: number, detail: unknown) => new ApiError("no", status, { detail });
+const nothing = () => refused(404, { code: "nothing_to_see" });
+
+const HOME = process.env.TZ;
+const MANAGER = ["world:view", "member:manage", "member:view"];
+let permissions: string[];
+let enabled: boolean;
+let source: DirectorySource | null;
+let people: (asked: URLSearchParams) => unknown;
+let entries: (asked: URLSearchParams) => unknown;
+let client: QueryClient;
+
+const settings = () => ({ enabled, source });
+const page = (items: unknown[], cursor: string | null = null) => ({ items, cursor });
+const asked = (path: string) =>
+  api.get.mock.calls
+    .map(([one]) => new URL(one as string, "http://x"))
+    .filter((one) => one.pathname === path && one.searchParams.get("limit") !== "1");
+
+beforeEach(() => {
+  process.env.TZ = "Europe/Berlin";
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date("2026-12-27T08:00:00Z"));
+  permissions = ["world:view"];
+  enabled = true;
+  source = null;
+  people = () => page([colleague("a")]);
+  entries = () => page([]);
+  client = new QueryClient();
+  for (const one of [...Object.values(api), ...Object.values(toast)]) one.mockReset();
+  api.get.mockImplementation(async (path: string) => {
+    const { pathname, searchParams } = new URL(path, "http://x");
+    if (pathname === "/me") return { subject: "anna", memberId: "m1" };
+    if (pathname === "/governance") return { callerPermissions: permissions };
+    if (pathname === "/directory") {
+      if (!enabled) throw nothing();
+      return people(searchParams);
+    }
+    if (pathname === "/directory/settings") return settings();
+    if (pathname === "/directory/entries") return entries(searchParams);
+    if (pathname === "/members") {
+      return { items: [{ id: "m7", displayName: "Ben Acker" }], totalCount: 1 };
+    }
+    throw new Error(path);
+  });
+  api.put.mockImplementation(async (_path: string, body: { enabled: boolean }) => {
+    enabled = body.enabled;
+    return settings();
+  });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  process.env.TZ = HOME;
+});
+
+function show(lang: "en" | "de" = "en") {
+  window.localStorage.setItem("oc8-lang", lang);
+  return render(
+    <QueryClientProvider client={client}>
+      <LanguageProvider>
+        <DirectoryPage />
+      </LanguageProvider>
+    </QueryClientProvider>,
+  );
+}
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const manage = async () => {
+  permissions = MANAGER;
+  show();
+  const tab = await screen.findByRole("tab", { name: "Manage" });
+  fireEvent.mouseDown(tab);
+  await screen.findByRole("region", { name: "Entries" });
+};
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
+
+describe("what everybody sees", () => {
+  it("is name, department and job title, and nothing where there is none", async () => {
+    people = () =>
+      page([
+        colleague("a", { name: "Vera Sommer", department: "Sales", jobTitle: "Head of sales" }),
+        colleague("b", { name: "Tom Ast" }),
+      ]);
+    show();
+    const [vera, tom] = await screen.findAllByRole("listitem");
+    expect(vera).toHaveTextContent(/Vera Sommer.*Sales.*Head of sales/);
+    expect(tom.textContent).toBe("Tom Ast");
+    expect(document.body).not.toHaveTextContent(/unknown|null/i);
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(within(vera).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("shows nothing else, whatever an answer holds", async () => {
+    people = () =>
+      page([{ ...colleague("a"), mail: "vera@acme.de", memberId: "m9", source: "fetched" }]);
+    show();
+    await screen.findByText("Person a");
+    expect(document.body.innerHTML).not.toMatch(/vera@acme|m9|fetched|Microsoft/);
+  });
+
+  it("asks for nothing that is only for who manages", async () => {
+    show();
+    await screen.findByText("Person a");
+    expect(api.get).not.toHaveBeenCalledWith("/directory/settings");
+    expect(asked("/directory/entries")).toEqual([]);
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  });
+
+  it("is searched once typing has stopped", async () => {
+    show();
+    await screen.findByText("Person a");
+    people = (q) => page(q.get("q") === "vera" ? [colleague("v", { name: "Vera" })] : []);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search colleagues" }), {
+      target: { value: "vera" },
+    });
+    expect(await screen.findByText("Vera")).toBeInTheDocument();
+    expect(asked("/directory").at(-1)?.searchParams.get("q")).toBe("vera");
+  });
+
+  it.each([
+    ["en", "Nobody found."],
+    ["de", "Niemand gefunden."],
+  ] as const)("says when nobody was found (%s)", async (lang, text) => {
+    people = (q) => page(q.has("q") ? [] : [colleague("a")]);
+    show(lang);
+    await screen.findByText("Person a");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "xyz" } });
+    const told = await screen.findByText(text);
+    expect(told.closest("[role=status]")).not.toBeNull();
+  });
+
+  it("loads further on request, and the focus goes on", async () => {
+    people = (q) =>
+      q.get("cursor") === "c1" ? page([colleague("b")]) : page([colleague("a")], "c1");
+    show();
+    const more = await button("Load more");
+    more.focus();
+    fireEvent.click(more);
+    await screen.findByText("Person b");
+    await waitFor(() => expect(screen.getAllByRole("listitem")[1]).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("begins anew when a cursor is no longer taken", async () => {
+    let stale = true;
+    people = (q) => {
+      if (!q.has("cursor")) return page([colleague(stale ? "a" : "z")], stale ? "c1" : null);
+      stale = false;
+      throw refused(422, { code: "bad_cursor" });
+    };
+    show();
+    fireEvent.click(await button("Load more"));
+    expect(await screen.findByText("Person z")).toBeInTheDocument();
+  });
+
+  it("can be loaded again after a failure", async () => {
+    people = (q) => {
+      if (q.get("limit") === "1") return page([]);
+      throw refused(400, "no");
+    };
+    show();
+    const again = await button("Try again");
+    people = () => page([colleague("a")]);
+    fireEvent.click(again);
+    expect(await screen.findByText("Person a")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["it is off", ["world:view"], false],
+    ["they have no right to it", [], true],
+  ] as const)("is nothing, and does not say why, when %s", async (_, may, on) => {
+    permissions = [...may];
+    enabled = on;
+    show();
+    expect(
+      await screen.findByText("I can't find anything about this that you may see."),
+    ).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/switched|administrator/i);
+    if (!may.length) expect(asked("/directory")).toEqual([]);
+  });
+
+  it("goes when it is switched off meanwhile", async () => {
+    people = (q) => page([colleague(q.get("cursor") ?? "a")], "c1");
+    show();
+    const more = await button("Load more");
+    enabled = false;
+    fireEvent.click(more);
+    expect(await screen.findByText(/can't find anything/)).toBeInTheDocument();
+    expect(screen.queryByText("Person a")).not.toBeInTheDocument();
+  });
+});
+
+describe("the next person in the tab", () => {
+  it("does not get the word that was searched for", async () => {
+    show();
+    const box = await screen.findByRole("searchbox");
+    fireEvent.change(box, { target: { value: "vera" } });
+    await waitFor(() => expect(asked("/directory").at(-1)?.searchParams.get("q")).toBe("vera"));
+    act(() => client.setQueryData(["auth", "me"], { subject: "ben", memberId: "m2" }));
+    await waitFor(() => expect(screen.getByRole("searchbox")).toHaveValue(""));
+  });
+});
+
+describe("the switch", () => {
+  it.each([
+    [
+      "en",
+      "Switch on",
+      "Everybody who may see the company overview will then see the name, department and job title of all colleagues. Nobody sees email addresses, or who uses oc8.",
+    ],
+    [
+      "de",
+      "Einschalten",
+      "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. E-Mail-Adressen sieht niemand, auch nicht, wer oc8 nutzt.",
+    ],
+  ] as const)("says before it what everybody will see (%s)", async (lang, name, text) => {
+    permissions = MANAGER;
+    enabled = false;
+    show(lang);
+    const on = await button(name);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(asked("/directory")).toEqual([]);
+    fireEvent.click(on);
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith("/directory/settings", { enabled: true }),
+    );
+    expect(await button(/^(Switch off|Ausschalten)$/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", "What was read from Microsoft is deleted. What was typed stays."],
+    ["de", "Was aus Microsoft gelesen wurde, wird gelöscht. Was eingetippt wurde, bleibt."],
+  ] as const)("goes off only after a yes, which says what stays (%s)", async (lang, text) => {
+    permissions = MANAGER;
+    show(lang);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /Manage|Verwalten/ }));
+    fireEvent.click(await button(/^(Switch off|Ausschalten)$/));
+    const dialog = within(await screen.findByRole("alertdialog"));
+    expect(dialog.getByText(new RegExp(text.replaceAll(".", "\\.")))).toBeInTheDocument();
+    fireEvent.click(dialog.getByRole("button", { name: /Cancel|Abbrechen/ }));
+    await pass(100);
+    expect(api.put).not.toHaveBeenCalled();
+    fireEvent.click(await button(/^(Switch off|Ausschalten)$/));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: /Switch off|Ausschalten/,
+      }),
+    );
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith("/directory/settings", { enabled: false }),
+    );
+    expect(await button(/^(Switch on|Einschalten)$/)).toBeInTheDocument();
+  });
+
+  it("tells when it did not work", async () => {
+    permissions = MANAGER;
+    enabled = false;
+    api.put.mockRejectedValue(refused(500, "no"));
+    show();
+    fireEvent.click(await button("Switch on"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(await button("Switch on")).toBeInTheDocument();
+  });
+
+  it("is all there is for who manages the members but may not see the overview", async () => {
+    permissions = ["member:manage"];
+    show();
+    expect(await button("Switch off")).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(asked("/directory")).toEqual([]);
+  });
+
+  it("lets entries be typed while it is off", async () => {
+    permissions = MANAGER;
+    enabled = false;
+    entries = () => page([entry("a")]);
+    show();
+    expect(await screen.findByText("Person a")).toBeInTheDocument();
+    expect(await button("Add somebody")).toBeInTheDocument();
+  });
+});
+
+describe("Microsoft", () => {
+  const showSource = async (one: DirectorySource | null, lang: "en" | "de" = "en") => {
+    permissions = MANAGER;
+    source = one;
+    show(lang);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /Manage|Verwalten/ }));
+    return within(await screen.findByRole("region", { name: "Microsoft" }));
+  };
+
+  it.each([
+    [null, /no Microsoft login that could read/, /keine Microsoft-Anmeldung/],
+    [
+      microsoft({ state: "waiting", readAt: null, people: 0 }),
+      /Not read yet/,
+      /Noch nicht gelesen/,
+    ],
+    [microsoft({ state: "reading" }), /^Being read …$/, /^Wird gelesen …$/],
+    [microsoft(), /^120 people$/, /^120 Personen$/],
+    [microsoft({ state: "failed" }), /no answer.*tries again by itself/, /keine Antwort.*selbst/],
+  ])("has words for %j", async (one, en, de) => {
+    const { unmount } = await showSource(one).then((inside) => {
+      expect(inside.getByText(en)).toBeInTheDocument();
+      return { unmount: () => document.body.replaceChildren() };
+    });
+    unmount();
+    client = new QueryClient();
+    expect((await showSource(one, "de")).getByText(de)).toBeInTheDocument();
+  });
+
+  it("says from when it is", async () => {
+    const inside = await showSource(microsoft());
+    expect(inside.getByText("As of 27 Dec 2026, 02:14")).toBeInTheDocument();
+  });
+
+  it.each(["en", "de"] as const)("says which right to grant, and where (%s)", async (lang) => {
+    const inside = await showSource(microsoft({ state: "needs_consent" }), lang);
+    const told = inside.getByRole("status");
+    expect(told).toHaveTextContent("User.Read.All");
+    expect(told).toHaveTextContent("Microsoft Entra");
+    expect(told).toHaveTextContent(
+      lang === "en" ? "Application permissions" : "Anwendungsberechtigungen",
+    );
+    expect(told).toHaveTextContent(
+      lang === "en" ? "Grant admin consent" : "Administratorzustimmung erteilen",
+    );
+    expect(document.body).not.toHaveTextContent("needs_consent");
+  });
+
+  it("reads on request, and shows the lists anew once that has ended", async () => {
+    const inside = await showSource(microsoft());
+    api.post.mockImplementation(async () => {
+      source = microsoft({ state: "reading" });
+      return settings();
+    });
+    const read = inside.getByRole("button", { name: "Read now" });
+    read.focus();
+    fireEvent.click(read);
+    expect(await inside.findByText("Being read …")).toBeInTheDocument();
+    expect(api.post.mock.calls).toEqual([["/directory/read"]]);
+    expect(read).toHaveFocus();
+    fireEvent.click(read);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    entries = () => page([entry("n", { source: "fetched" })]);
+    source = microsoft({ readAt: "2026-12-27T08:00:03Z", people: 121 });
+    await pass(5_100);
+    expect(await inside.findByText("121 people")).toBeInTheDocument();
+    expect(await screen.findByText("Person n")).toBeInTheDocument();
+  });
+
+  it("does not ask all the time once it is read", async () => {
+    await showSource(microsoft());
+    const count = () =>
+      api.get.mock.calls.filter(([path]) => path === "/directory/settings").length;
+    const before = count();
+    await pass(50_000);
+    expect(count() - before).toBeLessThanOrEqual(1);
+  });
+
+  it.each([
+    [
+      "en",
+      "The last reading found only 40 people, 120 are known. So nothing was changed.",
+      /whoever is missing there goes from here/,
+      "Take over 40 people",
+    ],
+    [
+      "de",
+      "Das letzte Lesen ergab nur 40 Personen, bekannt sind 120. Deshalb wurde nichts geändert.",
+      /verschwindet hier, wer dort fehlt/,
+      "40 Personen übernehmen",
+    ],
+  ] as const)("asks with both numbers before most go (%s)", async (lang, text, does, name) => {
+    const inside = await showSource(microsoft({ state: "asks", found: 40 }), lang);
+    expect(inside.getByText(text)).toBeInTheDocument();
+    expect(inside.getByText(does)).toBeInTheDocument();
+    api.post.mockImplementation(async () => {
+      source = microsoft({ state: "reading" });
+      return settings();
+    });
+    fireEvent.click(inside.getByRole("button", { name }));
+    await waitFor(() =>
+      expect(api.post.mock.calls).toEqual([["/directory/accept", { found: 40 }]]),
+    );
+    await waitFor(() => expect(inside.queryByRole("button", { name })).not.toBeInTheDocument());
+    expect(document.body).not.toHaveFocus();
+  });
+
+  it("counts one person as one", async () => {
+    const inside = await showSource(microsoft({ state: "asks", found: 1 }));
+    expect(inside.getByText(/found only 1 person, 120 are known/)).toBeInTheDocument();
+    expect(inside.getByRole("button", { name: "Take over 1 person" })).toBeInTheDocument();
+  });
+
+  it("shows how it stands when there is nothing to take over any more", async () => {
+    const inside = await showSource(microsoft({ state: "asks", found: 40 }));
+    api.post.mockRejectedValue(refused(409, { code: "nothing_to_accept" }));
+    source = microsoft();
+    fireEvent.click(inside.getByRole("button", { name: "Take over 40 people" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This has changed meanwhile. Here you see how it is now.",
+      ),
+    );
+    expect(await inside.findByText("120 people")).toBeInTheDocument();
+  });
+
+  it("is not there while the directory is off", async () => {
+    permissions = MANAGER;
+    enabled = false;
+    source = microsoft({ state: "waiting", readAt: null, people: 0 });
+    show();
+    await button("Switch on");
+    expect(screen.queryByRole("region", { name: "Microsoft" })).not.toBeInTheDocument();
+    expect(screen.getByText(/also reads your colleagues from Microsoft/)).toBeInTheDocument();
+  });
+});
+
+describe("the entries", () => {
+  it("say where they come from and who is hidden, and only a typed one can be changed", async () => {
+    entries = () =>
+      page([
+        entry("typed", { department: "Sales" }),
+        entry("read", { source: "fetched" }),
+        entry("gone", { source: "fetched", hidden: true, name: null }),
+      ]);
+    await manage();
+    const [typed, read, gone] = await screen.findAllByRole("listitem");
+    expect(typed).toHaveTextContent(/Person typed.*Sales.*Typed/);
+    expect(within(typed).getByRole("button", { name: "Change Person typed" })).toBeInTheDocument();
+    expect(within(typed).getByRole("button", { name: "Delete Person typed" })).toBeInTheDocument();
+    expect(read).toHaveTextContent("From Microsoft");
+    expect(within(read).getAllByRole("button")).toHaveLength(1);
+    expect(gone).toHaveTextContent(/No longer in Microsoft.*Hidden/);
+    expect(within(gone).getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("are hidden as a whole person: the lists are read anew", async () => {
+    entries = () => page([entry("a"), entry("b", { source: "fetched" })]);
+    await manage();
+    expect(screen.getByText(/the whole person/)).toBeInTheDocument();
+    const hide = await button("Hide Person b");
+    api.patch.mockImplementation(async () => {
+      // Of one person: the server says so of both.
+      entries = () =>
+        page([entry("a", { hidden: true }), entry("b", { source: "fetched", hidden: true })]);
+      return entry("b", { source: "fetched", hidden: true });
+    });
+    hide.focus();
+    fireEvent.click(hide);
+    expect(await button("Show Person a again")).toBeInTheDocument();
+    expect(api.patch.mock.calls).toEqual([["/directory/entries/b", { hidden: true }]]);
+    expect(await button("Show Person b again")).toHaveFocus();
+    api.patch.mockClear();
+    fireEvent.click(await button("Show Person b again"));
+    await waitFor(() =>
+      expect(api.patch.mock.calls).toEqual([["/directory/entries/b", { hidden: false }]]),
+    );
+    people = () => page([colleague("shown")]);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Colleagues" }));
+    expect(await screen.findByText("Person shown")).toBeInTheDocument();
+  });
+
+  it("are hidden once, however fast it is clicked", async () => {
+    entries = () => page([entry("a")]);
+    await manage();
+    const hide = await button("Hide Person a");
+    api.patch.mockResolvedValue(entry("a", { hidden: true }));
+    act(() => {
+      hide.click();
+      hide.click();
+    });
+    await pass(100);
+    expect(api.patch).toHaveBeenCalledTimes(1);
+  });
+
+  it("are deleted only after a yes, and the focus stays near", async () => {
+    entries = () => page([entry("a")]);
+    await manage();
+    fireEvent.click(await button("Delete Person a"));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }),
+    );
+    await pass(100);
+    expect(api.delete).not.toHaveBeenCalled();
+    fireEvent.click(await button("Delete Person a"));
+    api.delete.mockImplementation(async () => void (entries = () => page([])));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/directory/entries/a"));
+    await waitFor(() => expect(screen.queryByText("Person a")).not.toBeInTheDocument());
+    expect(await button("Add somebody")).toHaveFocus();
+  });
+
+  it("tell when one can only be hidden", async () => {
+    entries = () => page([entry("a")]);
+    await manage();
+    fireEvent.click(await button("Delete Person a"));
+    api.delete.mockRejectedValue(refused(409, { code: "fetched" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "This entry comes from Microsoft. Here it can only be hidden.",
+      ),
+    );
+  });
+});
+
+describe("typing an entry", () => {
+  const field = (name: string | RegExp) => screen.findByLabelText(name);
+  const type = async (name: string, value: string) =>
+    fireEvent.change(await field(name), { target: { value } });
+  const save = async () => fireEvent.click(await button("Save"));
+  const opened = async () => {
+    await manage();
+    fireEvent.click(await button("Add somebody"));
+    return screen.findByRole("dialog");
+  };
+
+  it("sends what was typed, and says the address is never shown", async () => {
+    const dialog = await opened();
+    expect(within(dialog).getByText(/never shown to others/)).toBeInTheDocument();
+    await type("Name", "Vera Sommer");
+    await type("Department", "Sales");
+    await type("Email", "vera@acme.de");
+    await waitFor(() =>
+      expect(within(dialog).getByRole("option", { name: "Ben Acker" })).toBeInTheDocument(),
+    );
+    await type("In oc8", "m7");
+    api.post.mockImplementation(async () => {
+      entries = () => page([entry("v", { name: "Vera Sommer" })]);
+      return entry("v");
+    });
+    await save();
+    await waitFor(() =>
+      expect(api.post.mock.calls).toEqual([
+        [
+          "/directory/entries",
+          {
+            name: "Vera Sommer",
+            department: "Sales",
+            jobTitle: null,
+            mail: "vera@acme.de",
+            memberId: "m7",
+          },
+        ],
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(await screen.findByText("Vera Sommer")).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain("vera@acme.de");
+  });
+
+  it("needs a name, and asks nobody without one", async () => {
+    await opened();
+    await save();
+    const name = await field("Name");
+    expect(name).toHaveAccessibleDescription("Please type a name.");
+    expect(name).toBeInvalid();
+    expect(name).toHaveFocus();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["name", "value_error", "Name", /No email address here/],
+    ["department", "value_error", "Department", /No email address here/],
+    ["jobTitle", "value_error", "Job title", /No email address here/],
+    ["job_title", "string_too_long", "Job title", /too long/],
+    ["mail", "string_pattern_mismatch", "Email", /not an email address/],
+  ])("says beside %s what is wrong (%s)", async (where, kind, label, text) => {
+    await opened();
+    await type("Name", "Vera");
+    await type("Department", "Sales");
+    api.post.mockRejectedValue(
+      refused(422, [{ loc: ["body", where], type: kind, msg: "raw words", input: "x" }]),
+    );
+    await save();
+    const wrong = await field(label);
+    await waitFor(() => expect(wrong).toBeInvalid());
+    expect(wrong).toHaveAccessibleDescription(text);
+    expect(wrong).toHaveFocus();
+    expect(document.body).not.toHaveTextContent("raw words");
+    // What was typed is still there, and the sentence goes once it is changed.
+    expect(await field("Name")).toHaveValue("Vera");
+    fireEvent.change(wrong, { target: { value: "y" } });
+    expect(wrong).not.toHaveAttribute("aria-invalid");
+  });
+
+  it("says beside the choice that this member is gone", async () => {
+    await opened();
+    await type("Name", "Vera");
+    api.post.mockRejectedValue(refused(422, { code: "unknown_member" }));
+    await save();
+    await waitFor(async () =>
+      expect(await field("In oc8")).toHaveAccessibleDescription(/no longer in oc8/),
+    );
+  });
+
+  it("says in the window when it failed for another reason", async () => {
+    await opened();
+    await type("Name", "Vera");
+    api.post.mockRejectedValue(refused(500, "raw words"));
+    await save();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
+    expect(document.body).not.toHaveTextContent("raw words");
+  });
+
+  it("changes only what was changed: an address there is not known here", async () => {
+    entries = () => page([entry("a", { department: "Sales", jobTitle: "Driver" })]);
+    await manage();
+    fireEvent.click(await button("Change Person a"));
+    expect(await field("Department")).toHaveValue("Sales");
+    expect(await field("Email")).toHaveValue("");
+    expect(
+      within(screen.getByRole("dialog")).getByText(/An address that was saved stays/),
+    ).toBeInTheDocument();
+    await type("Department", "");
+    api.patch.mockResolvedValue(entry("a"));
+    await save();
+    await waitFor(() =>
+      expect(api.patch.mock.calls).toEqual([["/directory/entries/a", { department: null }]]),
+    );
+  });
+
+  it("can take the link to a member away", async () => {
+    entries = () => page([entry("a")]);
+    await manage();
+    fireEvent.click(await button("Change Person a"));
+    fireEvent.change(await field("In oc8"), { target: { value: "none" } });
+    api.patch.mockResolvedValue(entry("a"));
+    await save();
+    await waitFor(() =>
+      expect(api.patch.mock.calls).toEqual([["/directory/entries/a", { memberId: null }]]),
+    );
+  });
+
+  it("leaves the choice of a member out for who may not list them", async () => {
+    permissions = ["world:view", "member:manage"];
+    show();
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Manage" }));
+    fireEvent.click(await button("Add somebody"));
+    await field("Name");
+    expect(screen.queryByLabelText("In oc8")).not.toBeInTheDocument();
+    expect(asked("/members")).toEqual([]);
+  });
+});
