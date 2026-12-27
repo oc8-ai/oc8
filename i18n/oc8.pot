@@ -4778,6 +4778,9 @@ msgstr ""
 msgid "Hidden"
 msgstr ""
 
+msgid "Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then."
+msgstr ""
+
 msgid "Hidden person, name not kept"
 msgstr ""
 
@@ -7536,9 +7539,6 @@ msgid "People may switch it on for themselves"
 msgstr ""
 
 msgid "people outside"
-msgstr ""
-
-msgid "People who are hidden now may show again afterwards. Please check that then."
 msgstr ""
 
 msgid "People with their own login to the system may see it too."

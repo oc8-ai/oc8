@@ -87,8 +87,8 @@ function Reading({ source }: { source: DirectorySource }) {
           </p>
         )}
       </div>
-      {/* The first one makes the list from something else. */}
-      {readAt === null && <p className="text-sm">{mayShowAgainText(t)}</p>}
+      {/* Not only before the first one: each can bring somebody oc8 does not know. */}
+      <p className="text-sm">{mayShowAgainText(t)}</p>
       <div className="flex flex-wrap gap-2">
         {asks && (
           <Button

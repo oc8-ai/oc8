@@ -33,12 +33,13 @@ export const notKnownText = (isNew: boolean, t: T) =>
         "Es ist nicht bekannt, ob die Änderung gespeichert wurde. Bitte sieh in der Liste nach, ob sie da ist.",
       );
 
-/** Somebody hidden of whom neither Microsoft's id nor an account in oc8 is known is not
- *  found again once the list is made from something else. */
+/** oc8 knows somebody hidden by their Microsoft account and their account in oc8, as far as
+ *  it knows that these are one person, and never by name. So also somebody linked can come
+ *  back, with a new account at Microsoft. */
 export const mayShowAgainText = (t: T) =>
   t(
-    "People who are hidden now may show again afterwards. Please check that then.",
-    "Wer jetzt ausgeblendet ist, kann danach wieder erscheinen. Bitte prüfe das dann.",
+    "Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then.",
+    "Ausgeblendete Personen können wieder erscheinen: nach einer Änderung bei Microsoft, einer Wiederherstellung aus einer Sicherung oder dem Ein- oder Ausschalten. Bitte prüfe die Liste dann.",
   );
 
 export const failedText = (t: T) =>

@@ -274,11 +274,11 @@ describe("the switch", () => {
   it.each([
     [
       "en",
-      "What was read from Microsoft is deleted. What was typed stays. People who are hidden now may show again afterwards. Please check that then.",
+      "What was read from Microsoft is deleted. What was typed stays. Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then.",
     ],
     [
       "de",
-      "Was aus Microsoft gelesen wurde, wird gelöscht. Was eingetippt wurde, bleibt. Wer jetzt ausgeblendet ist, kann danach wieder erscheinen. Bitte prüfe das dann.",
+      "Was aus Microsoft gelesen wurde, wird gelöscht. Was eingetippt wurde, bleibt. Ausgeblendete Personen können wieder erscheinen: nach einer Änderung bei Microsoft, einer Wiederherstellung aus einer Sicherung oder dem Ein- oder Ausschalten. Bitte prüfe die Liste dann.",
     ],
   ] as const)("goes off only after a yes, which says what stays (%s)", async (lang, text) => {
     permissions = MANAGER;
@@ -378,16 +378,28 @@ describe("Microsoft", () => {
   });
 
   it.each([
-    ["en", "People who are hidden now may show again afterwards. Please check that then."],
-    ["de", "Wer jetzt ausgeblendet ist, kann danach wieder erscheinen. Bitte prüfe das dann."],
-  ] as const)("says before the first reading who may show again (%s)", async (lang, text) => {
-    const inside = await showSource(microsoft({ state: "failed", readAt: null, people: 0 }), lang);
-    expect(inside.getByText(text)).toBeInTheDocument();
-    source = microsoft();
-    await act(() => client.invalidateQueries({ queryKey: ["directory"] }));
-    expect(await inside.findByText(/^120 /)).toBeInTheDocument();
-    expect(inside.queryByText(text)).not.toBeInTheDocument();
-  });
+    [
+      "en",
+      "Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then.",
+    ],
+    [
+      "de",
+      "Ausgeblendete Personen können wieder erscheinen: nach einer Änderung bei Microsoft, einer Wiederherstellung aus einer Sicherung oder dem Ein- oder Ausschalten. Bitte prüfe die Liste dann.",
+    ],
+  ] as const)(
+    "says before the first reading and later who may show again (%s)",
+    async (lang, text) => {
+      const inside = await showSource(
+        microsoft({ state: "failed", readAt: null, people: 0 }),
+        lang,
+      );
+      expect(inside.getByText(text)).toBeInTheDocument();
+      source = microsoft();
+      await act(() => client.invalidateQueries({ queryKey: ["directory"] }));
+      expect(await inside.findByText(/^120 /)).toBeInTheDocument();
+      expect(inside.getByText(text)).toBeInTheDocument();
+    },
+  );
 
   it("says from when it is", async () => {
     const inside = await showSource(microsoft());
@@ -521,7 +533,7 @@ describe("Microsoft", () => {
     await button("Switch on");
     expect(screen.queryByRole("region", { name: "Microsoft" })).not.toBeInTheDocument();
     expect(screen.getByText(/also reads your colleagues from Microsoft/)).toHaveTextContent(
-      "People who are hidden now may show again afterwards. Please check that then.",
+      "Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then.",
     );
   });
 });
