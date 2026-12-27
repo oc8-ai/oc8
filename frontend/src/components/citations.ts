@@ -31,6 +31,13 @@ function indentedCode(text: string): [number, number][] {
   return found;
 }
 
+/** Where `text` has code, inline or fenced: nothing in there is a link. */
+export function codeIn(text: string): [number, number][] {
+  return [...text.matchAll(CODE)]
+    .filter((m) => /^[`~<]/.test(m[0]))
+    .map((m) => [m.index, m.index + m[0].length]);
+}
+
 /** Where the marks that cite are in `text`, and their numbers. */
 export function citations(text: string): { at: number; n: number }[] {
   const marks = [...text.matchAll(MARK)];

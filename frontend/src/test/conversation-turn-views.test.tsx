@@ -449,6 +449,103 @@ describe("sources from the company overview", () => {
     ]);
   });
 
+  describe("and links the model wrote into a component", () => {
+    const url = "https://odoo.example.com/web#id=162&model=sale.order&view_type=form";
+    const order = { ...record, n: 5, title: "S00162", url };
+    const plain = [{ key: "a", label: "Offer" }];
+    const table = (...cells: string[]) => {
+      const rows = cells.map((a) => ({ a }));
+      wrap(drawing([{ componentKey: "data_table", props: { columns: plain, rows } }], [order]));
+      return screen.getAllByRole("cell").map((cell) => cell.textContent);
+    };
+    const inCells = () => screen.getAllByRole("cell").flatMap((c) => [...c.querySelectorAll("a")]);
+
+    it("lead to the record where the address is that of a source", () => {
+      expect(table(`[S00162](${url}) [5]`)).toEqual(["S00162 [5]"]);
+      const [link] = inCells();
+      expect(link).toHaveAttribute("href", url);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link.getAttribute("rel")).toContain("noopener");
+      expect(link).toHaveAccessibleName("S00162 (opens in a new tab)");
+      expect(screen.getByRole("button", { name: "Source 5: S00162" })).toBeInTheDocument();
+    });
+
+    it.each([
+      ["[S00162](https://evil.example.com/web#id=162) [5]", "S00162 [5]"],
+      [`[S00162](${url}9)`, "S00162"],
+      ["[S00162](javascript:alert(1))", "S00162"],
+      ["[S00162](<https://evil.example.com/a b>)", "S00162"],
+      ['[S00162](https://evil.example.com "Offer")', "S00162"],
+      ["[S00162](https://evil.example.com/a_(b))", "S00162"],
+    ])("are only their text for another address: %s", (cell, shown) => {
+      expect(table(cell)).toEqual([shown]);
+      expect(inCells()).toEqual([]);
+    });
+
+    it("keep brackets in their text", () => {
+      expect(table(`[Offer [5] final](${url})`, "[Offer \\[A\\]](https://a.example.com)")).toEqual([
+        "Offer [5] final",
+        "Offer [A]",
+      ]);
+      expect(inCells()).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: /^Source / })).toBeNull();
+    });
+
+    it("are each judged alone where a cell has two", () => {
+      expect(table(`[A](${url}) [5], [B](https://b.example.com)!`)).toEqual(["A [5], B!"]);
+      expect(inCells().map((link) => link.textContent)).toEqual(["A"]);
+    });
+
+    it.each([
+      "https://odoo.example.com/web",
+      "[S00162]",
+      "[S00162] (https://a.example.com)",
+      "[S00162](https://a.example.com",
+      "[net](see below)",
+      "[net](approx.)",
+      "`[S00162](https://a.example.com)`",
+    ])("stay as they are where they are none: %s", (cell) => {
+      expect(table(cell)).toEqual([cell]);
+      expect(inCells()).toEqual([]);
+    });
+
+    it("are sorted by their text", () => {
+      const rows = [
+        { a: "[900](https://z.example.com/1)" },
+        { a: "[1200](https://a.example.com/2)" },
+      ];
+      wrap(drawing([{ componentKey: "data_table", props: { columns, rows } }], [order]));
+      fireEvent.click(screen.getByRole("button", { name: "Offer" }));
+      expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+        "900.00",
+        "1,200.00",
+      ]);
+    });
+
+    it.each([
+      ["data_table", { columns: [{ key: "a", label: `[B](${url})` }], rows: [{ a: "x" }] }],
+      ["key_value", { items: [{ label: `[B](${url})`, value: `[C](${url})` }] }],
+      ["progress_bars", { rows: [{ label: `[B](${url})`, value: 1, display: `[C](${url})` }] }],
+      [
+        "bar_chart",
+        { title: "T", labels: [`[B](${url})`], series: [{ name: `[C](${url})`, values: [1] }] },
+      ],
+      ["pie_chart", { title: `[A](${url})`, labels: [`[B](${url})`], values: [1] }],
+      ["cards_grid", { cards: [{ title: "A", badges: [`[B](${url})`] }] }],
+      ["status_cards", { cards: [{ title: "A", label: `[B](${url})` }] }],
+      ["steps_flow", { title: `[A](${url})`, steps: [{ title: "x" }] }],
+      ["tabs", { sections: [{ title: `[B](${url})`, body: "x" }] }],
+      ["accordion", { sections: [{ title: `[B](${url})`, body: "x" }] }],
+      ["tree", { root: { title: "A", badge: `[B](${url})` } }],
+      ["divider", { label: `[B](${url})` }],
+      ["record_card", { title: "A", fields: [{ label: `[B](${url})`, value: "x" }] }],
+      ["tomorrow", { note: `[B](${url})` }],
+    ])("show no address in a %s, nor to a screen reader", (componentKey, props) => {
+      const { container } = wrap(drawing([{ componentKey, props }], []));
+      expect(container.innerHTML).not.toContain("odoo.example.com");
+    });
+  });
+
   it("have no button for a number the model made a link of itself", () => {
     wrap(answer("a1", [record], "See [this](#cite-9)."));
     expect(screen.queryByRole("button", { name: /^Source / })).toBeNull();

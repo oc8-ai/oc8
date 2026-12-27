@@ -14,7 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, Check, Copy, Maximize2, X } from "lucide-react";
 
 import { ChatMarkdown } from "@/components/chat-markdown";
-import { Cited } from "@/components/cited";
+import { Cited, inWords } from "@/components/cited";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -159,7 +159,7 @@ export function DocumentBox({ props }: Props) {
   const box = (
     <section
       data-component="document"
-      aria-label={title || t("Document", "Dokument")}
+      aria-label={inWords(title) || t("Document", "Dokument")}
       className={cn(
         "overflow-hidden rounded-2xl border border-border bg-card",
         expanded && "flex max-h-full w-full max-w-3xl flex-col shadow-2xl",
@@ -184,7 +184,7 @@ export function DocumentBox({ props }: Props) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={title || t("Document", "Dokument")}
+        aria-label={inWords(title) || t("Document", "Dokument")}
         className="fixed inset-0 z-50 flex items-start justify-center bg-background/80 p-3 backdrop-blur-sm sm:p-8"
         onClick={(e) => {
           if (e.target === e.currentTarget) setExpanded(false);
@@ -226,7 +226,7 @@ export function StatusCards({ props }: Props) {
             >
               {label && (
                 <div className="mb-1.5">
-                  <Pill tone={tone}>{label}</Pill>
+                  <Pill tone={tone}>{inWords(label)}</Pill>
                 </div>
               )}
               <div className="font-semibold">
@@ -295,14 +295,16 @@ export function ProgressBars({ props }: Props) {
           return (
             <li key={i}>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="min-w-0 truncate">{r.label}</span>
+                <span className="min-w-0 truncate">
+                  <Cited text={r.label} />
+                </span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {r.display ?? shown(r.value)}
+                  {r.display ? <Cited text={r.display} /> : shown(r.value)}
                 </span>
               </div>
               <div
                 role="progressbar"
-                aria-label={r.label}
+                aria-label={inWords(r.label)}
                 aria-valuemin={0}
                 aria-valuemax={scale}
                 aria-valuenow={r.value}
@@ -389,7 +391,7 @@ export function StepsFlow({ props }: Props) {
   return (
     <section
       data-component="steps_flow"
-      aria-label={title ?? t("Steps", "Ablauf")}
+      aria-label={title ? inWords(title) : t("Steps", "Ablauf")}
       className="rounded-2xl border border-border bg-card p-3 text-sm sm:p-4"
     >
       {title && (
@@ -438,7 +440,7 @@ export function StepsFlow({ props }: Props) {
                 >
                   {optText(b.label) && (
                     <div className="mb-1.5">
-                      <Pill tone={tone}>{text(b.label)}</Pill>
+                      <Pill tone={tone}>{inWords(text(b.label))}</Pill>
                     </div>
                   )}
                   <div className="font-semibold">

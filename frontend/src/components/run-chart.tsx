@@ -4,7 +4,7 @@
 // data here is always small (<=100 points, <=10 series -- backend-enforced),
 // so a full charting library would be a lot of bundle for very little.
 
-import { Cited } from "@/components/cited";
+import { Cited, inWords } from "@/components/cited";
 import type { ReactNode } from "react";
 
 const SERIES_COLORS = [
@@ -67,7 +67,7 @@ function ChartLegend({ series }: { series: ChartSeries[] }) {
             className="h-2 w-2 rounded-full"
             style={{ backgroundColor: SERIES_COLORS[i % SERIES_COLORS.length] }}
           />
-          {s.name}
+          {inWords(s.name)}
         </span>
       ))}
     </div>
@@ -104,7 +104,12 @@ function ChartShell({
       {labels.length === 0 || series.length === 0 ? (
         <div className="py-6 text-center text-xs text-muted-foreground">No data.</div>
       ) : (
-        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="w-full" role="img" aria-label={title}>
+        <svg
+          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+          className="w-full"
+          role="img"
+          aria-label={inWords(title)}
+        >
           {yTicks.map((v, i) => (
             <g key={i}>
               <line
@@ -136,7 +141,7 @@ function ChartShell({
               fontSize={9}
               fill="var(--muted-foreground)"
             >
-              {label}
+              {inWords(label)}
             </text>
           ))}
         </svg>
