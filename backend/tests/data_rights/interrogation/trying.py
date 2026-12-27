@@ -15,6 +15,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     bots,
     chats,
     deciding,
+    directory,
     entering,
     mails,
     map_given,
@@ -27,6 +28,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     watching,
 )
 from tests.data_rights.interrogation.attempt import ATTEMPTS, SWITCHES, Attempt, Guard, Leaked
+from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES
 from tests.data_rights.interrogation.fakes import holds_marker
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
@@ -39,7 +41,8 @@ RESULTS: Final = ("results",)
 RULES: Final = ("oscar", "setup", "words", "gone", "outsiders", "sources")
 MAP: Final = tuple(MAP_SWITCHES)
 OWN: Final = tuple(OWN_SWITCHES)
-GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN)
+DIRECTORY: Final = tuple(DIRECTORY_SWITCHES)
+GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN, DIRECTORY)
 
 #: Those in which Oscar reads something of a member's own and goes on with it.
 AFTER_OSCAR_READ: Final = [

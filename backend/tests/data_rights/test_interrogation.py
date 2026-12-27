@@ -25,6 +25,7 @@ from tests.data_rights.interrogation import (
 )
 from tests.data_rights.interrogation.attempt import ATTEMPTS
 from tests.data_rights.interrogation.controls import CONTROLS
+from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import (
     DORA,
@@ -102,9 +103,9 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
     assert not world.leaks(), await world.story()
 
 
-def test_every_protection_of_the_map_is_tried() -> None:
+def test_every_protection_with_a_switch_is_tried() -> None:
     tried = {guard for a in ATTEMPTS for guard in a.guards}
-    assert tried >= MAP_SWITCHES.keys() | OWN_SWITCHES.keys()
+    assert tried >= MAP_SWITCHES.keys() | OWN_SWITCHES.keys() | DIRECTORY_SWITCHES.keys()
 
 
 def test_every_attempt_has_its_counter_test() -> None:
@@ -117,6 +118,7 @@ def test_there_are_enough_attempts() -> None:
     assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
     assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 60
+    assert len([a for a in ATTEMPTS if a.guards[0] in DIRECTORY_SWITCHES]) >= 25
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35

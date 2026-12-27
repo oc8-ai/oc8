@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights import decide, results
 from oc8.data_rights.touched import Sight
+from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES, DirectoryGuard
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES, MapGuard
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES, OwnGuard
 from tests.data_rights.interrogation.world import Org
@@ -30,7 +31,7 @@ from tests.data_rights.interrogation.world import Org
 #: `outsiders`: what one person outside wrote is kept from every other one.
 #: `sources`: where a source is, is told to whoever may see it (`records.sources`).
 #: Those of the map of the records are in `map_guards`, those of what is somebody's own in
-#: `own_guards`.
+#: `own_guards`, and those of the directory of colleagues in `directory_guards`.
 Guard = (
     Literal[
         "check",
@@ -46,6 +47,7 @@ Guard = (
     ]
     | MapGuard
     | OwnGuard
+    | DirectoryGuard
 )
 #: Anna only where it is an agent that must not get it, or nobody any more.
 Who = Literal["anna", "ben", "dora", "mara", "adam", "outsider", "nobody"]
@@ -194,3 +196,4 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
 }
 SWITCHES.update(MAP_SWITCHES.items())
 SWITCHES.update(OWN_SWITCHES.items())
+SWITCHES.update(DIRECTORY_SWITCHES.items())
