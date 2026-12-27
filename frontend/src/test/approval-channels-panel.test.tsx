@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { requestLinkMock, revokeMock, canMock } = vi.hoisted(() => ({
+const { requestLinkMock, revokeMock, canMock, bindings } = vi.hoisted(() => ({
+  bindings: [] as { id: string; channel: string; userId: string; needsRelink?: boolean }[],
   requestLinkMock: vi.fn(),
   revokeMock: vi.fn(),
   canMock: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
   return {
     ...actual,
     useAvailableChannels: () => ({ data: [{ id: "telegram" }] }),
-    useChannelBindings: () => ({ data: [{ id: "b1", channel: "telegram", userId: "u1" }] }),
+    useChannelBindings: () => ({ data: bindings }),
     useRequestChannelLink: () => ({ mutate: requestLinkMock, isPending: false }),
     useRevokeChannelBinding: () => ({ mutate: revokeMock, isPending: false }),
   };
@@ -50,6 +51,7 @@ describe("Profile page — approval channels", () => {
     requestLinkMock.mockReset();
     revokeMock.mockReset();
     canMock.mockReset();
+    bindings.splice(0, bindings.length, { id: "b1", channel: "telegram", userId: "u1" });
   });
 
   it("renders nothing when the caller holds neither channel permission", () => {
@@ -77,5 +79,15 @@ describe("Profile page — approval channels", () => {
       expect(screen.getByText("Telegram", { selector: "span" })).toBeInTheDocument(),
     );
     expect(screen.queryByLabelText(/revoke/i)).not.toBeInTheDocument();
+  });
+
+  it("says which link was made in a group and has to be made again", async () => {
+    canMock.mockReturnValue(true);
+    bindings.push({ id: "b2", channel: "teams", userId: "u1", needsRelink: true });
+    renderPage();
+    const [note, ...others] = await screen.findAllByText(/linked in a group/i);
+    expect(others).toEqual([]);
+    expect(note.closest("li")).toHaveTextContent(/^Teams/);
+    expect(note.closest("li")).toHaveTextContent(/link it again in a direct chat/i);
   });
 });
