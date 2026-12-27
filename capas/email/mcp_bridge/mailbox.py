@@ -1218,6 +1218,15 @@ def _folder_arg(folder: str) -> str:
     return _quote(_mutf7_encode(folder))
 
 
+def _is_for_now(exc: imaplib.IMAP4.error) -> bool:
+    """Whether a login failed for what passes: the connection broke, or the server says it
+    is not the login (RFC 5530). A new password would not help."""
+    return isinstance(exc, imaplib.IMAP4.abort) or bool(_FOR_NOW.search(str(exc)))
+
+
+_FOR_NOW = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG)\]", re.I)
+
+
 @contextmanager
 def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imaplib.IMAP4]:
     host, port = account.incoming_host, account.incoming_port
@@ -1246,13 +1255,11 @@ def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imapl
         except UnicodeEncodeError:
             user, secret = account.username.encode(), account.password.encode()
             conn.authenticate("PLAIN", lambda _: b"\0" + user + b"\0" + secret)
-    except imaplib.IMAP4.error:
-        with suppress(Exception):
-            conn.shutdown()
-        raise _rejected("incoming") from None
     except Exception as exc:
         with suppress(Exception):
             conn.shutdown()
+        if isinstance(exc, imaplib.IMAP4.error) and not _is_for_now(exc):
+            raise _rejected("incoming") from None
         raise _fail("incoming", host, exc, account, before_login=True) from None
     try:
         yield conn

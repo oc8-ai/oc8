@@ -74,6 +74,8 @@ capabilities = ["integration:email"]
 # agent is fixed to for this capa's tools and starts the agent per new mail.
 [plugin.entry_points]
 event_sources = "events.source:register"
+# The mails of members' own mailboxes for the company overview (IMAP).
+own_feeds = "own:register"
 
 [[plugin.triggers]]
 type = "mail.received"
