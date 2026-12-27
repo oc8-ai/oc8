@@ -138,7 +138,7 @@ async def test_an_unsigned_call_is_refused_before_anything_is_parsed(
     tenant = uuid.uuid4()
     channel.verifies = False
     channel.parsed = ChannelDecision(
-        approval_id=uuid.uuid4(), verdict="approve", external_id="acct"
+        approval_id=uuid.uuid4(), verdict="approve", external_id="acct", direct=True
     )
     async with _http() as http:
         got = await http.post(f"/api/v1/channels/{CHANNEL}/webhook/{tenant}", json={"x": 1})
@@ -162,7 +162,7 @@ async def test_a_signed_call_from_an_unbound_sender_decides_nothing(
         approval = await _approval(db, tenant)
         approval_id = approval.id
     channel.parsed = ChannelDecision(
-        approval_id=approval_id, verdict="approve", external_id="stranger"
+        approval_id=approval_id, verdict="approve", external_id="stranger", direct=True
     )
 
     async with _http() as http:
@@ -185,7 +185,11 @@ async def test_a_bound_sender_decides_and_the_approval_moves(
         await _bind(db, tenant, "acct-1")
 
     channel.parsed = ChannelDecision(
-        approval_id=approval_id, verdict="approve", option_key="full", external_id="acct-1"
+        approval_id=approval_id,
+        verdict="approve",
+        option_key="full",
+        external_id="acct-1",
+        direct=True,
     )
     async with _http() as http:
         got = await http.post(f"/api/v1/channels/{CHANNEL}/webhook/{tenant}", json={})
@@ -209,7 +213,7 @@ async def test_answering_twice_is_told_what_happened_not_that_it_failed(
         await _bind(db, tenant, "acct-1")
 
     channel.parsed = ChannelDecision(
-        approval_id=approval_id, verdict="reject", external_id="acct-1"
+        approval_id=approval_id, verdict="reject", external_id="acct-1", direct=True
     )
     async with _http() as http:
         got = await http.post(f"/api/v1/channels/{CHANNEL}/webhook/{tenant}", json={})
@@ -226,7 +230,7 @@ async def test_a_code_sent_to_the_bot_binds_that_account(
         assert row.code is not None
         code = row.code
 
-    channel.parsed = ChannelLink(code=code, external_id="acct-9")
+    channel.parsed = ChannelLink(code=code, external_id="acct-9", direct=True)
     async with _http() as http:
         got = await http.post(f"/api/v1/channels/{CHANNEL}/webhook/{tenant}", json={})
     assert got.status_code == 200
@@ -242,7 +246,7 @@ async def test_a_bad_code_says_the_same_thing_every_time(
     app_session: AppSessionFactory, channel: FakeChannel
 ) -> None:
     tenant = uuid.uuid4()
-    channel.parsed = ChannelLink(code="never-issued", external_id="acct-9")
+    channel.parsed = ChannelLink(code="never-issued", external_id="acct-9", direct=True)
     async with _http() as http:
         got = await http.post(f"/api/v1/channels/{CHANNEL}/webhook/{tenant}", json={})
     assert got.status_code == 200

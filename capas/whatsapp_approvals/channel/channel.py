@@ -173,6 +173,18 @@ def _entries(update: Mapping[str, Any], *, phone_number_id: str) -> list[dict[st
     return found
 
 
+def _is_direct(message: Mapping[str, Any]) -> bool:
+    """Meta names the group a message was sent in, and says nothing of any other."""
+    return not message.get("group_id")
+
+
+def _is_forwarded(message: Mapping[str, Any]) -> bool:
+    context = message.get("context")
+    return isinstance(context, dict) and bool(
+        context.get("forwarded") or context.get("frequently_forwarded")
+    )
+
+
 def parse_reply(
     update: Mapping[str, Any], *, phone_number_id: str
 ) -> ChannelDecision | ChannelLink | None:
@@ -199,12 +211,14 @@ def parse_reply(
                     verdict=parts[1],
                     option_key=parts[2] if len(parts) > 2 and parts[2] else None,
                     external_id=str(sender),
+                    direct=_is_direct(message),
                 )
         text = message.get("text")
-        if isinstance(text, dict):
+        # A forwarded word is somebody else's: who passes it on has not asked to be linked.
+        if isinstance(text, dict) and not _is_forwarded(message):
             body = str(text.get("body") or "").strip()
             if body and " " not in body:
-                return ChannelLink(code=body, external_id=str(sender))
+                return ChannelLink(code=body, external_id=str(sender), direct=_is_direct(message))
     return None
 
 
@@ -228,7 +242,10 @@ def free_text_from(update: Mapping[str, Any], *, phone_number_id: str) -> Channe
             body = str(text.get("body") or "").strip()
             if body:
                 return ChannelFreeText(
-                    text=body, external_id=str(sender), external_message_id=message_id
+                    text=body,
+                    external_id=str(sender),
+                    external_message_id=message_id,
+                    direct=_is_direct(message),
                 )
         audio = message.get("audio")
         if isinstance(audio, dict) and audio.get("id"):
@@ -236,6 +253,7 @@ def free_text_from(update: Mapping[str, Any], *, phone_number_id: str) -> Channe
                 text="",
                 external_id=str(sender),
                 external_message_id=message_id,
+                direct=_is_direct(message),
                 audio_ref=ChannelAudioRef(
                     file_id=str(audio["id"]),
                     mime=str(audio.get("mime_type") or "").strip() or _VOICE_MIME,
@@ -356,6 +374,10 @@ class WhatsAppChannel:
             update, phone_number_id=number
         )
 
+    def is_direct(self, external_id: str) -> bool:
+        """A person is a number, a group is not."""
+        return external_id.isdecimal()
+
     def handshake(self, query: Mapping[str, str]) -> str | None:
         """Meta's `GET` subscription check (`answer_handshake`), with the
         `whatsapp/verify_token` secret from the setup."""
@@ -411,6 +433,8 @@ class WhatsAppChannel:
         return result
 
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
+        if not self.is_direct(external_id):
+            return None
         rows = buttons(notice)
         if not rows:
             # No buttons means nothing to interact with, so a plain text message
@@ -447,6 +471,8 @@ class WhatsAppChannel:
         withhold content for no reason, and sending `deliver` when it is shut
         would simply be rejected.
         """
+        if not self.is_direct(external_id):
+            return None
         result = await self._post(
             {
                 "messaging_product": "whatsapp",
@@ -472,7 +498,7 @@ class WhatsAppChannel:
         Sent only when we know this account was told in the first place --
         otherwise it is an answer to a question this person never saw.
         """
-        if handle is None:
+        if handle is None or not self.is_direct(external_id):
             return
         said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         try:
@@ -488,6 +514,8 @@ class WhatsAppChannel:
             logger.warning("could not close out a WhatsApp approval", exc_info=True)
 
     async def say(self, external_id: str, text: str) -> None:
+        if not self.is_direct(external_id):
+            return
         try:
             await self._post(
                 {

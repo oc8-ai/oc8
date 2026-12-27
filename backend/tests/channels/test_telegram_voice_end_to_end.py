@@ -103,7 +103,14 @@ def channel(channel_of: Any) -> Any:  # noqa: F811  (the imported fixture)
 
 
 def _text(text: str, *, sender: str = SENDER) -> dict[str, Any]:
-    return {"message": {"message_id": 1, "from": {"id": int(sender)}, "text": text}}
+    return {
+        "message": {
+            "message_id": 1,
+            "from": {"id": int(sender)},
+            "chat": {"id": int(sender), "type": "private"},
+            "text": text,
+        }
+    }
 
 
 async def test_a_linked_members_voice_note_becomes_a_turn_with_the_echo(

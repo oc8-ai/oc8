@@ -389,6 +389,7 @@ async def test_a_reason_typed_in_the_messenger_reaches_the_row(
         verdict="reject",
         reason="zu hoher Rabatt, bitte mit 5% neu rechnen",
         external_id="chat-1",
+        direct=True,
     )
     async with _http() as http:
         got = await http.post(f"/api/v1/channels/{CHANNEL}/webhook/{tenant}", json={"x": 1})

@@ -65,7 +65,7 @@ class FakeChannel:
         sender_id = sender.get("id") if isinstance(sender, dict) else None
         if not text or sender_id is None:
             return None
-        return ChannelFreeText(text=text, external_id=str(sender_id))
+        return ChannelFreeText(text=text, external_id=str(sender_id), direct=True)
 
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification=self._max_classification)

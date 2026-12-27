@@ -48,7 +48,7 @@ class FakePollChannel:
         external_id = update.get("external_id")
         if code is None or external_id is None:
             return None
-        return ChannelLink(code=str(code), external_id=str(external_id))
+        return ChannelLink(code=str(code), external_id=str(external_id), direct=True)
 
     async def deliver(self, *a: Any, **k: Any) -> str | None:
         return None
@@ -83,9 +83,7 @@ async def test_a_returned_update_is_processed_and_the_cursor_advances(
         await db.commit()
     assert code is not None
 
-    channel = FakePollChannel(
-        to_return=[([{"code": code, "external_id": "chat-1"}], 5)]
-    )
+    channel = FakePollChannel(to_return=[([{"code": code, "external_id": "chat-1"}], 5)])
     processed = await _poll_channel(tenant, CHANNEL, cast(ApprovalChannel, channel), channel.poll)
     assert processed == 1
 
@@ -133,9 +131,7 @@ async def test_no_new_updates_leaves_the_cursor_untouched(
         await db.commit()
 
     channel = FakePollChannel(to_return=[([], 7)])  # next_offset == offset: nothing new
-    with patch(
-        "oc8.channels.poll._advance_cursor", new_callable=AsyncMock
-    ) as advance:
+    with patch("oc8.channels.poll._advance_cursor", new_callable=AsyncMock) as advance:
         await _poll_channel(tenant, CHANNEL, cast(ApprovalChannel, channel), channel.poll)
     advance.assert_not_called()
 

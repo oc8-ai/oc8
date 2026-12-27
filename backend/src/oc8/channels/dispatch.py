@@ -184,6 +184,13 @@ OWN_WAITS: Final = (
 _WAS_ASKED: Final = "Eine Freigabe"
 
 
+def may_be_sent(impl: Any, external_id: str) -> bool:
+    """False for a linked account that is a group (`is_direct`, `channels.base`):
+    such links were made before a direct chat was asked for."""
+    is_direct = getattr(impl, "is_direct", None)
+    return is_direct is None or is_direct(external_id) is True
+
+
 async def _may_not_read(
     db: AsyncSession, approval: m.ApprovalRequest, people: list[m.ApprovalChannelBinding]
 ) -> dict[uuid.UUID, str]:
@@ -386,6 +393,8 @@ async def _announce_to(
             for person in people:
                 if person.external_id is None or person.member_id in muted:
                     continue
+                if not may_be_sent(channel, person.external_id):
+                    continue
                 personal = outgoing
                 if person.id in unread:
                     personal = notice.without_content(unread[person.id])
@@ -469,7 +478,7 @@ async def close_out(
             unread = await _may_not_read(db, approval, people)
             known = by_channel.get(channel_id) or {}
             for person in people:
-                if person.external_id is None:
+                if person.external_id is None or not may_be_sent(channel, person.external_id):
                     continue
                 await channel.withdraw(
                     notice.without_content(_WAS_ASKED) if person.id in unread else notice,
@@ -578,7 +587,7 @@ async def tell_sender(impl: Any, external_id: str, text: str) -> None:
     """Tell the sender what happened, if the plugin can. Best-effort: the
     decision is already recorded and a silent bot must not undo it."""
     say = getattr(impl, "say", None)
-    if say is None:
+    if say is None or not may_be_sent(impl, external_id):
         return
     try:
         await say(external_id, text)
@@ -1139,6 +1148,18 @@ async def _answer_parked_question(
     return True
 
 
+async def _point_to_direct_chat(impl: Any, channel: str, update: dict[str, Any]) -> None:
+    """A code is not looked at here, so it stays good, and nothing says whether it was."""
+    logger.info("a message on %s was not sent in a direct chat and is left", channel)
+    point = getattr(impl, "point_to_direct_chat", None)
+    if point is None:
+        return
+    try:
+        await point(update)
+    except Exception as exc:
+        logger.warning("could not answer on %s: %s", channel, type(exc).__name__)
+
+
 async def process_inbound(
     db: AsyncSession,
     impl: ApprovalChannel,
@@ -1155,6 +1176,9 @@ async def process_inbound(
     if parsed is None:
         # Somebody typing at the bot, a delivery receipt, the platform's own
         # housekeeping. Normal, and not an error.
+        return
+    if not parsed.direct:
+        await _point_to_direct_chat(impl, channel, update)
         return
     if isinstance(parsed, ChannelLink):
         await bind_from_link(db, impl, tenant_id=tenant_id, channel=channel, link=parsed)

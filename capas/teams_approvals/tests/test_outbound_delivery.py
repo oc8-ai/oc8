@@ -80,7 +80,7 @@ _CONV_REF = json.dumps(
     {
         "serviceUrl": "https://smba.trafficmanager.net/teams/",
         "channelId": "msteams",
-        "conversationId": "conv-1",
+        "conversationId": "a:conv-1",
         "botId": "bot-1",
         "userId": "user-1",
     },
@@ -148,7 +148,7 @@ async def test_deliver_posts_an_adaptive_card_to_the_conversation_from_its_exter
     send_calls = [r for r in captured if "smba.trafficmanager.net" in str(r.url)]
     assert len(send_calls) == 1
     assert str(send_calls[0].url) == (
-        "https://smba.trafficmanager.net/teams/v3/conversations/conv-1/activities"
+        "https://smba.trafficmanager.net/teams/v3/conversations/a:conv-1/activities"
     )
     assert send_calls[0].headers["authorization"] == "Bearer tok-abc"
     payload = json.loads(send_calls[0].content)
@@ -369,3 +369,58 @@ def test_register_adds_the_teams_channel() -> None:
 
     register(_Contrib())
     assert added[CHANNEL_ID] is build
+
+
+def _to(conversation: str, **more: str) -> str:
+    return json.dumps({**json.loads(_CONV_REF), "conversationId": conversation, **more})
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        _to("19:abc@thread.v2"),
+        _to("19:abc@thread.tacv2;messageid=1"),
+        _to("19:abc@thread.v2", conversationType="personal"),
+        # Of a kind nobody knows, and nothing says what it was.
+        _to("conv-7"),
+        "[]",
+        "not json",
+    ],
+)
+@pytest.mark.asyncio
+async def test_nothing_goes_to_a_group_whatever_was_linked(
+    monkeypatch: pytest.MonkeyPatch, account: str
+) -> None:
+    from channel.channel import TeamsChannel
+
+    hops = _install(monkeypatch, _deliver_handler([]))
+    channel = TeamsChannel(app_id="app-1", app_password="pw", max_classification="internal")
+    assert not channel.is_direct(account)
+    assert await channel.deliver(_notice(), external_id=account) is None
+    for handle in (None, "activity-1"):
+        await channel.withdraw(_notice(), external_id=account, handle=handle, outcome="approved")
+    await channel.say(account, "Your mail from Carl")
+    assert hops == []
+
+
+@pytest.mark.asyncio
+async def test_a_group_hears_only_where_to_write_instead(monkeypatch: pytest.MonkeyPatch) -> None:
+    from channel.channel import TeamsChannel
+
+    hops = _install(monkeypatch, _deliver_handler([]))
+    channel = TeamsChannel(app_id="app-1", app_password="pw")
+    activity = {
+        "type": "message",
+        "text": "<at>oc8 bot</at> abc123XYZ",
+        "serviceUrl": "https://smba.trafficmanager.net/teams/",
+        "channelId": "msteams",
+        "conversation": {"id": "19:abc@thread.v2", "conversationType": "groupChat"},
+        "recipient": {"id": "bot-1", "name": "oc8 bot"},
+        "from": {"id": "user-1", "name": "Rico"},
+    }
+    await channel.point_to_direct_chat(activity)
+    sent = hops[-1]
+    assert "/conversations/19:abc@thread.v2/activities" in str(sent.url)
+    body = json.loads(sent.content)
+    assert "direct chat" in body["text"]
+    assert not any(word in sent.content.decode() for word in ("Rico", "abc123XYZ", "code"))

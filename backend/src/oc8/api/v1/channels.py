@@ -47,7 +47,7 @@ from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import APPROVAL_DECIDE_ANY, CHANNEL, MANAGE, VIEW, perm
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
 from oc8.channels.binding import issue_code, revoke
-from oc8.channels.dispatch import process_inbound
+from oc8.channels.dispatch import may_be_sent, process_inbound
 from oc8.channels.registry import channels_for_tenant
 from oc8.db.session import tenant_session
 from oc8.events import webhooks
@@ -75,6 +75,8 @@ class BindingDTO(CamelModel):
     #: Deliberately NOT the account id. Which chat an approver reads is theirs;
     #: an operator needs to know a binding exists and be able to revoke it.
     bound: bool
+    #: It was made in a group, so nothing is sent there any more.
+    needs_relink: bool = False
     created_at: str
 
 
@@ -195,12 +197,14 @@ async def list_bindings(db: DbSession, principal: CurrentPrincipal) -> list[Bind
         .scalars()
         .all()
     )
+    channels = await channels_for_tenant(db, tenant_id=principal.tenant_id) if rows else {}
     return [
         BindingDTO(
             id=str(r.id),
             channel=r.channel,
             user_id=str(r.user_id),
             bound=True,
+            needs_relink=not may_be_sent(channels.get(r.channel), r.external_id or ""),
             created_at=r.created_at.isoformat(),
         )
         for r in rows
