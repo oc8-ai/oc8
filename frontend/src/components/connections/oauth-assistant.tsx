@@ -6,6 +6,7 @@ import {
   type Integration,
   type Owner,
   type ScopeOption,
+  type TEAMS_CHATS,
   useMyConnections,
   useStartOAuth,
 } from "@/lib/connections";
@@ -18,10 +19,13 @@ const BUTTON =
 export function OAuthAssistant({
   integration,
   owner,
+  preselect,
   redirect = (url: string) => window.location.assign(url),
 }: {
   integration: Integration;
   owner: Owner;
+  /** Ticked from the start: the permission the person came here to add. */
+  preselect?: typeof TEAMS_CHATS;
   redirect?: (url: string) => void;
 }) {
   const t = useT();
@@ -37,7 +41,8 @@ export function OAuthAssistant({
   // never drops one silently.
   const { data: mine = [] } = useMyConnections(options.length > 0);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
-  const isOn = (option: ScopeOption) => touched[option.key] ?? heldAlready(option, mine, provider);
+  const isOn = (option: ScopeOption) =>
+    touched[option.key] ?? (option.key === preselect || heldAlready(option, mine, provider));
   const toggle = (key: string, on: boolean) => setTouched((now) => ({ ...now, [key]: on }));
 
   // Only what is on screen: a box ticked before switching to the
@@ -101,6 +106,14 @@ export function OAuthAssistant({
               </span>
             </label>
           ))}
+          {preselect && (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "Signing in with this can fail if your company's Microsoft administrator does not allow it. Then sign in without the tick. Your mails and appointments go on as before.",
+                "Die Anmeldung damit kann fehlschlagen, wenn die Microsoft-Administration deiner Firma es nicht erlaubt. Melde dich dann ohne das Häkchen an. Deine Mails und Termine laufen weiter wie bisher.",
+              )}
+            </p>
+          )}
         </fieldset>
       )}
       <p className="text-xs text-muted-foreground">

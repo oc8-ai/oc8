@@ -157,6 +157,7 @@ describe("the tools of the company overview", () => {
       "world_ask",
       "world_note",
       "own_find",
+      "colleague_find",
     ]) {
       for (const running of [true, false]) {
         const call = { tool, connection: "odoo", running };
@@ -164,7 +165,7 @@ describe("the tools of the company overview", () => {
           resolveToolLabel(call, undefined, t, "en"),
           resolveToolLabel(call, undefined, de, "de"),
         ];
-        expect(english).not.toMatch(/world|own_/);
+        expect(english).not.toMatch(/world|own_|_find/);
         expect(german).not.toBe(english);
       }
     }
@@ -172,8 +173,14 @@ describe("the tools of the company overview", () => {
       "Firmenübersicht durchsucht",
     );
     expect(resolveToolLabel({ tool: "own_find" }, undefined, de, "de")).toBe(
-      "In deinen Terminen und Mails nachgesehen",
+      "In deinen Terminen, Mails und Chats nachgesehen",
     );
+    const colleague = (running: boolean, to: typeof t, lang: string) =>
+      resolveToolLabel({ tool: "colleague_find", running }, undefined, to, lang);
+    expect(colleague(true, t, "en")).toBe("Looking up a colleague");
+    expect(colleague(false, t, "en")).toBe("Looked up a colleague");
+    expect(colleague(true, de, "de")).toBe("Sucht einen Kollegen");
+    expect(colleague(false, de, "de")).toBe("Einen Kollegen gesucht");
   });
 });
 

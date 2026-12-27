@@ -173,8 +173,18 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
         : t("Wrote a note in the company overview", "Notiz in die Firmenübersicht geschrieben");
     case "own_find":
       return running
-        ? t("Looking in your appointments and mails", "Sieht in deinen Terminen und Mails nach")
-        : t("Looked in your appointments and mails", "In deinen Terminen und Mails nachgesehen");
+        ? t(
+            "Looking in your appointments, mails and chats",
+            "Sieht in deinen Terminen, Mails und Chats nach",
+          )
+        : t(
+            "Looked in your appointments, mails and chats",
+            "In deinen Terminen, Mails und Chats nachgesehen",
+          );
+    case "colleague_find":
+      return running
+        ? t("Looking up a colleague", "Sucht einen Kollegen")
+        : t("Looked up a colleague", "Einen Kollegen gesucht");
     case "fetch_url":
       return running
         ? t("Opening a web page", "Öffnet eine Webseite")

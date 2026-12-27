@@ -1,10 +1,12 @@
 import { NotificationBell } from "@/components/notification-bell";
+import { useHasDirectory } from "@/lib/directory-api";
 import { useUnreadCount } from "@/lib/notifications-api";
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
   BarChart3,
   Bell,
+  BookUser,
   Building2,
   Check,
   ChevronDown,
@@ -545,6 +547,7 @@ export function corePageTitle(
   if (p.startsWith("/workspace")) return t("My work", "Meine Arbeit");
   if (p.startsWith("/oscar")) return t("Oscar", "Oscar");
   if (p.startsWith("/overview")) return t("Company overview", "Firmenübersicht");
+  if (p.startsWith("/directory")) return t("Who's who", "Wer ist wer");
   if (p.startsWith("/approvals")) return t("Approvals", "Freigaben");
   if (p.startsWith("/departments")) return t("Departments", "Abteilungen");
   if (p.startsWith("/agents")) return t("Agents", "Agenten");
@@ -671,6 +674,8 @@ export function AppShell() {
   const { data: world } = useWorldState();
   const showsOverview = world?.on === true || world?.own === true || may("world:manage");
 
+  const hasDirectory = useHasDirectory();
+
   const nav: NavEntry[] = [
     { to: "/", label: t("Office", "Büro"), icon: Building2, exact: true, needs: "department:view" },
     // Second, directly under the Office, and deliberately NOT gated on `needs`:
@@ -702,6 +707,9 @@ export function AppShell() {
             ...(world?.own === true ? {} : { needs: "world:view", strict: true }),
           },
         ]
+      : []),
+    ...(hasDirectory
+      ? [{ to: "/directory", label: t("Who's who", "Wer ist wer"), icon: BookUser }]
       : []),
     {
       to: "/departments",
@@ -906,6 +914,11 @@ export function AppShell() {
       return t(
         "Customers, projects and tickets from your systems.",
         "Kunden, Projekte und Tickets aus deinen Systemen.",
+      );
+    if (p.startsWith("/directory"))
+      return t(
+        "Your colleagues, their departments and job titles.",
+        "Deine Kollegen, ihre Abteilungen und Positionen.",
       );
     if (p.startsWith("/departments"))
       return t(

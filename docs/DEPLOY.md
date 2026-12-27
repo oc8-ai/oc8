@@ -1168,6 +1168,27 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.90.0:** members can add their Teams chats beside their own
+  appointments and mails, and the company gets a list of who works there. The guides
+  are [Teams chats](user/company-overview.md#teams-chats) and
+  [Who's who](user/company-overview.md#whos-who). **Two migrations**, no new
+  environment variables.
+  - **What they lock:** 0199 changes a check on `world_own_entry`, needs that table
+    for itself and reads all its rows once. 0200 creates new, empty tables, and holds
+    up changes to `org_member` for a moment. If one does not get its lock within
+    five seconds, it gives up and changes nothing: run the upgrade again.
+  - **Update the app and the capas tree together** (`microsoft365`).
+  - **Nothing is read from Teams** until members sign in to Microsoft again with
+    **Teams chats** ticked, or switch it on where their sign-in already allows it.
+    The app registration needs the delegated permission `Chat.ReadBasic`
+    ([Microsoft 365](MICROSOFT365.md#teams-chats-in-the-company-overview)).
+  - **Who's who is off** until an administrator switches it on. To read the people
+    from Microsoft, the organisation's app registration needs the application
+    permission `User.Read.All`.
+  - **Going back to 0.89.0:** run `alembic downgrade 0198` first, with the new
+    version still in place, then roll back app **and** capas tree. The stored chats,
+    the typed entries of Who's who and who was hidden there are lost, and Who's who is
+    switched off.
 - **Upgrading to 0.89.0:** members see their own appointments and mails beside the
   company overview, and Oscar searches them for their owner. The guide is
   [Your own appointments and mails](user/company-overview.md#your-own-appointments-and-mails).

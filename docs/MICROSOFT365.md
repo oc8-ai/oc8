@@ -566,6 +566,38 @@ on its own, see [Microsoft Teams](user/integrations/teams.md).
 
 ---
 
+## Teams chats in the company overview
+
+A person can have
+[their own Teams chats](user/company-overview.md#teams-chats) listed in oc8, to
+themselves and Oscar alone. The connect dialog has a **Teams chats** checkbox for
+it, off by default. Ticked, the connect asks for one **delegated** permission on top
+of the usual ones:
+
+| Delegated permission | Needed for | Admin consent |
+|---|---|---|
+| `Chat.ReadBasic` | listing the person's chats, with members, topic and the time of the last message | no |
+
+- **It cannot open a conversation.** Microsoft sends the last message along with the
+  list. oc8 drops its text while reading the answer and never stores it.
+- **Add it to the app registration** people sign in with: **API permissions** →
+  **Add a permission** → **Microsoft Graph** → **Delegated permissions** →
+  `Chat.ReadBasic`.
+- **Your organisation may ask for an administrator all the same.** Microsoft does
+  not require one for this permission, but many organisations do not let people
+  consent by themselves. A connect with the box ticked then fails until an
+  administrator consents (Entra admin center → Enterprise applications → the app →
+  **Permissions** → **Grant admin consent**).
+- **Without the box nothing changes.** A plain connect asks for exactly what it
+  asked for before, and a failed one leaves the present sign-in as it is.
+- **Existing connections reconnect** with the box ticked. A sign-in that holds
+  `Chat.Read` or `Chat.ReadWrite`, such as one with **Teams as me**, opens the list
+  too.
+- Consent by an administrator reads nobody's chats. Each person still signs in and
+  decides for themselves.
+
+---
+
 ## The mail signature
 
 **Mail signature** on the form is added once at the end of every new mail,

@@ -28,6 +28,7 @@ import { Route as HandoffsRouteImport } from './routes/handoffs'
 import { Route as GovernanceRouteImport } from './routes/governance'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as FlowsRouteImport } from './routes/flows'
+import { Route as DirectoryRouteImport } from './routes/directory'
 import { Route as DepartmentsRouteImport } from './routes/departments'
 import { Route as CredentialsRouteImport } from './routes/credentials'
 import { Route as CostsRouteImport } from './routes/costs'
@@ -147,6 +148,11 @@ const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
 const FlowsRoute = FlowsRouteImport.update({
   id: '/flows',
   path: '/flows',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DirectoryRoute = DirectoryRouteImport.update({
+  id: '/directory',
+  path: '/directory',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DepartmentsRoute = DepartmentsRouteImport.update({
@@ -290,6 +296,7 @@ export interface FileRoutesByFullPath {
   '/costs': typeof CostsRoute
   '/credentials': typeof CredentialsRoute
   '/departments': typeof DepartmentsRouteWithChildren
+  '/directory': typeof DirectoryRoute
   '/flows': typeof FlowsRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/governance': typeof GovernanceRoute
@@ -334,6 +341,7 @@ export interface FileRoutesByTo {
   '/copilot': typeof CopilotRoute
   '/costs': typeof CostsRoute
   '/credentials': typeof CredentialsRoute
+  '/directory': typeof DirectoryRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/governance': typeof GovernanceRoute
   '/handoffs': typeof HandoffsRoute
@@ -378,6 +386,7 @@ export interface FileRoutesById {
   '/costs': typeof CostsRoute
   '/credentials': typeof CredentialsRoute
   '/departments': typeof DepartmentsRouteWithChildren
+  '/directory': typeof DirectoryRoute
   '/flows': typeof FlowsRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/governance': typeof GovernanceRoute
@@ -426,6 +435,7 @@ export interface FileRouteTypes {
     | '/costs'
     | '/credentials'
     | '/departments'
+    | '/directory'
     | '/flows'
     | '/forgot-password'
     | '/governance'
@@ -470,6 +480,7 @@ export interface FileRouteTypes {
     | '/copilot'
     | '/costs'
     | '/credentials'
+    | '/directory'
     | '/forgot-password'
     | '/governance'
     | '/handoffs'
@@ -513,6 +524,7 @@ export interface FileRouteTypes {
     | '/costs'
     | '/credentials'
     | '/departments'
+    | '/directory'
     | '/flows'
     | '/forgot-password'
     | '/governance'
@@ -560,6 +572,7 @@ export interface RootRouteChildren {
   CostsRoute: typeof CostsRoute
   CredentialsRoute: typeof CredentialsRoute
   DepartmentsRoute: typeof DepartmentsRouteWithChildren
+  DirectoryRoute: typeof DirectoryRoute
   FlowsRoute: typeof FlowsRouteWithChildren
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   GovernanceRoute: typeof GovernanceRoute
@@ -715,6 +728,13 @@ declare module '@tanstack/react-router' {
       path: '/flows'
       fullPath: '/flows'
       preLoaderRoute: typeof FlowsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/directory': {
+      id: '/directory'
+      path: '/directory'
+      fullPath: '/directory'
+      preLoaderRoute: typeof DirectoryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/departments': {
@@ -977,6 +997,7 @@ const rootRouteChildren: RootRouteChildren = {
   CostsRoute: CostsRoute,
   CredentialsRoute: CredentialsRoute,
   DepartmentsRoute: DepartmentsRouteWithChildren,
+  DirectoryRoute: DirectoryRoute,
   FlowsRoute: FlowsRouteWithChildren,
   ForgotPasswordRoute: ForgotPasswordRoute,
   GovernanceRoute: GovernanceRoute,

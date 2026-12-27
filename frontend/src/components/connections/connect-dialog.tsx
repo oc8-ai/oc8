@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { type Connection, type Owner, useIntegrations } from "@/lib/connections";
+import { type Connection, type Owner, type TEAMS_CHATS, useIntegrations } from "@/lib/connections";
 import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import { CredentialAssistant } from "./credential-assistant";
@@ -25,6 +25,8 @@ export interface ConnectDialogProps {
   defaultOwner?: Owner;
   /** Edit this login's values instead of creating one; `defaultOwner` is its owner. */
   editCredentialId?: string;
+  /** Ticked when it opens: the permission the person came here to add. */
+  preselect?: typeof TEAMS_CHATS;
   /** Where the browser goes for the provider's sign-in (tests inject it). */
   redirect?: (url: string) => void;
   /** A login was created here (a credential; an OAuth sign-in leaves the page). */
@@ -37,6 +39,7 @@ export function ConnectDialog({
   onOpenChange,
   defaultOwner = "me",
   editCredentialId,
+  preselect,
   redirect,
   onConnected,
 }: ConnectDialogProps) {
@@ -115,7 +118,12 @@ export function ConnectDialog({
               </fieldset>
             )}
             {integration.kind === "oauth" ? (
-              <OAuthAssistant integration={integration} owner={owner} redirect={redirect} />
+              <OAuthAssistant
+                integration={integration}
+                owner={owner}
+                preselect={preselect}
+                redirect={redirect}
+              />
             ) : (
               <CredentialAssistant
                 integration={integration}

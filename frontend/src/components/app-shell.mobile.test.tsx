@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   approvals: [] as unknown[],
   clarifications: [] as unknown[],
   denied: new Set<string>(),
+  directory: true,
   world: undefined as { on: boolean; own?: boolean } | undefined,
 }));
 
@@ -79,6 +80,7 @@ vi.mock("@/lib/governance-hooks", () => ({
 }));
 
 vi.mock("@/lib/world-map-api", () => ({ useWorldState: () => ({ data: m.world }) }));
+vi.mock("@/lib/directory-api", () => ({ useHasDirectory: () => m.directory }));
 
 vi.mock("@/components/global-search", () => ({ GlobalSearch: () => null }));
 vi.mock("@/components/copilot-dock", () => ({
@@ -149,6 +151,7 @@ describe("AppShell navigation drawer on phones", () => {
       "My work",
       "Oscar",
       "Company overview",
+      "Who's who",
       "Departments",
       "Agents",
       "Skills",
@@ -281,6 +284,20 @@ describe("AppShell entry of the company overview", () => {
     m.denied.add("world:view");
     m.world = { on: true };
     expect(entry()).not.toBeInTheDocument();
+  });
+});
+
+describe("AppShell entry of who's who", () => {
+  afterEach(() => {
+    m.directory = true;
+    m.mobile = true;
+  });
+
+  it.each([true, false])("is there only for who has it (%s)", (has) => {
+    m.mobile = false;
+    m.directory = has;
+    renderShell();
+    expect(screen.queryAllByText("Who's who")).toHaveLength(has ? 1 : 0);
   });
 });
 

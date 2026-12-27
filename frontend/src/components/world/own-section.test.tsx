@@ -154,7 +154,7 @@ const section = async (name = "Only you see this") =>
 const titles = (inside: Awaited<ReturnType<typeof section>>) =>
   inside.getAllByRole("listitem").map((one) => one.querySelector("p")?.textContent);
 
-const NOTHING = "No appointments or mails of yours here.";
+const NOTHING = "No appointments, mails or chats of yours here.";
 const failing = () => {
   throw new ApiError("no", 400, {});
 };
@@ -293,6 +293,16 @@ it("has what is ahead first, the soonest on top, then mails and past ones", asyn
   for (const one of asked()) expect(one.get("ref")).toBe(R1);
 });
 
+it("has the chats among what was, under a title that names them", async () => {
+  before = () => page([entry("chat", -day, { kind: "chat", endsAt: null })]);
+  await show();
+  const inside = await section();
+  expect(await inside.findByText("Entry chat")).toBeInTheDocument();
+  expect(inside.getByText("Chat")).toHaveClass("sr-only");
+  expect(inside.getByText("Mails, chats and past appointments")).toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+});
+
 it("shows one that runs right now once", async () => {
   const runs = entry("now", -10 * 60 * 1000);
   ahead = () => page([runs]);
@@ -379,8 +389,8 @@ it("keeps what came when the other half fails, and tries that again", async () =
 });
 
 it.each([
-  ["en", "Only you see this", "No appointments or mails of yours here."],
-  ["de", "Nur für dich", "Hier hast du keine Termine oder Mails."],
+  ["en", "Only you see this", "No appointments, mails or chats of yours here."],
+  ["de", "Nur für dich", "Hier hast du keine Termine, Mails oder Chats."],
 ] as const)("says so when there is nothing, hidden or not (%s)", async (lang, name, text) => {
   await show(lang);
   expect(await (await section(name)).findByText(text)).toBeInTheDocument();

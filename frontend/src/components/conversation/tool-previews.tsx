@@ -22,6 +22,7 @@ const KNOWLEDGE = new Set([
   "world_connect",
   "world_ask",
   "own_find",
+  "colleague_find",
 ]);
 const FILE = new Set([
   "read_context",

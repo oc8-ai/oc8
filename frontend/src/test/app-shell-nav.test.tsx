@@ -89,6 +89,11 @@ describe("app-shell: top-bar page titles", () => {
     expect(corePageTitle("/overview/r1", t)).toBe("Company overview|Firmenübersicht");
   });
 
+  it("names who's who", async () => {
+    const { corePageTitle } = await import("@/components/app-shell");
+    expect(corePageTitle("/directory", t)).toBe("Who's who|Wer ist wer");
+  });
+
   it("names the approvals page in the top bar", async () => {
     const { corePageTitle } = await import("@/components/app-shell");
     expect(corePageTitle("/approvals", t)).toBe("Approvals|Freigaben");

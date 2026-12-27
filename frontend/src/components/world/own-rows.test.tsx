@@ -111,6 +111,61 @@ it("tells a screen reader whether it is a mail or an appointment", () => {
   expect(within(second).getByText("Appointment")).toHaveClass("sr-only");
 });
 
+describe("a chat", () => {
+  const who = (name: string | null, address: string | null = null) => ({
+    name,
+    mail: address,
+    role: "with" as const,
+  });
+  const chat = (over: Partial<OwnEntry>) =>
+    row({ kind: "chat", title: "", url: "https://teams.microsoft.com/l/chat/1", ...over });
+
+  it("is called one, and not a mail", () => {
+    const one = within(chat({ title: "Budget", people: [who("Vera")] }));
+    expect(one.getByText("Chat")).toHaveClass("sr-only");
+    expect(one.queryByText("Mail")).not.toBeInTheDocument();
+    expect(one.getByRole("link", { name: /^Budget/ })).toBeInTheDocument();
+  });
+
+  it("has its people beside the topic", () => {
+    expect(chat({ title: "Budget", people: [who("Vera"), who("Tom")] })).toHaveTextContent(
+      /With Vera, Tom$/,
+    );
+  });
+
+  it("without a topic goes by its people, who are named once", () => {
+    const one = chat({ people: [who("Vera"), who(null, "tom@solar.de")] });
+    expect(within(one).getByRole("link", { name: /^Vera, tom@solar\.de/ })).toBeInTheDocument();
+    expect(one.textContent?.match(/Vera/g)).toHaveLength(1);
+    expect(one).not.toHaveTextContent("With");
+  });
+
+  it("of 250 people names a few and says how many more there are", () => {
+    const people = Array.from({ length: 250 }, (_, n) => who(`P${n}`, `p${n}@solar.de`));
+    expect(chat({ people })).toHaveTextContent(/P0, P1, P2 \+247/);
+    expect(chat({ title: "All", people })).toHaveTextContent(/With P0, P1, P2 \+247$/);
+  });
+
+  it("puts no button into the link for a long address", () => {
+    const address = `${"a".repeat(60)}@evil.example`;
+    const link = within(chat({ people: [who(null, address)] })).getByRole("link");
+    expect(within(link).queryByRole("button")).not.toBeInTheDocument();
+    expect(link).toHaveTextContent(/…@evil\.example/);
+  });
+
+  it("with neither has a plain word", () => {
+    expect(
+      within(chat({ people: [] })).getByRole("link", { name: /^Chat without a topic/ }),
+    ).toBeInTheDocument();
+  });
+});
+
+it("does not take a kind it does not know for a mail", () => {
+  const one = within(row({ kind: "call" as never, title: "" }));
+  expect(one.queryByText("Mail")).not.toBeInTheDocument();
+  expect(one.getByRole("link", { name: /\(No title\)/ })).toBeInTheDocument();
+});
+
 it("shows the first few people and how many more there are", () => {
   const people = ["Vera", "Tom", "Ida", "Jo"].map((name) => ({
     name,
