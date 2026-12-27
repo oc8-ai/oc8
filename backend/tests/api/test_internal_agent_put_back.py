@@ -374,6 +374,9 @@ async def test_step_names_the_file_arguments_of_each_call(
     assert set(body["declared"]) == {"files_update_content", "search_records"}
     assert "file" in body["declared"]["files_update_content"]
     assert body["declared"]["search_records"] == []
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.context["tool_withheld"] == {"odoo": []}
 
 
 # --- an approval pins the bytes by id --------------------------------------------------

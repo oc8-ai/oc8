@@ -160,7 +160,7 @@ from oc8.agent.run_files import (
 )
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
-from oc8.agent.tool_routing import build_routes, names_connection_tool
+from oc8.agent.tool_routing import build_routes, is_nobodys
 from oc8.agent.view_images import CARRIED_KEY as CARRIED_IMAGES_KEY
 from oc8.agent.view_images import (
     NO_VISION_TIER,
@@ -980,7 +980,7 @@ async def _answer_withheld_local_calls(
             action=f"tool.call:{call.name}",
             resource={
                 "tool": call.name,
-                "arguments": told_arguments(call.name, call.arguments, core=True, offered=False),
+                "arguments": told_arguments(call.name, call.arguments, core=True, nobodys=False),
                 **run_link(run.id, run.context),
             },
             decision="deny",
@@ -1043,6 +1043,8 @@ class _PreparedTools:
     guardrails: GuardrailContext
     #: connection name -> the configuration notice its login raised.
     notices: dict[str, dict[str, Any]]
+    #: Filled while listing: by connection, what it has and the run is not offered.
+    withheld: dict[str, list[str]] = field(default_factory=dict)
 
 
 async def _resources_allowed(
@@ -1219,6 +1221,8 @@ async def _list_connection_tools(
                 annotations=t.annotations,
             )
         ]
+        offered = {t.name for t in noted}
+        prepared.withheld[name] = [t.name for t in listed if t.name not in offered]
         return name, noted, None, listed_resources, listed_prompts
 
     found = await asyncio.gather(*(_one(*entry) for entry in prepared.entries))
@@ -2661,6 +2665,7 @@ async def _step(
             # before file references has none, and is listed again at /tools.
             ctx["tool_file_arguments"] = _file_arguments_of(tool_schemas_raw)
             ctx["tool_file_connections"] = listed_connections(ctx["tool_routes"])
+            ctx["tool_withheld"] = prepared_tools.withheld
             ctx[CONNECTED_KEY] = with_listed(ctx, conns)
 
     # A resumed leg's first step: the images the run viewed before the pause
@@ -5036,6 +5041,19 @@ async def _dispatch_one_tool(
         # Audited below as the policy decided it (`audited`).
         decision = Decision(Effect.ALLOW, "simulated in a rehearsal")
 
+    #: Refused, and no tool of the run.
+    nobodys = (
+        audited.effect is Effect.DENY
+        and unreachable is None
+        and not is_control_call
+        and _route_of(run.context, body.name) is None
+        and is_nobodys(
+            body.name,
+            offered={str(raw.get("name")) for raw in ctx.get("tool_schemas") or []},
+            withheld=ctx.get("tool_withheld") or {},
+            connections=[c.name for c in await batch.connections(db, run, dept)],
+        )
+    )
     await append_event(
         db,
         tenant_id=run.tenant_id,
@@ -5054,13 +5072,7 @@ async def _dispatch_one_tool(
                     tc.name,
                     tc.arguments,
                     core=is_core_call(tc.name, routed=renamed),
-                    offered=_route_of(run.context, body.name) is not None
-                    or _listed_schema(ctx.get("tool_schemas"), body.name) is not None
-                    or names_connection_tool(
-                        body.name,
-                        offered=(),
-                        connections=[c.name for c in await batch.connections(db, run, dept)],
-                    ),
+                    nobodys=nobodys,
                 ),
                 **run_link(run.id, run.context),
                 **audit_terms,

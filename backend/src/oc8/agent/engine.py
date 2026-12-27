@@ -176,7 +176,7 @@ from oc8.agent.run_files import (
 )
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
-from oc8.agent.tool_routing import RoutedToolset, names_connection_tool
+from oc8.agent.tool_routing import RoutedToolset, is_nobodys
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
@@ -995,6 +995,9 @@ async def run_agent(
             # A shipped tool's row may not be connected, and is used all the
             # same: only one the run had connected is not, once it is no more.
             await note_connected(db, run_row, extra_conns)
+
+        #: By connection, what it has and the run is not offered (`is_nobodys`).
+        withheld_tools: dict[str, set[str]] = {}
 
         def _conn_named(key: str | None) -> m.McpConnection | None:
             """The run's connection under that key."""
@@ -4132,6 +4135,23 @@ async def run_agent(
                         core_call=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
                     )
                     ran_despite_denial = bool(audit_terms)
+                    #: Refused, here or for want of a server below, and no tool of the run.
+                    nobodys = (
+                        (
+                            decision.effect is Effect.DENY
+                            or (decision.effect is Effect.ALLOW and server is None)
+                        )
+                        and found is None
+                        and not nowhere
+                        and tc.name not in CONTROL_TOOL_NAMES
+                        and tc.name not in skill_tool_names
+                        and is_nobodys(
+                            tc.name,
+                            offered={t.name for t in tools},
+                            withheld=withheld_tools,
+                            connections=conns_by_key,
+                        )
+                    )
                     record_tool_call(tool=tc.name, decision=audited.effect.value)
                     with get_tracer().start_as_current_span("tool.call") as tool_span:
                         tool_span.set_attribute("tool", tc.name)
@@ -4156,12 +4176,7 @@ async def run_agent(
                                         core=is_core_call(
                                             auth_tc.name, routed=auth_tc.name != tc.name
                                         ),
-                                        offered=found is not None
-                                        or names_connection_tool(
-                                            tc.name,
-                                            offered={t.name for t in tools},
-                                            connections=conns_by_key,
-                                        ),
+                                        nobodys=nobodys,
                                     ),
                                     **audit_link,
                                     **audit_terms,
@@ -5811,6 +5826,9 @@ async def run_agent(
                     conns_by_key[conn.name] = conn
                     sessions[conn.name] = opened.session
                     tools_by_connection[conn.name] = offered
+                    withheld_tools[conn.name] = {t.name for t in opened.session.tools} - {
+                        t.name for t in offered
+                    }
                     auth_by_connection[conn.name] = _mcp_auth(conn)
                 await _ask_for_startup_accounts(
                     db, run_row, startup_missing, opened_any=bool(sessions)

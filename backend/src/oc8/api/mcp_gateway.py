@@ -96,7 +96,7 @@ from oc8.agent.tool_idempotency import (
     replayed_result,
     warn_unclassified_connection,
 )
-from oc8.agent.tool_routing import Route, build_routes, names_connection_tool, resolve
+from oc8.agent.tool_routing import Route, build_routes, is_nobodys, resolve
 from oc8.agent.tool_semantics import (
     focus_ref_id,
     record_title,
@@ -351,6 +351,7 @@ async def _remember_routes(
     file_arguments: dict[str, list[Any]] | None = None,
     gate_specs: dict[str, dict[str, Any]] | None = None,
     conns: Sequence[m.McpConnection] = (),
+    withheld: Mapping[str, list[str]] | None = None,
 ) -> None:
     """Keep the routing table on the run, so a CALL need not rediscover it.
 
@@ -375,6 +376,8 @@ async def _remember_routes(
             # Which systems that record covers: a system down while listing
             # took no part in it, and its tools' files are not "none".
             "tool_file_connections": listed_connections(routes),
+            # By connection, what it has and the run is not offered (`is_nobodys`).
+            "tool_withheld": withheld or {},
             CONNECTED_KEY: with_listed(run.context, conns),
         },
     )
@@ -651,6 +654,7 @@ async def _list_tools(
         return []
 
     allowed: dict[str, list[Any]] = {}
+    withheld: dict[str, list[str]] = {}
     for conn in conns:
         policy = policies.get(conn.name)
         if policy is None or not policy.enabled:
@@ -712,6 +716,8 @@ async def _list_tools(
             )
             is None
         ]
+        offered = {t.name for t in allowed[conn.name]}
+        withheld[conn.name] = [t.name for t in discovered if t.name not in offered]
 
     # Built from what the agent may ACTUALLY use: a tool the frame withholds on
     # one system must not force the other system's identical tool to be
@@ -740,6 +746,7 @@ async def _list_tools(
             for tool in tools
         },
         conns=conns,
+        withheld=withheld,
     )
 
     out: list[dict[str, Any]] = []
@@ -1726,10 +1733,13 @@ async def _call_tool(
                 tc.name,
                 tc.arguments,
                 core=is_core_call(tc.name, routed=routed),
-                offered=route is not None
-                or names_connection_tool(
+                nobodys=decision.effect is Effect.DENY
+                and route is None
+                and not lost
+                and is_nobodys(
                     name,
                     offered={each.tool for each in routes.values()},
+                    withheld=run.context.get("tool_withheld") or {},
                     connections=[each.name for each in conns],
                 ),
             ),

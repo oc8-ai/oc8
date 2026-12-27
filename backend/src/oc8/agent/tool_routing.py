@@ -144,12 +144,22 @@ def addresses_connection(name: str, connection: str) -> bool:
     )
 
 
-def names_connection_tool(
-    name: str, *, offered: Collection[str], connections: Iterable[str]
+def is_nobodys(
+    name: str,
+    *,
+    offered: Collection[str],
+    withheld: Mapping[str, Collection[str]],
+    connections: Iterable[str],
 ) -> bool:
-    """Whether a call by this name was meant for one of the run's connections: a tool one
-    of them offers, or one of its own that this run is not offered."""
-    return name in offered or any(addresses_connection(name, each) for each in connections)
+    """Whether no connection of the run has a tool of this name, as far as that is known.
+
+    `offered`: the names the run was offered. `withheld`: for each connection that could
+    be listed, its tools the run was not offered. One that is missing there may have any
+    tool; a name that addresses a connection is taken for one of its own."""
+    return name not in offered and not any(
+        each not in withheld or name in withheld[each] or addresses_connection(name, each)
+        for each in connections
+    )
 
 
 def bare_tool(name: str, connection: str) -> str | None:

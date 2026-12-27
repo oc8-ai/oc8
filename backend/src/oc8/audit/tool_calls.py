@@ -14,7 +14,6 @@ tools of the company overview (`told_arguments`): they are what somebody looked 
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 from collections.abc import Mapping
 from typing import Any, Final
@@ -32,23 +31,18 @@ logger = logging.getLogger(__name__)
 OWN_TOOL_NAMES: Final = WORLD_TOOL_NAMES
 
 
-def _meant(tool: str) -> str:
-    """The name in one a model misspelled: `functions.world_find`, `World_Find `."""
-    parts = re.split(r"__|[^a-z0-9_]", tool.casefold())
-    return next((part for part in reversed(parts) if part), "")
-
-
 def told_arguments(
-    tool: str, arguments: Mapping[str, Any], *, core: bool, offered: bool
+    tool: str, arguments: Mapping[str, Any], *, core: bool, nobodys: bool
 ) -> dict[str, Any]:
     """The arguments of a call as its `tool.call:<tool>` event may tell them.
 
     `core`: whether the call is one of the core tool of that name. A connection's tool
-    may have the same name, and what it was asked to do is always told. `offered`:
-    whether a connection offers the tool under the name the model called. A name nobody
-    offers is refused, but the words are the same if a core tool was meant."""
-    own = tool in OWN_TOOL_NAMES if core else not offered and _meant(tool) in OWN_TOOL_NAMES
-    return {} if own else dict(arguments)
+    may have the same name, and what it was asked to do is always told.
+
+    `nobodys`: the call is refused and names no tool there is for the run. Nothing was
+    done, and the words may have been meant for a tool of the overview. Whoever is not
+    sure of either says no."""
+    return {} if nobodys or (core and tool in OWN_TOOL_NAMES) else dict(arguments)
 
 
 def run_link(run_id: uuid.UUID | None, context: Mapping[str, Any] | None) -> dict[str, str]:

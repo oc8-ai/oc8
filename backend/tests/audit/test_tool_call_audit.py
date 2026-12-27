@@ -862,39 +862,82 @@ async def test_a_connections_namesake_keeps_its_arguments_in_the_audit(
     assert (call.decision, call.resource["arguments"]) == (decision, arguments), call.reason
 
 
-_MISSPELLED = ["functions.world_find", "World_Find", "mcp__oc8__world_find", "world_find "]
+_NOBODYS = [
+    "functions.world_find",
+    "functions.world_find:0",
+    "world-find",
+    "worldFind",
+    "mcp__oc8__world_find",
+]
 
 
-@pytest.mark.parametrize("offered", [False, True])
-@pytest.mark.parametrize("name", _MISSPELLED)
+@pytest.mark.parametrize("name", _NOBODYS)
+async def test_an_unknown_name_without_any_connection_tells_no_arguments(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    tenant = await _called(app_session, monkeypatch, "engine", None, name, {"text": _SEARCHED})
+    (event,) = await _tool_events(app_session, tenant, f"tool.call:{name}")
+    assert event.resource["arguments"] == {}
+    assert _SEARCHED not in await _audited(app_session, tenant)
+
+
+@pytest.mark.parametrize(
+    ("case", "told"),
+    [
+        ("refused", False),
+        # Nobody offered it, but it goes to the only connection there is.
+        ("carried out", True),
+        # The connection has it, and the frame withholds it.
+        ("withheld", True),
+        # The connection could not be listed: it may have it.
+        ("not known", True),
+    ],
+)
+@pytest.mark.parametrize("name", _NOBODYS)
 @pytest.mark.parametrize("runtime", ["engine", "isolated", "gateway"])
-async def test_a_misspelled_name_tells_the_words_only_if_a_connection_offers_it(
+async def test_a_refused_name_of_no_tool_tells_no_arguments(
     app_session: AppSessionFactory,
     monkeypatch: pytest.MonkeyPatch,
     runtime: str,
     name: str,
-    offered: bool,
+    case: str,
+    told: bool,
 ) -> None:
     from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
     from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _seed, _token
 
     from oc8.agent import mcp_pool
 
-    tools = ["search_records", *([name] if offered else [])]
+    if runtime == "engine" and case == "not known":
+        pytest.skip("a connection that cannot be listed is not opened either")
+    tools = ["search_records", *([name] if case == "withheld" else [])]
+    recorder = _RecordingServer(delay_s=0.0)
     call = ToolCall(id="c1", name=name, arguments={"text": _SEARCHED})
     monkeypatch.setattr(
         "oc8.agent.engine.stream_completion_with_fallback",
         _ScriptedStream([_turn("", call), _turn("Done.")]),
     )
     monkeypatch.setattr(_FakeMcp, "by_command", {"x": tools})
+    monkeypatch.setattr(_FakeMcp, "calls", [])
     monkeypatch.setattr(
         "oc8.agent.mcp_client.McpSession",
-        _session_factory(_RecordingServer(delay_s=0.0), tools) if runtime == "engine" else _FakeMcp,
+        _session_factory(recorder, tools) if runtime == "engine" else _FakeMcp,
     )
+    system = "things" if runtime == "engine" else "odoo"
+    policy = {"enabled": True, "read": True, "modify": case == "carried out"}
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         if runtime == "engine":
             agent, conn = await _fixture(db, tenant, tool_scopes={})
+            agent_id = agent.id
+        elif runtime == "isolated":
+            agent_id, run_id = await _mcp_backed_run(db, tenant)
+        else:
+            agent_id, run_id, _task = await _seed(db, tenant)
+        agent = await db.get_one(m.Agent, agent_id)
+        dept = await db.get_one(m.Department, agent.department_id)
+        dept.frame = {"tools": {system: policy}}
+        if runtime == "engine":
             run = m.AgentRun(
                 tenant_id=tenant, agent_id=agent.id, state="running", context={**NOBODY_ASKED}
             )
@@ -902,13 +945,18 @@ async def test_a_misspelled_name_tells_the_words_only_if_a_connection_offers_it(
             await db.flush()
             of = {"agent": agent, "tenant_id": tenant, "mcp_conn": conn, "run_id": run.id}
             await run_agent(db, task_text="go", **of)
-        elif runtime == "isolated":
-            agent_id, run_id = await _mcp_backed_run(db, tenant)
+        elif runtime == "isolated" or case == "not known":
+            withheld = [name] if case == "withheld" else []
             run = await db.get_one(m.AgentRun, run_id)
-            listed = [{"name": tool, "parameters": {"type": "object"}} for tool in tools]
-            run.context = {**run.context, "tool_schemas": listed, "tool_file_arguments": {}}
-        else:
-            agent_id, run_id, _task = await _seed(db, tenant)
+            run.context = {
+                **run.context,
+                "tool_schemas": [{"name": "search_records", "parameters": {"type": "object"}}],
+                "tool_routes": {"search_records": ["odoo", "search_records"]},
+                "tool_file_arguments": {},
+                "tool_file_connections": ["odoo"],
+                "tool_gate_specs": {},
+                "tool_withheld": {} if case == "not known" else {"odoo": withheld},
+            }
     if runtime == "isolated":
         code, body = await _post_tool(tenant, agent_id, run_id, name, call.arguments)
         assert code == 200, body
@@ -917,12 +965,13 @@ async def test_a_misspelled_name_tells_the_words_only_if_a_connection_offers_it(
         code, body = await _rpc(_token(tenant, agent_id, run_id), "tools/call", params)
         assert code == 200, body
     await mcp_pool.close_all()
-    async with app_session(tenant) as db:
-        rows = await db.scalars(
-            select(m.AuditEvent).where(m.AuditEvent.action.startswith("tool.call:"))
-        )
-        (event,) = rows.all()
-    assert event.resource["arguments"] == (call.arguments if offered else {})
+    (event,) = await _tool_events(app_session, tenant, f"tool.call:{name}")
+    assert event.decision == ("allow" if case == "carried out" else "deny")
+    assert event.resource["arguments"] == (call.arguments if told else {})
+    if runtime != "engine":
+        assert [sent for sent, _ in _FakeMcp.calls] == ([name] if case == "carried out" else [])
+    if not told:
+        assert _SEARCHED not in await _audited(app_session, tenant)
 
 
 async def test_a_usage_limit_refusal_tells_the_arguments(app_session: AppSessionFactory) -> None:
