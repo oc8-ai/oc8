@@ -644,7 +644,7 @@ async def test_what_passes_is_tried_again_later_and_told_nobody(own: Own) -> Non
     waits = []
     own.feed.before = lambda _: 1 / 0
     for _ in range(3):
-        own.clock = began = own.clock + DAY
+        own.clock = began = own.clock + dt.timedelta(hours=1)
         await own.once()
         row = await own.source()
         assert row.next_at is not None
@@ -654,6 +654,134 @@ async def test_what_passes_is_tried_again_later_and_told_nobody(own: Own) -> Non
     own.feed.before, own.clock = None, own.clock + DAY
     await own.once()
     assert (await own.source()).problem is None
+
+
+async def _fail_for(own: Own, hours: float) -> None:
+    """A pass each hour, the first one now."""
+    began = own.clock
+    for hour in range(int(hours) + 1):
+        own.clock = began + dt.timedelta(hours=hour)
+        await own.once()
+    own.clock = began + dt.timedelta(hours=hours)
+
+
+async def test_a_source_that_gets_no_further_for_a_day_is_paused(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    await own.once()
+
+    def silent(_: int) -> None:
+        raise RuntimeError(MARKER)
+
+    own.feed.before = silent
+    await _fail_for(own, 23)
+    row = await own.source()
+    assert (row.state, row.problem) == ("live", "unreachable") and not await own.notices()
+    own.clock += dt.timedelta(hours=1)
+    assert (await own.once()).problem == "unreachable"
+    row = await own.source()
+    assert (row.state, row.problem, row.next_at, row.claimed_until) == (
+        "paused",
+        "unreachable",
+        None,
+        None,
+    )
+    assert set(await own.entries()) == {"m1"}
+    # Once, and without guessing that the login is to blame.
+    await own.once()
+    [told] = await own.notices()
+    assert (told.kind, told.member_id) == ("world.own_stopped", own.anna)
+    said = f"{told.title} {told.body}"
+    assert "anna@" not in said and MARKER not in said and "unreachable" not in said
+    assert "sign in" not in said.lower() and "melde" not in said.lower()
+
+    # Who tries again has another day.
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+    await _fail_for(own, 23)
+    assert (await own.source()).state == "filling"
+    own.feed.before = None
+    own.clock += DAY
+    await own.once()
+    assert (await own.source()).state == "live" and len(await own.notices()) == 1
+
+
+@pytest.mark.parametrize("further", ["a page", "the end"])
+async def test_a_pass_that_gets_further_gives_another_day(own: Own, further: str) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(9)))
+
+    def silent(_: int) -> None:
+        raise RuntimeError
+
+    def silent_after_a_page(page: int) -> None:
+        if page:
+            raise RuntimeError
+
+    own.feed.before = silent
+    await _fail_for(own, 21)
+    own.feed.before = silent_after_a_page if further == "a page" else None
+    # The first page of a new reading alone is no more than there was.
+    for _ in range(2):
+        own.clock += dt.timedelta(hours=1)
+        await own.once()
+    own.feed.before = silent
+    own.clock += dt.timedelta(hours=1)
+    # That very pass got no further either, or this one is the first.
+    await _fail_for(own, 21)
+    assert (await own.source()).state != "paused" and not await own.notices()
+    own.clock += dt.timedelta(hours=4)
+    await own.once()
+    assert (await own.source()).state == "paused"
+
+
+async def test_a_link_that_is_refused_for_good_is_paused_though_pages_come(own: Own) -> None:
+    """The first page of each new reading is stored, and that is all there ever is."""
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+
+    def refuses(page: int) -> None:
+        if page or own.feed.began[-1] is not None:
+            raise ResyncRequired
+
+    own.feed.before = refuses
+    await _fail_for(own, 23)
+    assert (await own.source()).state == "filling" and len(await own.entries()) == 2
+    own.clock += dt.timedelta(hours=1)
+    await own.once()
+    row = await own.source()
+    assert (row.state, row.problem) == ("paused", "no_answer")
+    assert len(await own.notices()) == 1
+
+
+async def test_nor_does_the_first_page_of_the_night_count(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+    monkeypatch.setattr(sync, "night_of", lambda *_: "one")
+    await own.quiet()
+
+    def only_a_first_page(page: int) -> None:
+        if page or own.feed.began[-1] is not None:
+            raise RuntimeError
+
+    own.feed.before = only_a_first_page
+    await _fail_for(own, 10)
+    monkeypatch.setattr(sync, "night_of", lambda *_: "two")
+    own.clock += dt.timedelta(hours=1)
+    await _fail_for(own, 12)
+    assert None in own.feed.began[-13:] and (await own.source()).state == "live"
+    own.clock += dt.timedelta(hours=1)
+    await own.once()
+    assert (await own.source()).state == "paused"
+
+
+async def test_a_night_without_the_scheduler_pauses_nothing(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    await own.once()
+    own.clock += 3 * DAY
+    own.feed.before = lambda _: 1 / 0
+    for _ in range(4):
+        await own.once()
+    assert (await own.source()).state == "live" and not await own.notices()
 
 
 async def test_a_capa_switched_off_is_not_asked(own: Own) -> None:

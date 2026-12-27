@@ -737,8 +737,8 @@ async def on_own_source_stopped(
     db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, source_id: uuid.UUID
 ) -> None:
     """Tell a member, and nobody else, that their own appointments or mails are no longer
-    read. Called once, with the stop (`world.own.sync`). It says no more than that: it
-    also goes to a locked phone."""
+    read. Called once, with the stop (`world.own.sync`). It says no more than that, and not
+    why, as the login need not be to blame: it also goes to a locked phone."""
 
     async def _hook() -> None:
         await notify(
@@ -748,12 +748,13 @@ async def on_own_source_stopped(
             kind="world.own_stopped",
             subject_id=source_id,
             title=(
-                "One of your own logins has to be checked",
-                "Einer deiner eigenen Zugänge muss geprüft werden",
+                "One of your own accounts is no longer read",
+                "Eines deiner eigenen Konten wird nicht mehr gelesen",
             ),
             body=(
-                "Oscar no longer gets anything new from it. Please sign in again.",
-                "Oscar bekommt daraus nichts Neues mehr. Bitte melde dich neu an.",
+                "Oscar no longer gets anything new from it. Under Connections you see what to do.",
+                "Oscar bekommt daraus nichts Neues mehr. Unter Verbindungen siehst du, was zu "
+                "tun ist.",
             ),
             link="/connections",
             classification="internal",

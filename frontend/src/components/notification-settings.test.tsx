@@ -90,7 +90,7 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Systems that are no longer read: Push")).toBeTruthy();
-    expect(screen.getByLabelText("Your own logins that need checking: Push")).toBeTruthy();
+    expect(screen.getByLabelText("Your own accounts that are no longer read: Push")).toBeTruthy();
   });
 
   it("lists the flow.finished kind", async () => {

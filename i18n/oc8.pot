@@ -12674,10 +12674,10 @@ msgstr ""
 msgid "Your own"
 msgstr ""
 
-msgid "Your own answer replaces the ticked options."
+msgid "Your own accounts that are no longer read"
 msgstr ""
 
-msgid "Your own logins that need checking"
+msgid "Your own answer replaces the ticked options."
 msgstr ""
 
 msgid "Your password"

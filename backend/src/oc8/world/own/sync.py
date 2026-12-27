@@ -84,6 +84,8 @@ NIGHT_HOUR: Final = 2
 NIGHT_HOURS: Final = 4
 #: How long a system may ask to be left alone.
 LONGEST_PAUSE_S: Final = 6 * 3600
+#: How long a source is tried again without getting any further.
+STUCK_FOR: Final = dt.timedelta(hours=24)
 #: How often is looked for what is due, and for logins that no feed was offered for.
 TICK_S: Final = 30.0
 OFFER_EVERY_S: Final = 3600.0
@@ -142,12 +144,19 @@ class _Progress:
     #: The night whose reading this was.
     night: str = ""
     failures: int = 0
+    #: When the first pass began that got no further, as ISO time. Not when the last good
+    #: one was: nobody may have tried since.
+    stuck_since: str | None = None
 
     @classmethod
     def of(cls, stored: dict[str, Any] | None) -> _Progress:
         """What a later version has added is left aside."""
         known = {one.name for one in fields(cls)}
         return cls(**{name: value for name, value in (stored or {}).items() if name in known})
+
+    def further(self, **fields: Any) -> _Progress:
+        """What went wrong before is over."""
+        return self.with_(failures=0, stuck_since=None, **fields)
 
     def anew(self, night: str) -> _Progress:
         return self.with_(at=None, reading=self.reading + 1, whole=True, night=night)
@@ -187,7 +196,7 @@ class _Pass:
         self.began, self.stopping = now, stopping
         self.result = PassResult()
         self.is_claimed = False
-        #: The feed's token was not taken, and it was begun anew.
+        #: This pass began to read anew.
         self.is_anew = False
         #: As claimed.
         self.source: m.WorldOwnSource
@@ -271,7 +280,11 @@ class _Pass:
             return
 
     async def _put_off(self, problem: OwnProblem, wait_s: float = 0) -> None:
-        progress = self.progress.with_(failures=self.progress.failures + 1)
+        since = self.progress.stuck_since or self.began.isoformat()
+        if self.began - dt.datetime.fromisoformat(since) >= STUCK_FOR:
+            await self._stopped(problem)
+            return
+        progress = self.progress.with_(failures=self.progress.failures + 1, stuck_since=since)
         wait_s = max(backoff_seconds(progress.failures), min(wait_s, LONGEST_PAUSE_S))
         self.result.problem = problem
         await self._leave(
@@ -285,7 +298,15 @@ class _Pass:
 
         async with tenant_session(self.tenant_id) as db:
             await self._held(db)
-            await self._set(db, state="paused", problem=problem, next_at=None, claimed_until=None)
+            await self._set(
+                db,
+                state="paused",
+                problem=problem,
+                next_at=None,
+                claimed_until=None,
+                # Who switches it on again has all the time again.
+                token=self.progress.further().__dict__,
+            )
             await on_own_source_stopped(
                 db, tenant_id=self.tenant_id, member_id=self.member_id, source_id=self.source_id
             )
@@ -355,7 +376,7 @@ class _Pass:
         if self.progress.at is None or self.progress.night != self.night:
             # One that is under way goes on, also into the next night.
             if not (self.progress.whole and self.progress.at is not None):
-                self.progress = self.progress.anew(self.night)
+                self._begin_anew()
         while True:
             began_with = self.progress.at
             try:
@@ -365,8 +386,11 @@ class _Pass:
                 if began_with is None:
                     # It had no token to refuse.
                     raise _Later("no_answer") from None
-                self.progress = self.progress.anew(self.night)
-                self.is_anew = True
+                self._begin_anew()
+
+    def _begin_anew(self) -> None:
+        self.progress = self.progress.anew(self.night)
+        self.is_anew = True
 
     async def _follow(self, registered: RegisteredFeed, login: OwnLogin, deadline: float) -> bool:
         """Read and store page after page. Whether it is up to date."""
@@ -389,17 +413,14 @@ class _Pass:
                         return False
                     raise _Later("no_answer") from None
                 if item is None:
-                    ended = self.progress.with_(whole=False, failures=0)
-                    await self._store(waiting, ended, ended=True)
+                    await self._store(waiting, self.progress.further(whole=False), ended=True)
                     return True
                 if isinstance(item, OwnToken):
                     if len(json.dumps(item.value)) > MOST_TOKEN:
                         raise ValueError("a token of any length")
                     # The first pages of one more new reading are no progress yet.
-                    failures = self.progress.failures if self.is_anew else 0
-                    await self._store(
-                        waiting, self.progress.with_(at=item.value, failures=failures)
-                    )
+                    got = self.progress.with_ if self.is_anew else self.progress.further
+                    await self._store(waiting, got(at=item.value))
                     waiting, said = {}, 0
                     self.result.pages += 1
                     if self.result.pages >= PASS_PAGES:
