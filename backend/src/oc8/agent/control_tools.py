@@ -116,7 +116,7 @@ from oc8.storage.attachments import (
     is_audio,
     store_attachment_bytes,
 )
-from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS, offered_of
 
 if TYPE_CHECKING:
     from oc8.chat.context.base import Viewer
@@ -2325,7 +2325,7 @@ def offered_tools(
         offered.extend(CHAT_FILE_TOOLS)
     if offer_web_search:
         offered.append(WEB_SEARCH)
-    offered.extend(t for t in WORLD_TOOLS if t.name in world_tools)
+    offered.extend(offered_of(world_tools))
     # Same reasoning as has_knowledge above: offering read_reference_file to
     # an agent whose assigned skills carry no reference_root at all would be
     # a tool that can only ever answer "that skill has no reference files".

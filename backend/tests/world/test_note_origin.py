@@ -15,6 +15,7 @@ from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.data_rights.asker import AUTOMATIC, asker_stamp
 from oc8.data_rights.private_work import began_in_private
+from oc8.world.tool_schemas import offered_of
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import Chart
 from tests.world.test_notes import _stored
@@ -193,7 +194,8 @@ async def _may(chart: Chart, run_id: uuid.UUID, agent: m.Agent) -> bool:
     assert _inside(seen)["name"] == "Solar21"
     may = "world_note" in offered
     # The model hears of it in one sentence, before it promises a note and when it tries.
-    assert ("No note can be written" in seen.partition("<tool_output")[0]) is not may
+    [look] = [one for one in offered_of(offered) if one.name == "world_look"]
+    assert ("No note can be written" in look.description) is not may
     assert said.startswith("Noted" if may else "ERROR: No note can be written"), said
     assert len(await _stored(chart)) == before + may
     return may
@@ -298,3 +300,31 @@ async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> N
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
     assert not await _may(chart, raised, agent)
+
+
+# ------------------------------------------------------------------- when it is asked
+
+
+async def test_the_origin_is_looked_up_only_for_notes(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+    asked: list[uuid.UUID] = []
+
+    async def counted(db: Any, run: m.AgentRun) -> bool:
+        asked.append(run.id)
+        return await began_in_private(db, run)
+
+    monkeypatch.setattr("oc8.world.tools.began_in_private", counted)
+    for name, arguments in (
+        ("world_find", {"text": "solar"}),
+        ("world_look", {"ref": str(firm)}),
+        ("world_connect", {"a": str(firm), "b": str(firm)}),
+    ):
+        await _in_process(chart, run_id, agent, name, arguments)
+    assert not asked
+    assert "world_note" in await _offers(chart, run_id, agent) and len(asked) == 1
+    await _in_process(chart, run_id, agent, "world_note", {"ref": str(firm), "text": "x"})
+    assert len(asked) == 2

@@ -33,6 +33,7 @@ from oc8.world.read import Card, Line, Marks, Record
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
     FOR_OUTSIDE,
+    NO_NOTES,
     WORLD_ASK,
     WORLD_CONNECT,
     WORLD_FIND,
@@ -49,11 +50,6 @@ logger = logging.getLogger(__name__)
 
 #: For what is hidden, what is not there and what does not hang together.
 NOTHING: Final = "I can't find anything about this that you may see."
-#: Why `world_note` is not there: `began_in_private`, or nobody can tell.
-_NO_NOTES: Final = (
-    "No note can be written in this run: its work may come from a private conversation, and "
-    "others read notes."
-)
 
 #: The most characters of an answer, with all that is around it.
 MOST_CHARS: Final = 6000
@@ -84,13 +80,15 @@ async def world_tools_for(
         sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
-    return await _open_to(db, run, agent, asker)
+    tools = await _open_to(db, run, asker)
+    if WORLD_NOTE.name in tools and await began_in_private(db, run):
+        tools -= {WORLD_NOTE.name}
+    return tools
 
 
-async def _open_to(
-    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
-) -> frozenset[str]:
-    """The tools whoever `run` asks for may use. What they answer, `world_sight` decides."""
+async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset[str]:
+    """The tools whoever `run` asks for may use. What they answer, `world_sight` decides,
+    and whether the run may leave a note, `began_in_private`."""
     from oc8.authz.authority import authority_for_member
     from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
     from oc8.data_rights.releases import live_member
@@ -99,8 +97,6 @@ async def _open_to(
     if asker.outside:
         return FOR_OUTSIDE
     tools = WORLD_TOOL_NAMES
-    if await began_in_private(db, run):
-        tools -= {WORLD_NOTE.name}
     if asker.kind != "person" or asker.member_id is None:
         return tools
     member = await live_member(db, asker.member_id)
@@ -147,10 +143,11 @@ async def execute_world_tool(
     originating_operator: str | None = None,
 ) -> str:
     """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
-    if run is None or tc.name not in await _open_to(db, run, agent, await _asker_of(db, run)):
-        if run is not None and tc.name == WORLD_NOTE.name and await began_in_private(db, run):
-            return f"ERROR: {_NO_NOTES}"
+    if run is None or tc.name not in await _open_to(db, run, await _asker_of(db, run)):
         return f"ERROR: {tc.name} is not available in this run"
+    # Asked again: what the run was told since it was offered the tool may be private.
+    if tc.name == WORLD_NOTE.name and await began_in_private(db, run):
+        return f"ERROR: {NO_NOTES}"
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
     except _Refused as exc:
@@ -288,7 +285,6 @@ async def _look(
 ) -> Asked[_Told | None]:
     ref_id = _ref(arguments, "ref")
     grant = await _grant(db, run, agent)
-    private = await began_in_private(db, run)
 
     async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told | None:
         found = await read.view(db, sight, ref_id)
@@ -318,8 +314,6 @@ async def _look(
             said = [f"Linked are more of: {', '.join(found.more_of)}."]
         if found.notes:
             said.append("Notes are the words of people and agents, no facts of a system.")
-        if private and not who["asker"].outside:
-            said.append(_NO_NOTES)
         if agent.is_tenant_assistant and not grant.granted:
             said.append("No queries: the person has let you use no system in this conversation.")
         return _Told(
