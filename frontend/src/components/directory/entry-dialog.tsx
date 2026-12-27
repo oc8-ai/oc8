@@ -1,7 +1,9 @@
 // Types an entry, or changes one that was typed. What everybody will see comes first; the
-// address and the member only say who it is, and nothing gives them out again.
+// member only says who it is, and nothing gives that out again.
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { toast } from "sonner";
 
+import { fill } from "@/components/connections/texts";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,10 +14,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useShown } from "@/hooks/use-shown";
-import { useChangeEntry, type DirectoryEntry, type TypedEntry } from "@/lib/directory-api";
+import {
+  useChangeEntry,
+  useReadDirectoryAnew,
+  type DirectoryEntry,
+  type TypedEntry,
+} from "@/lib/directory-api";
 import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
-import { useAssignees } from "@/lib/roles-hooks";
+import { useAssignees, type RoleAssignee } from "@/lib/roles-hooks";
 import {
   entryErrorText,
   fieldErrors,
@@ -26,10 +33,18 @@ import {
 
 /** What the server takes. */
 const LONGEST = 200;
-const LONGEST_MAIL = 320;
 
 const NOBODY = "none";
-const ORDER: Field[] = ["name", "department", "jobTitle", "mail", "memberId"];
+const ORDER: Field[] = ["name", "department", "jobTitle", "memberId"];
+
+/** Two of the same name are told apart by what they sign in with. */
+function namesOf(members: RoleAssignee[]) {
+  const names = members.map((one) => one.displayName || one.subject);
+  return members.map((one, at) => {
+    const same = names.filter((name) => name === names[at]).length > 1;
+    return { id: one.id, name: same ? `${names[at]} (${one.email || one.subject})` : names[at] };
+  });
+}
 
 /** `entry` null: a new one. */
 export function EntryDialog({
@@ -50,13 +65,23 @@ export function EntryDialog({
   const members = useAssignees(mayListMembers);
   const change = useChangeEntry(() => shown.current && onClose());
   const saving = useRef(false);
-  // Not while it is being saved: if that fails, what was typed would be lost, and nobody told.
-  const close = () => !saving.current && onClose();
+  const readAnew = useReadDirectoryAnew();
+  const close = () => {
+    if (saving.current) {
+      toast.warning(
+        t(
+          "It is not known whether the entry was saved. Please look in the list whether it is there.",
+          "Es ist nicht bekannt, ob der Eintrag gespeichert wurde. Bitte sieh in der Liste nach, ob er da ist.",
+        ),
+      );
+      void readAnew();
+    }
+    onClose();
+  };
   const before = {
     name: entry?.name ?? "",
     department: entry?.department ?? "",
     jobTitle: entry?.jobTitle ?? "",
-    mail: "",
     memberId: "",
   };
   const [typed, setTyped] = useState<Record<Field, string>>(before);
@@ -83,10 +108,9 @@ export function EntryDialog({
       name: typed.name.trim(),
       department: typed.department.trim() || null,
       jobTitle: typed.jobTitle.trim() || null,
-      mail: typed.mail.trim() || null,
       memberId: typed.memberId === NOBODY ? null : typed.memberId || null,
     };
-    // Of one that is there, what is left out stays: its address is not known here.
+    // Of one that is there, what is left out stays: who it is in oc8 is not known here.
     const changed = ORDER.filter((field) => typed[field] !== before[field]);
     if (entry && changed.length === 0) return onClose();
     saving.current = true;
@@ -100,6 +124,18 @@ export function EntryDialog({
           : { add: now },
       );
     } catch (error) {
+      if (!shown.current) {
+        toast.error(
+          fill(
+            t(
+              "The entry for {name} was not saved.",
+              "Der Eintrag für {name} wurde nicht gespeichert.",
+            ),
+            { name: now.name },
+          ),
+        );
+        return;
+      }
       const wrong = fieldErrors(error, t);
       if (Object.keys(wrong).length > 0) tell(wrong);
       else setFailure(entryErrorText(error, t));
@@ -179,29 +215,6 @@ export function EntryDialog({
             t("Job title", "Position"),
             <Input {...control("jobTitle")} maxLength={LONGEST} autoComplete="off" />,
           )}
-          {row(
-            "mail",
-            t("Email", "E-Mail"),
-            <Input
-              {...control("mail", true)}
-              type="email"
-              maxLength={LONGEST_MAIL}
-              autoComplete="off"
-            />,
-            [
-              t(
-                "Optional. It only says who this is, so that nobody is listed twice. It is never shown to others.",
-                "Freiwillig. Sie sagt nur, wer das ist, damit niemand doppelt dasteht. Anderen wird sie nie gezeigt.",
-              ),
-              entry &&
-                t(
-                  "An address that was saved stays if you type nothing here.",
-                  "Eine gespeicherte Adresse bleibt, wenn du hier nichts eingibst.",
-                ),
-            ]
-              .filter(Boolean)
-              .join(" "),
-          )}
           {mayListMembers &&
             row(
               "memberId",
@@ -212,9 +225,9 @@ export function EntryDialog({
               >
                 {entry && <option value="">{t("Leave as it is", "So lassen")}</option>}
                 <option value={entry ? NOBODY : ""}>{t("Nobody", "Niemand")}</option>
-                {members.data?.items.map((one) => (
+                {namesOf(members.data?.items ?? []).map((one) => (
                   <option key={one.id} value={one.id}>
-                    {one.displayName}
+                    {one.name}
                   </option>
                 ))}
               </select>,
@@ -223,11 +236,9 @@ export function EntryDialog({
                   "Optional. Choose who this is in oc8. Others are not told.",
                   "Freiwillig. Wähle, wer das in oc8 ist. Andere erfahren es nicht.",
                 ),
-                cut &&
-                  t(
-                    "Not everybody fits in this list. If somebody is missing, type their email address.",
-                    "Nicht alle passen in diese Liste. Fehlt jemand, gib die E-Mail-Adresse ein.",
-                  ),
+                cut && t("Not everybody fits in this list.", "Nicht alle passen in diese Liste."),
+                members.isError &&
+                  t("The list could not be loaded.", "Die Liste konnte nicht geladen werden."),
               ]
                 .filter(Boolean)
                 .join(" "),
@@ -238,13 +249,7 @@ export function EntryDialog({
             </p>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              aria-disabled={change.isPending}
-              className="aria-disabled:opacity-50"
-              onClick={close}
-            >
+            <Button type="button" variant="outline" onClick={close}>
               {t("Cancel", "Abbrechen")}
             </Button>
             {/* Not `disabled`: that would take the focus away. */}

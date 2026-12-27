@@ -1091,9 +1091,6 @@ msgstr ""
 msgid "Amount (USD)"
 msgstr ""
 
-msgid "An address that was saved stays if you type nothing here."
-msgstr ""
-
 msgid "An admin has to install this template."
 msgstr ""
 
@@ -4181,7 +4178,7 @@ msgstr ""
 msgid "Every step sends the whole conversation again -- instructions, skills, the tool list and every earlier result -- so input tokens add up with each step."
 msgstr ""
 
-msgid "Everybody who may see the company overview will then see the name, department and job title of all colleagues. Nobody sees email addresses, or who uses oc8."
+msgid "Everybody who may see the company overview will then see the name, department and job title of all colleagues, and nothing else."
 msgstr ""
 
 msgid "Everyone"
@@ -4802,7 +4799,7 @@ msgstr ""
 msgid "Hide work panel"
 msgstr ""
 
-msgid "Hiding takes out the whole person, with every entry of the same address. If several people share an address, such as info@, it hides all of them. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it."
+msgid "Hiding takes out the whole person, as far as oc8 knows which entries are theirs. To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it."
 msgstr ""
 
 msgid "Hire a new agent"
@@ -5118,6 +5115,9 @@ msgid "It is about to be read again."
 msgstr ""
 
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
+msgstr ""
+
+msgid "It is not known whether the entry was saved. Please look in the list whether it is there."
 msgstr ""
 
 msgid "It is then gone for everybody. This cannot be taken back."
@@ -5573,6 +5573,9 @@ msgstr ""
 msgid "Looked through its notes"
 msgstr ""
 
+msgid "Looked up a colleague"
+msgstr ""
+
 msgid "Looking for a tool"
 msgstr ""
 
@@ -5586,6 +5589,9 @@ msgid "Looking through its notes"
 msgstr ""
 
 msgid "Looking through its notes …"
+msgstr ""
+
+msgid "Looking up a colleague"
 msgstr ""
 
 msgid "Looks good"
@@ -6659,7 +6665,7 @@ msgstr ""
 msgid "Not every test passes. You can still publish."
 msgstr ""
 
-msgid "Not everybody fits in this list. If somebody is missing, type their email address."
+msgid "Not everybody fits in this list."
 msgstr ""
 
 msgid "Not everything was saved, so the review goes on. Not saved:"
@@ -7004,6 +7010,9 @@ msgstr ""
 msgid "Once it is uploaded, verify it: oc8 signs in with it once."
 msgstr ""
 
+msgid "Once people were read from Microsoft, the list shows them and the typed entries. Until then it shows everybody in oc8 by name, and the typed entries. Whoever uses oc8 but is missing at Microsoft has to be typed."
+msgstr ""
+
 msgid "Once the review has ended, whoever asks {agent} gets from this system only what their own login shows."
 msgstr ""
 
@@ -7221,9 +7230,6 @@ msgid "Optional logins"
 msgstr ""
 
 msgid "Optional. Choose who this is in oc8. Others are not told."
-msgstr ""
-
-msgid "Optional. It only says who this is, so that nobody is listed twice. It is never shown to others."
 msgstr ""
 
 msgid "Options, separated by commas"
@@ -7524,6 +7530,9 @@ msgid "People may switch it on for themselves"
 msgstr ""
 
 msgid "people outside"
+msgstr ""
+
+msgid "People who are hidden now may show again afterwards. Please check that then."
 msgstr ""
 
 msgid "People with their own login to the system may see it too."
@@ -10289,6 +10298,9 @@ msgstr ""
 msgid "The endpoints are saved."
 msgstr ""
 
+msgid "The entry for {name} was not saved."
+msgstr ""
+
 msgid "The entry from the company overview could not be read at that time. The agent worked without it."
 msgstr ""
 
@@ -10397,6 +10409,9 @@ msgstr ""
 msgid "The link doesn't fill the code in for you — type or paste it yourself."
 msgstr ""
 
+msgid "The list could not be loaded."
+msgstr ""
+
 msgid "The login chosen for this agent is not confirmed — runs refuse it"
 msgstr ""
 
@@ -10428,6 +10443,9 @@ msgid "The model is no longer available in the chat."
 msgstr ""
 
 msgid "The model you picked isn't available for this chat. Your message wasn't sent – pick another model or send with Auto."
+msgstr ""
+
+msgid "The name is not kept. The person stays hidden as far as oc8 knows them by their Microsoft ID or their oc8 account. If you want them back in the list, show them again first."
 msgstr ""
 
 msgid "The name stays taken after a delete — it is never handed to a different role."
@@ -10488,9 +10506,6 @@ msgid "The permission model could not be loaded."
 msgstr ""
 
 msgid "The permissions were not granted. Please sign in again and allow access."
-msgstr ""
-
-msgid "The person stays hidden, oc8 remembers that internally. But afterwards nobody can see who this entry was. If you want them back in the list, show them again first."
 msgstr ""
 
 msgid "The preview tried to open another page and was stopped."
@@ -11075,7 +11090,7 @@ msgstr ""
 msgid "This deletes every agent, run and knowledge item this company currently has and replaces them with the contents of the uploaded file. It cannot be undone."
 msgstr ""
 
-msgid "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed."
+msgid "This deletes only the typed entry. Whoever was read from Microsoft is still listed. While nobody was, so is everybody in oc8."
 msgstr ""
 
 msgid "This department has no team lead to receive the task."
@@ -11151,9 +11166,6 @@ msgid "This is how it is now."
 msgstr ""
 
 msgid "This is no longer a personal department, or its owner has left."
-msgstr ""
-
-msgid "This is not an email address."
 msgstr ""
 
 msgid "This is not how the connection reads the record"
@@ -11250,6 +11262,9 @@ msgid "This Oscar draft is gone or expired."
 msgstr ""
 
 msgid "This passkey is already registered."
+msgstr ""
+
+msgid "This person has an entry already."
 msgstr ""
 
 msgid "This person is no longer in oc8."

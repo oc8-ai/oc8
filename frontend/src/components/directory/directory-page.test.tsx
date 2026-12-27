@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { api, toast } = vi.hoisted(() => ({
   api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() },
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
@@ -47,6 +47,7 @@ const MANAGER = ["world:view", "member:manage", "member:view"];
 let permissions: string[];
 let enabled: boolean;
 let source: DirectorySource | null;
+let members: unknown[] | null;
 let people: (asked: URLSearchParams) => unknown;
 let entries: (asked: URLSearchParams) => unknown;
 let client: QueryClient;
@@ -65,6 +66,7 @@ beforeEach(() => {
   permissions = ["world:view"];
   enabled = true;
   source = null;
+  members = [{ id: "m7", displayName: "Ben Acker" }];
   people = () => page([colleague("a")]);
   entries = () => page([]);
   client = new QueryClient();
@@ -80,7 +82,8 @@ beforeEach(() => {
     if (pathname === "/directory/settings") return settings();
     if (pathname === "/directory/entries") return entries(searchParams);
     if (pathname === "/members") {
-      return { items: [{ id: "m7", displayName: "Ben Acker" }], totalCount: 1 };
+      if (!members) throw refused(500, "no");
+      return { items: members, totalCount: members.length };
     }
     throw new Error(path);
   });
@@ -247,12 +250,12 @@ describe("the switch", () => {
     [
       "en",
       "Switch on",
-      "Everybody who may see the company overview will then see the name, department and job title of all colleagues. Nobody sees email addresses, or who uses oc8.",
+      "Everybody who may see the company overview will then see the name, department and job title of all colleagues, and nothing else.",
     ],
     [
       "de",
       "Einschalten",
-      "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. Weder E-Mail-Adressen noch, wer oc8 nutzt, sind dort zu sehen.",
+      "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen, sonst nichts.",
     ],
   ] as const)("says before it what everybody will see (%s)", async (lang, name, text) => {
     permissions = MANAGER;
@@ -269,8 +272,14 @@ describe("the switch", () => {
   });
 
   it.each([
-    ["en", "What was read from Microsoft is deleted. What was typed stays."],
-    ["de", "Was aus Microsoft gelesen wurde, wird gelöscht. Was eingetippt wurde, bleibt."],
+    [
+      "en",
+      "What was read from Microsoft is deleted. What was typed stays. People who are hidden now may show again afterwards. Please check that then.",
+    ],
+    [
+      "de",
+      "Was aus Microsoft gelesen wurde, wird gelöscht. Was eingetippt wurde, bleibt. Wer jetzt ausgeblendet ist, kann danach wieder erscheinen. Bitte prüfe das dann.",
+    ],
   ] as const)("goes off only after a yes, which says what stays (%s)", async (lang, text) => {
     permissions = MANAGER;
     show(lang);
@@ -348,6 +357,36 @@ describe("Microsoft", () => {
     unmount();
     client = new QueryClient();
     expect((await showSource(one, "de")).getByText(de)).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "en",
+      "Once people were read from Microsoft, the list shows them and the typed entries. Until then it shows everybody in oc8 by name, and the typed entries. Whoever uses oc8 but is missing at Microsoft has to be typed.",
+    ],
+    [
+      "de",
+      "Sind Personen aus Microsoft gelesen, zeigt die Liste diese und die eingetippten Einträge. Bis dahin zeigt sie alle in oc8 mit Namen und die eingetippten Einträge. Wer oc8 nutzt, aber bei Microsoft fehlt, muss eingetippt werden.",
+    ],
+  ] as const)("says who is listed, with a login or without (%s)", async (lang, text) => {
+    const inside = await showSource(null, lang);
+    expect(inside.getByText(text)).toBeInTheDocument();
+    source = microsoft();
+    await act(() => client.invalidateQueries({ queryKey: ["directory"] }));
+    expect(await inside.findByText(/^120 /)).toBeInTheDocument();
+    expect(inside.getByText(text)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", "People who are hidden now may show again afterwards. Please check that then."],
+    ["de", "Wer jetzt ausgeblendet ist, kann danach wieder erscheinen. Bitte prüfe das dann."],
+  ] as const)("says before the first reading who may show again (%s)", async (lang, text) => {
+    const inside = await showSource(microsoft({ state: "failed", readAt: null, people: 0 }), lang);
+    expect(inside.getByText(text)).toBeInTheDocument();
+    source = microsoft();
+    await act(() => client.invalidateQueries({ queryKey: ["directory"] }));
+    expect(await inside.findByText(/^120 /)).toBeInTheDocument();
+    expect(inside.queryByText(text)).not.toBeInTheDocument();
   });
 
   it("says from when it is", async () => {
@@ -469,7 +508,9 @@ describe("Microsoft", () => {
     show();
     await button("Switch on");
     expect(screen.queryByRole("region", { name: "Microsoft" })).not.toBeInTheDocument();
-    expect(screen.getByText(/also reads your colleagues from Microsoft/)).toBeInTheDocument();
+    expect(screen.getByText(/also reads your colleagues from Microsoft/)).toHaveTextContent(
+      "People who are hidden now may show again afterwards. Please check that then.",
+    );
   });
 });
 
@@ -494,9 +535,11 @@ describe("the entries", () => {
   it("are hidden as a whole person: the lists are read anew", async () => {
     entries = () => page([entry("a"), entry("b", { source: "fetched" })]);
     await manage();
-    expect(screen.getByText(/the whole person/)).toHaveTextContent(
-      "If several people share an address, such as info@, it hides all of them.",
-    );
+    expect(
+      screen.getByText(
+        "Hiding takes out the whole person, as far as oc8 knows which entries are theirs. To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it.",
+      ),
+    ).toBeInTheDocument();
     const hide = await button("Hide Person b");
     api.patch.mockImplementation(async () => {
       // Of one person: the server says so of both.
@@ -595,17 +638,17 @@ describe("somebody hidden", () => {
     [
       true,
       "en",
-      "The person stays hidden, oc8 remembers that internally. But afterwards nobody can see who this entry was. If you want them back in the list, show them again first.",
+      "The name is not kept. The person stays hidden as far as oc8 knows them by their Microsoft ID or their oc8 account. If you want them back in the list, show them again first.",
     ],
     [
       true,
       "de",
-      "Die Person bleibt ausgeblendet, das merkt sich oc8 intern. Danach kann aber niemand mehr sehen, wer dieser Eintrag war. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
+      "Der Name wird nicht gespeichert. Die Person bleibt ausgeblendet, soweit oc8 sie über ihre Microsoft-Kennung oder ihr oc8-Konto kennt. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
     ],
     [
       false,
       "en",
-      "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed.",
+      "This deletes only the typed entry. Whoever was read from Microsoft is still listed. While nobody was, so is everybody in oc8.",
     ],
   ] as const)("is told of before deleting (hidden: %s, %s)", async (hidden, lang, text) => {
     permissions = MANAGER;
@@ -679,23 +722,51 @@ describe("while a change is on its way", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-  it("the window stays, so that nothing typed is lost if it fails", async () => {
-    await manage();
-    let fail = (_: unknown) => {};
-    api.post.mockImplementation(() => new Promise((_, no) => (fail = no)));
-    fireEvent.click(await button("Add somebody"));
-    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Vera" } });
-    fireEvent.click(await button("Save"));
-    await waitFor(() => expect(api.post).toHaveBeenCalled());
-    fireEvent.click(await button("Cancel"));
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    await pass(100);
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-    await act(async () => fail(refused(500, "no")));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
-    expect(screen.getByLabelText("Name")).toHaveValue("Vera");
-    fireEvent.click(await button("Cancel"));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  describe("the window", () => {
+    const saving = async () => {
+      await manage();
+      const end = { done: () => {}, fail: (_: unknown) => {} };
+      api.post.mockImplementation(
+        () => new Promise<void>((done, fail) => Object.assign(end, { done, fail })),
+      );
+      fireEvent.click(await button("Add somebody"));
+      fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Vera" } });
+      fireEvent.click(await button("Save"));
+      await waitFor(() => expect(api.post).toHaveBeenCalled());
+      return end;
+    };
+    const unknown =
+      "It is not known whether the entry was saved. Please look in the list whether it is there.";
+
+    it("keeps what was typed if it fails", async () => {
+      const { fail } = await saving();
+      await act(async () => fail(refused(500, "no")));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
+      expect(screen.getByLabelText("Name")).toHaveValue("Vera");
+      fireEvent.click(await button("Cancel"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it.each(["Cancel", "Escape"])("can be closed by %s, and says what is not known", async (by) => {
+      await saving();
+      entries = () => page([entry("v", { name: "Vera" })]);
+      if (by === "Cancel") fireEvent.click(await button("Cancel"));
+      else fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(toast.warning.mock.calls).toEqual([[unknown]]);
+      // The list is read anew though the save has not ended.
+      expect(await screen.findByText("Vera")).toBeInTheDocument();
+    });
+
+    it("tells afterwards that it failed after all", async () => {
+      const { fail } = await saving();
+      fireEvent.click(await button("Cancel"));
+      await act(async () => fail(refused(409, { code: "member_has_entry" })));
+      await waitFor(() =>
+        expect(toast.error.mock.calls).toEqual([["The entry for Vera was not saved."]]),
+      );
+    });
   });
 });
 
@@ -740,12 +811,12 @@ describe("typing an entry", () => {
     return screen.findByRole("dialog");
   };
 
-  it("sends what was typed, and says the address is never shown", async () => {
+  it("sends what was typed, and knows no address", async () => {
     const dialog = await opened();
-    expect(within(dialog).getByText(/never shown to others/)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(/mail|address/i);
+    expect(within(dialog).getAllByRole("textbox")).toHaveLength(3);
     await type("Name", "Vera Sommer");
     await type("Department", "Sales");
-    await type("Email", "vera@acme.de");
     await waitFor(() =>
       expect(within(dialog).getByRole("option", { name: "Ben Acker" })).toBeInTheDocument(),
     );
@@ -763,7 +834,6 @@ describe("typing an entry", () => {
             name: "Vera Sommer",
             department: "Sales",
             jobTitle: null,
-            mail: "vera@acme.de",
             memberId: "m7",
           },
         ],
@@ -771,7 +841,6 @@ describe("typing an entry", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(await screen.findByText("Vera Sommer")).toBeInTheDocument();
-    expect(document.body.innerHTML).not.toContain("vera@acme.de");
   });
 
   it("needs a name, and asks nobody without one", async () => {
@@ -789,7 +858,6 @@ describe("typing an entry", () => {
     ["department", "value_error", "Department", /No email address here/],
     ["jobTitle", "value_error", "Job title", /No email address here/],
     ["job_title", "string_too_long", "Job title", /too long/],
-    ["mail", "string_pattern_mismatch", "Email", /not an email address/],
   ])("says beside %s what is wrong (%s)", async (where, kind, label, text) => {
     await opened();
     await type("Name", "Vera");
@@ -807,6 +875,51 @@ describe("typing an entry", () => {
     expect(await field("Name")).toHaveValue("Vera");
     fireEvent.change(wrong, { target: { value: "y" } });
     expect(wrong).not.toHaveAttribute("aria-invalid");
+  });
+
+  it.each([
+    ["en", "This person has an entry already."],
+    ["de", "Diese Person hat schon einen Eintrag."],
+  ] as const)("says beside the choice that they have an entry already (%s)", async (lang, text) => {
+    permissions = MANAGER;
+    show(lang);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /Manage|Verwalten/ }));
+    fireEvent.click(await button(/^(Add somebody|Person eintragen)$/));
+    await type("Name", "Vera");
+    api.post.mockRejectedValue(refused(409, { code: "member_has_entry" }));
+    fireEvent.click(await button(/^(Save|Speichern)$/));
+    await waitFor(async () => expect(await field("In oc8")).toHaveAccessibleDescription(text));
+    expect(await field("In oc8")).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("tells members of the same name apart, and has a word for one without a name", async () => {
+    members = [
+      { id: "m1", displayName: "Ben Acker", email: "ben@acme.de" },
+      { id: "m2", displayName: "Ben Acker", email: "b.acker@acme.de" },
+      { id: "m3", displayName: "Ida Berg", email: "ida@acme.de" },
+      { id: "m4", displayName: "", subject: "u-4" },
+    ];
+    const dialog = await opened();
+    await within(dialog).findByRole("option", { name: "Ida Berg" });
+    expect(
+      within(dialog)
+        .getAllByRole("option")
+        .map((one) => one.textContent),
+    ).toEqual([
+      "Nobody",
+      "Ben Acker (ben@acme.de)",
+      "Ben Acker (b.acker@acme.de)",
+      "Ida Berg",
+      "u-4",
+    ]);
+  });
+
+  it("says that the members could not be loaded", async () => {
+    members = null;
+    await opened();
+    await pass(10_000);
+    expect(await field("In oc8")).toHaveAccessibleDescription(/could not be loaded/);
   });
 
   it("says beside the choice that this member is gone", async () => {
@@ -828,15 +941,12 @@ describe("typing an entry", () => {
     expect(document.body).not.toHaveTextContent("raw words");
   });
 
-  it("changes only what was changed: an address there is not known here", async () => {
+  it("changes only what was changed", async () => {
     entries = () => page([entry("a", { department: "Sales", jobTitle: "Driver" })]);
     await manage();
     fireEvent.click(await button("Change Person a"));
     expect(await field("Department")).toHaveValue("Sales");
-    expect(await field("Email")).toHaveValue("");
-    expect(
-      within(screen.getByRole("dialog")).getByText(/An address that was saved stays/),
-    ).toBeInTheDocument();
+    expect(await field("In oc8")).toHaveDisplayValue("Leave as it is");
     await type("Department", "");
     api.patch.mockResolvedValue(entry("a"));
     await save();

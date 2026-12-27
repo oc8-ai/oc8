@@ -18,7 +18,13 @@ import {
   type EntryChange,
 } from "@/lib/directory-api";
 import { useT } from "@/lib/i18n";
-import { directoryName, entryErrorText, failedText, namelessText } from "./directory-texts";
+import {
+  directoryName,
+  entryErrorText,
+  failedText,
+  mayShowAgainText,
+  namelessText,
+} from "./directory-texts";
 import { EntryDialog } from "./entry-dialog";
 import { Microsoft } from "./microsoft";
 import { PagedList } from "./paged-list";
@@ -43,10 +49,10 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
     if (enabled) {
       const ok = await confirm({
         title: t("Switch off “Who's who”?", "„Wer ist wer“ ausschalten?"),
-        description: t(
+        description: `${t(
           "Then only who manages the users sees this page. What was read from Microsoft is deleted. What was typed stays.",
           "Dann sieht diese Seite nur noch, wer die Benutzer verwaltet. Was aus Microsoft gelesen wurde, wird gelöscht. Was eingetippt wurde, bleibt.",
-        ),
+        )} ${mayShowAgainText(t)}`,
         confirmLabel: t("Switch off", "Ausschalten"),
         cancelLabel: t("Cancel", "Abbrechen"),
       });
@@ -70,8 +76,8 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
         {!enabled && (
           <p className="text-sm text-muted-foreground">
             {t(
-              "Everybody who may see the company overview will then see the name, department and job title of all colleagues. Nobody sees email addresses, or who uses oc8.",
-              "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. Weder E-Mail-Adressen noch, wer oc8 nutzt, sind dort zu sehen.",
+              "Everybody who may see the company overview will then see the name, department and job title of all colleagues, and nothing else.",
+              "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen, sonst nichts.",
             )}
           </p>
         )}
@@ -80,7 +86,8 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
             {t(
               "oc8 then also reads your colleagues from Microsoft.",
               "oc8 liest die Kollegen dann auch aus Microsoft.",
-            )}
+            )}{" "}
+            {mayShowAgainText(t)}
           </p>
         )}
       </div>
@@ -133,12 +140,12 @@ function Entries() {
       title: fill(t("Delete {name}?", "{name} löschen?"), { name: entry.name ?? namelessText(t) }),
       description: entry.hidden
         ? t(
-            "The person stays hidden, oc8 remembers that internally. But afterwards nobody can see who this entry was. If you want them back in the list, show them again first.",
-            "Die Person bleibt ausgeblendet, das merkt sich oc8 intern. Danach kann aber niemand mehr sehen, wer dieser Eintrag war. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
+            "The name is not kept. The person stays hidden as far as oc8 knows them by their Microsoft ID or their oc8 account. If you want them back in the list, show them again first.",
+            "Der Name wird nicht gespeichert. Die Person bleibt ausgeblendet, soweit oc8 sie über ihre Microsoft-Kennung oder ihr oc8-Konto kennt. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
           )
         : t(
-            "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed.",
-            "Das löscht nur den eingetippten Eintrag. Wer in oc8 oder in Microsoft ist, steht weiter in der Liste.",
+            "This deletes only the typed entry. Whoever was read from Microsoft is still listed. While nobody was, so is everybody in oc8.",
+            "Das löscht nur den eingetippten Eintrag. Wer aus Microsoft gelesen wurde, steht weiter in der Liste. Solange das niemand ist, auch alle in oc8.",
           ),
       confirmLabel: t("Delete", "Löschen"),
       cancelLabel: t("Cancel", "Abbrechen"),
@@ -158,8 +165,8 @@ function Entries() {
       )}
       <Note>
         {t(
-          "Hiding takes out the whole person, with every entry of the same address. If several people share an address, such as info@, it hides all of them. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it.",
-          "Ausblenden nimmt die ganze Person heraus, mit jedem Eintrag derselben Adresse. Teilen sich mehrere eine Adresse, etwa info@, blendet es alle aus. Wer in oc8 ist, steht auch ohne Eintrag in der Liste: Zum Ausblenden trag die Person mit ihrer E-Mail-Adresse ein und blende sie dann aus.",
+          "Hiding takes out the whole person, as far as oc8 knows which entries are theirs. To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it.",
+          "Ausblenden nimmt die ganze Person heraus, soweit oc8 weiß, welche Einträge zu ihr gehören. Steht jemand ohne Eintrag in der Liste, trag die Person ein, wähle, wer sie in oc8 ist, und blende sie dann aus.",
         )}
       </Note>
       <Button ref={add} size="sm" onClick={(event) => edit(event.currentTarget, null)}>

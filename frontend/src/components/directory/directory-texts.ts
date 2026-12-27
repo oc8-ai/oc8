@@ -11,6 +11,14 @@ export const directoryName = (t: T) => t("Who's who", "Wer ist wer");
 export const namelessText = (t: T) =>
   t("Hidden person, name not kept", "Ausgeblendete Person, Name nicht gespeichert");
 
+/** Somebody hidden of whom neither Microsoft's id nor an account in oc8 is known is not
+ *  found again once the list is made from something else. */
+export const mayShowAgainText = (t: T) =>
+  t(
+    "People who are hidden now may show again afterwards. Please check that then.",
+    "Wer jetzt ausgeblendet ist, kann danach wieder erscheinen. Bitte prüfe das dann.",
+  );
+
 export const failedText = (t: T) =>
   t("That did not work. Please try again.", "Das hat nicht geklappt. Bitte versuch es erneut.");
 
@@ -36,7 +44,6 @@ const FIELDS: Record<string, Field> = {
   department: "department",
   jobTitle: "jobTitle",
   job_title: "jobTitle",
-  mail: "mail",
   memberId: "memberId",
   member_id: "memberId",
 };
@@ -45,7 +52,6 @@ export const nameMissingText = (t: T) => t("Please type a name.", "Bitte gib ein
 
 function fieldText(field: Field, kind: unknown, t: T): string {
   if (kind === "string_too_long") return t("This is too long.", "Das ist zu lang.");
-  if (field === "mail") return t("This is not an email address.", "Das ist keine E-Mail-Adresse.");
   if (field === "memberId") return memberGoneText(t);
   if (kind === "value_error") {
     return t(
@@ -64,6 +70,11 @@ const memberGoneText = (t: T) =>
 /** What is wrong with which field, as the server says it. Empty: it is not about one. */
 export function fieldErrors(error: unknown, t: T): FieldErrors {
   if (refusalCode(error) === "unknown_member") return { memberId: memberGoneText(t) };
+  if (refusalCode(error) === "member_has_entry") {
+    return {
+      memberId: t("This person has an entry already.", "Diese Person hat schon einen Eintrag."),
+    };
+  }
   if (!(error instanceof ApiError) || error.status !== 422) return {};
   const detail = (error.body as { detail?: unknown } | null | undefined)?.detail;
   if (!Array.isArray(detail)) return {};

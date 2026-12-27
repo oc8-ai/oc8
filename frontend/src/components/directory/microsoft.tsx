@@ -6,12 +6,12 @@ import { Warning } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
 import { Button } from "@/components/ui/button";
 import { useFocusAfterMore } from "@/components/world/load-more";
-import { Section } from "@/components/world/thing-parts";
+import { Note, Section } from "@/components/world/thing-parts";
 import { formatCount, formatWhen } from "@/components/world/world-texts";
 import { refusalCode } from "@/lib/data-rights-api";
 import { useReadDirectoryAnew, useReadMicrosoft, type DirectorySource } from "@/lib/directory-api";
 import { useLang, useT } from "@/lib/i18n";
-import { failedText } from "./directory-texts";
+import { failedText, mayShowAgainText } from "./directory-texts";
 
 export function Microsoft({ source }: { source: DirectorySource | null }) {
   const t = useT();
@@ -27,6 +27,12 @@ export function Microsoft({ source }: { source: DirectorySource | null }) {
           )}
         </p>
       )}
+      <Note>
+        {t(
+          "Once people were read from Microsoft, the list shows them and the typed entries. Until then it shows everybody in oc8 by name, and the typed entries. Whoever uses oc8 but is missing at Microsoft has to be typed.",
+          "Sind Personen aus Microsoft gelesen, zeigt die Liste diese und die eingetippten Einträge. Bis dahin zeigt sie alle in oc8 mit Namen und die eingetippten Einträge. Wer oc8 nutzt, aber bei Microsoft fehlt, muss eingetippt werden.",
+        )}
+      </Note>
     </Section>
   );
 }
@@ -81,6 +87,8 @@ function Reading({ source }: { source: DirectorySource }) {
           </p>
         )}
       </div>
+      {/* The first one makes the list from something else. */}
+      {readAt === null && <p className="text-sm">{mayShowAgainText(t)}</p>}
       <div className="flex flex-wrap gap-2">
         {asks && (
           <Button

@@ -50,12 +50,11 @@ export interface DirectorySettings {
   source: DirectorySource | null;
 }
 
-/** What may be typed. An address and a member are never given out again. */
+/** What may be typed. Which member it is, is never given out again. */
 export interface TypedEntry {
   name: string;
   department: string | null;
   jobTitle: string | null;
-  mail: string | null;
   memberId: string | null;
 }
 
