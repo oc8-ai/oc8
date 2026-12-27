@@ -607,6 +607,16 @@ describe("Microsoft", () => {
     expect(document.body).not.toHaveFocus();
   });
 
+  it.each([
+    ["en", "Nothing was read yet: the Microsoft 365 capa is switched off."],
+    ["de", "Es wurde noch nichts gelesen: Die Capa Microsoft 365 ist ausgeschaltet."],
+  ] as const)("says that nothing was read before the capa was off (%s)", async (lang, text) => {
+    const never = microsoft({ state: "not_enabled", readAt: null, people: 0 });
+    const inside = await showSource(never, lang);
+    expect(inside.getByRole("status")).toHaveTextContent(text);
+    expect(inside.getByRole("status")).not.toHaveTextContent(/any more|last|nicht mehr|zuletzt/);
+  });
+
   it("offers nothing that would be refused while the capa is switched off", async () => {
     const inside = await showSource(microsoft({ state: "not_enabled" }));
     expect(inside.getByText("120 people")).toBeInTheDocument();

@@ -6860,6 +6860,9 @@ msgstr ""
 msgid "Nothing was read yet, and this page has stopped looking."
 msgstr ""
 
+msgid "Nothing was read yet: the Microsoft 365 capa is switched off."
+msgstr ""
+
 msgid "Nothing was saved."
 msgstr ""
 

@@ -158,7 +158,7 @@ function Reading({
 }
 
 function State({
-  source: { state, people, found },
+  source: { state, readAt, people, found },
   count,
   stopped,
 }: {
@@ -239,6 +239,16 @@ function State({
         </>
       );
     case "not_enabled":
+      if (readAt === null) {
+        return (
+          <p>
+            {t(
+              "Nothing was read yet: the Microsoft 365 capa is switched off.",
+              "Es wurde noch nichts gelesen: Die Capa Microsoft 365 ist ausgeschaltet.",
+            )}
+          </p>
+        );
+      }
       return (
         <>
           {known}
