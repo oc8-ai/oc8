@@ -105,6 +105,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await decide_service.wait_for_recordings(
             within_s=decide_service.SHUTDOWN_RECORDING_TIMEOUT_S
         )
+        # Sign-ins being renewed: longer than the provider may take to answer.
+        from oc8.oauth import tokens
+
+        await tokens.wait_for_renewals(within_s=tokens.BUSY_AFTER_S)
         await dispose_engine()
         shutdown_observability()
 
@@ -165,10 +169,24 @@ def create_app(
         with runtime_composition.activate():
             return await call_next(request)
 
+    @app.middleware("http")
+    async def keep_the_map_out_of_caches(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """Names of customers and members' own mails are not left on a disk after signing
+        out. Here, and not at each route, so that refusals and errors have it too."""
+        response = await call_next(request)
+        if request.url.path.startswith("/api/v1/world/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     if settings.otel_enabled:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-        FastAPIInstrumentor.instrument_app(app)
+        from oc8.observability import mask_url
+
+        FastAPIInstrumentor.instrument_app(app, server_request_hook=mask_url)
 
     @app.exception_handler(TenantInactive)
     async def tenant_inactive(request: Request, exc: TenantInactive) -> JSONResponse:

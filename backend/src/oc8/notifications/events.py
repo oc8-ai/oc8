@@ -520,13 +520,18 @@ async def clarification_addressees(
     both cases only those the answer rule admits (`workspace.queue.
     may_answer_clarification`, the one `answer_clarification` applies). A
     question of Oscar's is asked of the member he is talking to, and of nobody
-    else (`copilot.privacy`)."""
+    else (`copilot.privacy`), one that rests on a member's own mails of them."""
     from oc8.authz.scope import scope_for_member
+    from oc8.data_rights.results import for_one_alone
     from oc8.workspace.queue import may_answer_clarification
 
     conversation = await _of_a_chat_with_oscar(db, run)
     if conversation is not None:
         return conversation
+    alone = await for_one_alone(db, [run.id])
+    if run.id in alone:
+        only = await db.get(m.OrgMember, alone[run.id]) if alone[run.id] else None
+        return [only.id] if only is not None and only.deleted_at is None else []
     person = (await resolve_acting_person(db, run)).member_id
     department_id = await db.scalar(select(m.Agent.department_id).where(m.Agent.id == agent_id))
     answerers: list[uuid.UUID] = []
@@ -572,21 +577,26 @@ async def _chat_asker(db: AsyncSession, run: m.AgentRun) -> tuple[str, list[uuid
 async def _question_withheld(
     db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID, *, in_chat: bool
 ) -> bool:
-    """Whether the member a chat's or Oscar's question goes to is told that
+    """Whether the one member a question goes to is told that
     `run` asks, but not what: they may neither answer it (a colleague wrote the
     turn, say) nor see what it read (R58, R94)."""
     from oc8.authz.scope import scope_for_member
-    from oc8.data_rights.results import hidden_among
+    from oc8.data_rights.results import asked_of_another, hidden_among
     from oc8.runtime.person import may_answer_its_question
-    from oc8.workspace.queue import may_answer_clarification
+    from oc8.workspace.queue import answering_department
 
+    if await asked_of_another(db, run.id, member_id):
+        return True
     if not await hidden_among(db, [run.id], member_id=member_id):
         return False
     member = await db.get_one(m.OrgMember, member_id)
     if in_chat:
         return not may_answer_its_question(run.context or {}, member)
     scope = await scope_for_member(db, member, token_role=member.last_token_role)
-    return not await may_answer_clarification(db, agent_id=run.agent_id, scope=scope)
+    department = await answering_department(
+        db, run_id=run.id, agent_id=run.agent_id, scope=scope, member_id=member_id
+    )
+    return department is None
 
 
 async def on_clarification_created(
@@ -599,6 +609,8 @@ async def on_clarification_created(
     door (the app, or the executor's reply on Telegram) already carries it."""
 
     async def _hook() -> None:
+        from oc8.data_rights.results import for_one_alone
+
         chat = await _chat_asker(db, run)
         if chat is not None:
             link, members = chat
@@ -611,7 +623,11 @@ async def on_clarification_created(
         body: Localized = (question, question)
         # One member's own, whether or not they may answer; anybody else
         # addressed may.
-        personal = chat is not None or await _of_a_chat_with_oscar(db, run) is not None
+        personal = (
+            chat is not None
+            or await _of_a_chat_with_oscar(db, run) is not None
+            or run.id in await for_one_alone(db, [run.id])
+        )
         if personal and members:
             if await _question_withheld(db, run, members[0], in_chat=chat is not None):
                 body = WITHHELD
@@ -731,6 +747,36 @@ async def on_source_stopped(db: AsyncSession, source: m.WorldSource) -> None:
         )
 
     await _guarded(db, f"stopped source {source.id}", _hook)
+
+
+async def on_own_source_stopped(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, source_id: uuid.UUID
+) -> None:
+    """Tell a member, and nobody else, that their own appointments or mails are no longer
+    read. Called once, with the stop (`world.own.sync`). It says no more than that, and not
+    why, as the login need not be to blame: it also goes to a locked phone."""
+
+    async def _hook() -> None:
+        await notify(
+            db,
+            tenant_id=tenant_id,
+            member_ids=[member_id],
+            kind="world.own_stopped",
+            subject_id=source_id,
+            title=(
+                "One of your own accounts is no longer read",
+                "Eines deiner eigenen Konten wird nicht mehr gelesen",
+            ),
+            body=(
+                "Oscar no longer gets anything new from it. Under Connections you see what to do.",
+                "Oscar bekommt daraus nichts Neues mehr. Unter Verbindungen siehst du, was zu "
+                "tun ist.",
+            ),
+            link="/connections",
+            classification="internal",
+        )
+
+    await _guarded(db, f"stopped own source {source_id}", _hook)
 
 
 async def on_agents_wait_for_a_decision(

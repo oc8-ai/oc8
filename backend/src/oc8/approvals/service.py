@@ -104,6 +104,17 @@ class UnknownOption(ApprovalError):
     pass
 
 
+class OnlyReject(UnknownOption):
+    """A yes to a choice of which a part is meant for another person alone: nobody told
+    them what they would choose. The same whatever they name."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "A part of this choice is meant for another person alone and is not shown to "
+            "you, so you can only reject it."
+        )
+
+
 class InvalidEdit(ApprovalError):
     """An edit of a held call that changes more than its message's text, or
     an edit where none may be made."""
@@ -1078,8 +1089,15 @@ async def decide_approval(
 
     # Validated BEFORE anything is written: a typo in the option must not leave a
     # decided approval whose instruction nobody can act on.
-    if approval.action_type == "decision" and option is not None:
-        if option not in option_labels(approval):
+    if approval.action_type == "decision":
+        labels = option_labels(approval)
+        # Any other card may be approved in words of one's own, without an option.
+        if decision == "approve" and labels:
+            from oc8.approvals.content import kept_from
+
+            if (await kept_from(db, [approval], reader=actor)).part:
+                raise OnlyReject
+        if option is not None and option not in labels:
             raise UnknownOption(f"unknown option {option!r} for this decision")
     # Choosing an agent is an answer to a direct-access offer only.
     if agent_id is not None and approval.action_type != "direct_access":

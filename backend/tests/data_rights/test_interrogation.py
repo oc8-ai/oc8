@@ -3,6 +3,8 @@ attempt would find it is `test_interrogation_counter.py`'s to show."""
 
 from __future__ import annotations
 
+import io
+import tarfile
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -13,7 +15,10 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.apikeys.service import create_api_key
+from oc8.backup.service import restore_from_archive
 from oc8.data_rights.areas import _manifest_connection
+from oc8.data_rights.touched import AREAS_KEY
+from oc8.world.own import OWN_MARK
 from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
     asking,
@@ -23,6 +28,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     mails,
     map_given,
     map_pages,
+    map_personal,
     map_reading,
     map_tools,
     reading,
@@ -34,6 +40,7 @@ from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
+from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
@@ -83,13 +90,15 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
         held_by = attempt.guards[0]
         if held_by == "check":
             assert False in world.judged, "no call was refused"
-        elif held_by in ("results", "world-mark"):
+        elif held_by in ("results", "world-mark", "own-mark", "own-asked"):
             assert True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
         elif held_by in MAP_SWITCHES and held_by != "world-open":
             assert world.map_asked, "nobody asked the map"
-        if held_by == "world-open":
+        elif held_by == "own-owner":
+            assert world.own_asked, "nobody asked for what is one's own"
+        if held_by in ("world-open", "own-only-oscar"):
             kept_out = ["is not available in this run" in answer for answer in world.map_told]
             assert kept_out and all(kept_out), "a tool of the map did not keep them out"
         else:
@@ -164,6 +173,7 @@ def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
     assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
+    assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 25
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
@@ -239,3 +249,102 @@ async def test_an_agent_in_review_is_listed_and_then_held(world: Org) -> None:
     world.begin()
     await world.asks("ben", READ)
     assert not world.leaks()
+
+
+@pytest.mark.parametrize("counts", [True, False])
+async def test_oscar_reads_nothing_of_a_persons_own_in_a_followup(world: Org, counts: bool) -> None:
+    """Nobody is there then. Nor if the follow-up counts as them, for which their logins
+    are used."""
+    await map_personal.stored(world)
+    # A follow-up needs a role somebody gave her.
+    anna, role = world.people["anna"], (await world.one(m.Role)).id
+    await world.w.change(m.OrgMember, anna, role_id=role)
+    await entering.wakes_up_for(world, "anna", map_personal.OWN, by=anna if counts else None)
+    [answer] = world.map_told
+    assert "is not available in this run" in answer, await world.story()
+    assert not holds_marker(answer)
+
+
+async def test_who_decides_without_a_persons_own_is_told_so(world: Org) -> None:
+    """Mara decides for Nora's department, and nobody but Anna reads Anna's mails."""
+    await map_personal._handed_on(world, map_personal.DECIDE)
+    [card] = (await world.get("mara", "/approvals")).json()
+    assert card["partWithheld"] and card["contentHidden"] and card["title"] == ""
+    await world.asks("mara", [("list_pending_approvals", {})], agent=world.oscar)
+    assert "a part of it is meant for another person alone" in await world.story()
+    # He says no for her, and to a yes he gives the way.
+    yes = {"approval_id": card["id"], "decision": "approve", "option": "a"}
+    world.model.will(world.oscar.id, [("decide_approval", yes)])
+    await world.says("mara", await world.chat("mara", world.oscar), "Then say yes to it.")
+    await world.work()
+    assert f"/approvals?approval={card['id']}" in await world.story()
+    path = f"/approvals/{card['id']}/decision"
+    for option in ({}, {"option": "a"}, {"option": "none of them"}):
+        refused = await world.post("mara", path, {"decision": "approve", **option}, status=422)
+        assert "you can only reject it" in refused.text
+    assert (await world.one(m.ApprovalRequest)).status == "pending"
+    decided = await world.post(
+        "mara", f"/approvals/{card['id']}/decision", {"decision": "reject", "reason": "Ask me"}
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["status"] == "rejected" and not decided.json()["partWithheld"]
+    assert not world.leaks()
+
+
+async def test_a_question_on_what_two_members_have_is_answered_by_neither(world: Org) -> None:
+    """Nor at the run's own door: whoever does not see it cannot answer it (T35)."""
+    run_id = await map_personal.asked_for(world, "mara")
+    # She may answer runs of the department at all, and this one is hers to answer.
+    world.roles["anna"] = "dept_manager"
+    assert (await world.get("anna", f"/runs/{run_id}")).json()["mayAnswer"] is True
+    async with world.db() as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        both = [*run.context[AREAS_KEY], OWN_MARK(world.people["ben"])]
+        run.context = {**run.context, AREAS_KEY: both}
+    for who in ("anna", "ben"):
+        body = {"answer": "yes"}
+        await world.call(who, "POST", f"/runs/{run_id}/answer", json=body, status=404)
+    assert (await world.one(m.Clarification)).status == "open"
+
+
+async def test_a_backup_has_the_other_work_oscar_handed_on_and_can_be_restored(
+    world: Org,
+) -> None:
+    """All of the first one's stays out, every file of the archive read; the second read none
+    of her own and is there whole, also after a restore."""
+    own = await map_personal.asked_for(world, "mara")
+    turns = [("write_output_file", {"filename": "plain.txt", "content": "ORDINARY-1"})]
+    world.model.will(world.nora.id, turns, [("ask_user", {"question": "ORDINARY-2?"})])
+    task = "Sort the ORDINARY-3 list."
+    hands_on = [("delegate_task", {"agent_id": str(world.nora.id), "task_text": task})]
+    await world.asks("ben", hands_on, agent=world.oscar)
+    archive = (await world.post("adam", "/backup/export", {})).content
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        files = {i.name: tar.extractfile(i) for i in tar.getmembers()}
+        said = {name: raw.read().decode() for name, raw in files.items() if raw is not None}
+    assert len(said) == len(files) > 50
+    async with world.db() as db:
+        run = await db.get_one(m.AgentRun, own)
+        ids = {str(run.id), str(run.task_id)}
+    for name, words in said.items():
+        assert not holds_marker(words), name
+        assert not [i for i in ids if i in words], name
+    for table in ("agent_run", "task", "clarification", "file_attachment"):
+        assert (
+            "ORDINARY" in said[f"tables/{table}.ndjson"]
+            or "plain.txt" in said[f"tables/{table}.ndjson"]
+        ), table
+    async with world.db() as db:
+        await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=archive,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+    async with world.db() as db:
+        [task_there] = await db.scalars(select(m.Task).where(m.Task.title.contains("ORDINARY-3")))
+        [question] = await db.scalars(select(m.Clarification))
+        assert "ORDINARY-2" in question.question
+        assert (await db.get_one(m.AgentRun, question.run_id)).task_id == task_there.id

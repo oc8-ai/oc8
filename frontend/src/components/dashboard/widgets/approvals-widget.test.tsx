@@ -231,6 +231,7 @@ describe("ApprovalsWidget", () => {
       departmentId: "dept-2",
       departmentName: "Support",
       question: "Which invoice?",
+      mayAnswer: true,
       status: "pending",
       createdAt: new Date().toISOString(),
     };
@@ -276,6 +277,7 @@ describe("ApprovalsWidget", () => {
       departmentId: "dept-2",
       departmentName: "Support",
       question: "Which invoice?",
+      mayAnswer: true,
       status: "pending",
       createdAt: new Date().toISOString(),
     };

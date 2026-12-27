@@ -17,6 +17,7 @@ import binascii
 import errno
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -32,7 +33,6 @@ import httpx
 #: agent_max_steps default is 200) never gets silently truncated here.
 MAX_ITERS = 2000
 MAX_BODY_CHARS = 1000
-PREVIEW_CHARS = 200
 #: How long a single run_shell command may run before this shell reports a
 #: timeout instead of waiting forever -- there is no outer backstop for a
 #: local subprocess the way there is for a model call (the container-level
@@ -59,10 +59,45 @@ def program_timeout_s(raw: str | None) -> float:
     return max(1.0, min(600.0, value))
 
 
-def _preview(text: str, limit: int = PREVIEW_CHARS) -> str:
-    """One log-line-safe rendering of a possibly long, multi-line value."""
-    flat = " ".join(text.split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+#: A name the log may hold: on one line, and nothing a terminal acts on.
+_LOGGABLE = re.compile(r"[\w.-]{1,128}")
+MAX_LOGGED_NAMES = 20
+
+
+def _tool_for_log(name: object, declared: dict[str, Any]) -> str:
+    """The name of a tool the run was offered (`declared` of /step). Any other is the
+    model's own words, and may hold a customer's data or a line break."""
+    known = isinstance(name, str) and name in declared and _LOGGABLE.fullmatch(name)
+    return str(name) if known else "an unknown tool"
+
+
+def _arguments_for_log(name: object, arguments: object, declared: dict[str, Any]) -> str:
+    """The names of a call's arguments that its tool declares, and how many others there
+    are. Never a value: the log leaves the container."""
+    if not isinstance(arguments, dict) or not arguments:
+        return "no named arguments"
+    fields = declared.get(name) if isinstance(name, str) else None
+    known = sorted(
+        key
+        for key in (fields if isinstance(fields, list) else ())
+        if isinstance(key, str) and key in arguments and _LOGGABLE.fullmatch(key)
+    )
+    said = ", ".join(known[:MAX_LOGGED_NAMES])
+    if len(known) > MAX_LOGGED_NAMES:
+        said += f", +{len(known) - MAX_LOGGED_NAMES} more"
+    unknown = len(arguments) - len(known)
+    if not unknown:
+        return said
+    return f"{said}, +{unknown} unknown" if said else f"{unknown} unknown"
+
+
+def _why(exc: Exception, path: str) -> str:
+    """The reason in `exc` for the log, without the file's name."""
+    text = str(exc)
+    for name in (path, path.rpartition("/")[2]):
+        if name:
+            text = text.replace(repr(name), "it").replace(name, "it")
+    return text
 
 
 def check_response(resp: httpx.Response) -> None:
@@ -315,11 +350,11 @@ def _write_input_files(files: object, *, root: str, log: Any) -> None:
                 raise InputFileRefused("not a file entry")
             write_input_file(entry, root=root)
         except InputFileRefused as exc:
-            log(f"refused to write {path!r}: {exc}")
+            log(f"refused to write a file: {_why(exc, path)}")
         except OSError as exc:
-            log(f"could not write {path!r}: {exc}")
+            log(f"could not write a file: {_why(exc, path)}")
         else:
-            log(f"wrote {path} ({entry.get('size')} bytes, file id {entry.get('file_id')})")
+            log(f"wrote a file ({entry.get('size')} bytes, file id {entry.get('file_id')})")
 
 
 #: Where a file argument names a workspace file, as the model writes it.
@@ -488,14 +523,14 @@ def rewrite_file_arguments(
                 try:
                     handed[value] = upload(value)
                 except WorkspaceFileRefused as exc:
-                    log(f"did not hand over {value!r}: {exc}")
+                    log(f"did not hand over a file: {_why(exc, value)}")
                     continue
                 except (httpx.HTTPError, ValueError) as exc:
                     # Refused, unreachable, or an answer that is not a file id:
                     # the path stays, and the control plane refuses the call.
-                    log(f"could not hand over {value!r}: {exc}")
+                    log(f"could not hand over a file: {_why(exc, value)}")
                     continue
-                log(f"handed over {value} as file id {handed[value]}")
+                log(f"handed over a file as file id {handed[value]}")
             container[key] = handed[value]
     return rewritten
 
@@ -541,6 +576,9 @@ def main() -> int:
                 _write_input_files(step.get("files"), root=workspace, log=log)
                 output = step.get("text") or output
                 calls = step.get("tool_calls") or []
+                # Absent (an older backend): the log names no tool.
+                declared = step.get("declared")
+                declared = declared if isinstance(declared, dict) else {}
                 # The control plane's go-ahead for running a local tool at all.
                 # A command runs here BEFORE /tools decides on it, so /tools'
                 # DENY would come too late. Absent (an older backend) means
@@ -567,7 +605,7 @@ def main() -> int:
                 # batch; a leading read run is overlapped on the server.
                 log(
                     f"step {step_no}: model responded, tool_calls={len(calls)} "
-                    f"text={_preview(step.get('text') or '')!r}"
+                    f"text={len(step.get('text') or '')} characters"
                 )
                 if not calls:
                     override = step.get("status_override")
@@ -624,10 +662,11 @@ def main() -> int:
                     check_response(tr)
                     results = list(tr.json().get("results") or [])
                     for i, result in enumerate(results):
-                        name = batch[i]["name"] if i < len(batch) else "?"  # noqa: B023
+                        name = batch[i]["name"] if i < len(batch) else None  # noqa: B023
+                        told = _tool_for_log(name, declared)  # noqa: B023
                         log(
-                            f"step {step_no}: tool {name} -> status={result.get('status')} "  # noqa: B023
-                            f"output={_preview(str(result.get('output', '')))!r}"
+                            f"step {step_no}: tool {told} -> status={result.get('status')}, "  # noqa: B023
+                            f"{len(str(result.get('output', '')))} characters"
                         )
                         _mirror_spill(result.get("spill"), root=workspace)
                         _write_input_files(result.get("files"), root=workspace, log=log)
@@ -639,8 +678,9 @@ def main() -> int:
                     return False
 
                 for tc in calls:
-                    args_preview = _preview(json.dumps(tc.get("arguments", {}), default=str))
-                    log(f"step {step_no}: calling tool {tc['name']} args={args_preview}")
+                    called = _tool_for_log(tc["name"], declared)
+                    given = _arguments_for_log(tc["name"], tc.get("arguments"), declared)
+                    log(f"step {step_no}: calling tool {called} with {given}")
                     name = tc["name"]
                     if name in ("run_shell", "run_program", "view_images"):
                         if _flush_batch():

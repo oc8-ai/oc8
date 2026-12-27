@@ -44,6 +44,7 @@ function open(over: Partial<Clarification>) {
     departmentName: "Vertrieb",
     question: "Welche Region?",
     status: "open",
+    mayAnswer: true,
     createdAt: new Date().toISOString(),
     ...over,
   };

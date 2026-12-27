@@ -36,6 +36,10 @@ export function NotificationSettings() {
       "Systems that are no longer read",
       "Systeme, die nicht mehr gelesen werden",
     ),
+    "world.own_stopped": t(
+      "Your own accounts that are no longer read",
+      "Eigene Konten, die nicht mehr gelesen werden",
+    ),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>

@@ -175,6 +175,19 @@ def _sender_id(payload: dict[str, Any]) -> Any:
     return who.get("id") if isinstance(who, dict) else None
 
 
+def _is_private(message: Any) -> bool:
+    """Whether `message` stands in its sender's own chat with the bot. Not so in a chat
+    the bot only reads along in for a business account."""
+    if not isinstance(message, dict) or message.get("business_connection_id"):
+        return False
+    chat = message.get("chat")
+    return isinstance(chat, dict) and chat.get("type") == "private"
+
+
+def _is_forwarded(message: dict[str, Any]) -> bool:
+    return bool(message.get("forward_origin") or message.get("forward_date"))
+
+
 def parse_callback(data: str) -> tuple[str, str, str | None] | None:
     """`<approval-id>:<verdict>[:<option>]` -> its parts, or None if it is not ours.
 
@@ -216,6 +229,7 @@ def decision_from_update(update: dict[str, Any]) -> tuple[ChannelDecision, str] 
             verdict=verdict,
             option_key=option,
             external_id=str(sender),
+            direct=_is_private(query.get("message")),
         ),
         str(query.get("id") or ""),
     )
@@ -233,6 +247,9 @@ def link_code_from_update(update: dict[str, Any]) -> tuple[str, str] | None:
     text = str(message.get("text") or "").strip()
     sender = _sender_id(message)
     if not text or sender is None:
+        return None
+    if _is_forwarded(message):
+        # Somebody else's: who passes it on has not asked to be linked.
         return None
     if text.startswith("/start"):
         parts = text.split(maxsplit=1)
@@ -281,6 +298,7 @@ def audio_from_update(update: dict[str, Any]) -> ChannelFreeText | None:
     return ChannelFreeText(
         text="",
         external_id=str(sender),
+        direct=_is_private(message),
         external_message_id=(
             f"{chat_id if chat_id is not None else sender}:{message_id}"
             if message_id is not None
@@ -297,6 +315,10 @@ def audio_from_update(update: dict[str, Any]) -> ChannelFreeText | None:
             size=_positive(media.get("file_size")),
         ),
     )
+
+
+#: Said in a group, whoever wrote there and whatever it was.
+_WRITE_DIRECTLY = "I only answer in a direct chat. Please write to me there."
 
 
 class TelegramApiError(RuntimeError):
@@ -376,7 +398,9 @@ class TelegramChannel:
         linked = link_code_from_update(dict(update))
         if linked is not None:
             code, sender = linked
-            return ChannelLink(code=code, external_id=sender)
+            return ChannelLink(
+                code=code, external_id=sender, direct=_is_private(update.get("message"))
+            )
         spoken = audio_from_update(dict(update))
         if spoken is not None:
             return spoken
@@ -387,7 +411,32 @@ class TelegramChannel:
         sender = _sender_id(message)
         if not text or sender is None:
             return None
-        return ChannelFreeText(text=text, external_id=str(sender))
+        return ChannelFreeText(text=text, external_id=str(sender), direct=_is_private(message))
+
+    def is_direct(self, external_id: str) -> bool:
+        """A person's id is a positive number, that of a group or a channel is not."""
+        return external_id.isdecimal() and int(external_id) > 0
+
+    def asked_in(self, update: Mapping[str, Any]) -> str | None:
+        """Only with a `/start`: in a group the bot may be given what people say to each
+        other. And with every button, as only who pressed it sees the answer."""
+        query = update.get("callback_query")
+        if isinstance(query, dict):
+            return str(query.get("id") or "") or None
+        message = update.get("message")
+        chat = message.get("chat") if isinstance(message, dict) else None
+        if not isinstance(chat, dict) or chat.get("type") not in ("group", "supergroup"):
+            return None
+        is_start = str(message.get("text") or "").strip().startswith("/start")
+        return str(chat.get("id")) if is_start else None
+
+    async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None:
+        query = update.get("callback_query")
+        if isinstance(query, dict):
+            await self.acknowledge(str(query.get("id")), _WRITE_DIRECTLY)
+            return
+        there = update["message"]["chat"]["id"]
+        await self._post("sendMessage", {"chat_id": there, "text": _WRITE_DIRECTLY})
 
     def capabilities(self) -> ChannelCapabilities:
         # `unsolicited=True`: unlike WhatsApp, Telegram lets a bot write to
@@ -480,6 +529,8 @@ class TelegramChannel:
         return updates, next_offset
 
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
+        if not self.is_direct(external_id):
+            return None
         payload: dict[str, Any] = {
             "chat_id": external_id,
             "text": render(notice),
@@ -502,7 +553,7 @@ class TelegramChannel:
         "this is decided" message instead would be noise about a question this
         person was never asked.
         """
-        if handle is None:
+        if handle is None or not self.is_direct(external_id):
             return
         said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
         await self._post(
@@ -532,6 +583,8 @@ class TelegramChannel:
         mode via `_to_telegram_html`, same as `deliver`/`withdraw`: the static
         strings this also carries (binding confirm/refuse, park/failure
         notices) have no markup to convert and pass through unchanged."""
+        if not self.is_direct(external_id):
+            return
         try:
             await self._post(
                 "sendMessage",

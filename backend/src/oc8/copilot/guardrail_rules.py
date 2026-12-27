@@ -1150,6 +1150,7 @@ async def record_fields_text(
     field: str | None,
     actor_member_id: uuid.UUID | None = None,
     operator: str | None = None,
+    run_id: uuid.UUID | None = None,
 ) -> str:
     """`agent.guardrails.record_fields`, for the Copilot: the record fields a
     rule on `tool` can compare, each with the check path that reads it --
@@ -1178,6 +1179,9 @@ async def record_fields_text(
     resource = read_resource(
         agent, "record_fields", connection, tool=tool, entity=entity, via="copilot"
     )
+    if run_id is not None:
+        # The names are the model's own words: by its run the log tells whose they are.
+        resource["run_id"] = str(run_id)
     async with audited(actor, agent, SETUP_READ_AUDIT, resource) as audit:
         catalog = await agent_catalog(db, agent)
         conn = next((c for c in catalog if c.connection == connection), None)

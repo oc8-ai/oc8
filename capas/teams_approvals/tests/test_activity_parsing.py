@@ -36,7 +36,7 @@ def _activity(**overrides: object) -> dict[str, object]:
         "type": "message",
         "serviceUrl": "https://smba.trafficmanager.net/teams/",
         "channelId": "msteams",
-        "conversation": {"id": "conv-1"},
+        "conversation": {"id": "a:conv-1", "conversationType": "personal"},
         "recipient": {"id": "bot-1", "name": "oc8 bot"},
         "from": {"id": "user-1", "name": "Rico"},
     }
@@ -140,3 +140,49 @@ def test_a_different_conversation_produces_a_different_external_id() -> None:
     assert isinstance(link_one, ChannelLink)
     assert isinstance(link_two, ChannelLink)
     assert link_one.external_id != link_two.external_id
+
+
+@pytest.mark.parametrize(
+    "conversation",
+    [
+        {"id": "19:abc@thread.v2", "conversationType": "groupChat"},
+        {"id": "19:abc@thread.tacv2;messageid=1", "conversationType": "channel"},
+        {"id": "a:conv-1"},
+        {"id": "a:conv-1", "conversationType": "Personal chat"},
+        # It contradicts itself.
+        {"id": "19:abc@thread.v2", "conversationType": "personal"},
+        {"conversationType": "personal"},
+    ],
+)
+def test_only_a_personal_chat_is_direct(conversation: dict[str, str]) -> None:
+    from channel.channel import parse_activity
+
+    pressed = {"payload": "00000000-0000-0000-0000-000000000003:approve"}
+    for said in ({"text": "abc123XYZ"}, {"text": "What is new?"}, {"value": pressed}):
+        elsewhere = parse_activity(_activity(conversation=conversation, **said))
+        assert elsewhere is not None and not elsewhere.direct
+        alone = parse_activity(_activity(**said))
+        assert alone is not None and alone.direct
+
+
+def test_a_link_made_in_a_personal_chat_before_still_fits() -> None:
+    """What it was stored as then."""
+    from channel.channel import parse_activity
+
+    parsed = parse_activity(_activity(text="abc123XYZ"))
+    assert parsed is not None
+    assert parsed.external_id == (
+        '{"botId": "bot-1", "channelId": "msteams", "conversationId": "a:conv-1", '
+        '"serviceUrl": "https://smba.trafficmanager.net/teams/", "userId": "user-1"}'
+    )
+
+
+def test_a_personal_chat_with_an_id_of_another_kind_can_be_written_to() -> None:
+    from channel.channel import TeamsChannel, parse_activity
+
+    channel = TeamsChannel(app_id="a", app_password="p")
+    chat = {"id": "conv-7", "conversationType": "personal"}
+    linked = parse_activity(_activity(text="abc123XYZ", conversation=chat))
+    unsaid = parse_activity(_activity(text="abc123XYZ", conversation={"id": "conv-7"}))
+    assert linked is not None and linked.direct and channel.is_direct(linked.external_id)
+    assert unsaid is not None and not channel.is_direct(unsaid.external_id)

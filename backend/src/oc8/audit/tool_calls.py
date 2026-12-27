@@ -7,7 +7,9 @@ for a chat run, the chat, so an admin can trace a call to where it came from.
 
 The result event carries the outcome and the duration and nothing else: a tool
 result can hold customer data or secrets, and the chain cannot be redacted
-afterwards.
+afterwards. For the same reason the call event leaves out the arguments of the
+tools of the company overview and of what is a member's own (`told_arguments`):
+they are what somebody looked for.
 """
 
 from __future__ import annotations
@@ -15,13 +17,33 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.audit.chain import append_event
+from oc8.world.tool_schemas import MAP_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
+
+#: Core tools whose arguments the audit does not tell. All calls of them: which one
+#: turns out private is known only after the answer, and leaving the words out of
+#: those alone would tell which they are.
+OWN_TOOL_NAMES: Final = MAP_TOOL_NAMES
+
+
+def told_arguments(
+    tool: str, arguments: Mapping[str, Any], *, core: bool, nobodys: bool
+) -> dict[str, Any]:
+    """The arguments of a call as its `tool.call:<tool>` event may tell them.
+
+    `core`: whether the call is one of the core tool of that name. A connection's tool
+    may have the same name, and what it was asked to do is always told.
+
+    `nobodys`: the call is refused and names no tool there is for the run. Nothing was
+    done, and the words may have been meant for a tool of the overview. Whoever is not
+    sure of either says no."""
+    return {} if nobodys or (core and tool in OWN_TOOL_NAMES) else dict(arguments)
 
 
 def run_link(run_id: uuid.UUID | None, context: Mapping[str, Any] | None) -> dict[str, str]:

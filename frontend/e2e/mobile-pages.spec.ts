@@ -445,6 +445,63 @@ test("the page of a thing in the company overview fits the phone", async ({ page
   expect(await overflowing(tab)).toEqual([]);
 });
 
+const HOUR = 60 * 60_000;
+/** Somebody's own appointments and mails, with words that do not fit a line. */
+const OWN_ENTRIES = [2, 26, -30].map((hours, n) => ({
+  id: `own-${n}`,
+  kind: hours < 0 ? "mail" : "appointment",
+  title: n === 1 ? "Site visit" : LONG,
+  startsAt: new Date(Date.now() + hours * HOUR).toISOString(),
+  endsAt: hours < 0 ? null : new Date(Date.now() + (hours + 1) * HOUR).toISOString(),
+  allDay: false,
+  place: n === 1 ? "Berlin" : `https://meet.example.com/${"x".repeat(80)}`,
+  outgoing: false,
+  url: "https://outlook.office.com/calendar/item",
+  account: "anna@acme.de",
+  people: [
+    { name: null, mail: `${LONG}@example.com`, role: hours < 0 ? "from" : "with" },
+    { name: "Vera Sommer", mail: "vera@solar.de", role: hours < 0 ? "to" : "with" },
+  ],
+  things: [{ refId: WORLD_THING.refId, name: LONG, kind: "company" }],
+}));
+
+const ownFixtures = (): Record<string, Fixture> => ({
+  ...pageFixtures(),
+  "/world/state": { on: true, own: true, mayCorrect: true, kinds: WORLD_KINDS },
+  "/world/own/sources": (["offered", "live", "paused"] as const).map((state, n) => ({
+    id: `source-${n}`,
+    feed: n === 1 ? "mail" : "calendar",
+    account: n === 0 ? `${LONG}@example.com` : "anna@acme.de",
+    state,
+    problem: state === "paused" ? "login_refused" : null,
+    connectionId: "c1",
+    integration: "microsoft365",
+  })),
+  "/world/own/entries": (url: URL) => ({
+    entries: OWN_ENTRIES.filter(
+      ({ kind }) => kind === (url.searchParams.has("since") ? "appointment" : "mail"),
+    ),
+    cursor: null,
+  }),
+});
+
+for (const [path, name] of [
+  ["/overview?tab=mine", "Latest mails"],
+  [`/overview/${WORLD_THING.refId}`, "Only you see this"],
+  ["/connections", "Your calendar and mails"],
+] as const) {
+  test(`what is somebody's own at ${path.split("/")[1]} fits the phone: ${name}`, async ({
+    page: tab,
+  }) => {
+    await signedInWithMockApi(tab, ownFixtures());
+    await tab.goto(path);
+    const own = tab.getByRole("region", { name });
+    await expect(own.getByRole("listitem").first()).toBeVisible();
+    await tab.waitForLoadState("networkidle");
+    expect(await overflowing(tab)).toEqual([]);
+  });
+}
+
 /** What a system answers live: more columns than fit, with long values. */
 const WIDE_ANSWER = {
   system: "warenwirtschaft",

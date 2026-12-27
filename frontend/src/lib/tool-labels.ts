@@ -171,6 +171,10 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
       return running
         ? t("Writing a note in the company overview", "Schreibt eine Notiz in die Firmenübersicht")
         : t("Wrote a note in the company overview", "Notiz in die Firmenübersicht geschrieben");
+    case "own_find":
+      return running
+        ? t("Looking in your appointments and mails", "Sieht in deinen Terminen und Mails nach")
+        : t("Looked in your appointments and mails", "In deinen Terminen und Mails nachgesehen");
     case "fetch_url":
       return running
         ? t("Opening a web page", "Öffnet eine Webseite")

@@ -495,6 +495,10 @@ services:
 
   caddy:
     restart: unless-stopped
+    # The first 12 characters of the Caddyfile's SHA-256: `up` leaves a running Caddy
+    # alone, with the old file, unless something here is new.
+    labels:
+      ai.oc8.caddyfile: "5a567ae30628"
     image: docker.io/library/caddy:2
     depends_on:
       - frontend

@@ -697,6 +697,7 @@ async def propose_solution(
             session_id=session_id,
             payload=dict(arguments),
             now=dt.datetime.now(tz=dt.UTC),
+            run_id=run.id,
         )
     except SolutionInvalid as exc:
         if exc.code == "superseded_concurrently":

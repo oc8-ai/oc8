@@ -59,10 +59,19 @@ msgstr ""
 msgid "(empty)"
 msgstr ""
 
+msgid "(new tab)"
+msgstr ""
+
 msgid "(no longer allowed by your organisation)"
 msgstr ""
 
+msgid "(No subject)"
+msgstr ""
+
 msgid "(no task)"
+msgstr ""
+
+msgid "(No title)"
 msgstr ""
 
 msgid "(opens in a new tab)"
@@ -773,6 +782,9 @@ msgstr ""
 msgid "Additional trigger"
 msgstr ""
 
+msgid "address unknown"
+msgstr ""
+
 msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
 msgstr ""
 
@@ -954,6 +966,12 @@ msgid "All apps"
 msgstr ""
 
 msgid "All batches"
+msgstr ""
+
+msgid "All day"
+msgstr ""
+
+msgid "All day until {day}"
 msgstr ""
 
 msgid "all departments"
@@ -1805,6 +1823,9 @@ msgstr ""
 msgid "cached"
 msgstr ""
 
+msgid "Calendar"
+msgstr ""
+
 msgid "Called with no arguments."
 msgstr ""
 
@@ -2237,6 +2258,9 @@ msgstr ""
 msgid "Collapse sidebar"
 msgstr ""
 
+msgid "Coming up"
+msgstr ""
+
 msgid "commands"
 msgstr ""
 
@@ -2372,6 +2396,9 @@ msgstr ""
 msgid "Connect"
 msgstr ""
 
+msgid "Connect {account} again"
+msgstr ""
+
 msgid "Connect {app} for this agent first"
 msgstr ""
 
@@ -2391,6 +2418,9 @@ msgid "Connect a system"
 msgstr ""
 
 msgid "Connect admin key for cost validation (optional)"
+msgstr ""
+
+msgid "Connect again"
 msgstr ""
 
 msgid "Connect an account to use it in oc8."
@@ -4457,6 +4487,9 @@ msgstr ""
 msgid "From (UTC)"
 msgstr ""
 
+msgid "From {people}"
+msgstr ""
+
 msgid "From a chat"
 msgstr ""
 
@@ -5186,6 +5219,9 @@ msgstr ""
 msgid "Latest"
 msgstr ""
 
+msgid "Latest mails"
+msgstr ""
+
 msgid "Lead → Team"
 msgstr ""
 
@@ -5450,6 +5486,9 @@ msgstr ""
 msgid "Looked for a tool"
 msgstr ""
 
+msgid "Looked in your appointments and mails"
+msgstr ""
+
 msgid "Looked through its notes"
 msgstr ""
 
@@ -5457,6 +5496,9 @@ msgid "Looking for a tool"
 msgstr ""
 
 msgid "Looking for the record's fields …"
+msgstr ""
+
+msgid "Looking in your appointments and mails"
 msgstr ""
 
 msgid "Looking through its notes"
@@ -5480,6 +5522,9 @@ msgstr ""
 msgid "Made an administrator"
 msgstr ""
 
+msgid "Mail"
+msgstr ""
+
 msgid "Mail server"
 msgstr ""
 
@@ -5490,6 +5535,12 @@ msgid "Mail server disabled"
 msgstr ""
 
 msgid "Mail server updated"
+msgstr ""
+
+msgid "Mails"
+msgstr ""
+
+msgid "Mails and past appointments"
 msgstr ""
 
 msgid "Make available"
@@ -5736,6 +5787,9 @@ msgid "Must match the remote collection"
 msgstr ""
 
 msgid "My connections"
+msgstr ""
+
+msgid "My day"
 msgstr ""
 
 msgid "My personal assistants"
@@ -6017,6 +6071,9 @@ msgstr ""
 msgid "No API keys yet."
 msgstr ""
 
+msgid "No appointments or mails of yours here."
+msgstr ""
+
 msgid "No approval-channel capa is installed and enabled yet."
 msgstr ""
 
@@ -6213,6 +6270,9 @@ msgid "No mail server is configured for this instance, so the invite could not b
 msgstr ""
 
 msgid "No mail server is configured for this instance, so the reset could not be emailed. Copy this link and send it to them yourself — it lets them set a new password."
+msgstr ""
+
+msgid "No mails yet."
 msgstr ""
 
 msgid "No matches"
@@ -6506,6 +6566,9 @@ msgstr ""
 msgid "Not in the company overview"
 msgstr ""
 
+msgid "Not known to be a direct chat, so nothing is sent there any more. Link it again in a direct chat with the bot."
+msgstr ""
+
 msgid "Not now"
 msgstr ""
 
@@ -6540,6 +6603,9 @@ msgid "Not set up"
 msgstr ""
 
 msgid "Not shared yet"
+msgstr ""
+
+msgid "Not switched on"
 msgstr ""
 
 msgid "Not tested"
@@ -6623,6 +6689,12 @@ msgstr ""
 msgid "Nothing on either side."
 msgstr ""
 
+msgid "Nothing planned for today."
+msgstr ""
+
+msgid "Nothing planned yet."
+msgstr ""
+
 msgid "Nothing released"
 msgstr ""
 
@@ -6689,10 +6761,19 @@ msgstr ""
 msgid "oc8 cannot check this field for this action"
 msgstr ""
 
+msgid "oc8 cannot read this right now. Connect the account again with “New connection”."
+msgstr ""
+
+msgid "oc8 cannot read this right now. Connect the account again."
+msgstr ""
+
 msgid "oc8 checks this"
 msgstr ""
 
 msgid "oc8 collects which records {system} has and recognises what belongs together. Agents and pages will use this step by step. Everyone sees only what they may see."
+msgstr ""
+
+msgid "oc8 could not check your accounts."
 msgstr ""
 
 msgid "oc8 decides anew where the others belong."
@@ -6713,6 +6794,9 @@ msgstr ""
 msgid "oc8 keeps names, status, dates and a few details such as an email address or an amount. It does not keep notes, attachments or full texts. For the overview, oc8 only reads."
 msgstr ""
 
+msgid "oc8 may not read this yet. Connect the account again and agree when you are asked."
+msgstr ""
+
 msgid "oc8 object"
 msgstr ""
 
@@ -6720,6 +6804,9 @@ msgid "oc8 reads it as a rule in the background."
 msgstr ""
 
 msgid "oc8 recognises this call"
+msgstr ""
+
+msgid "oc8 stores subject, people, time and place, never the text of a mail."
 msgstr ""
 
 msgid "oc8 tries again by itself."
@@ -6807,6 +6894,12 @@ msgid "One moment, I'm opening a new chat about it."
 msgstr ""
 
 msgid "One of the departments no longer exists."
+msgstr ""
+
+msgid "One of your accounts does not answer right now."
+msgstr ""
+
+msgid "One of your accounts is not being read."
 msgstr ""
 
 msgid "One sentence"
@@ -6912,6 +7005,9 @@ msgid "Only web searches, only for you, for this agent."
 msgstr ""
 
 msgid "Only you and Oscar read what you write here."
+msgstr ""
+
+msgid "Only you see this"
 msgstr ""
 
 msgid "Only:"
@@ -7185,6 +7281,9 @@ msgid "Pages, apps and diagrams agents write open beside the chat in a sandbox w
 msgstr ""
 
 msgid "Paid"
+msgstr ""
+
+msgid "Part of this is meant for another person alone and is not shown here."
 msgstr ""
 
 msgid "partial"
@@ -9155,6 +9254,9 @@ msgstr ""
 msgid "Something is missing in the login. Complete it under Connections."
 msgstr ""
 
+msgid "Something may still be missing here."
+msgstr ""
+
 msgid "Something went wrong"
 msgstr ""
 
@@ -9437,7 +9539,19 @@ msgstr ""
 msgid "Switch off"
 msgstr ""
 
+msgid "Switch off {account}"
+msgstr ""
+
+msgid "Switch off {account}?"
+msgstr ""
+
 msgid "Switch off {system}"
+msgstr ""
+
+msgid "Switch on"
+msgstr ""
+
+msgid "Switch on {account}"
 msgstr ""
 
 msgid "Switch schedule off"
@@ -9725,6 +9839,9 @@ msgstr ""
 msgid "That stage no longer exists."
 msgstr ""
 
+msgid "That was too much to search through at once. Please narrow it down."
+msgstr ""
+
 msgid "That would make a loop: the stage already runs before this one. Use a repeat rule to go back."
 msgstr ""
 
@@ -9909,6 +10026,9 @@ msgid "The chat was not renamed. Try again."
 msgstr ""
 
 msgid "The check failed. Please try again."
+msgstr ""
+
+msgid "The choice is between things you cannot see. You can only reject it, and say why."
 msgstr ""
 
 msgid "The choices could not be read from the connection. Type the value."
@@ -10142,6 +10262,9 @@ msgstr ""
 msgid "The new chat could not be created. Try again."
 msgstr ""
 
+msgid "The next 7 days"
+msgstr ""
+
 msgid "The note is kept at {record}. Whoever may see that can read it."
 msgstr ""
 
@@ -10206,6 +10329,9 @@ msgid "The project was not deleted. Try again."
 msgstr ""
 
 msgid "The provider needs you to sign in again. Please try once more."
+msgstr ""
+
+msgid "The question is waiting for somebody else."
 msgstr ""
 
 msgid "The question was not stopped. Try again."
@@ -10448,6 +10574,9 @@ msgstr ""
 msgid "There is no agent you may start. Create one under Agents, or ask whoever looks after the agents."
 msgstr ""
 
+msgid "There is no answer right now. oc8 tries again by itself."
+msgstr ""
+
 msgid "There is no connection. Nothing was started. Try again once it is back."
 msgstr ""
 
@@ -10524,6 +10653,9 @@ msgid "This access is not confirmed yet. Runs that need it fail until it is conf
 msgstr ""
 
 msgid "This account belongs to a different organisation than the one connected before. Please sign in with the right account."
+msgstr ""
+
+msgid "This account has no mailbox."
 msgstr ""
 
 msgid "This account is already connected by someone else."
@@ -11135,6 +11267,9 @@ msgstr ""
 msgid "To (UTC)"
 msgstr ""
 
+msgid "To {people}"
+msgstr ""
+
 msgid "To adjust it, just keep typing what should be different."
 msgstr ""
 
@@ -11190,6 +11325,9 @@ msgid "Tokens per employee"
 msgstr ""
 
 msgid "tokens per skill"
+msgstr ""
+
+msgid "Tomorrow"
 msgstr ""
 
 msgid "too big"
@@ -11310,6 +11448,9 @@ msgid "Trigger settings"
 msgstr ""
 
 msgid "Triggers"
+msgstr ""
+
+msgid "Try {account} again"
 msgstr ""
 
 msgid "Try {system} again"
@@ -11984,6 +12125,12 @@ msgstr ""
 msgid "What needs approval?"
 msgstr ""
 
+msgid "What oc8 stored of it is deleted. Nothing changes in the account itself, and it stays connected."
+msgstr ""
+
+msgid "What Oscar noted in its memory stays until you delete it: in Oscar, under Notes."
+msgstr ""
+
 msgid "What powers this agent?"
 msgstr ""
 
@@ -12134,9 +12281,6 @@ msgstr ""
 msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
 msgstr ""
 
-msgid "Whoever may decide in this department answers the question."
-msgstr ""
-
 msgid "Whoever may see this entry can read the note."
 msgstr ""
 
@@ -12152,6 +12296,9 @@ msgstr ""
 msgid "Whose access is this?"
 msgstr ""
 
+msgid "Why not?"
+msgstr ""
+
 msgid "Why this change, for whoever reads the history"
 msgstr ""
 
@@ -12162,6 +12309,9 @@ msgid "Will be created switched off; switch them on in the editor after publishi
 msgstr ""
 
 msgid "Will wait for hiring approval before it can work."
+msgstr ""
+
+msgid "With {people}"
 msgstr ""
 
 msgid "With a model, the chat offers dictation and reading answers aloud. Add speech models under Models."
@@ -12222,6 +12372,9 @@ msgid "Working on 1 thing"
 msgstr ""
 
 msgid "Working…"
+msgstr ""
+
+msgid "Works with Outlook and IMAP. Gmail, POP3, JMAP and CalDAV are not included yet."
 msgstr ""
 
 msgid "Workspace starting"
@@ -12455,6 +12608,9 @@ msgstr ""
 msgid "Your account in this organisation no longer exists."
 msgstr ""
 
+msgid "Your account is still being read. More will appear here."
+msgstr ""
+
 msgid "Your accounts and the organisation's accesses that agents work with."
 msgstr ""
 
@@ -12465,6 +12621,9 @@ msgid "Your answer was not sent. Try again."
 msgstr ""
 
 msgid "Your assigned role could not be read from the database just now. What follows is what your token carries; an assignment on top of it would not be shown. Nothing was changed."
+msgstr ""
+
+msgid "Your calendar and mails"
 msgstr ""
 
 msgid "Your changes stay in this browser; after reloading you can restore them."
@@ -12537,6 +12696,9 @@ msgid "Your organisation requires a second factor. Add another method first."
 msgstr ""
 
 msgid "Your own"
+msgstr ""
+
+msgid "Your own accounts that are no longer read"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."

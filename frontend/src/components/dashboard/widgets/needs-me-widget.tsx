@@ -14,7 +14,7 @@ import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, HelpCircle, PauseCircle, ShieldCheck } from "lucide-react";
 
 import { useApprovals, useClarifications, useRun, useRuns } from "@/lib/hooks";
-import { useWithheldText } from "@/lib/content-withheld";
+import { useApprovalWithheldText, useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import { cn } from "@/lib/utils";
@@ -69,6 +69,7 @@ export function NeedsMeWidgetBody({
   const approvalsQuery = useApprovals("pending");
   const clarificationsQuery = useClarifications();
   const withheld = useWithheldText();
+  const ofApproval = useApprovalWithheldText();
   const parkedQuery = useRuns({ state: PARKED_STATES, limit: 20 });
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -85,8 +86,8 @@ export function NeedsMeWidgetBody({
       out.push({
         kind: "approval",
         id: a.id,
-        title: a.contentHidden ? withheld : a.title,
-        withheld: a.contentHidden,
+        title: a.contentHidden ? ofApproval(a) : a.title,
+        withheld: a.contentHidden && !a.partWithheld,
         runId: a.runId ?? null,
         agentId: a.agentId,
         createdAt: a.createdAt ?? "",
@@ -130,7 +131,15 @@ export function NeedsMeWidgetBody({
       (a, b) =>
         b.weight - a.weight || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
     );
-  }, [approvalsQuery.data, clarificationsQuery.data, parkedQuery.data, agentId, t, withheld]);
+  }, [
+    approvalsQuery.data,
+    clarificationsQuery.data,
+    parkedQuery.data,
+    agentId,
+    t,
+    withheld,
+    ofApproval,
+  ]);
 
   const loading =
     approvalsQuery.isPending || clarificationsQuery.isPending || parkedQuery.isPending;

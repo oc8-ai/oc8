@@ -90,6 +90,7 @@ from oc8.copilot.guardrail_rules import (
     with_selbststaendig_rules,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
+from oc8.copilot.privacy import agent_of_chat
 from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
@@ -779,6 +780,7 @@ async def create_builder_proposal(
     now: dt.datetime,
     may_create_departments: bool = False,
     boards_tenant_wide: bool | None = None,
+    run_id: uuid.UUID | None = None,
 ) -> CopilotProposal:
     """Validate and store one builder proposal for `member`'s chat, superseding
     the chat's open draft (a builder proposal or a solution). A proposal
@@ -905,7 +907,7 @@ async def create_builder_proposal(
         db,
         tenant_id=tenant_id,
         actor_type="agent",
-        actor_id=None,
+        actor_id=await agent_of_chat(db, session_id),
         category="copilot",
         action="proposal.created",
         resource={
@@ -914,7 +916,10 @@ async def create_builder_proposal(
             "operation_count": len(steps),
             "superseded": superseded,
             "member_id": str(member.id),
+            "chat_session_id": str(session_id),
+            **({"run_id": str(run_id)} if run_id is not None else {}),
         },
+        originating_operator=member.subject,
     )
     # The replaced and the expired cards collapse live, once this commits.
     for row in [*superseded_rows, *expired_requests]:

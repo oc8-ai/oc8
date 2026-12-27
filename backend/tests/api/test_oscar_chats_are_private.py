@@ -471,6 +471,121 @@ async def test_the_audit_keeps_the_entry_and_drops_what_was_said(
         assert config.json()["events"][0]["resource"]["after"] == "be brief"
 
 
+def _proposed(chat: _Chat, member: uuid.UUID, **names: Any) -> dict[str, Any]:
+    return {
+        "category": "copilot",
+        "action": "proposal.created",
+        "resource": {"kind": "solution", "parts": [_SECRET], "member_id": str(member), **names},
+    }
+
+
+@pytest.mark.parametrize("names", ["everything", "run", "chat", "task", "member", "nothing"])
+async def test_what_oscar_proposed_is_the_members_whoever_the_entry_says_did_it(
+    app_session: AppSessionFactory, redis_url: str, names: str
+) -> None:
+    """Entries of the agent that name none, as older versions wrote them."""
+    async with _http() as c:
+        foreign = await _chat(app_session, c)
+        named = {
+            "everything": {"run_id": foreign.run, "chat_session_id": foreign.session},
+            "run": {"run_id": foreign.run},
+            "chat": {"session_id": foreign.session},
+            "task": {"task_id": foreign.task},
+        }.get(names, {})
+        async with app_session(foreign.tenant) as db:
+            mona = (await _member(db, foreign.tenant, "mona")).id
+            entry = _proposed(foreign, mona, **{k: str(v) for k, v in named.items()})
+            if names != "member":
+                del entry["resource"]["member_id"]
+            await append_event(
+                db,
+                tenant_id=foreign.tenant,
+                actor_type="agent",
+                actor_id=foreign.assistant if names == "everything" else None,
+                **entry,
+            )
+        for path in ("audit", "audit/export?format=jsonl", "audit/export?format=csv"):
+            boss = await c.get(f"/api/v1/{path}", headers=_headers(foreign.tenant, "boss"))
+            assert boss.status_code == 200 and "proposal.created" in boss.text
+            assert _SECRET not in boss.text, path
+            token = get_identity_provider().mint(
+                tenant_id=foreign.tenant, subject="mona", role="org_admin"
+            )
+            hers = await c.get(f"/api/v1/{path}", headers={"Authorization": f"Bearer {token}"})
+            # Whose it is nobody can say of the last.
+            assert (_SECRET in hers.text) is (names != "nothing"), path
+
+
+_LOOKED = {"via": "copilot", "entity": _SECRET, "field": _SECRET}
+_APPLIED = {"departments": {_SECRET: str(uuid.uuid4())}, "changes": [_SECRET]}
+
+
+@pytest.mark.parametrize("chat_is_named", [True, False])
+@pytest.mark.parametrize(
+    ("action", "said"),
+    [("agent.guardrail_setup_read", _LOOKED), ("solution.applied", _APPLIED)],
+)
+async def test_what_the_member_had_oscar_do_is_the_members(
+    app_session: AppSessionFactory,
+    redis_url: str,
+    action: str,
+    said: dict[str, Any],
+    chat_is_named: bool,
+) -> None:
+    """The names in it are Oscar's words, though the member is its actor."""
+    async with _http() as c:
+        foreign = await _chat(app_session, c)
+        async with app_session(foreign.tenant) as db:
+            made = [str(uuid.uuid4())]
+            chat = {"chat_session_id": str(foreign.session)} if chat_is_named else {}
+            await append_event(
+                db,
+                tenant_id=foreign.tenant,
+                actor_type="operator",
+                actor_id=(await _member(db, foreign.tenant, "mona")).id,
+                category="copilot",
+                action=action,
+                resource={**said, **chat, "agent_ids": made},
+            )
+        boss = await c.get("/api/v1/audit", headers=_headers(foreign.tenant, "boss"))
+        [entry] = [e for e in boss.json()["events"] if e["action"] == action]
+        assert _SECRET not in str(entry) and entry["resource"]["agent_ids"] == made
+        token = get_identity_provider().mint(
+            tenant_id=foreign.tenant, subject="mona", role="org_admin"
+        )
+        hers = await c.get("/api/v1/audit", headers={"Authorization": f"Bearer {token}"})
+        assert _SECRET in hers.text
+
+
+async def test_what_an_ordinary_agent_did_without_a_name_stays_as_it_is(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    async with _http() as c:
+        chat = await _chat(app_session, c)
+        async with app_session(chat.tenant) as db:
+            nora = m.Agent(
+                tenant_id=chat.tenant,
+                department_id=(await db.get_one(m.Agent, chat.assistant)).department_id,
+                name="Nora",
+            )
+            db.add(nora)
+            await db.flush()
+            run = m.AgentRun(tenant_id=chat.tenant, agent_id=nora.id, state="done", context={})
+            db.add(run)
+            await db.flush()
+            await append_event(
+                db,
+                tenant_id=chat.tenant,
+                actor_type="agent",
+                actor_id=None,
+                category="tool_action",
+                action="tool.call:odoo__search",
+                resource={"arguments": {"q": _SECRET}, "run_id": str(run.id)},
+            )
+        r = await c.get("/api/v1/audit", headers=_headers(chat.tenant, "boss"))
+        assert _SECRET in r.text
+
+
 async def test_files_pins_and_live_watching_follow_the_same_rule(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:

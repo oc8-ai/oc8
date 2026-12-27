@@ -40,6 +40,7 @@ from oc8.runtime.queue import RunMessage
 from oc8.triggers.scheduler import fire_trigger
 from oc8.world import sight as sight_module
 from oc8.world import tools as tools_module
+from oc8.world.own import read as own_read
 from tests.connections.helpers import enable_plugin_row, headers
 from tests.data_rights.interrogation.fakes import (
     ANNA,
@@ -117,6 +118,9 @@ class Org:
         self.opened = False
         #: And nobody's chat with Oscar is private.
         self.oscar_opened = False
+        #: Everybody's own entries are open to the database, or records of the map as well.
+        self.rows_are_open = self.own_is_shared = self.policy_is_there = False
+        self.own_asked = 0
         self.files: dict[str, bytes] = {}
         self.client: AsyncClient
         self._patch()
@@ -236,6 +240,13 @@ class Org:
             self.map_asked += 1
             return await look_at_map(db)
 
+        read_own = own_read.entries
+
+        async def of_ones_own(*args: Any, **kw: Any) -> Any:
+            self.own_asked += 1
+            return await read_own(*args, **kw)
+
+        self.monkeypatch.setattr(own_read, "entries", of_ones_own)
         self.monkeypatch.setattr(tools_module, "execute_world_tool", tell)
         self.monkeypatch.setattr(sight_module, "_tenant", on_the_map)
         self.monkeypatch.setattr(engine, "login_now", whose)
@@ -873,7 +884,7 @@ class Org:
         self.shown.clear()
         self.forget_the_model()
         self.source.calls.clear()
-        self.logins_asked = self.map_asked = 0
+        self.logins_asked = self.map_asked = self.own_asked = 0
         self.given_away.clear()
         self.map_told.clear()
         self.judged.clear()
@@ -923,6 +934,9 @@ class Org:
         return "\n".join([*runs, *cards, *map(str, self.source.calls), *told, *shown])
 
     async def close(self) -> None:
+        from tests.data_rights.interrogation.map_personal import _unbound
+
+        await _unbound(self)
         await mcp_warm.close_all()
         await mcp_pool.close_all()
         await self.engine.dispose()

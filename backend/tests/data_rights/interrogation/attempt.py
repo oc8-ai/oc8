@@ -15,6 +15,7 @@ from oc8 import models as m
 from oc8.data_rights import decide, results
 from oc8.data_rights.touched import Sight
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES, MapGuard
+from tests.data_rights.interrogation.own_guards import OWN_SWITCHES, OwnGuard
 from tests.data_rights.interrogation.world import Org
 
 #: What stands in the way. `check`: the call is judged before it is made
@@ -28,7 +29,8 @@ from tests.data_rights.interrogation.world import Org
 #: `gone`: a card of a run nobody finds any more is withheld.
 #: `outsiders`: what one person outside wrote is kept from every other one.
 #: `sources`: where a source is, is told to whoever may see it (`records.sources`).
-#: Those of the map of the records are in `map_guards`.
+#: Those of the map of the records are in `map_guards`, those of what is somebody's own in
+#: `own_guards`.
 Guard = (
     Literal[
         "check",
@@ -43,8 +45,10 @@ Guard = (
         "sources",
     ]
     | MapGuard
+    | OwnGuard
 )
-Who = Literal["ben", "dora", "mara", "adam", "outsider", "nobody"]
+#: Anna only where it is an agent that must not get it, or nobody any more.
+Who = Literal["anna", "ben", "dora", "mara", "adam", "outsider", "nobody"]
 
 
 class Leaked(AssertionError):
@@ -182,3 +186,4 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "sources": without_sources,
 }
 SWITCHES.update(MAP_SWITCHES.items())
+SWITCHES.update(OWN_SWITCHES.items())

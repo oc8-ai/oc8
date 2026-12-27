@@ -193,9 +193,9 @@ def test_a_voice_note_without_a_sender_or_file_is_ignored() -> None:
 def test_text_links_and_buttons_parse_as_before() -> None:
     channel = _channel()
     text = channel.parse_inbound({"message": {"text": "Bitte alle Tickets", "from": {"id": 42}}})
-    assert text == ChannelFreeText(text="Bitte alle Tickets", external_id="42")
+    assert text == ChannelFreeText(text="Bitte alle Tickets", external_id="42", direct=False)
     link = channel.parse_inbound({"message": {"text": "/start abc123", "from": {"id": 42}}})
-    assert link == ChannelLink(code="abc123", external_id="42")
+    assert link == ChannelLink(code="abc123", external_id="42", direct=False)
     approval = uuid.uuid4()
     pressed = channel.parse_inbound(
         {"callback_query": {"id": "cb", "data": f"{approval}:reject", "from": {"id": 42}}}

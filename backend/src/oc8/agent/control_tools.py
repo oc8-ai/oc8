@@ -55,6 +55,7 @@ from oc8.approvals import (
 )
 from oc8.approvals.repo import load_for_actor, visible_approvals
 from oc8.audit import append_event
+from oc8.audit.tool_calls import run_link
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.pdp import NOT_THIS_CONNECTION, Decision, Effect
 from oc8.authz.permissions import AGENT, APPROVAL, BUDGET, DEPARTMENT, STATISTICS, VIEW, perm
@@ -116,7 +117,7 @@ from oc8.storage.attachments import (
     is_audio,
     store_attachment_bytes,
 )
-from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS, offered_of
+from oc8.world.tool_schemas import MAP_TOOL_NAMES, MAP_TOOLS, offered_of
 
 if TYPE_CHECKING:
     from oc8.chat.context.base import Viewer
@@ -2039,7 +2040,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     READ_CHAT_FILE.name: READ_CHAT_FILE,
     FETCH_URL.name: FETCH_URL,
     WEB_SEARCH.name: WEB_SEARCH,
-    **{t.name: t for t in WORLD_TOOLS},
+    **{t.name: t for t in MAP_TOOLS},
     SEARCH_MEMORY.name: SEARCH_MEMORY,
     RENDER_COMPONENT.name: RENDER_COMPONENT,
     BOARD_WRITE.name: BOARD_WRITE,
@@ -4102,6 +4103,11 @@ _LOCK_NOT_AVAILABLE = "55P03"
 
 #: Stands for the title of a card about data the person may not see.
 _NOT_SHARED = "(not shared with this person)"
+#: They decide it all the same (`approvals.content.Kept`).
+_PART_KEPT = (
+    "(a part of it is meant for another person alone and is not shown: say so; they can "
+    "reject it here; a yes, if one is possible, is given on its page)"
+)
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
 
@@ -4736,7 +4742,7 @@ async def execute_control_tool(
     if direct_outcome is not None:
         return direct_outcome
 
-    if tc.name in WORLD_TOOL_NAMES:
+    if tc.name in MAP_TOOL_NAMES:
         if decision.effect is not Effect.ALLOW:
             return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
         from oc8.world.tools import execute_world_tool
@@ -5796,7 +5802,13 @@ async def execute_control_tool(
             # and commits with the run as an operation-less draft: something a
             # human is asked to approve that could never be applied.
             async with db.begin_nested():
-                proposal = await create_proposal(db, actor, [{**payload, "type": operation_type}])
+                run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+                proposal = await create_proposal(
+                    db,
+                    actor,
+                    [{**payload, "type": operation_type}],
+                    link=run_link(run_id, run.context if run is not None else None),
+                )
         except InvalidOperation as exc:
             from oc8.copilot.guardrail_rules import RULE_REFUSALS
 
@@ -5881,6 +5893,15 @@ async def execute_control_tool(
 
         reason = tc.arguments.get("reason")
         option = tc.arguments.get("option")
+        if verdict == "approve":
+            from oc8.approvals.content import kept_from
+
+            if (await kept_from(db, [approval_row], reader=agent_actor)).part:
+                return ControlOutcome(
+                    output="ERROR: a part of it is meant for another person alone and is not "
+                    "shown here. Tell the person so: a yes, if one is possible, is given on its "
+                    f"page, /approvals?approval={approval_row.id}. You may reject it for them."
+                )
         try:
             result = await decide_approval(
                 db,
@@ -5942,17 +5963,20 @@ async def execute_control_tool(
         # The titles go to a model, so deciding a card is not enough to have
         # them read here (`approvals.content`, R98), and this run holds what
         # the ones it is told are about.
-        from oc8.approvals.content import mark_behind, withheld_from
+        from oc8.approvals.content import kept_from, mark_behind, withheld_from
         from oc8.data_rights.touched import take_over
 
         withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
+        in_part = (await kept_from(db, rows, reader=agent_actor)).part
         told = await mark_behind(db, [r for r in rows if r.id not in withheld])
         listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
         if listing is not None and told.entries:
             await take_over(db, listing, told.entries, readers=told.readers)
+        said = {r.id: _NOT_SHARED for r in rows if r.id in withheld} | dict.fromkeys(
+            in_part, _PART_KEPT
+        )
         lines = [
-            f"- {r.id} | {_NOT_SHARED if r.id in withheld else r.title} | {r.action_type}"
-            f" | department {r.department_id}"
+            f"- {r.id} | {said.get(r.id, r.title)} | {r.action_type} | department {r.department_id}"
             for r in rows
         ]
         return ControlOutcome(output="\n".join(lines))

@@ -186,6 +186,26 @@ async def test_an_expired_solution_reads_as_expired_and_does_not_apply(
         assert applied.json()["detail"]["error"] == "solution:expired"
 
 
+async def test_the_audit_names_the_chat_a_solution_was_applied_from(
+    app_session: AppSessionFactory,
+) -> None:
+    """By it `audit._of_others_chats` finds whose the parts' keys are."""
+    office, pid = await _seed(app_session)
+    admin = _headers(office.tenant, "admin", "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        applied = await c.post(f"/api/v1/copilot/solutions/{pid}/apply", headers=admin, json={})
+        assert applied.status_code == 200, applied.text
+    async with app_session(office.tenant) as db:
+        session = await db.scalar(
+            select(CopilotProposal.session_id).where(CopilotProposal.id == pid)
+        )
+        [said] = await db.scalars(
+            select(m.AuditEvent.resource).where(m.AuditEvent.action == "solution.applied")
+        )
+    assert session is not None and said["chat_session_id"] == str(session)
+
+
 async def test_the_flow_draft_lives_seven_days_from_apply(app_session: AppSessionFactory) -> None:
     """A solution applied late in its week still leaves the editor a week:
     the draft's expiry counts from the apply, not from the proposal."""

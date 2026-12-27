@@ -47,6 +47,7 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "procedure_step_done",
         "read_chat_file",
         "read_context",
+        "own_find",
         "read_instruction_file",
         "read_reference_file",
         "read_resource",

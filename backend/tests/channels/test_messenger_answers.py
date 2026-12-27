@@ -15,7 +15,9 @@ from oc8.channels.binding import issue_code, redeem_code
 from oc8.channels.dispatch import process_inbound
 from oc8.chat.questions import parse_questions, render_questions_text
 from oc8.chat.service import create_session
+from oc8.data_rights.touched import AREAS_KEY
 from oc8.runtime.clarification import request_clarification
+from oc8.world.own import OWN_MARK
 from tests.channels.test_free_text_end_to_end import CHANNEL, FakeChannel, _grant_copilot_manage
 from tests.conftest import AppSessionFactory
 
@@ -138,6 +140,20 @@ async def test_a_numbered_reply_answers_the_parked_question(
         )
         assert [e.resource["via"] for e in audit] == [CHANNEL]
     impl.say.assert_awaited()
+
+
+async def test_what_rests_on_somebody_elses_own_words_takes_no_reply(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    run_id, _ = await _bound_member_with_parked_run(app_session, tenant, structured=True)
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.context = {**run.context, AREAS_KEY: [OWN_MARK(uuid.uuid4())]}
+    with patch("oc8.runtime.intake.publish_run"):
+        await _say(app_session, tenant, FakeChannel(), "1,3")
+    async with app_session(tenant) as db:
+        assert (await db.get_one(m.AgentRun, run_id)).state == "waiting_for_input"
 
 
 async def test_a_reply_that_fits_nothing_asks_again_and_keeps_the_question(

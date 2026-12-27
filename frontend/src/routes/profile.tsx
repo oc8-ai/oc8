@@ -926,8 +926,8 @@ function ApprovalChannelsPanel() {
         <div className="mb-4 rounded-md border border-primary/40 bg-primary/5 p-3 text-xs">
           <p className="mb-2 text-foreground/90">
             {t(
-              `Send this code to the ${channelLabel(issued.channel)} bot (e.g. /start <code>) before it expires.`,
-              `Sende diesen Code an den ${channelLabel(issued.channel)}-Bot (z. B. /start <code>), bevor er abläuft.`,
+              `Send this code to the ${channelLabel(issued.channel)} bot in a direct chat, not in a group (e.g. /start <code>), before it expires.`,
+              `Sende diesen Code dem ${channelLabel(issued.channel)}-Bot im Direktchat, nicht in einer Gruppe (z. B. /start <code>), bevor er abläuft.`,
             )}
           </p>
           <div className="flex items-center gap-2">
@@ -967,7 +967,17 @@ function ApprovalChannelsPanel() {
                     "flex items-center justify-between gap-2 rounded-md border border-border bg-background/30 px-2.5 py-1.5 text-xs",
                   )}
                 >
-                  <span className="font-medium text-foreground">{channelLabel(b.channel)}</span>
+                  <div className="min-w-0">
+                    <span className="font-medium text-foreground">{channelLabel(b.channel)}</span>
+                    {b.needsRelink && (
+                      <p className="mt-0.5 text-muted-foreground">
+                        {t(
+                          "Not known to be a direct chat, so nothing is sent there any more. Link it again in a direct chat with the bot.",
+                          "Nicht als Direktchat erkennbar, deshalb wird dorthin nichts mehr gesendet. Verknüpfe es im Direktchat mit dem Bot neu.",
+                        )}
+                      </p>
+                    )}
+                  </div>
                   {canRequest && (
                     <button
                       type="button"

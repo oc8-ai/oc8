@@ -5,24 +5,34 @@ the store holds strings only, so splitting access and refresh avoids inventing
 a JSON-value convention. `expires_at` stays a plaintext column so expiry can be
 checked without a decrypt.
 
-add/flush only, never commits -- the caller owns the transaction.
+add/flush only: the caller owns the transaction. The one exception is a token
+that has run out: it is renewed in a short transaction of its own (`_renewed`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import time
 import uuid
+from collections.abc import Coroutine
 from dataclasses import dataclass
+from typing import Any, Final
+from weakref import WeakValueDictionary
 
 import jwt as _pyjwt
-from sqlalchemy import select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.db.engine import renewal_sessions
+from oc8.db.session import tenant_session
 from oc8.oauth import certificates
 from oc8.oauth.client import ResolvedClient, resolve_client
 from oc8.oauth.errors import (
     OAuthAccountUnresolved,
+    OAuthBusy,
     OAuthConsentRequired,
     OAuthError,
     OAuthExchangeFailed,
@@ -35,6 +45,12 @@ from oc8.secrets.service import SecretNotFound, delete_secret, resolve_secret, s
 
 EXPIRY_SKEW_SECONDS = 60
 _TOKEN_KIND = "oauth_token"
+#: How long a caller waits for somebody else who is renewing the same token: longer
+#: than the provider may take to answer (`oauth.http`).
+BUSY_AFTER_S: float = 20
+#: SQLSTATEs of a lock not given within `lock_timeout`, and of a database that has no
+#: connection left.
+_BUSY: Final = frozenset({"55P03", "53300"})
 
 
 def access_ref(connection_id: uuid.UUID) -> str:
@@ -225,6 +241,15 @@ def expiry_from(expires_in: int | None) -> dt.datetime | None:
     return dt.datetime.now(tz=dt.UTC) + dt.timedelta(seconds=expires_in)
 
 
+async def hold_connection(db: AsyncSession, connection_id: uuid.UUID) -> None:
+    """Lock the connection's row until the transaction ends. Before one of its secrets is
+    written: whoever renews or removes it locks the row first too, and the other way
+    round each would wait for the other."""
+    await db.flush()
+    row = select(m.OAuthConnection.id).where(m.OAuthConnection.id == connection_id)
+    await db.execute(row.with_for_update(key_share=True))
+
+
 async def persist_tokens(
     db: AsyncSession,
     *,
@@ -233,6 +258,7 @@ async def persist_tokens(
     tokens: TokenResponse,
 ) -> None:
     """Write access (and, when rotated, refresh) into the secret store."""
+    await hold_connection(db, connection_id)
     await store_secret(
         db,
         tenant_id=tenant_id,
@@ -269,14 +295,23 @@ def _fresh_enough(conn: m.OAuthConnection) -> bool:
 
 
 async def _live_connection(
-    db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID, *, lock: bool
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    *,
+    lock: bool = False,
+    again: bool = False,
 ) -> m.OAuthConnection:
-    """The connection, usable or not at all. `lock=True` adds `FOR UPDATE` and
-    re-populates the loaded instance, so the caller sees what the row says NOW
-    rather than what it said before it waited for the lock."""
+    """The connection, usable or not at all. `again` re-populates the loaded
+    instance, so the caller sees what the row says NOW rather than what it said
+    before it waited. `lock` does too, and keeps others from renewing the token:
+    not `FOR UPDATE`, which would also wait for whoever has just stored a row
+    that names this one -- the caller itself, perhaps."""
     stmt = select(m.OAuthConnection).where(m.OAuthConnection.id == connection_id)
+    if lock or again:
+        stmt = stmt.execution_options(populate_existing=True)
     if lock:
-        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        stmt = stmt.with_for_update(key_share=True)
     conn = (await db.execute(stmt)).scalar_one_or_none()
     if conn is None or conn.tenant_id != tenant_id:
         raise OAuthReauthRequired("connection not found")
@@ -300,9 +335,12 @@ async def get_access_token(
     default (see `_scoped_token`). Omitted, or equal to that default, it changes
     nothing.
 
-    The refresh/re-mint path takes a row lock (`FOR UPDATE`) so two concurrent
-    syncs on the same connection cannot both refresh: the provider may rotate
-    the refresh token, and the loser's write would invalidate the winner's.
+    The refresh/re-mint path takes a row lock so two concurrent syncs on the same
+    connection cannot both refresh: the provider may rotate the refresh token,
+    and the loser's write would invalidate the winner's. It does so in a session
+    of its own and stores the outcome before this returns (`_renewed`); `db` is
+    not committed, and what it has loaded of the connection is read again.
+    `OAuthBusy`: somebody else held the row for `BUSY_AFTER_S`.
 
     Only that path locks. The lock used to be taken unconditionally, before
     anything had even looked at the expiry -- which was cheap while the only
@@ -311,16 +349,168 @@ async def get_access_token(
     serialised on one row for the length of a far-system round trip, on the
     common case where nothing needed refreshing at all. So: read unlocked,
     answer immediately if the token is still good, and only lock when there is
-    a write to make -- re-reading under the lock (`populate_existing`, or the
-    identity map would hand back the stale attributes we just read) so a
-    refresh that landed while we waited is used instead of repeated.
+    a write to make -- re-reading under the lock, so a refresh that landed
+    while we waited is used instead of repeated.
     """
-    conn = await _live_connection(db, tenant_id, connection_id, lock=False)
+    conn = await _live_connection(db, tenant_id, connection_id)
     if scope is not None and scope != get_provider(conn.provider).app_scope:
         return await _scoped_token(db, conn, scope)
     if _fresh_enough(conn):
         return await resolve_secret(db, tenant_id=tenant_id, ref=access_ref(connection_id))
+    return await _renewed(db, tenant_id, connection_id)
 
+
+#: One caller at a time in this process renews a connection's token. The others wait
+#: here and not for the row: they would take the few connections there are for renewals
+#: (`db.engine.renewal_sessions`) to wait with, and leave none for other sign-ins.
+_renewing: WeakValueDictionary[uuid.UUID, asyncio.Lock] = WeakValueDictionary()
+#: Renewals under way: the event loop itself does not keep a task alive.
+_under_way: set[asyncio.Task[str]] = set()
+
+
+class _OthersSeeItDifferently(Exception):
+    """The connection as the caller sees it is not what is stored."""
+
+
+async def _renewed(db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Renew the token in a short transaction of its own.
+
+    In the caller's the row would stay locked until that ends, which is the whole run
+    in the in-process engine: whoever the run itself then waits for would wait for the
+    row, without end and without Postgres seeing a deadlock. And a rollback would lose
+    the refresh token the provider has just put in place of the last one.
+
+    A connection the caller's transaction has created or changed is renewed there:
+    nobody else sees it yet, and the row is locked by that transaction already.
+
+    The caller holds a connection of the pool, so nothing here may wait for another one
+    of these: whoever has it may be waiting for the same."""
+    ends = time.monotonic() + BUSY_AFTER_S
+    turn = _renewing.setdefault(connection_id, asyncio.Lock())
+    try:
+        async with asyncio.timeout(BUSY_AFTER_S):
+            await turn.acquire()
+    except TimeoutError:
+        raise OAuthBusy("the token is being renewed by somebody else") from None
+    try:
+        while True:
+            conn = await _live_connection(db, tenant_id, connection_id, again=True)
+            if _fresh_enough(conn):
+                return await resolve_secret(db, tenant_id=tenant_id, ref=access_ref(connection_id))
+            seen = await _versions(db, tenant_id, connection_id)
+            try:
+                token = await _finished(_renew_apart(tenant_id, connection_id, seen, ends))
+            except _OthersSeeItDifferently:
+                if await _versions(db, tenant_id, connection_id) == seen:
+                    return await _renew(db, tenant_id, connection_id)
+                continue  # Somebody stored it anew in between.
+            except OAuthReauthRequired:
+                await _read_again(db, connection_id)
+                raise
+            await _read_again(db, connection_id)
+            return token
+    finally:
+        turn.release()
+
+
+async def _read_again(db: AsyncSession, connection_id: uuid.UUID) -> None:
+    """What `db` has loaded of the connection and its tokens, as stored now."""
+    stored = (
+        select(m.OAuthConnection).where(m.OAuthConnection.id == connection_id),
+        select(m.Secret).where(
+            m.Secret.name.in_((access_ref(connection_id), refresh_ref(connection_id)))
+        ),
+    )
+    for stmt in stored:
+        await db.execute(stmt.execution_options(populate_existing=True))
+
+
+async def _versions(
+    db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> frozenset[str]:
+    """Which versions of the connection and its secrets `db` sees: `xmin` is the
+    transaction that wrote a row."""
+    rows = await db.scalars(
+        text(
+            "SELECT xmin::text FROM oauth_connection WHERE id = :id UNION ALL "
+            "SELECT name || ' ' || xmin::text FROM secret "
+            "WHERE tenant_id = :tenant_id AND name IN (:access, :refresh)"
+        ),
+        {
+            "id": connection_id,
+            "tenant_id": tenant_id,
+            "access": access_ref(connection_id),
+            "refresh": refresh_ref(connection_id),
+        },
+    )
+    return frozenset(rows)
+
+
+async def _finished(work: Coroutine[Any, Any, str]) -> str:
+    """`work`, which goes on when the caller is given up: once the provider has rotated
+    the refresh token, the new one must be stored."""
+    task = asyncio.create_task(work)
+    _under_way.add(task)
+    task.add_done_callback(_ended)
+    return await asyncio.shield(task)
+
+
+def _ended(task: asyncio.Task[str]) -> None:
+    _under_way.discard(task)
+    if not task.cancelled():
+        task.exception()  # Looked at: the caller may be gone.
+
+
+async def wait_for_renewals(*, within_s: float) -> None:
+    """Before the process ends: a rotated refresh token that is not stored is lost."""
+    if _under_way:
+        await asyncio.wait(set(_under_way), timeout=within_s)
+
+
+async def _renew_apart(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, seen: frozenset[str], ends: float
+) -> str:
+    refused: OAuthReauthRequired | None = None
+    token = ""
+    sessions, places = renewal_sessions()
+    try:
+        async with asyncio.timeout(max(0, ends - time.monotonic())):
+            await places.acquire()
+    except TimeoutError:
+        raise OAuthBusy("too many tokens are being renewed at once") from None
+    try:
+        async with tenant_session(tenant_id, sessions=sessions) as own:
+            if await _versions(own, tenant_id, connection_id) != seen:
+                raise _OthersSeeItDifferently
+            await _wait_at_most(own, ends - time.monotonic())
+            try:
+                await _live_connection(own, tenant_id, connection_id, lock=True)
+                # Anew: the token the provider is about to give must not be lost to a wait.
+                await _wait_at_most(own, BUSY_AFTER_S)
+                token = await _renew(own, tenant_id, connection_id)
+            except OAuthReauthRequired as exc:
+                refused = exc  # Raised once `needs_reauth` is stored.
+    except Exception as exc:
+        # The driver's own, unwrapped, if a connection cannot even be opened.
+        said = exc.orig if isinstance(exc, DBAPIError) else exc
+        if getattr(said, "sqlstate", None) not in _BUSY:
+            raise
+        raise OAuthBusy("the token cannot be renewed now") from None
+    finally:
+        places.release()
+    if refused is not None:
+        raise refused
+    return token
+
+
+async def _wait_at_most(db: AsyncSession, seconds: float) -> None:
+    """For each lock of this transaction. Not 0, which is no limit."""
+    wait_ms = max(1, int(seconds * 1000))
+    await db.execute(select(func.set_config("lock_timeout", str(wait_ms), True)))
+
+
+async def _renew(db: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Renew the token in the transaction of `db`, under a lock on the row."""
     conn = await _live_connection(db, tenant_id, connection_id, lock=True)
     if _fresh_enough(conn):
         return await resolve_secret(db, tenant_id=tenant_id, ref=access_ref(connection_id))
@@ -699,7 +889,7 @@ async def mint_delegated_token(
     so a connection revoked or re-keyed a minute ago kept serving tokens.
     `_live_connection` is one unlocked primary-key SELECT; the round trip the
     cache exists to avoid is the JWT-sign-plus-HTTPS mint below, not this."""
-    conn = await _live_connection(db, tenant_id, connection_id, lock=False)
+    conn = await _live_connection(db, tenant_id, connection_id)
     if conn.grant_type != "service_account":
         raise ValueError(
             f"connection {connection_id} is grant_type={conn.grant_type!r}, not "

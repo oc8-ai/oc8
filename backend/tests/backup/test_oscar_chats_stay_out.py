@@ -191,6 +191,7 @@ async def _conversation(
     kb = await add(
         "knowledge_base",
         chat_session_id=session,
+        source_ids=[],
         embedding_model="x",
         kind="chat",
         status="ready",
@@ -537,7 +538,8 @@ def _read(data: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]
 async def test_no_word_of_an_oscar_chat_is_in_the_archive(
     app_session: AppSessionFactory, world: World
 ) -> None:
-    assert set(world.oscars) == set(oscar.RULES), "seed the new table above"
+    # He is no stage of a flow: `test_own_work_stays_out` has one that stays out.
+    assert set(world.oscars) | {"flow_run"} == set(oscar.RULES), "seed the new table above"
     data = await _export(app_session, world.tenant)
     manifest, tables = _read(data)
     left = {name for name, rows in tables.items() if OSCAR in json.dumps(rows)}
@@ -1456,7 +1458,7 @@ _JSON_COLUMNS: dict[str, dict[str, str]] = {
     "flow": {"layout": _SETTING},
     "flow_run": {
         "current_stages": _FIGURE,
-        "context": f"a flow's own data; Oscar is no stage of one; {_IDS}",
+        "context": f"a flow's own data; Oscar is no stage of one; {_WITH_ROW}; {_IDS}",
     },
     "flow_version": {"spec": _SETTING},
     "guardrail_modify_legacy": dict.fromkeys(("before", "after"), _SETTING),

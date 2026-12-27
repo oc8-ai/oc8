@@ -487,12 +487,23 @@ class GreenMail:
         return conn
 
     def append(
-        self, raw: bytes, *, folder: str = "INBOX", user: dict[str, str] = AGENT, seen: bool = False
+        self,
+        raw: bytes,
+        *,
+        folder: str = "INBOX",
+        user: dict[str, str] = AGENT,
+        seen: bool = False,
+        came: dt.datetime | None = None,
     ) -> None:
+        """`came`: GreenMail reads the hour as one of twelve, so 12:30 becomes 00:30. A
+        test that looks at the time names one outside that hour."""
         conn = self.imap(user)
         try:
             typ, data = conn.append(
-                folder, "(\\Seen)" if seen else None, imaplib.Time2Internaldate(time.time()), raw
+                folder,
+                "(\\Seen)" if seen else None,
+                imaplib.Time2Internaldate(came or time.time()),
+                raw,
             )
             assert typ == "OK", data
         finally:

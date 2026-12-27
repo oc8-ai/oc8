@@ -49,9 +49,12 @@ def _toml(relative: str) -> dict[str, Any]:
 def test_the_capa_is_a_tool_pack_at_version_one() -> None:
     manifest = _manifest()
     assert manifest.name == "email"
-    assert manifest.version == "1.5.5"
+    assert manifest.version == "1.6.0"
     assert manifest.type == "tool_pack"
-    assert manifest.entry_points == {"event_sources": "events.source:register"}
+    assert manifest.entry_points == {
+        "event_sources": "events.source:register",
+        "own_feeds": "own:register",
+    }
 
 
 def test_it_declares_mail_received_as_a_polled_event() -> None:

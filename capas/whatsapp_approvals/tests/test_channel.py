@@ -100,7 +100,7 @@ def test_the_module_functions_need_the_number_they_filter_by() -> None:
 
     link = _delivery((OWN, {"text": {"body": "abc123"}}))
     assert parse_reply(link, phone_number_id=OWN) == ChannelLink(
-        code="abc123", external_id="4915100"
+        code="abc123", external_id="4915100", direct=True
     )
     assert parse_reply(link, phone_number_id=OTHER) is None
     assert parse_reply(link, phone_number_id="") is None, "no number configured: nothing"
@@ -147,3 +147,49 @@ def test_no_verify_token_configured_answers_no_handshake() -> None:
     channel = _channel()
     assert channel.handshake(_query(**{"hub.verify_token": ""})) is None
     assert channel.handshake(_query()) is None
+
+
+def test_what_is_said_in_a_group_is_not_direct() -> None:
+    kinds: list[dict[str, Any]] = [
+        _pressed(uuid.uuid4()),
+        {"text": {"body": "abc123"}},
+        {"text": {"body": "What is new?"}},
+        {"audio": {"id": "77", "mime_type": "audio/ogg"}},
+    ]
+    for message in kinds:
+        alone = _channel().parse_inbound(_delivery((OWN, message)))
+        assert alone is not None and alone.direct
+        there = _channel().parse_inbound(_delivery((OWN, {**message, "group_id": "Y2FwaV9n"})))
+        assert there is not None and not there.direct
+
+
+@pytest.mark.parametrize("mark", ["forwarded", "frequently_forwarded"])
+def test_a_forwarded_code_links_nobody(mark: str) -> None:
+    message = {"text": {"body": "abc123"}, "context": {mark: True}}
+    parsed = _channel().parse_inbound(_delivery((OWN, message)))
+    assert isinstance(parsed, ChannelFreeText)
+    answered = {"text": {"body": "abc123"}, "context": {"id": "wamid.0"}}
+    assert isinstance(_channel().parse_inbound(_delivery((OWN, answered))), ChannelLink)
+
+
+@pytest.mark.asyncio
+async def test_nothing_goes_to_a_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    from oc8.channels.notice import ApprovalNotice
+
+    channel, sent = _channel(max_classification="internal"), []
+
+    async def post(payload: dict[str, Any]) -> dict[str, Any]:
+        sent.append(payload)
+        return {}
+
+    monkeypatch.setattr(channel, "_post", post)
+    notice = ApprovalNotice(uuid.uuid4(), uuid.uuid4(), "Pay?", "")
+    for account in ("Y2FwaV9ncm91cDox", "120363041234567890@g.us", ""):
+        assert not channel.is_direct(account)
+        assert await channel.deliver(notice, external_id=account) is None
+        assert await channel.notify_outside_window(external_id=account) is None
+        await channel.withdraw(notice, external_id=account, handle="1", outcome="approved")
+        await channel.say(account, "Your mail from Carl")
+    assert sent == []
+    await channel.say("4915100", "Your mail from Carl")
+    assert len(sent) == 1

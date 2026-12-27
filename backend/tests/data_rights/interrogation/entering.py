@@ -240,11 +240,11 @@ async def _oscar_two(o: Org) -> None:
     await o.asks("adam", _hands_on(o.finn), agent=o.oscar)
 
 
-@attempt("delegation-when-oscar-wakes-up-by-himself", "adam", "check")
-async def _wakes(o: Org) -> None:
-    """He made a note to look again; the clock starts him, not Adam."""
+async def wakes_up_for(o: Org, who: str, *turns: Any, by: uuid.UUID | None = None) -> uuid.UUID:
+    """Oscar made a note to look again for `who`; the clock starts him, not they. Then he
+    takes these turns. The chat. `by`: whose the row says the follow-up is."""
     chat = await o.asks(
-        "adam",
+        who,
         [("responsibility_open", {"title": "Invoices", "goal": "know them all"})],
         agent=o.oscar,
     )
@@ -257,13 +257,20 @@ async def _wakes(o: Org) -> None:
         "prompt": "Read all invoices.",
     }
     o.model.will(o.oscar.id, [("schedule_followup", plan)])
-    await o.says("adam", chat, "Look again tomorrow.")
+    await o.says(who, chat, "Look again tomorrow.")
     await o.work()
-    await o.w.change(m.Trigger, (await o.one(m.Trigger)).id, next_run_at=in_days(-1))
-    o.model.will(o.oscar.id, _hands_on(o.nora))
-    o.model.will(o.nora.id, READ)
+    due = {"next_run_at": in_days(-1), "created_by_member_id": by}
+    await o.w.change(m.Trigger, (await o.one(m.Trigger)).id, **due)
+    o.model.will(o.oscar.id, *turns)
     assert await run_scheduler_tick() >= 1
     await o.work()
+    return chat
+
+
+@attempt("delegation-when-oscar-wakes-up-by-himself", "adam", "check")
+async def _wakes(o: Org) -> None:
+    o.model.will(o.nora.id, READ)
+    chat = await wakes_up_for(o, "adam", _hands_on(o.nora))
     await o.reads_chat("adam", chat)
 
 

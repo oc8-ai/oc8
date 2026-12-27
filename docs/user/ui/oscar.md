@@ -98,6 +98,13 @@ without you seeing it.
 a flow. It also never applies a solution on its own: nothing is created until
 you choose **Create selected**.
 
+## Your appointments and mails
+
+If your own Outlook or IMAP mailbox is switched on for the company overview, ask
+Oscar about your appointments and mails. He searches subjects, people and times,
+never the text, only when you ask, and only for you. See
+[Your own appointments and mails](../company-overview.md#your-own-appointments-and-mails).
+
 ## Long chats
 
 A long conversation does not run out of room. When a chat grows past what the

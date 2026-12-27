@@ -424,6 +424,9 @@ class ApprovalDTO(CamelModel):
     #: department, state, times, who decided it and the ids of the work that
     #: waits for it are filled in.
     content_hidden: bool = False
+    #: `content_hidden`, and the reader decides it all the same: a part of it is meant for
+    #: another person alone. The page has to say so.
+    part_withheld: bool = False
 
 
 class ToolAllowRuleDTO(CamelModel):
@@ -509,6 +512,8 @@ class ClarificationDTO(CamelModel):
     #: `question`, `questions` and `context_label` left out: the reader may
     #: neither see what the run read nor answer it.
     content_hidden: bool = False
+    #: The reader answers it here: for its department, or as the one it is asked of.
+    may_answer: bool = False
 
 
 class TaskBoardRowDTO(CamelModel):
@@ -3250,6 +3255,7 @@ class NotificationSettingDTO(CamelModel):
         "trigger.paused",
         "data_rights.review",
         "world.source_stopped",
+        "world.own_stopped",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True
@@ -4228,6 +4234,70 @@ class WorldStateDTO(CamelModel):
     may_correct: bool
     #: The kinds they may see records of, not those there are any of.
     kinds: list[str]
+    #: They have calendars or mails of their own here (`/world/own`), seen by nobody else.
+    own: bool
+
+
+#: Why one's own calendar or mailbox is not read, by what helps: to sign in again, to
+#: agree to more while doing so, to choose another account; the rest is tried again.
+OwnTrouble = Literal[
+    "login_refused",
+    "scope_missing",
+    "no_mailbox",
+    "not_reachable",
+    "failed",
+]
+
+
+class OwnSourceDTO(CamelModel):
+    """One calendar or mailbox of the person who asks."""
+
+    id: uuid.UUID
+    feed: str
+    account: str
+    state: Literal["offered", "filling", "live", "paused", "off"]
+    problem: OwnTrouble | None
+    #: Its login, as `/connections/mine` has it, and what that is a login to.
+    connection_id: uuid.UUID | None
+    integration: str | None
+    #: When it was last read: the entries may be others since.
+    read_at: datetime | None
+
+
+class OwnPersonDTO(CamelModel):
+    name: str | None
+    mail: str | None
+    role: Literal["from", "to", "with"]
+
+
+class OwnThingDTO(CamelModel):
+    ref_id: uuid.UUID
+    name: str
+    kind: str
+
+
+class OwnEntryDTO(CamelModel):
+    """An appointment or a mail of the person who asks: its headers, never a text of it."""
+
+    id: uuid.UUID
+    kind: Literal["appointment", "mail"]
+    title: str
+    #: Of an all-day one midnight UTC of its first day and of the day after its last.
+    starts_at: datetime
+    ends_at: datetime | None
+    all_day: bool
+    place: str | None
+    outgoing: bool
+    url: str | None
+    account: str
+    people: list[OwnPersonDTO]
+    #: Records they see that have to do with somebody of `people`.
+    things: list[OwnThingDTO]
+
+
+class OwnEntriesDTO(CamelModel):
+    entries: list[OwnEntryDTO]
+    cursor: str | None = None
 
 
 class WorldReadingAgentDTO(CamelModel):

@@ -37,7 +37,13 @@ from oc8.connections.usable import agent_connections
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.data_rights.asker import load_chats_and_triggers, resolve_asker
 from oc8.data_rights.decide import ACCESS_REFUSED
-from oc8.data_rights.results import hidden_runs, may_see_content, readable_runs
+from oc8.data_rights.results import (
+    asked_of_another,
+    for_one_alone,
+    hidden_runs,
+    may_see_content,
+    readable_runs,
+)
 from oc8.db.lists import one_of
 from oc8.db.once import each_query_once
 from oc8.departments.repo import is_private_to
@@ -106,6 +112,8 @@ async def _refuse_anothers_run(
 async def _takes_words_of(
     db: DbSession, actor: HumanActor, run_row: m.AgentRun, *, answer: bool
 ) -> bool:
+    if answer and await asked_of_another(db, run_row.id, actor.member.id):
+        return False
     return _takes_words(await whose_run(db, run_row), actor, answer=answer)
 
 
@@ -157,12 +165,14 @@ async def reader_doors_of(
     cancellable: frozenset[uuid.UUID] = frozenset()
     whose: dict[uuid.UUID, Whose] = {}
     private: frozenset[uuid.UUID] = frozenset()
+    alone: dict[uuid.UUID, uuid.UUID | None] = {}
     if going:
         control = await resolve_run_reach(request, db, actor, RUN_CONTROL)
         answerable = await _reached(db, control, actor, going)
         stops = await resolve_cancel_reach(request, db, actor)
         cancellable = await _reached(db, stops, actor, going)
         whose = await whose_runs(db, answerable)
+        alone = await for_one_alone(db, answerable)
         private = await _agents_private_to(db, actor, {run.agent_id for run in going.values()})
     authority = await authority_for_principal(request, db, actor.principal)
     doors: dict[uuid.UUID, dict[str, Any]] = {}
@@ -185,6 +195,7 @@ async def reader_doors_of(
             doors[run.id] |= {
                 "may_answer": run.id in whose
                 and run.agent_id not in private
+                and alone.get(run.id, actor.member.id) == actor.member.id
                 and _takes_words(whose[run.id], actor, answer=True),
                 "stop_via": stop_via,
             }

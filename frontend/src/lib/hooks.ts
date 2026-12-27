@@ -204,6 +204,9 @@ export interface Approval {
   // What the card says is not for this reader: title, detail, options and the
   // rest are empty. Who asks, where and since when stay.
   contentHidden?: boolean;
+  // `contentHidden`, and the reader decides it all the same: a part of it is
+  // meant for another person alone.
+  partWithheld?: boolean;
   // "Immer erlauben" adds a visible rule to the agent (the caller may edit
   // it, and a plain hold raised the card); false: a personal approval only.
   alwaysAllowAsRule?: boolean;
@@ -258,6 +261,9 @@ export interface Clarification {
   /** `question`, `questions` and `contextLabel` left out: the reader may
    *  neither see them nor answer. */
   contentHidden?: boolean;
+  /** This reader answers it in the queue: also one asked of them alone, by an
+   *  agent of a department they have no seat in. */
+  mayAnswer: boolean;
 }
 
 /** One card on the My Work task board -- across every department the caller
@@ -4484,6 +4490,8 @@ export interface ChannelBindingDTO {
   channel: string;
   userId: string;
   bound: boolean;
+  /** Not known to be a direct chat: nothing is sent there any more. */
+  needsRelink?: boolean;
   createdAt: string;
 }
 

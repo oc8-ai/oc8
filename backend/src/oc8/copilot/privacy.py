@@ -127,6 +127,14 @@ async def oscar_run_members(
     return {row[0]: row[1] for row in rows.all()}
 
 
+async def agent_of_chat(db: AsyncSession, session_id: uuid.UUID) -> uuid.UUID | None:
+    """Who the audit names as the actor of what was proposed in a chat."""
+    found: uuid.UUID | None = await db.scalar(
+        select(ChatSession.agent_id).where(ChatSession.id == session_id)
+    )
+    return found
+
+
 async def oscar_session_members(
     db: AsyncSession, session_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, uuid.UUID | None]:

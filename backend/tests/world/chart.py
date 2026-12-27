@@ -284,7 +284,12 @@ class Chart:
     ) -> AsyncIterator[tuple[AsyncSession, WorldSight]]:
         asker = who if isinstance(who, Asker) else Asker("person", who)
         async with self.acme.app_session(self.acme.tenant) as db:
-            yield db, await world_sight(db, asker=asker, agent=agent, own_login=own_login)
+            yield (
+                db,
+                await world_sight(
+                    db, asker=asker, agent=agent, own_login=own_login, through_oscar=own_login
+                ),
+            )
 
 
 def in_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:

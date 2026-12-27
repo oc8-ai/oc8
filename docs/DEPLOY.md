@@ -1145,6 +1145,19 @@ connections themselves.
 ## Operating notes
 
 - **Logs:** `docker compose logs -f backend` (or `worker`, `scheduler`, …).
+  The backend logs method, path and status of each request, without the query
+  string, which can hold what somebody searched for or a session token, and without
+  the token of a webhook. The bundled Caddy does the same in the line it writes for
+  a request it cannot pass on.
+  - **An ingress or a proxy of your own keeps its own log**, usually with the query
+    string and the webhook's token. In nginx, log `$uri` in place of `$request`:
+    `log_format oc8 '$remote_addr "$request_method $uri" $status';` with
+    `access_log /var/log/nginx/access.log oc8;` (ingress-nginx: `log-format-upstream`
+    in its ConfigMap). A webhook's token stays in `$uri`, and nginx's error log always
+    has the full request: treat both as secret.
+  - **Logs written before this update hold session tokens and webhook tokens.** Delete
+    them, also where they are shipped to, and renew the webhooks' addresses if others
+    could read them.
 - **Backup and restore:** follow [the pilot backup/restore runbook](PILOT_BACKUP_RESTORE.md)
   and rehearse it before inviting pilot users.
 - **Reset data:** `docker compose down -v` drops the Postgres volume; the next
@@ -1155,6 +1168,35 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.89.0:** members see their own appointments and mails beside the
+  company overview, and Oscar searches them for their owner. The guide is
+  [Your own appointments and mails](user/company-overview.md#your-own-appointments-and-mails).
+  **Two migrations** (0197: three new, empty tables; 0198: an index on `agent_run`,
+  built without blocking writes, which takes a while with many runs), no new
+  environment variables, Helm chart 0.38.0.
+  - **Update the app and the capas tree together** (`microsoft365`, `email`, and the
+    three messengers).
+  - **Nothing is read of accounts connected before the upgrade** until their owner
+    switches it on. A personal account connected afterwards is read by itself.
+  - **The rows are protected per member in the database** (row-level security), not
+    only in the app. Titles and subjects are readable text there, like other content:
+    whoever has the database's administrator login can read them.
+  - **They are not in an organisation export**, nor is any work that was told of them,
+    whichever agent did it: its runs, tasks, questions, approvals and files
+    ([backup and restore](BACKUP_RESTORE.md)).
+  - **Messengers work in a direct chat only.** A link made in a group no longer
+    works, and some links made in Teams must be made again too. The profile page of
+    the person says so; nobody is notified.
+  - **A capa of your own for a messenger** must say that a message comes from a
+    direct chat, or oc8 refuses it ([plugin types](developer/plugin-types.md)).
+  - **Caddy restarts once**, as its log no longer keeps tokens. **Delete container
+    logs written before this update**: they hold session tokens (see "Logs" above).
+  - **Going back to 0.88.0:** run `alembic downgrade 0196` first, with the new
+    version still in place, then roll back app **and** capas tree. **Answer or stop
+    waiting questions and approvals first**: 0.88.0 does not know that some rest on a
+    member's own appointments or mails, and shows them in full to everybody who may
+    decide them. What was read of members' accounts is lost. After the next upgrade
+    each owner has to switch their accounts on again.
 - **Upgrading to 0.88.0:** the company overview gets its pages, notes, and
   tools for Oscar and the agents. The guide is
   [Company overview](user/company-overview.md). **One migration** (0196: one new
@@ -3160,6 +3202,13 @@ connections themselves.
 - **The four backend processes** are one image with different commands:
   `backend` (uvicorn), `worker`, `ingestion-worker`, `scheduler`. Scale or
   restart them independently with `docker compose restart <service>`.
+- **Database connections:** each of these processes opens at most 15 connections
+  to Postgres for its work (a pool of 5, and up to 10 more under load), and at
+  most 2 beside them for renewing sign-ins at Microsoft, Google and the like.
+  Those 2 are open only while a sign-in is renewed. So plan 17 per process: 68
+  for the four of this stack, and 17 for each further worker or replica. The
+  `max_connections` of Postgres (100 unless you change it) must cover that and
+  what else uses the database.
 
 ## Deliberate limits
 
@@ -3189,7 +3238,10 @@ This stack is for testing, and skips what production needs:
 - No forced TLS (http by default), no secrets manager (secrets live in `.env`),
   no HA, no backups, no OpenTelemetry collector (OTLP export is disabled by
   default; point `OTEL_EXPORTER_OTLP_ENDPOINT` at a collector and set
-  `OTEL_SDK_DISABLED=false` to use it).
+  `OTEL_SDK_DISABLED=false` to use it). With it on, the text of a database error
+  goes to the collector, and it can quote what was to be stored, such as the
+  subject of a member's own mail. So can the log. The values given to a statement
+  are in neither, nor in the log with `OC8_LOG_SQL`, which has the statements only.
 - The agent sandbox pulls its image at run time and starts sibling containers on
   the host — a standard docker-out-of-docker arrangement, fine for
   straightforward runs but not isolated the way a production runtime would be.

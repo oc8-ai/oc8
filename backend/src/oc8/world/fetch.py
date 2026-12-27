@@ -33,7 +33,7 @@ from oc8.credentials.service import CredentialFieldNotSet, test_credential
 from oc8.data_rights.touched import system_key
 from oc8.db.session import lendable, lent, tenant_session
 from oc8.guardrails.lookup import DeadlinePassed, within_deadline
-from oc8.oauth.errors import OAuthReauthRequired
+from oc8.oauth.errors import OAuthBusy, OAuthReauthRequired
 from oc8.secrets.service import SecretNotFound
 from oc8.world.contract import complete_filter, either
 from oc8.world.joins import Key
@@ -600,6 +600,8 @@ async def _launch(
         raise LoginRefused("login_incomplete") from None
     except OAuthReauthRequired:
         raise LoginRefused("login_refused") from None
+    except OAuthBusy:
+        raise SourceUnavailable("busy") from None
     except SQLAlchemyError:
         raise
     except Exception as exc:

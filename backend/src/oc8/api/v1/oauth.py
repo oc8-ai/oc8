@@ -59,6 +59,7 @@ from oc8.schemas.requests import (
     StartOAuthRequest,
 )
 from oc8.secrets.keyprovider import SecretStoreUnavailable
+from oc8.world.own.sources import connected
 from oc8.world.sources import login_edited
 
 logger = logging.getLogger(__name__)
@@ -549,6 +550,8 @@ async def _store_connection(
     await db.flush()
     if existing is not None:
         await login_edited(db, conn)
+    else:
+        await connected(db, conn)
     return conn
 
 

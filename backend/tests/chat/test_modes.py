@@ -140,6 +140,7 @@ def test_plan_allows_the_control_tools_that_only_read_or_show() -> None:
         "read_resource",
         "read_run_file",
         "procedure_step_done",
+        "own_find",
         "world_find",
         "world_look",
         "world_connect",

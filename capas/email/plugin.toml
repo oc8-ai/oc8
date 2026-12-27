@@ -63,7 +63,7 @@
 name = "email"
 category = "communication"
 label = "Email"
-version = "1.5.5"
+version = "1.6.0"
 type = "tool_pack"
 trust = "first_party"
 summary = "Give an agent its own mailbox over IMAP or POP3 and SMTP, or JMAP: read, search, send, reply and react to new mail, and use a calendar and contacts over JMAP or CalDAV/CardDAV"
@@ -74,6 +74,8 @@ capabilities = ["integration:email"]
 # agent is fixed to for this capa's tools and starts the agent per new mail.
 [plugin.entry_points]
 event_sources = "events.source:register"
+# The mails of members' own mailboxes for the company overview (IMAP).
+own_feeds = "own:register"
 
 [[plugin.triggers]]
 type = "mail.received"

@@ -29,6 +29,8 @@ from oc8.auth import get_identity_provider
 from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.main import create_app
+from oc8.notifications.events import on_clarification_created
+from oc8.world.own import OWN_MARK
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -233,6 +235,93 @@ async def test_a_reader_who_may_neither_answer_nor_see_gets_no_question(
             "Batch 'Leads Q1', row 37",
         )
     assert row["contentHidden"] is hidden
+    assert row["mayAnswer"] is (who == "hos")
+
+
+async def _asks_of(app_session: AppSessionFactory, office: _Office, *more: str) -> uuid.UUID:
+    """Nora's run was told of the mails of Tess, who sits in no department."""
+    async with app_session(office.tenant) as db:
+        tess = m.OrgMember(
+            tenant_id=office.tenant,
+            subject="tess",
+            subject_uuid=_subject_uuid("tess"),
+            display_name="Tess",
+        )
+        db.add(tess)
+        await db.flush()
+        run = await db.get_one(m.AgentRun, office.sales_run)
+        run.context = {**run.context, AREAS_KEY: [OWN_MARK(tess.id), *more]}
+        return tess.id
+
+
+async def test_what_rests_on_a_members_own_words_is_asked_of_them_alone(
+    app_session: AppSessionFactory, queue: _FakeQueue
+) -> None:
+    """She sees and answers this one and no other; who answers for the department sees that
+    a question waits, and answers it on no way."""
+    office = await _office(app_session)
+    await _asks_of(app_session, office)
+    path = f"/api/v1/clarifications/{office.sales_clar}/answer"
+    async with _http() as http:
+        for who, role in (("hos", "member"), ("ada", "org_admin")):
+            headers = _headers(office.tenant, who, role)
+            got = await http.get("/api/v1/clarifications", headers=headers)
+            [row] = [r for r in got.json() if r["id"] == str(office.sales_clar)]
+            assert row["contentHidden"] and "Rabattstufe" not in got.text, got.text
+            assert not row["mayAnswer"]
+            refused = await http.post(path, json={"answer": "2"}, headers=headers)
+            missing = await http.post(
+                f"/api/v1/clarifications/{uuid.uuid4()}/answer",
+                json={"answer": "2"},
+                headers=headers,
+            )
+            assert refused.status_code == missing.status_code == 404, refused.text
+            assert refused.json() == missing.json()
+        run = await http.get(f"/api/v1/runs/{office.sales_run}", headers=headers)
+        assert run.json()["mayAnswer"] is False and "Rabattstufe" not in run.text, run.text
+        by_run = await http.post(
+            f"/api/v1/runs/{office.sales_run}/answer", json={"answer": "2"}, headers=headers
+        )
+        assert by_run.status_code == 404, by_run.text
+
+        tess = _headers(office.tenant, "tess", "member")
+        got = await http.get("/api/v1/clarifications", headers=tess)
+        [row] = got.json()
+        assert row["question"] == "Welche Rabattstufe für Gartenholz?" and not row["contentHidden"]
+        assert row["mayAnswer"]
+        others = f"/api/v1/clarifications/{office.engineering_clar}/answer"
+        assert (await http.post(others, json={"answer": "2"}, headers=tess)).status_code == 404
+        answered = await http.post(path, json={"answer": "Stufe 2"}, headers=tess)
+        assert answered.status_code == 200, answered.text
+    assert queue.enqueued == [(office.sales_run, office.tenant)]
+
+
+async def test_and_they_alone_are_told_of_it(app_session: AppSessionFactory) -> None:
+    office = await _office(app_session)
+    tess = await _asks_of(app_session, office)
+    async with app_session(office.tenant) as db:
+        run = await db.get_one(m.AgentRun, office.sales_run)
+        question = await db.get_one(m.Clarification, office.sales_clar)
+        await on_clarification_created(db, run, question)
+        [notice] = await db.scalars(select(m.MemberNotification))
+        assert notice.member_id == tess and "Rabattstufe" in str(notice.body)
+
+
+@pytest.mark.parametrize("more", ["of-somebody-else", "of-a-system"])
+async def test_nor_of_them_if_it_rests_on_more_than_they_may_see(
+    app_session: AppSessionFactory, more: str
+) -> None:
+    office = await _office(app_session)
+    other = OWN_MARK(uuid.uuid4()) if more == "of-somebody-else" else f"{uuid.uuid4()}:accounting"
+    await _asks_of(app_session, office, other)
+    async with _http() as http:
+        tess = _headers(office.tenant, "tess", "member")
+        got = await http.get("/api/v1/clarifications", headers=tess)
+        [row] = got.json()
+        assert row["contentHidden"] and "Rabattstufe" not in got.text, got.text
+        assert not row["mayAnswer"]
+        path = f"/api/v1/clarifications/{office.sales_clar}/answer"
+        assert (await http.post(path, json={"answer": "2"}, headers=tess)).status_code == 404
 
 
 # ----------------------------------------------------------------------- 16

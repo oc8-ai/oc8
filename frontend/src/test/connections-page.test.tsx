@@ -16,6 +16,7 @@ const consentUrl = vi.fn();
 const may = vi.fn();
 const capaIcon = vi.fn();
 const enable = vi.fn();
+const ownSources = vi.fn();
 
 vi.mock("@/lib/connections", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/connections")>();
@@ -89,8 +90,33 @@ vi.mock("@/components/custom-mcp-wizard", () => ({
     open ? <div role="dialog">custom-wizard</div> : null,
 }));
 vi.mock("@/components/connections/connect-dialog", () => ({
-  ConnectDialog: ({ integration, open }: { integration: string; open: boolean }) =>
-    open ? <div role="dialog">dialog:{integration}</div> : null,
+  ConnectDialog: ({
+    integration,
+    editCredentialId,
+    open,
+  }: {
+    integration: string;
+    editCredentialId?: string;
+    open: boolean;
+  }) =>
+    open ? (
+      <div role="dialog" data-edits={editCredentialId}>
+        dialog:{integration}
+      </div>
+    ) : null,
+}));
+vi.mock("@/components/world/own-sources", () => ({
+  OwnSources: ({ onReconnect }: { onReconnect: (integration: string, id: string) => void }) => (
+    <>
+      <button onClick={() => onReconnect("microsoft365", "r1")}>own oauth</button>
+      <button onClick={() => onReconnect("email", "r2")}>own mailbox</button>
+    </>
+  ),
+}));
+
+vi.mock("@/lib/world-own-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/world-own-api")>()),
+  useOwnSources: () => ({ data: ownSources() }),
 }));
 
 import { toast } from "sonner";
@@ -218,6 +244,18 @@ describe("ConnectionsPage", () => {
     complete.mockReset();
     enable.mockReset();
     enable.mockResolvedValue({});
+  });
+
+  it("connects an own source again: a sign-in anew, a mailbox by its login", () => {
+    mine.mockReturnValue({
+      data: [row({}), row({ id: "r2", kind: "credential", integration: "email" })],
+      isLoading: false,
+    });
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "own oauth" }));
+    expect(screen.getByText("dialog:microsoft365")).not.toHaveAttribute("data-edits");
+    fireEvent.click(screen.getByRole("button", { name: "own mailbox" }));
+    expect(screen.getByText("dialog:email")).toHaveAttribute("data-edits", "r2");
   });
 
   it("offers the custom server tile to plugin managers and opens the wizard", async () => {
@@ -419,6 +457,20 @@ describe("ConnectionsPage", () => {
     await waitFor(() =>
       expect(disconnect).toHaveBeenCalledWith(expect.objectContaining({ id: "r1" })),
     );
+  });
+
+  it.each([
+    ["live", true],
+    ["off", true],
+    ["offered", false],
+    [null, false],
+  ])("says that Oscar's notes stay, of an account he could read (%s)", async (state, told) => {
+    ownSources.mockReturnValue(state ? [{ id: "s1", connectionId: "r1", state }] : []);
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "anna@acme.de trennen" }));
+    const words = (await screen.findByRole("alertdialog")).textContent;
+    expect(words).toContain("Agenten können anna@acme.de dann nicht mehr nutzen.");
+    expect(words?.includes("Was Oscar sich in seinem Gedächtnis notiert hat, bleibt")).toBe(told);
   });
 
   it("asks before revoking a member's connection", async () => {

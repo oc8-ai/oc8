@@ -38,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -141,6 +141,24 @@ def addresses_connection(name: str, connection: str) -> bool:
     """Whether an advertised (or legacy dotted) name is one of `connection`'s."""
     return name.startswith(_UNSAFE.sub("_", connection) + SEPARATOR) or name.startswith(
         connection + _LEGACY_SEPARATOR
+    )
+
+
+def is_nobodys(
+    name: str,
+    *,
+    offered: Collection[str],
+    withheld: Mapping[str, Collection[str]],
+    connections: Iterable[str],
+) -> bool:
+    """Whether no connection of the run has a tool of this name, as far as that is known.
+
+    `offered`: the names the run was offered. `withheld`: for each connection that could
+    be listed, its tools the run was not offered. One that is missing there may have any
+    tool; a name that addresses a connection is taken for one of its own."""
+    return name not in offered and not any(
+        each not in withheld or name in withheld[each] or addresses_connection(name, each)
+        for each in connections
     )
 
 

@@ -148,3 +148,115 @@ describe("a withheld approval", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
+
+// Who decides it, though a part of it is told to one person alone.
+describe("an approval with a part that is for somebody else alone", () => {
+  const PART_DE =
+    "Ein Teil davon ist nur für eine andere Person bestimmt und wird hier nicht gezeigt.";
+  const PART_EN = "Part of this is meant for another person alone and is not shown here.";
+  const OUTWARD = "Dabei geht etwas nach außen, und das lässt sich nicht zurücknehmen.";
+  const PART: hooks.Approval = { ...HIDDEN, actionType: "tool_send", partWithheld: true };
+  const pane = () =>
+    show(
+      <ApprovalsWidgetBody config={{}} onConfigChange={vi.fn()} initialSelectedId="a1" inline />,
+    );
+  let decide: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    decidesEverywhere = true;
+    decide = vi.fn().mockResolvedValue({ resumed: true });
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({ data: [PART], isPending: false } as never);
+    vi.spyOn(hooks, "useDecideApproval").mockReturnValue({
+      isPending: false,
+      mutateAsync: decide,
+      mutate: decide,
+    } as never);
+  });
+
+  it.each([
+    ["de", PART_DE],
+    ["en", PART_EN],
+  ])("says so before it is decided (%s)", (lang, sentence) => {
+    window.localStorage.setItem("oc8-lang", lang);
+    pane();
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(sentence);
+    expect(screen.queryByText(/Wartet auf eine Freigabe|Waiting for an approver/)).toBeNull();
+  });
+
+  it("is approved only on a second yes that says it again", async () => {
+    pane();
+    fireEvent.click(screen.getByRole("button", { name: "Zustimmen" }));
+    expect(decide).not.toHaveBeenCalled();
+    const asked = await screen.findByRole("alertdialog");
+    expect(asked).toHaveTextContent(PART_DE);
+    expect(asked).toHaveTextContent(OUTWARD);
+    fireEvent.click(within(asked).getByRole("button", { name: "Ja, zustimmen" }));
+    expect(decide).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: "a1", decision: "approve" }),
+    );
+  });
+
+  it("is rejected with a reason", () => {
+    pane();
+    const reject = screen.getByRole("button", { name: "Ablehnen" });
+    expect(reject).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Frag Anna" } });
+    fireEvent.click(reject);
+    expect(decide).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalId: "a1", decision: "reject", reason: "Frag Anna" }),
+    );
+  });
+
+  it("offers no yes to a choice nobody showed", () => {
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [{ ...PART, actionType: "decision" }],
+      isPending: false,
+    } as never);
+    pane();
+    expect(screen.queryByRole("button", { name: "Zustimmen" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Ablehnen" })).toBeInTheDocument();
+    expect(screen.getByText(/Zur Auswahl steht etwas, das du nicht siehst/)).toBeInTheDocument();
+  });
+
+  it("leads to the decision from the dashboard and the Live tab", () => {
+    show(<NeedsMeWidget config={{}} onConfigChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: PART_DE }));
+    expect(screen.getByText("Entscheiden")).toBeInTheDocument();
+    show(<LiveWaiting agentId="a" chatRunIds={new Set()} />);
+    expect(screen.getByRole("button", { name: "Prüfen" })).toBeInTheDocument();
+  });
+
+  it("is allowed in a chat on the same second yes", async () => {
+    show(<HeldCallCard approval={PART} />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(PART_DE);
+    expect(screen.getByRole("button", { name: "Ablehnen" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Erlauben" }));
+    expect(decide).not.toHaveBeenCalled();
+    const asked = await screen.findByRole("alertdialog");
+    expect(asked).toHaveTextContent(PART_DE);
+    expect(asked).toHaveTextContent(OUTWARD);
+    fireEvent.click(within(asked).getByRole("button", { name: "Ja, zustimmen" }));
+    expect(decide.mock.calls[0][0]).toMatchObject({ approvalId: "a1", decision: "approve" });
+  });
+
+  it("is a choice in a chat that can only be rejected, with a reason", () => {
+    show(<DecisionCard approval={{ ...PART, actionType: "decision" }} mayDecide />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(PART_DE);
+    expect(screen.queryByText("Wartet auf eine Freigabe.")).toBeNull();
+    const reject = screen.getByRole("button", { name: "Ablehnen" });
+    expect(reject).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Frag Anna" } });
+    fireEvent.click(reject);
+    expect(decide.mock.calls[0][0]).toEqual({
+      approvalId: "a1",
+      decision: "reject",
+      reason: "Frag Anna",
+    });
+  });
+
+  it("is no choice in a chat for who does not decide", () => {
+    show(<DecisionCard approval={{ ...PART, actionType: "decision" }} mayDecide={false} />);
+    expect(screen.getByText("Wartet auf eine Freigabe.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

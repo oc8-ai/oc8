@@ -86,6 +86,70 @@ priority = 10
 Declared *and* offered, or it never runs — otherwise a capa could hook a
 point that never showed up on its own consent screen.
 
+### An approval channel says which messages are direct
+
+`parse_inbound` returns a `ChannelLink`, `ChannelDecision` or
+`ChannelFreeText`. Set its `direct=True` only when the platform says that the
+message was sent in a chat between that person and the bot alone, and
+`direct=False` otherwise. oc8 refuses every message without `direct=True`: no
+account is linked, nothing is decided, and Oscar does not read it. A capa that
+never sets `direct` can therefore not be used with Oscar, and a warning in the
+log names it.
+
+Three optional methods go with it (`backend/src/oc8/channels/base.py`):
+`point_to_direct_chat(update)` tells a group, in one fixed sentence, to write
+to the bot directly; `asked_in(update)` names that group if somebody there
+turned to the bot itself (oc8 has each answered at most once an hour, and
+none without this method); and `is_direct(external_id)` says whether an account
+that was linked earlier is such a chat. oc8 sends nothing to one that is not,
+and shows on the profile page that it has to be linked again.
+
+### A feed of a member's own appointments or mails
+
+`contrib.add_own_feed(key, feed, provider=... or credential_type=...)` lets oc8
+read the appointments (key `calendar`) or mails (key `mail`) of a member's
+**own** login. Name the one kind of login your tools sign in with. oc8 stores
+what the feed says, decides when to ask, and shows it to that member and their
+Oscar alone. With `needs_scopes`, any one of the scopes opens the feed;
+`reads(values)` says whether a login of that type has such a feed at all. The
+contract is `backend/src/oc8/world/own/contract.py`; `capas/email/own` and
+`capas/microsoft365/own` are examples.
+
+`feed.changes(login, token, window)` is an async iterator. It yields:
+
+| | |
+|--|--|
+| `OwnChange` | An entry as it is now: its id there, kind, title, times, and if known place, people and link |
+| `OwnGone` | The id of one that is no longer there |
+| `OwnToken` | Where to go on from. Stored together with everything before it |
+
+**Never hand over** the text of a mail or an appointment, a preview or an
+attachment. Drop them while you read the answer. Put none of them, no subject
+and no address into a log line or an error.
+
+**Times** carry their zone. An all-day appointment is days, not a moment: hand
+over `days(first, after)`, and never turn its midnight into UTC.
+
+**Tokens:**
+
+- Yield one after each page and at the end. oc8 may stop after any of them and
+  calls again with it, also in the midst of the first reading.
+- Without a token, yield everything in the window. When that has ended, oc8
+  removes what did not come. So raise if a page or a folder could not be read;
+  leave out a single entry that cannot be read, and go on.
+- After 5,000 changes without a token, or with a token longer than a million
+  characters, the feed has failed.
+- Set `is_progress=False` on a token that is no step further. An account that
+  gets no further for 24 hours is paused. That time does not run while your
+  capa is switched off.
+
+**Errors:** `ResyncRequired` (begin without a token), `LoginRefused`,
+`ScopeMissing` and `NoMailbox` (the member has to do something), `Busy` (with
+the pause asked for). Anything else is tried again later.
+
+A call is cancelled after a minute: let `CancelledError` pass. Never block the
+event loop; put slow work into a thread (`asyncio.to_thread`).
+
 ## Rules that apply to every code-carrying capa
 
 - **Only trusted capas are imported.** `trust` must be `first_party` or

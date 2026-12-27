@@ -8,6 +8,7 @@ import { Check, Pencil, Send, ShieldQuestion, X } from "lucide-react";
 import { useState } from "react";
 
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { ConfirmApprove } from "@/components/approvals/confirm-approve";
 import { SystemChangedNotice } from "@/components/connections/system-changed-notice";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion";
@@ -103,6 +104,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const standing = useStanding();
   const decide = useDecideApproval();
   const [decided, setDecided] = useState<"approved" | "rejected" | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // Edit, then send: the text and subject as the person rewrites them. Sent
   // as the call's arguments; the server refuses any other change.
@@ -110,7 +112,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const [sentEdit, setSentEdit] = useState<Record<string, unknown> | null>(null);
   const withheld = !!approval.contentHidden;
   const mayDecide =
-    !withheld &&
+    (!withheld || !!approval.partWithheld) &&
     mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
   const held = approval.toolArguments ?? {};
   const message = messageShape(held);
@@ -273,7 +275,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
         )
       )}
 
-      {withheld && <ContentWithheld className="mt-3" />}
+      {withheld && <ContentWithheld part={approval.partWithheld} className="mt-3" />}
       <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (
@@ -285,7 +287,11 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {status === null && mayDecide && (
           <>
-            <Button size="sm" disabled={decide.isPending} onClick={() => answer("approve")}>
+            <Button
+              size="sm"
+              disabled={decide.isPending}
+              onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
+            >
               {message ? <Send /> : <Check />}
               {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
             </Button>
@@ -356,6 +362,13 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
           </p>
         )}
       </div>
+
+      <ConfirmApprove
+        approval={approval}
+        open={confirming}
+        onOpenChange={setConfirming}
+        onYes={() => answer("approve")}
+      />
 
       {suggestion && approval.agentId && (
         <ApprovalRuleSuggestion

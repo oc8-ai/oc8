@@ -233,13 +233,47 @@ def _conversation_reference(activity: Mapping[str, Any]) -> dict[str, Any]:
     conversation = activity.get("conversation") or {}
     bot = activity.get("recipient") or {}
     user = activity.get("from") or {}
-    return {
+    ref = {
         "serviceUrl": activity.get("serviceUrl"),
         "channelId": activity.get("channelId"),
         "conversationId": conversation.get("id"),
         "botId": bot.get("id"),
         "userId": user.get("id"),
     }
+    if _is_personal(activity) and not _reaches_one_person(ref):
+        # Only here: the links made before this was looked at have to keep their key.
+        ref["conversationType"] = _PERSONAL
+    return ref
+
+
+#: What Teams calls a chat with the bot alone, how the ids of such chats begin, and how
+#: those of group chats, meetings and channels do.
+_PERSONAL: Final = "personal"
+_PERSONAL_ID: Final = "a:"
+_SHARED_ID: Final = "19:"
+
+
+def _is_personal(activity: Mapping[str, Any]) -> bool:
+    conversation = activity.get("conversation")
+    if not isinstance(conversation, dict) or not conversation.get("id"):
+        return False
+    return conversation.get("conversationType") == _PERSONAL and not str(
+        conversation["id"]
+    ).startswith(_SHARED_ID)
+
+
+def _reaches_one_person(conv_ref: Any) -> bool:
+    """Of a stored reference. One from before says it by its id alone."""
+    if not isinstance(conv_ref, dict):
+        return False
+    there = str(conv_ref.get("conversationId") or "")
+    if there.startswith(_SHARED_ID):
+        return False
+    return there.startswith(_PERSONAL_ID) or conv_ref.get("conversationType") == _PERSONAL
+
+
+#: Said in a group, whoever wrote there and whatever it was.
+_WRITE_DIRECTLY: Final = "I only answer in a direct chat. Please write to me there."
 
 
 def _external_id_for(activity: Mapping[str, Any]) -> str:
@@ -274,19 +308,23 @@ def parse_activity(
                 verdict=verdict,
                 option_key=option,
                 external_id=_external_id_for(activity),
+                direct=_is_personal(activity),
             )
     text = str(activity.get("text") or "").strip()
     if not text:
         return None
+    account, direct = _external_id_for(activity), _is_personal(activity)
     if " " not in text:
-        return ChannelLink(code=text, external_id=_external_id_for(activity))
-    return ChannelFreeText(text=text, external_id=_external_id_for(activity))
+        return ChannelLink(code=text, external_id=account, direct=direct)
+    return ChannelFreeText(text=text, external_id=account, direct=direct)
 
 
 class TeamsChannel:
     """Contributed to core as an `ApprovalChannel`."""
 
     channel_id = CHANNEL_ID
+    #: Whatever is linked, nothing goes but to a personal chat (`is_direct`).
+    one_to_one = True
 
     def __init__(
         self,
@@ -348,6 +386,33 @@ class TeamsChannel:
     ) -> ChannelDecision | ChannelLink | ChannelFreeText | None:
         return parse_activity(update)
 
+    def is_direct(self, external_id: str) -> bool:
+        try:
+            return _reaches_one_person(json.loads(external_id))
+        except ValueError:
+            return False
+
+    def asked_in(self, update: Mapping[str, Any]) -> str | None:
+        """Where the bot itself was mentioned: a bot may be allowed to read whatever is
+        said in a group. A channel is one place with all its threads."""
+        bot = (update.get("recipient") or {}).get("id")
+        for entity in update.get("entities") or []:
+            if not isinstance(entity, dict) or entity.get("type") != "mention":
+                continue
+            mentioned = entity.get("mentioned")
+            if bot and isinstance(mentioned, dict) and mentioned.get("id") == bot:
+                there = str((update.get("conversation") or {}).get("id") or "")
+                return there.split(";")[0] or None
+        return None
+
+    async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None:
+        """The one thing a group hears, and it takes no words from anybody."""
+        conv_ref = _conversation_reference(update)
+        activity = _activity_base(conv_ref)
+        activity["text"] = _WRITE_DIRECTLY
+        activity["textFormat"] = "plain"
+        await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
+
     async def _access_token(self) -> str:
         now = time.monotonic()
         if self._token and now < self._token_expires_at:
@@ -394,6 +459,8 @@ class TeamsChannel:
         response.raise_for_status()
 
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
+        if not self.is_direct(external_id):
+            return None
         conv_ref = json.loads(external_id)
         activity = _activity_base(conv_ref)
         activity["attachments"] = [
@@ -414,6 +481,8 @@ class TeamsChannel:
         text send if the edit fails (e.g. the activity is too old to edit);
         never raises -- the decision is already recorded, and failing here
         must not undo it."""
+        if not self.is_direct(external_id):
+            return
         conv_ref = json.loads(external_id)
         if handle is not None:
             activity = _activity_base(conv_ref)
@@ -442,6 +511,8 @@ class TeamsChannel:
             logger.warning("could not close out a Teams approval", exc_info=True)
 
     async def say(self, external_id: str, text: str) -> None:
+        if not self.is_direct(external_id):
+            return
         conv_ref = json.loads(external_id)
         activity = _activity_base(conv_ref)
         # Plain text: Teams would otherwise render markdown, so a link an

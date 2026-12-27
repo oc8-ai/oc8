@@ -7,6 +7,8 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
 import { useDecideApproval, type Approval } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -32,34 +34,37 @@ export function DecisionCard({
   const done = picked !== null || closed || approval.status !== "pending";
   const options = approval.options ?? [];
   const withheld = !!approval.contentHidden;
+  // Its options are among what is not shown to them: they can only say no.
+  const onlyReject = !!approval.partWithheld && mayDecide;
+  const [reason, setReason] = useState("");
 
-  function pick(key: string) {
+  const pick = (key: string) =>
+    send({ approvalId: approval.id, decision: "approve", option: key }, () => {
+      setPicked(key);
+      onDecided?.(key);
+    });
+
+  function send(body: Parameters<typeof decide.mutate>[0], onSuccess: () => void) {
     setError(null);
-    decide.mutate(
-      { approvalId: approval.id, decision: "approve", option: key },
-      {
-        onSuccess: () => {
-          setPicked(key);
-          onDecided?.(key);
-        },
-        onError: (e: unknown) => {
-          const status = e instanceof ApiError ? e.status : null;
-          if (status === 409) {
-            setClosed(true);
-            setError(t("Somebody already decided this.", "Das hat schon jemand entschieden."));
-          } else if (status === 403) {
-            setError(t("You may not decide this.", "Du darfst das nicht entscheiden."));
-          } else {
-            setError(
-              t(
-                "The decision was not saved. Try again.",
-                "Die Entscheidung wurde nicht gespeichert. Versuch es noch einmal.",
-              ),
-            );
-          }
-        },
+    decide.mutate(body, {
+      onSuccess,
+      onError: (e: unknown) => {
+        const status = e instanceof ApiError ? e.status : null;
+        if (status === 409) {
+          setClosed(true);
+          setError(t("Somebody already decided this.", "Das hat schon jemand entschieden."));
+        } else if (status === 403) {
+          setError(t("You may not decide this.", "Du darfst das nicht entscheiden."));
+        } else {
+          setError(
+            t(
+              "The decision was not saved. Try again.",
+              "Die Entscheidung wurde nicht gespeichert. Versuch es noch einmal.",
+            ),
+          );
+        }
       },
-    );
+    });
   }
 
   const recommended = <span className="text-micro">{t("Recommended", "Empfohlen")}</span>;
@@ -70,17 +75,40 @@ export function DecisionCard({
         <span className="text-micro">
           {done
             ? t("Decided", "Entschieden")
-            : withheld
+            : withheld && !onlyReject
               ? t("Waiting for an approver.", "Wartet auf eine Freigabe.")
               : t("Needs your decision", "Braucht deine Entscheidung")}
         </span>
       </div>
       {withheld ? (
-        <ContentWithheld />
+        <ContentWithheld part={onlyReject} />
       ) : (
         <h3 className="text-base font-semibold">{approval.title}</h3>
       )}
       {approval.detail && <p className="text-sm text-muted-foreground">{approval.detail}</p>}
+      {onlyReject && !done && (
+        <div className="space-y-2">
+          <Textarea
+            aria-label={t("Reason", "Begründung")}
+            placeholder={t("Why not?", "Warum nicht?")}
+            rows={2}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={decide.isPending || !reason.trim()}
+            onClick={() =>
+              send({ approvalId: approval.id, decision: "reject", reason: reason.trim() }, () =>
+                setClosed(true),
+              )
+            }
+          >
+            {t("Reject", "Ablehnen")}
+          </Button>
+        </div>
+      )}
       {withheld ? null : mayDecide ? (
         <div className="flex flex-wrap gap-2">
           {options.map((option) => {

@@ -717,13 +717,12 @@ async def _end_after_abandoned_call(
         await db.rollback()
 
 
-async def _forced_leg_task(
-    db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID
-) -> uuid.UUID | None:
-    """The task the force-stopped leg was working: the run's own on a resumed
-    leg, else the one the engine opened for this agent in this transaction
-    (a server-set `created_at` is the transaction's start, `now()`), so its
-    end closes that task rather than leaving it in progress on the board."""
+async def _leg_task(db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID) -> uuid.UUID | None:
+    """The task the leg was working that was stopped by force or broke: the
+    run's own, else the one its runtime opened for this agent in this
+    transaction (a server-set `created_at` is the transaction's start,
+    `now()`), so its end closes that task rather than leaving it in progress
+    on the board, with a title nobody knows whose words it is."""
     if run.task_id is not None:
         return run.task_id
     opened = (
@@ -2543,7 +2542,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     result = RunResult(
                         # None only on a first leg cut off before its task
                         # existed: the run then keeps the task it had.
-                        task_id=cast(uuid.UUID, await _forced_leg_task(db, run, agent_id)),
+                        task_id=cast(uuid.UUID, await _leg_task(db, run, agent_id)),
                         agent_id=agent_id,
                         status="interrupted",
                         output=FORCE_STOP_OUTPUT,
@@ -2581,6 +2580,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 run = refreshed
 
             if run_error is not None:
+                # A runtime that broke before it told the run which task it opened.
+                run.task_id = await _leg_task(db, run, agent.id)
                 await merge_context(db, run, {"error": run_error})
                 await settle_agent_status(db, agent, "idle")
                 # Failure-reassignment (§7): a genuinely failed sub-task (an

@@ -175,10 +175,21 @@ async def test_the_re_mint_path_still_takes_the_lock(
 ) -> None:
     """The other half of the same change: the lock is not gone, it is deferred
     to the path that writes. Two concurrent re-mints on one connection must not
-    both run -- one of them would persist a token the other has replaced."""
-    rec = _Recorder({"access_token": "at1", "expires_in": 3600})
-    oauth_http.set_transport_override(httpx.MockTransport(rec.handler))
+    both run -- one of them would persist a token the other has replaced. Held
+    while the provider is asked, and no longer: the caller's transaction may
+    last as long as a run."""
     tenant = uuid.uuid4()
+    asked = 0
+
+    async def answers(_: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        with pytest.raises(DBAPIError):
+            async with app_session(tenant) as other:
+                await other.execute(_lock_nowait(conn_id))
+        return httpx.Response(200, json={"access_token": "at1", "expires_in": 3600})
+
+    oauth_http.set_transport_override(httpx.MockTransport(answers))
     async with app_session(tenant) as setup:
         conn_id = (
             await _make_client_credentials_connection(
@@ -188,6 +199,6 @@ async def test_the_re_mint_path_still_takes_the_lock(
 
     async with app_session(tenant) as minter:
         assert await get_access_token(minter, tenant_id=tenant, connection_id=conn_id) == "at1"
-        with pytest.raises(DBAPIError):
-            async with app_session(tenant) as other:
-                await other.execute(_lock_nowait(conn_id))
+        async with app_session(tenant) as other:
+            assert (await other.execute(_lock_nowait(conn_id))).scalar_one().id == conn_id
+    assert asked == 1

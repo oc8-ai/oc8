@@ -30,16 +30,23 @@ _FORMAT = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
 #: worker's INFO they wrote a credential into the process log on every call.
 _CHATTY: Final = ("httpx", "httpcore")
 
-#: What a log line must never carry: a Telegram bot token in a URL path, and a
-#: bearer token. Defence in depth behind quieting `_CHATTY` -- anything else
-#: that logs a URL or a header is masked the same way.
+#: What a log line must never carry: a Telegram bot token in a URL path, the
+#: token of a webhook (whoever has it can start the agent; Discord has its own
+#: in the same place, after an id), and a bearer token. Defence in depth behind
+#: quieting `_CHATTY` -- anything else that logs a URL or a header is masked the
+#: same way.
 _SECRETS: Final = (
     (re.compile(r"/bot[^/\s]+/"), "/bot***/"),
+    (re.compile(r"/webhooks/[^?\s\"'<>)]+"), "/webhooks/***"),
     (re.compile(r"Bearer\s+\S+"), "Bearer ***"),
 )
 
 #: uvicorn's loggers keep their own handlers and do not propagate to root.
-_UVICORN = ("uvicorn.access", "uvicorn.error")
+#: "uvicorn.error" has none itself and hands its records to "uvicorn".
+_UVICORN = ("uvicorn", "uvicorn.access", "uvicorn.error")
+
+#: The loggers that write a line for each request or WebSocket.
+_REQUESTS = ("uvicorn.access", "uvicorn.error")
 
 
 def redact(text: str) -> str:
@@ -100,6 +107,19 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class QueryFilter(logging.Filter):
+    """Cuts the query string off a request's line. It holds what somebody searches
+    for, and the token of a WebSocket, as a browser can send that nowhere else.
+    Attached to the loggers themselves, so it holds whatever handler prints the line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                arg.partition("?")[0] if isinstance(arg, str) else arg for arg in record.args
+            )
+        return True
+
+
 def setup_logging(settings: Settings, *, root: logging.Logger | None = None) -> None:
     """Give the root logger a handler, once, and keep secrets out of it.
 
@@ -113,7 +133,8 @@ def setup_logging(settings: Settings, *, root: logging.Logger | None = None) -> 
     asserting on them there would measure pytest instead of this function.
 
     Whoever owns the handlers, every one of root's gets a `RedactingFilter`
-    (once), and httpx/httpcore are held at WARNING: their INFO request lines
+    (once), uvicorn's lines about requests lose their query string, and
+    httpx/httpcore are held at WARNING: their INFO request lines
     quote URLs that hold credentials.
     """
     root = root if root is not None else logging.getLogger()
@@ -137,3 +158,7 @@ def setup_logging(settings: Settings, *, root: logging.Logger | None = None) -> 
     for handler in handlers:
         if not any(isinstance(f, RedactingFilter) for f in handler.filters):
             handler.addFilter(RedactingFilter())
+    for name in _REQUESTS:
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, QueryFilter) for f in logger.filters):
+            logger.addFilter(QueryFilter())

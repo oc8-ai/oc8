@@ -46,6 +46,24 @@ async def test_the_boards_withhold_it_and_keep_the_rest(office: Office, path: st
         assert row["agentId"] == str(office.agent.id) and row["column"]
 
 
+@pytest.mark.parametrize("path", ["/tasks", "/departments/{team}/board"])
+async def test_handed_on_work_whose_run_nobody_finds_is_shown_to_nobody(
+    office: Office, path: str
+) -> None:
+    """Rows of runs that failed before their run named its task."""
+    asked, handed_on = await _task(office), await _task(office)
+    async with office.world.app_session(office.world.tenant) as db:
+        (await db.get_one(m.Task, handed_on)).parent_task_id = asked
+        for run in await db.scalars(select(m.AgentRun)):
+            run.task_id = None
+    for who in ("ben@acme.test", "anna@acme.test"):
+        body = (await office.get(path.format(team=office.team), who)).json()
+        by_id = {row["id"]: row for row in (body if isinstance(body, list) else body["tasks"])}
+        assert SECRET not in str(by_id[str(handed_on)]) and by_id[str(handed_on)]["contentHidden"]
+        # Of its own text, as somebody or a schedule gave it.
+        assert by_id[str(asked)]["title"] == SECRET
+
+
 async def test_whoever_decides_a_card_is_not_told_its_task(office: Office) -> None:
     """They read the card, not the work behind it."""
     team = await office.world.team("Support")

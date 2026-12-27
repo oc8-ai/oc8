@@ -28,9 +28,12 @@ from oc8.db.engine import get_sessionmaker
 
 
 @asynccontextmanager
-async def tenant_session(tenant_id: uuid.UUID | None) -> AsyncIterator[AsyncSession]:
-    """Open a transaction bound to ``tenant_id`` (or unbound, fail-closed)."""
-    sm = get_sessionmaker()
+async def tenant_session(
+    tenant_id: uuid.UUID | None, *, sessions: async_sessionmaker[AsyncSession] | None = None
+) -> AsyncIterator[AsyncSession]:
+    """Open a transaction bound to ``tenant_id`` (or unbound, fail-closed), on a
+    connection of the pool unless ``sessions`` has others."""
+    sm = sessions or get_sessionmaker()
     async with sm() as session:
         if tenant_id is not None:
             await session.execute(
@@ -43,6 +46,19 @@ async def tenant_session(tenant_id: uuid.UUID | None) -> AsyncIterator[AsyncSess
         except Exception:
             await session.rollback()
             raise
+
+
+async def bind_member(db: AsyncSession, member_id: uuid.UUID | None) -> None:
+    """Open the rows that are `member_id`'s alone (`models.world_own`) to this transaction;
+    None closes them again. To be called right before each statement about them: many
+    places end a transaction and bind only the organisation again (`lent` for one), and
+    without a member there is nothing to see, never everybody's. Pending changes are not
+    sent first: they would go under the binding before."""
+    await db.execute(
+        text("SELECT set_config('app.member_id', :mid, true)"),
+        {"mid": str(member_id) if member_id is not None else ""},
+        execution_options={"autoflush": False},
+    )
 
 
 class NotLendable(RuntimeError):
@@ -108,7 +124,7 @@ async def owner_session() -> AsyncIterator[AsyncSession]:
     Tenant-Erstellung, die die RLS-Policies der App-Rolle verbieten (Migrationen
     0013/0015 beschränken `organization` INSERT auf `id =
     current_setting('app.tenant_id')`, was kein owner-session-Aufrufer setzt)."""
-    engine = create_async_engine(get_settings().migration_async_url)
+    engine = create_async_engine(get_settings().migration_async_url, hide_parameters=True)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with sessions() as session:

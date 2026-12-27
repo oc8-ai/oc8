@@ -12,7 +12,7 @@
 name = "microsoft365"
 category = "office"
 label = "Microsoft 365"
-version = "1.12.3"
+version = "1.13.0"
 type = "tool_pack"
 trust = "first_party"
 summary = "Connect Microsoft 365 — SharePoint/OneDrive knowledge base, plus Outlook, Calendar, Teams, Word, Excel and PowerPoint tools"
@@ -26,6 +26,8 @@ connectors = "connector.connector:register"
 # agent per new mail. The app needs the Mail.Read application permission
 # (Mail.ReadWrite, which the mail tools need, covers it).
 event_sources = "events.source:register"
+# Members' own appointments and mails for the company overview.
+own_feeds = "own:register"
 
 [[plugin.triggers]]
 type = "mail.received"

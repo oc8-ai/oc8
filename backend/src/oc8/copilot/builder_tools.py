@@ -782,6 +782,7 @@ async def _guardrail_setup(
     actor: AgentActor,
     token_role: str | None,
     arguments: object,
+    run_id: uuid.UUID | None,
 ) -> str:
     """`guardrail_setup`: one of `guardrail_rules`' read-only operations on
     an existing agent the member may change the rules of -- the permission
@@ -832,6 +833,7 @@ async def _guardrail_setup(
         field=_text_arg(arguments, "field", 200),
         actor_member_id=actor.member.id,
         operator=actor.member.subject,
+        run_id=run_id,
     )
 
 
@@ -998,7 +1000,12 @@ async def execute_builder_tool(
     if tc.name == GUARDRAIL_SETUP.name:
         return ControlOutcome(
             output=await _guardrail_setup(
-                db, tenant_id=tenant_id, actor=actor, token_role=token_role, arguments=tc.arguments
+                db,
+                tenant_id=tenant_id,
+                actor=actor,
+                token_role=token_role,
+                arguments=tc.arguments,
+                run_id=run_id,
             )
         )
 
@@ -1090,6 +1097,7 @@ async def execute_builder_tool(
                 now=dt.datetime.now(tz=dt.UTC),
                 may_create_departments=may_create_department(authority),
                 boards_tenant_wide=reads_every_agent(authority),
+                run_id=run.id,
             )
     except BuilderInvalid as exc:
         return ControlOutcome(output=_refusal(exc))

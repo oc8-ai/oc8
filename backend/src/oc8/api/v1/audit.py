@@ -51,6 +51,7 @@ from oc8.copilot.privacy import (
 )
 from oc8.data_rights.results import hidden_among, tasks_hidden
 from oc8.departments.repo import personal_content_hidden
+from oc8.guardrails.setup_audit import SETUP_READ_AUDIT
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.dto import AuditEventDTO, AuditIntegrityDTO, AuditPageDTO
 from oc8.secrets.keyprovider import SecretError
@@ -193,6 +194,17 @@ def _without_words(resource: dict[str, Any], shown: frozenset[str]) -> dict[str,
 #: Oscar's own bookkeeping for one member, named as `member_id`: the event
 #: names no chat and no run, and its reason is free text.
 _OF_A_MEMBER: Final = ("copilot.responsibility_", "copilot.followup_")
+
+
+def _of_oscars_tools(ev: m.AuditEvent) -> bool:
+    """What Oscar set up or looked at in a chat, written without him as its
+    actor: whose it is, its chat says, or else the member it names."""
+    if ev.actor_type == "agent":
+        return ev.actor_id is None and ev.category == "copilot"
+    resource = ev.resource if isinstance(ev.resource, dict) else {}
+    return ev.action == "solution.applied" or (
+        ev.action == SETUP_READ_AUDIT and resource.get("via") == "copilot"
+    )
 
 
 def _content_keys(action: str) -> frozenset[str]:
@@ -343,7 +355,8 @@ async def _of_others_chats(
     """The events of one page that come from a colleague's chat with Oscar
     (`copilot.privacy`): what Oscar did in it, whichever run or chat it names,
     and what a person did that names the chat or its run. An event of Oscar's
-    that names none the reader owns is a colleague's (fail closed). A
+    that names none the reader owns is a colleague's (fail closed), and so is
+    one of an agent that names neither itself nor any but a chat of Oscar's. A
     responsibility is the named member's, whoever closed it. Not: what
     an agent Oscar delegated to did, a change to Oscar's configuration, or an
     approval's decision, whose words are the approver's."""
@@ -392,8 +405,13 @@ async def _of_others_chats(
             )
             if (ref := keys[key]) is not None and ref in members
         ]
+        if not links and _of_oscars_tools(ev):
+            whose = keys["member_id"] if ev.actor_type == "agent" else ev.actor_id
+            if whose is None or whose != reader.member_id:
+                out.add(ev.id)
+            continue
         if ev.actor_type == "agent":
-            if ev.actor_id not in oscar:
+            if ev.actor_id not in oscar and not (ev.actor_id is None and links):
                 continue
         elif ev.action.startswith("approval."):
             continue

@@ -12,6 +12,7 @@ Best-effort by design, in both directions:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from contextlib import AsyncExitStack
@@ -47,6 +48,7 @@ from oc8.learning.rule_suggestions import (
     suggestion_row_words,
     visible_to,
 )
+from oc8.runtime import job_record
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -175,27 +177,46 @@ def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
 
 
 #: All a notice says to somebody who may not read the card.
-_WAITS: Final = "Eine Entscheidung wartet"
+WAITS: Final = "Eine Entscheidung wartet"
+#: For who decides it without a part of it (`approvals.content.Kept`).
+PART_WAITS: Final = (
+    "Eine Entscheidung wartet. Ein Teil davon ist nur für eine andere Person bestimmt und "
+    "wird hier nicht gezeigt."
+)
 _WAS_ASKED: Final = "Eine Freigabe"
+
+
+def may_be_sent(impl: Any, external_id: str) -> bool:
+    """False for a linked account that is a group (`is_direct`, `channels.base`):
+    such links were made before a direct chat was asked for."""
+    is_direct = getattr(impl, "is_direct", None)
+    return is_direct is None or is_direct(external_id) is True
 
 
 async def _may_not_read(
     db: AsyncSession, approval: m.ApprovalRequest, people: list[m.ApprovalChannelBinding]
-) -> set[uuid.UUID]:
+) -> dict[uuid.UUID, str]:
     """The bindings of those who may not read what the card says
-    (`approvals.content`): a seat that only looks on is told of it too, and a
-    decided card is no longer its deciders'."""
-    from oc8.approvals.content import withheld_from
+    (`approvals.content`), and what they are told in its place: a seat that only
+    looks on is told of it too, and a decided card is no longer its deciders'."""
+    from oc8.approvals.content import in_part_for_one_alone, withheld_from
     from oc8.notifications.events import approval_deciders
 
     unread = {
-        person.id
+        person.id: WAITS
         for person in people
         if await withheld_from(db, [approval], member_id=person.member_id)
     }
     if unread and approval.status == "pending":
         deciders = set(await approval_deciders(db, approval))
-        unread -= {person.id for person in people if person.member_id in deciders}
+        part = bool(await in_part_for_one_alone(db, [approval]))
+        for person in people:
+            if person.id not in unread or person.member_id not in deciders:
+                continue
+            if part:
+                unread[person.id] = PART_WAITS
+            else:
+                del unread[person.id]
     return unread
 
 
@@ -374,9 +395,11 @@ async def _announce_to(
             for person in people:
                 if person.external_id is None or person.member_id in muted:
                     continue
+                if not may_be_sent(channel, person.external_id):
+                    continue
                 personal = outgoing
                 if person.id in unread:
-                    personal = notice.without_content(_WAITS)
+                    personal = notice.without_content(unread[person.id])
                 elif (
                     caps.renders_hint
                     and not outgoing.content_withheld
@@ -457,7 +480,7 @@ async def close_out(
             unread = await _may_not_read(db, approval, people)
             known = by_channel.get(channel_id) or {}
             for person in people:
-                if person.external_id is None:
+                if person.external_id is None or not may_be_sent(channel, person.external_id):
                     continue
                 await channel.withdraw(
                     notice.without_content(_WAS_ASKED) if person.id in unread else notice,
@@ -566,7 +589,7 @@ async def tell_sender(impl: Any, external_id: str, text: str) -> None:
     """Tell the sender what happened, if the plugin can. Best-effort: the
     decision is already recorded and a silent bot must not undo it."""
     say = getattr(impl, "say", None)
-    if say is None:
+    if say is None or not may_be_sent(impl, external_id):
         return
     try:
         await say(external_id, text)
@@ -667,7 +690,13 @@ async def apply_decision(
     """An approve/reject tapped on a channel, taken through `decision_from`
     and reported back to the sender. Reused identically by the inbound
     webhook and the poll-based ingress."""
-    from oc8.approvals import AlreadyDecided, ApprovalError, NotYourDepartment, NotYourSayAtAll
+    from oc8.approvals import (
+        AlreadyDecided,
+        ApprovalError,
+        NotYourDepartment,
+        NotYourSayAtAll,
+        OnlyReject,
+    )
 
     try:
         result = await decision_from(
@@ -692,6 +721,10 @@ async def apply_decision(
         await db.rollback()
         when = f" ({exc.decided_at:%d.%m. %H:%M})" if exc.decided_at else ""
         await tell_sender(impl, decision.external_id, f"Already decided: {exc.status}{when}.")
+        return
+    except OnlyReject as exc:
+        await db.rollback()
+        await tell_sender(impl, decision.external_id, str(exc))
         return
     except ApprovalError:
         await db.rollback()
@@ -1044,6 +1077,7 @@ async def _answer_parked_question(
         # "1,3" would pick: nothing here can be an answer to them.
         return False
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
+    from oc8.data_rights.results import asked_of_another
     from oc8.runtime.clarification import AnswerRefused
     from oc8.runtime.person import may_answer_its_question
 
@@ -1075,6 +1109,8 @@ async def _answer_parked_question(
         )
     ).scalar_one_or_none()
     if run is None or not may_answer_its_question(run.context, member):
+        return False
+    if await asked_of_another(db, run.id, member.id):
         return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (
@@ -1127,6 +1163,55 @@ async def _answer_parked_question(
     return True
 
 
+#: How long a group is not told again where to write.
+_POINT_AGAIN_S: Final = 3600
+#: The channels whose capa was warned of in this process.
+_NEVER_SAID: set[str] = set()
+
+
+async def _point_to_direct_chat(
+    impl: Any, tenant_id: uuid.UUID, channel: str, update: dict[str, Any]
+) -> None:
+    """A code is not looked at here, so it stays good, and nothing says whether it was."""
+    logger.info("a message on %s was not sent in a direct chat and is left", channel)
+    asked_in = getattr(impl, "asked_in", None)
+    point = getattr(impl, "point_to_direct_chat", None)
+    if asked_in is None or point is None:
+        return
+    try:
+        group = asked_in(update)
+        if group and await _not_told_lately(tenant_id, channel, group):
+            await point(update)
+    except Exception as exc:
+        logger.warning("could not answer on %s: %s", channel, type(exc).__name__)
+
+
+async def _not_told_lately(tenant_id: uuid.UUID, channel: str, group: str) -> bool:
+    """Raises without Redis: rather no answer than one to every message."""
+    # Hashed: the platform's own name of the group, of any length.
+    digest = hashlib.sha256(group.encode()).hexdigest()
+    client = job_record.redis_client()
+    try:
+        key = f"oc8:{tenant_id}:channel-pointed:{channel}:{digest}"
+        return bool(await client.set(key, "1", nx=True, ex=_POINT_AGAIN_S))
+    finally:
+        await client.aclose()
+
+
+def _warn_of_silent_capa(channel: str) -> None:
+    from oc8.capas.contributions import contributors_of_channel
+
+    if channel in _NEVER_SAID:
+        return
+    _NEVER_SAID.add(channel)
+    logger.warning(
+        "capa %s (channel %s) does not set `direct` on what its parse_inbound returns, so all "
+        "its messages are refused; see docs/developer/plugin-types.md",
+        ", ".join(contributors_of_channel(channel)) or "unknown",
+        channel,
+    )
+
+
 async def process_inbound(
     db: AsyncSession,
     impl: ApprovalChannel,
@@ -1143,6 +1228,12 @@ async def process_inbound(
     if parsed is None:
         # Somebody typing at the bot, a delivery receipt, the platform's own
         # housekeeping. Normal, and not an error.
+        return
+    if parsed.direct is None:
+        _warn_of_silent_capa(channel)
+        return
+    if not parsed.direct:
+        await _point_to_direct_chat(impl, tenant_id, channel, update)
         return
     if isinstance(parsed, ChannelLink):
         await bind_from_link(db, impl, tenant_id=tenant_id, channel=channel, link=parsed)

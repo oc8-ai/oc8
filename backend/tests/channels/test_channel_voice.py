@@ -58,6 +58,7 @@ class VoiceChannel(FakeChannel):
             text="",
             external_id=str(message["from"]["id"]),
             external_message_id=str(message["message_id"]),
+            direct=True,
             audio_ref=ChannelAudioRef(
                 file_id=str(voice["file_id"]),
                 mime="audio/ogg",

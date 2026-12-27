@@ -43,6 +43,7 @@ from oc8.knowledge.embedding_policy import (
 from oc8.memory.policy import authorize_memory_read
 from oc8.modelrouter import EmbeddingUnavailable, get_model_router
 from oc8.modelrouter.router import embedding_local_tag
+from oc8.world.own import holds_own
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,18 @@ UNSET = _Unset()
 
 class MemoryWriteError(RuntimeError):
     pass
+
+
+#: Others have work with this agent too, and administrators read what it notes.
+NOT_OF_ONES_OWN = (
+    "this work rests on somebody's own appointments or mails, which are kept in no memory"
+)
+
+
+async def keeps_nothing_of(db: AsyncSession, agent: m.Agent, run_id: uuid.UUID | None) -> bool:
+    """Whether `agent` may note nothing of this run. Oscar may: his notes are each for the
+    one member they are about."""
+    return not agent.is_tenant_assistant and holds_own(await run_entries(db, [run_id]))
 
 
 def _owner_id(tier: str, *, agent: m.Agent, tenant_id: uuid.UUID) -> uuid.UUID:
@@ -535,6 +548,8 @@ async def write_memory(
         readers |= readers_of(replaces.record_metadata)
         if await _may_be_from_outside(db, [replaces]):
             entries |= {OUTSIDE_WORDS}
+    if not agent.is_tenant_assistant and holds_own(entries):
+        raise MemoryWriteError(NOT_OF_ONES_OWN)
     entries -= {PRIVATE_WORDS}  # As in `_pass_on_areas`.
     if entries:
         metadata[AREAS_KEY] = sorted(entries)

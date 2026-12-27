@@ -1895,7 +1895,12 @@ async def test_the_right_alone_shows_nothing(chart: Chart) -> None:
         "/things/{ref_id}/history": ({}, None),
         "/things/{ref_id}/queries": ({}, None),
     }
-    routes: list[Any] = [r for r in router.routes if r.dependencies == _VIEW]  # type: ignore[attr-defined]
+    # `/state` is open to all, as it also tells of what is their own.
+    routes: list[Any] = [
+        r
+        for r in router.routes
+        if r.dependencies == _VIEW or r.path == "/world/state"  # type: ignore[attr-defined]
+    ]
     reading = {r.path.removeprefix("/world") for r in routes if "GET" in r.methods}
     assert reading == asked.keys()
     # Neither whom a department has, nor whom nobody has seen before.
@@ -1931,6 +1936,8 @@ NAMES_THE_TABLES = {
     "world/ways.py",
     # What a source's records are called, and the link to them.
     "world/looks.py",
+    # Which visible records a member's own mails have to do with.
+    "world/own/read.py",
     # Fill the map, and answer nobody.
     "world/fetch.py",
     "world/joins.py",
@@ -1986,7 +1993,13 @@ def _names(source: str, tables: tuple[str, ...]) -> bool:
 
 #: What gives references out, before or after asking who may see them: for the door.
 OF_THE_DOOR = {"askable", "confirmed", "naming", "released", "visible", "visible_refs"}
-USES_THE_DOOR = {"world/read.py", "world/things.py", "world/ways.py", "api/v1/world.py"}
+USES_THE_DOOR = {
+    "world/read.py",
+    "world/things.py",
+    "world/ways.py",
+    "world/own/read.py",
+    "api/v1/world.py",
+}
 
 
 def _uses_the_door(source: str) -> bool:

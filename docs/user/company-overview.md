@@ -9,7 +9,9 @@ It is a map, not a copy. The systems stay the place where your data is, and oc8
 never writes to a system for the overview.
 
 **Odoo** is the only system that can be taken in. Capas you build yourself
-cannot.
+cannot. Beside it, everybody can have
+[their own appointments and mails](#your-own-appointments-and-mails) shown, to
+themselves alone.
 
 | You want to | Read |
 |-------------|------|
@@ -17,6 +19,7 @@ cannot.
 | Know why a colleague sees more | [Who sees what](#who-sees-what) |
 | Leave a note for others | [Notes](#notes) |
 | Have Oscar or an agent work with an entry | [Ask Oscar](#ask-oscar-about-an-entry), [Commission an agent](#commission-an-agent) |
+| See your own appointments and mails here | [Your own appointments and mails](#your-own-appointments-and-mails) |
 | Set it up | [Switch a system on](#switch-a-system-on), [Rights](#rights) |
 
 ## What is in it
@@ -141,6 +144,93 @@ confirm its text yourself, and an agent may note what it remembered earlier.
 **Deleting.** You can delete your own notes. An agent's note can be deleted by
 whoever sees it and may [correct the overview](#the-same-thing-or-not), and by the
 person the agent worked for. A deleted note is gone for everybody.
+
+## Your own appointments and mails
+
+If your own mailbox is connected, oc8 shows your appointments and mails next to
+the customers they have to do with. **Only you see them.** Not your colleagues,
+not your manager, not an administrator, and no agent except Oscar when he answers
+you.
+
+| Where | What you find |
+|-------|---------------|
+| **Company overview** | Today, the next 7 days and your latest mails |
+| **The page of a company or person** | **Only you see this**: what is coming up with them, and mails and past appointments |
+
+An entry belongs to a company or person when somebody who took part has the
+address, or the company's domain, that stands in the connected system, and you may
+see it there. Domains of public mail providers do not count.
+
+### What oc8 stores
+
+| | Stored | Never stored |
+|--|--------|--------------|
+| **Appointments** | Title, time, place, who takes part, whether it was cancelled, the link | The description, attachments |
+| **Mails** | Subject, sender, recipients, time, the link if there is one | The text, a preview, attachments |
+
+- Mails of the last **90 days** from the inbox and the sent folder, and
+  appointments from 90 days ago to **180 days** ahead, from your main calendar.
+  What is older is deleted.
+- oc8 only reads. Nothing changes in your mailbox, and no mail is marked as read.
+- It looks for news about every ten minutes. Each night everything is read again.
+- Titles and subjects are in oc8's database as readable text, like other content.
+  Whoever runs the server can read the database.
+- They are **not in a backup**. After a restore they are read again once your
+  account is connected and switched on.
+
+### Switch it on and off
+
+It works with **Outlook** (Microsoft 365: calendar and mails) and with mailboxes
+over **IMAP** (mails only). Gmail, POP3, JMAP and CalDAV are not included yet.
+
+- An account you connect as **your own** from now on is read by itself.
+- For one you connected earlier, open **Connections** and choose **Switch on**
+  under **Your calendar and mails**.
+- **Switch off** deletes what oc8 stored of it. The account stays connected. Off
+  stays off, also when you sign in to it again.
+- **Disconnecting** the account, or leaving the organisation, deletes everything
+  too.
+- What Oscar noted in his memory stays until you delete it: in Oscar, under
+  **Notes**.
+
+| It says | It means |
+|---------|----------|
+| **Being read** | The first reading is under way. More will appear |
+| **There is no answer right now** | The provider does not answer. oc8 tries again by itself |
+| **Paused**, with **Connect again** | The provider refuses the login. Sign in again |
+| **This account has no mailbox** | Your account has no mailbox at Microsoft |
+
+If an account gets no further for 24 hours, oc8 pauses it and tells you once.
+
+### Oscar and your appointments and mails
+
+Ask him: "When did I last write with Solar21?" or "What is on tomorrow?" He
+searches subjects, people and times. He does not know the text.
+
+- He looks only **when you ask**, not in a follow-up of his own.
+- "I can't find anything" does not mean there is nothing.
+- If he hands work to an agent, it can contain what you told him to use. The
+  agent cannot store any of it for later, and what it writes is hidden from
+  colleagues.
+- **Approvals:** whoever has to decide on such a step does not see your words. The
+  card says that a part is meant for another person alone. A yes is then given on
+  the page, after a second question.
+- **Questions** of an agent that rest on it go to you alone. Until you answer, the
+  work waits.
+- After Oscar has noted something in such a chat, later work he hands on can be
+  hidden from colleagues as a precaution, even if it is harmless.
+
+An administrator can see in the [audit log](ui/audit.md) that Oscar searched for
+you, but not for what, and not what he found.
+
+### Limits
+
+- A single appointment or mail that oc8 cannot read is left out.
+- When a series of appointments is changed several times in a short while, an old
+  day can stay for up to about 75 minutes.
+- Of a mail folder, the newest 500,000 mails are read at most.
+- If a company's domain belongs to more than 5,000 records, a match can be missing.
+- Only the first eight words of a search count.
 
 ## The same thing, or not
 
@@ -396,6 +486,8 @@ All paths are under `/api/v1/world`.
 | `GET /things/{id}/links`, `GET /things/{id}/history` | More of what belongs to it; older history |
 | `POST /things/{id}/notes`, `DELETE /notes/{id}` | Write and delete a note |
 | `GET /things/{id}/readers` | To whom it is released |
+| `GET /own/sources`, `POST /own/sources/{id}/on` and `/off` | Your own accounts |
+| `GET /own/entries` | Your own appointments and mails |
 | `GET /suggestions`, `POST` and `DELETE /corrections` | Same or not |
 
 ## Related

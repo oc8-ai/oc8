@@ -15,16 +15,7 @@ import {
   Workflow,
   XCircle,
 } from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmApprove } from "@/components/approvals/confirm-approve";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { formatReasonContext } from "@/lib/approval-reason";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
@@ -48,7 +39,7 @@ import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { haptic } from "@/lib/haptics";
 import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
-import { useWithheldText } from "@/lib/content-withheld";
+import { useApprovalWithheldText, useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
@@ -87,11 +78,11 @@ interface DecidedRow {
 
 const TENANT_WIDE = "__tenant_wide__";
 
-function approvalRow(a: Approval, withheld: string): Row {
+function approvalRow(a: Approval, withheld: (a: Approval) => string): Row {
   return {
     kind: "approval",
     id: a.id,
-    title: a.contentHidden ? withheld : a.title,
+    title: a.contentHidden ? withheld(a) : a.title,
     agentId: a.agentId,
     agentName: a.agentName || a.agentId || "",
     departmentId: a.departmentId ?? null,
@@ -201,6 +192,7 @@ export function ApprovalsWidgetBody({
   const approvalsQuery = useApprovals("pending");
   const clarificationsQuery = useClarifications();
   const withheld = useWithheldText();
+  const ofApproval = useApprovalWithheldText();
   const approvals = useMemo(() => approvalsQuery.data ?? [], [approvalsQuery.data]);
   const clarifications = useMemo(() => clarificationsQuery.data ?? [], [clarificationsQuery.data]);
 
@@ -226,11 +218,11 @@ export function ApprovalsWidgetBody({
 
   const rows = useMemo(() => {
     const all = [
-      ...approvals.map((a) => approvalRow(a, withheld)),
+      ...approvals.map((a) => approvalRow(a, ofApproval)),
       ...clarifications.map((c) => clarificationRow(c, withheld)),
     ].filter((r) => !decidedIds.has(r.id));
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  }, [approvals, clarifications, decidedIds, withheld]);
+  }, [approvals, clarifications, decidedIds, withheld, ofApproval]);
 
   // The departments worth offering as a filter are the ones with work in
   // them, not every department that exists: a filter option that always
@@ -297,7 +289,8 @@ export function ApprovalsWidgetBody({
   const viewOnlyBecause: ViewOnlyBecause =
     standing.unrestricted && !standing.decidesEverywhere ? "role" : "seat";
 
-  const loadError = approvalsQuery.error ?? clarificationsQuery.error;
+  const loadError =
+    (standing.unassigned ? null : approvalsQuery.error) ?? clarificationsQuery.error;
   const loading = approvalsQuery.isPending || clarificationsQuery.isPending || standing.pending;
 
   async function onDecide(
@@ -403,7 +396,8 @@ export function ApprovalsWidgetBody({
   // "Nothing is waiting for you" and "nobody has assigned you to a
   // department" are the same blank screen otherwise, and one of them is the
   // system working while the other is a person locked out of their own job.
-  if (standing.unassigned) {
+  // Work of their own Oscar can still ask them alone.
+  if (standing.unassigned && clarifications.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
         <div className="grid h-9 w-9 place-items-center rounded-full bg-[color:var(--status-warning)]/15 text-[color:var(--status-warning)]">
@@ -431,35 +425,37 @@ export function ApprovalsWidgetBody({
     );
   }
 
-  const pane = currentApproval?.contentHidden ? (
-    <WithheldApprovalPane key={currentApproval.id} approval={currentApproval} />
-  ) : currentApproval ? (
-    <ApprovalPane
-      key={currentApproval.id}
-      approval={currentApproval}
-      mayAct={mayActOn(
-        standing.seats,
-        standing.decidesEverywhere,
-        currentApproval.departmentId ?? null,
-      )}
-      viewOnlyBecause={viewOnlyBecause}
-      busy={decide.isPending}
-      onDecide={onDecide}
-    />
-  ) : currentClarification ? (
-    <ClarificationPane
-      key={currentClarification.id}
-      clarification={currentClarification}
-      mayAct={mayActOn(
-        standing.seats,
-        standing.decidesEverywhere,
-        currentClarification.departmentId,
-      )}
-      viewOnlyBecause={viewOnlyBecause}
-      busy={answer.isPending}
-      onAnswer={onAnswer}
-    />
-  ) : null;
+  const pane =
+    currentApproval?.contentHidden && !currentApproval.partWithheld ? (
+      <WithheldApprovalPane key={currentApproval.id} approval={currentApproval} />
+    ) : currentApproval ? (
+      <ApprovalPane
+        key={currentApproval.id}
+        approval={currentApproval}
+        mayAct={mayActOn(
+          standing.seats,
+          standing.decidesEverywhere,
+          currentApproval.departmentId ?? null,
+        )}
+        viewOnlyBecause={viewOnlyBecause}
+        busy={decide.isPending}
+        onDecide={onDecide}
+      />
+    ) : currentClarification ? (
+      <ClarificationPane
+        key={currentClarification.id}
+        clarification={currentClarification}
+        mayAct={currentClarification.mayAnswer}
+        seated={mayActOn(
+          standing.seats,
+          standing.decidesEverywhere,
+          currentClarification.departmentId,
+        )}
+        viewOnlyBecause={viewOnlyBecause}
+        busy={answer.isPending}
+        onAnswer={onAnswer}
+      />
+    ) : null;
 
   if (inline && pane) {
     return (
@@ -862,7 +858,11 @@ export function ApprovalPane({
   // where the number goes AND put a confirm dialog in front of an approval that
   // has no number on it at all.
   const hasAmount = !!approval.amount;
-  const needsConfirm = hasAmount || approval.actionType === "tool_send";
+  // A part of it is told to somebody else alone, and decided unseen.
+  const part = !!approval.partWithheld;
+  const needsConfirm = hasAmount || part || approval.actionType === "tool_send";
+  // Its options are among what is withheld: a yes would pick none of them.
+  const onlyReject = part && approval.actionType === "decision";
   const canReject = reason.trim().length > 0;
 
   const approve = () => onDecide(approval, "approve", reason, choice, always && !!alwaysLabel);
@@ -873,10 +873,24 @@ export function ApprovalPane({
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-8 pt-5">
         <section>
           <ApprovalAsker approval={approval} />
-          <h2 className="mt-2 font-serif text-2xl leading-tight">{approval.title}</h2>
-          <div className="mt-2">
-            <DiscussWithCopilot kind="approval" id={approval.id} label={approval.title} />
-          </div>
+          {part ? (
+            <ContentWithheld part className="mt-2" />
+          ) : (
+            <>
+              <h2 className="mt-2 font-serif text-2xl leading-tight">{approval.title}</h2>
+              <div className="mt-2">
+                <DiscussWithCopilot kind="approval" id={approval.id} label={approval.title} />
+              </div>
+            </>
+          )}
+          {onlyReject && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              {t(
+                "The choice is between things you cannot see. You can only reject it, and say why.",
+                "Zur Auswahl steht etwas, das du nicht siehst. Du kannst nur ablehnen und sagen, warum.",
+              )}
+            </p>
+          )}
           {reasonSentence ? (
             <div className="mt-2 flex items-start gap-2 rounded-md border border-border bg-panel/60 px-3 py-2 text-sm leading-relaxed text-foreground/90">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
@@ -1105,14 +1119,16 @@ export function ApprovalPane({
                 {alwaysLabel}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => (needsConfirm ? setConfirming(true) : approve())}
-              disabled={busy}
-              className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 glow-teal disabled:opacity-50"
-            >
-              <Check className="h-4 w-4" /> {t("Approve", "Zustimmen")}
-            </button>
+            {!onlyReject && (
+              <button
+                type="button"
+                onClick={() => (needsConfirm ? setConfirming(true) : approve())}
+                disabled={busy}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition hover:brightness-110 glow-teal disabled:opacity-50"
+              >
+                <Check className="h-4 w-4" /> {t("Approve", "Zustimmen")}
+              </button>
+            )}
           </>
         )}
         {suggestion && approval.agentId && (
@@ -1125,35 +1141,12 @@ export function ApprovalPane({
         )}
       </footer>
 
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Approve this?", "Wirklich zustimmen?")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {hasAmount
-                ? t(
-                    `Approving releases ${approval.amount}. The agent carries on immediately and this cannot be taken back.`,
-                    `Mit der Zustimmung werden ${approval.amount} freigegeben. Der Agent macht sofort weiter, und das lässt sich nicht zurücknehmen.`,
-                  )
-                : t(
-                    `Approving lets the agent run ${approval.toolName ?? "this action"} now. It sends something outward and cannot be taken back.`,
-                    `Mit der Zustimmung führt der Agent ${approval.toolName ?? "diese Aktion"} sofort aus. Dabei geht etwas nach außen, und das lässt sich nicht zurücknehmen.`,
-                  )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("Cancel", "Abbrechen")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setConfirming(false);
-                approve();
-              }}
-            >
-              {t("Yes, approve", "Ja, zustimmen")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmApprove
+        approval={approval}
+        open={confirming}
+        onOpenChange={setConfirming}
+        onYes={approve}
+      />
     </div>
   );
 }
@@ -1174,12 +1167,15 @@ function ArgumentValue({ value }: { value: unknown }) {
 function ClarificationPane({
   clarification,
   mayAct,
+  seated,
   viewOnlyBecause,
   busy,
   onAnswer,
 }: {
   clarification: Clarification;
   mayAct: boolean;
+  /** They answer for the department, though maybe not this one. */
+  seated: boolean;
   viewOnlyBecause: ViewOnlyBecause;
   busy: boolean;
   onAnswer: (c: Clarification, answer: { text?: string; answers?: QuestionAnswers }) => void;
@@ -1358,10 +1354,11 @@ function ClarificationPane({
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-panel px-6 py-3">
         {!mayAct ? (
           <p className="mr-auto text-xs text-muted-foreground">
-            {clarification.contentHidden
+            {/* Withheld, it may be asked of one member alone, whoever decides here. */}
+            {seated || clarification.contentHidden
               ? t(
-                  "Whoever may decide in this department answers the question.",
-                  "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.",
+                  "The question is waiting for somebody else.",
+                  "Die Frage wartet auf jemand anderen.",
                 )
               : viewOnlyBecause === "role"
                 ? t(

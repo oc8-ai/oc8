@@ -397,6 +397,14 @@ and set the Meta callback to
 [WhatsApp](integrations/whatsapp.md#existing-whatsapp_approvals-installs). To
 let an agent answer your *customers* on WhatsApp, use the separate `whatsapp`
 capa.
+
+Linking, deciding and talking to Oscar work only in a **direct chat with the
+bot**, on Telegram, WhatsApp and Teams alike: everybody in a group would read
+the answers. A link code sent in a group links nothing and stays valid. If you
+linked a group earlier, nothing is sent there any more. Your profile then says
+that you have to link again: request a new code under **Approval channels** and
+send it to the bot in a direct chat.
+
 A linked member can also write or send a voice message to the Assistant
 there; see [Voice messages on Telegram and WhatsApp](ui/oscar.md#voice-messages-on-telegram-and-whatsapp).
 

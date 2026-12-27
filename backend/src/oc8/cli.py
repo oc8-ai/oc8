@@ -5,6 +5,38 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
+import signal
+from collections.abc import Coroutine
+from typing import Any
+
+
+def _serve(work: Coroutine[Any, Any, None]) -> None:
+    """Run a process that goes on until it is stopped. A sign-in being renewed is stored
+    first: its old refresh token is used up."""
+    from oc8.oauth import tokens
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        ending: list[asyncio.Task[None]] = []
+
+        async def _end() -> None:
+            await tokens.wait_for_renewals(within_s=tokens.BUSY_AFTER_S)
+            # As without this handler: jobs are cut off, and taken up again elsewhere.
+            loop.remove_signal_handler(signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        def _told() -> None:
+            if not ending:
+                ending.append(loop.create_task(_end()))
+
+        loop.add_signal_handler(signal.SIGTERM, _told)
+        try:
+            await work
+        finally:
+            await tokens.wait_for_renewals(within_s=tokens.BUSY_AFTER_S)
+
+    asyncio.run(_run())
 
 
 def main() -> None:
@@ -222,26 +254,26 @@ def main() -> None:
                 ),
             )
 
-        asyncio.run(_run_both())
+        _serve(_run_both())
     elif args.command == "ingestion-worker":
         from oc8.knowledge.worker import get_ingestion_queue, ingest_job, recover_ingestion
         from oc8.runtime.worker import run_worker
 
-        asyncio.run(
-            run_worker(get_ingestion_queue(), handler=ingest_job, recovery=recover_ingestion)
-        )
+        _serve(run_worker(get_ingestion_queue(), handler=ingest_job, recovery=recover_ingestion))
     elif args.command == "scheduler":
         from oc8.events.sources import run_event_poller
         from oc8.triggers.scheduler import run_scheduler
+        from oc8.world.own.sync import run_own_sync
         from oc8.world.sync import run_world_sync
 
         async def _schedule() -> None:
-            # Polled event sources and the map tick in their own tasks, so a slow
-            # outside system never delays a schedule.
+            # Polled event sources, the map and members' own feeds tick in their own
+            # tasks, so a slow outside system never delays a schedule.
             stop = asyncio.Event()
             beside = [
                 asyncio.create_task(run_event_poller(stop)),
                 asyncio.create_task(run_world_sync(stop)),
+                asyncio.create_task(run_own_sync(stop)),
             ]
             try:
                 await run_scheduler()
@@ -249,7 +281,7 @@ def main() -> None:
                 stop.set()
                 await asyncio.gather(*beside)
 
-        asyncio.run(_schedule())
+        _serve(_schedule())
     elif args.command == "audit-verify":
         from oc8.audit.integrity import run_integrity_job
 

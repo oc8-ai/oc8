@@ -9,6 +9,10 @@ That admin door stays (§4), into a person's run for that person alone. This is 
 beside it, and every rule it obeys lives in `workspace/queue.py`: the department
 comes from the agent, `may_decide` (not `may_view`) gates the answer, and "no such
 question" and "not yours" are the same 404.
+
+Whoever has an Oscar is let in as well: what he handed on can come back as a question to
+them alone, from an agent of a department they have no seat in. The queue shows them no
+other.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from oc8.api.deps import DbSession, require_departmental
 from oc8.api.v1._serializers import clarification_to_dto
-from oc8.authz.permissions import CLARIFICATION_ANSWER, CLARIFICATION_VIEW
+from oc8.authz.permissions import CLARIFICATION_ANSWER, CLARIFICATION_VIEW, COPILOT_USE
 from oc8.authz.scope import HumanActor
 from oc8.chat.questions import QuestionError
 from oc8.runtime.clarification import AnswerRefused
@@ -50,7 +54,9 @@ async def list_clarifications(
     db: DbSession,
     # A ROUTE PARAMETER and not `dependencies=[...]`: the body needs the actor,
     # and a dependency in the decorator list is resolved and then thrown away.
-    actor: Annotated[HumanActor, Depends(require_departmental(CLARIFICATION_VIEW))],
+    actor: Annotated[
+        HumanActor, Depends(require_departmental(CLARIFICATION_VIEW, or_tenant_wide=COPILOT_USE))
+    ],
     status_filter: str = Query(default="open", alias="status"),
     limit: int = DEFAULT_LIMIT,
 ) -> list[ClarificationDTO]:
@@ -69,10 +75,13 @@ async def list_clarifications(
         )
     rows = await open_clarifications(db, actor=actor, limit=limit)
     ending = await runs_whose_account_ends(db, {r.run_id for r in rows}, member_id=actor.member.id)
-    hidden = await withheld_questions(db, rows, actor=actor)
+    hidden, answers = await withheld_questions(db, rows, actor=actor)
     return [
         clarification_to_dto(
-            r, words_end_account=r.run_id in ending, content_hidden=r.run_id in hidden
+            r,
+            words_end_account=r.run_id in ending,
+            content_hidden=r.run_id in hidden,
+            may_answer=r.run_id in answers,
         )
         for r in rows
     ]
@@ -83,7 +92,9 @@ async def answer(
     clarification_id: uuid.UUID,
     body: AnswerClarificationRequest,
     db: DbSession,
-    actor: Annotated[HumanActor, Depends(require_departmental(CLARIFICATION_ANSWER))],
+    actor: Annotated[
+        HumanActor, Depends(require_departmental(CLARIFICATION_ANSWER, or_tenant_wide=COPILOT_USE))
+    ],
 ) -> ClarificationAnswerDTO:
     """Answer one parked question, and let the agent carry on.
 

@@ -40,9 +40,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { LineChart, Line, XAxis, CartesianGrid } from "recharts";
 import {
-  mayActOn,
   useClarifications,
-  useStanding,
   useActivity,
   useAgentKpis,
   useAgentMemory,
@@ -3362,15 +3360,11 @@ function RunTranscript({ run, pending }: { run: RunDTO | undefined; pending: boo
 }
 
 /** A run whose content is withheld asks something this reader answers in My
- *  work: said only while My work offers it to them, by the list and the rule My
- *  work itself uses. */
+ *  work: said only while My work offers it to them. */
 function QuestionInMyWork({ runId }: { runId: string }) {
   const t = useT();
   const { data: open = [] } = useClarifications();
-  const { seats, decidesEverywhere } = useStanding();
-  const theirs = open.some(
-    (c) => c.runId === runId && mayActOn(seats, decidesEverywhere, c.departmentId),
-  );
+  const theirs = open.some((c) => c.runId === runId && c.mayAnswer);
   if (!theirs) return null;
   return (
     <p className="text-sm">
