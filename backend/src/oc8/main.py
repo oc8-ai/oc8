@@ -105,6 +105,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await decide_service.wait_for_recordings(
             within_s=decide_service.SHUTDOWN_RECORDING_TIMEOUT_S
         )
+        # Sign-ins being renewed: longer than the provider may take to answer.
+        from oc8.oauth import tokens
+
+        await tokens.wait_for_renewals(within_s=tokens.BUSY_AFTER_S)
         await dispose_engine()
         shutdown_observability()
 

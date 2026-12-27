@@ -10,7 +10,12 @@ from typing import Any
 import httpx
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from oc8 import models as m
 from oc8.config import get_settings
@@ -27,6 +32,7 @@ from oc8.oauth.tokens import (
     extract_chatgpt_account_id,
     get_access_token,
     refresh_ref,
+    wait_for_renewals,
 )
 from oc8.secrets.service import resolve_secret, store_secret
 from tests.conftest import AppSessionFactory
@@ -380,56 +386,142 @@ async def test_a_login_somebody_else_keeps_locked_is_busy(
     assert rec.calls == []
 
 
-async def test_many_callers_of_one_login_need_one_connection_more(
-    app_session: AppSessionFactory, _transport: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each holds one of the pool already: if each took another to wait for the row with,
-    none would be left for anybody else."""
-    tenant = uuid.uuid4()
-    conn_id = await _stored(app_session, tenant)
-    pool = create_async_engine(get_settings().database_url, pool_size=10, max_overflow=0)
+async def _with_a_pool_of(size: int, monkeypatch: pytest.MonkeyPatch) -> AsyncEngine:
+    pool = create_async_engine(
+        get_settings().database_url, pool_size=size, max_overflow=0, pool_timeout=3
+    )
     makes = async_sessionmaker(pool, expire_on_commit=False, autoflush=False)
     monkeypatch.setattr(engine_module, "_sessionmaker", makes)
-    taken: list[int] = []
+    return pool
+
+
+async def test_callers_that_hold_the_whole_pool_all_renew(
+    app_session: AppSessionFactory, _transport: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each a login of their own. Had they to wait for one more of the pool, they would
+    wait for each other."""
+    tenant = uuid.uuid4()
+    logins = [await _stored(app_session, tenant) for _ in range(4)]
+    pool = await _with_a_pool_of(4, monkeypatch)
+    at_once, most = 0, 0
 
     async def slow(_: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.5)  # The others come to wait.
-        taken.append(pool.sync_engine.pool.checkedout())  # type: ignore[attr-defined]
+        nonlocal at_once, most
+        at_once += 1
+        most = max(most, at_once)
+        await asyncio.sleep(0.3)
+        at_once -= 1
         return httpx.Response(200, json=_ROTATED)
 
     oauth_http.set_transport_override(httpx.MockTransport(slow))
-    everybody = asyncio.Barrier(5)
+    everybody = asyncio.Barrier(4)
 
-    async def call() -> str:
+    async def call(login: uuid.UUID) -> str:
         async with tenant_session(tenant) as db:
+            await db.get_one(m.OAuthConnection, login)
             await everybody.wait()
-            return await get_access_token(db, tenant_id=tenant, connection_id=conn_id)
+            return await get_access_token(db, tenant_id=tenant, connection_id=login)
 
     try:
-        assert await asyncio.gather(*(call() for _ in range(5))) == ["at9"] * 5
+        asked = asyncio.gather(*(call(login) for login in logins))
+        assert await asyncio.wait_for(asked, 10) == ["at9"] * 4
     finally:
         await pool.dispose()
-    assert taken == [6]
+    assert most == engine_module.RENEWAL_CONNECTIONS
 
 
-async def test_no_free_connection_is_busy(
+async def test_many_callers_of_one_login_leave_room_for_another(
+    app_session: AppSessionFactory, _transport: None
+) -> None:
+    """They wait for one another, and not each with a connection for renewals."""
+    tenant = uuid.uuid4()
+    slow, other = [await _stored(app_session, tenant, refresh=name) for name in ("slow", "other")]
+    asked, answer, calls = asyncio.Event(), asyncio.Event(), 0
+
+    async def answers(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if b"refresh_token=slow" in request.content:
+            calls += 1
+            asked.set()
+            await answer.wait()
+        return httpx.Response(200, json=_ROTATED)
+
+    oauth_http.set_transport_override(httpx.MockTransport(answers))
+
+    async def call(login: uuid.UUID) -> str:
+        async with tenant_session(tenant) as db:
+            return await get_access_token(db, tenant_id=tenant, connection_id=login)
+
+    waiting = [asyncio.create_task(call(slow)) for _ in range(5)]
+    await asyncio.wait_for(asked.wait(), 10)
+    await asyncio.sleep(0.5)  # The others come to wait.
+    try:
+        assert await asyncio.wait_for(call(other), 5) == "at9"
+    finally:
+        answer.set()
+    assert await asyncio.gather(*waiting) == ["at9"] * 5
+    assert calls == 1
+
+
+async def test_too_many_renewals_at_once_are_busy(
     app_session: AppSessionFactory, _transport: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.oauth.tokens.BUSY_AFTER_S", 0.5)
+    rec = _Recorder(_ROTATED)
+    _install(rec)
+    tenant = uuid.uuid4()
+    conn_id = await _stored(app_session, tenant)
+    _, places = engine_module.renewal_sessions()
+    for _ in range(engine_module.RENEWAL_CONNECTIONS):
+        await places.acquire()
+    async with app_session(tenant) as db:
+        with pytest.raises(OAuthBusy):
+            asked = get_access_token(db, tenant_id=tenant, connection_id=conn_id)
+            await asyncio.wait_for(asked, 10)
+        places.release()
+        # Nobody's place was lost.
+        assert await get_access_token(db, tenant_id=tenant, connection_id=conn_id) == "at9"
+    assert not places.locked()
+    assert len(rec.calls) == 1
+
+
+async def test_what_the_caller_had_loaded_of_the_token_is_not_handed_out_again(
+    app_session: AppSessionFactory, _transport: None
 ) -> None:
     _install(_Recorder(_ROTATED))
     tenant = uuid.uuid4()
     conn_id = await _stored(app_session, tenant)
-    small = create_async_engine(
-        get_settings().database_url, pool_size=1, max_overflow=0, pool_timeout=0.2
-    )
-    makes = async_sessionmaker(small, expire_on_commit=False, autoflush=False)
-    monkeypatch.setattr(engine_module, "_sessionmaker", makes)
-    try:
-        async with tenant_session(tenant) as db:
-            with pytest.raises(OAuthBusy):
-                await get_access_token(db, tenant_id=tenant, connection_id=conn_id)
-            assert (await db.get_one(m.OAuthConnection, conn_id)).status == "active"
-    finally:
-        await small.dispose()
+    async with app_session(tenant) as db:
+        held = await db.scalar(select(m.Secret).where(m.Secret.name == access_ref(conn_id)))
+        for _ in range(2):
+            assert await get_access_token(db, tenant_id=tenant, connection_id=conn_id) == "at9"
+        assert held is not None
+
+
+async def test_the_end_of_the_process_waits_for_a_renewal(
+    app_session: AppSessionFactory, _transport: None
+) -> None:
+    asked = asyncio.Event()
+
+    async def slow(_: httpx.Request) -> httpx.Response:
+        asked.set()
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, json=_ROTATED)
+
+    oauth_http.set_transport_override(httpx.MockTransport(slow))
+    tenant = uuid.uuid4()
+    conn_id = await _stored(app_session, tenant)
+
+    async def call() -> None:
+        async with app_session(tenant) as db:
+            await get_access_token(db, tenant_id=tenant, connection_id=conn_id)
+
+    caller = asyncio.create_task(call())
+    await asyncio.wait_for(asked.wait(), 10)
+    caller.cancel()
+    await wait_for_renewals(within_s=10)
+    async with app_session(tenant) as db:
+        assert await resolve_secret(db, tenant_id=tenant, ref=refresh_ref(conn_id)) == "rt9"
 
 
 def test_extract_chatgpt_account_id_reads_the_claim() -> None:

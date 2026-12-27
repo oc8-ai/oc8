@@ -3160,6 +3160,13 @@ connections themselves.
 - **The four backend processes** are one image with different commands:
   `backend` (uvicorn), `worker`, `ingestion-worker`, `scheduler`. Scale or
   restart them independently with `docker compose restart <service>`.
+- **Database connections:** each of these processes opens at most 15 connections
+  to Postgres for its work (a pool of 5, and up to 10 more under load), and at
+  most 2 beside them for renewing sign-ins at Microsoft, Google and the like.
+  Those 2 are open only while a sign-in is renewed. So plan 17 per process: 68
+  for the four of this stack, and 17 for each further worker or replica. The
+  `max_connections` of Postgres (100 unless you change it) must cover that and
+  what else uses the database.
 
 ## Deliberate limits
 

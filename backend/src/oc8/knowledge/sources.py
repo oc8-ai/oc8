@@ -28,7 +28,7 @@ from oc8.knowledge.connectors.base import Connector
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.connectors.registry import resolve_connector
 from oc8.knowledge.scope_prune import empty_pickers
-from oc8.oauth.errors import OAuthReauthRequired
+from oc8.oauth.errors import OAuthBusy, OAuthReauthRequired
 
 
 class SourceRejected(Exception):
@@ -76,6 +76,8 @@ async def validate_source_config(
             "the source's login cannot sign in: finish its setup (for example, verify "
             "the certificate) or reconnect it on the Connections page first"
         ) from exc
+    except OAuthBusy as exc:
+        raise SourceRejected("the source's login is being renewed: try again shortly") from exc
     if not result.ok:
         raise SourceRejected(result.error or "invalid config")
     if connector.requires_oauth is not None and oauth_connection_id is None:

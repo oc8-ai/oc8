@@ -28,9 +28,12 @@ from oc8.db.engine import get_sessionmaker
 
 
 @asynccontextmanager
-async def tenant_session(tenant_id: uuid.UUID | None) -> AsyncIterator[AsyncSession]:
-    """Open a transaction bound to ``tenant_id`` (or unbound, fail-closed)."""
-    sm = get_sessionmaker()
+async def tenant_session(
+    tenant_id: uuid.UUID | None, *, sessions: async_sessionmaker[AsyncSession] | None = None
+) -> AsyncIterator[AsyncSession]:
+    """Open a transaction bound to ``tenant_id`` (or unbound, fail-closed), on a
+    connection of the pool unless ``sessions`` has others."""
+    sm = sessions or get_sessionmaker()
     async with sm() as session:
         if tenant_id is not None:
             await session.execute(
