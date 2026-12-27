@@ -41,7 +41,7 @@ async def test_from_reading_to_accepting(fetching: Fetching) -> None:
     fetching.there.people_ = fetching.there.people_[:1]
     await fetching.read(NOW + DAY)
     assert await _source(fetching) == {**ready, "state": "asks", "found": 1}
-    for wrong in ({}, {"found": -1}, {"found": "1"}, {"found": 1, "x": 1}):
+    for wrong in ({}, {"found": 0}, {"found": "1"}, {"found": 1, "x": 1}):
         assert (await _call(acme, "POST", "/accept", json=wrong)).status_code == 422
     got = await _call(acme, "POST", "/accept", json={"found": 1})
     assert (got.status_code, got.json()["source"]) == (200, {**ready, "state": "waiting"})

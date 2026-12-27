@@ -100,14 +100,21 @@ class FetchedPerson:
 
 
 async def entries(
-    db: AsyncSession, tenant_id: uuid.UUID, *, text: str, after: str | None, limit: int
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    text: str,
+    after: str | None,
+    limit: int,
+    hidden: bool | None = None,
 ) -> Page[Entry]:
     """All of them, the hidden ones too, for who manages them. After every name come those
-    hidden of whom no entry is left. `after` as in `read.people`."""
+    hidden of whom no entry is left. `hidden`: only who is, or only who is not. `after` as
+    in `read.people`, for the same `text` and `hidden`."""
     row = m.DirectoryPerson
     kept = m.DirectoryHidden
     wanted = " ".join(text.split())
-    question = ("directory-entries", tenant_id, wanted)
+    question = ("directory-entries", tenant_id, wanted, hidden)
     place = place_in(after, question)
     said = (shown(row.name), shown(row.department), shown(row.job_title))
     named = select(
@@ -140,6 +147,8 @@ async def entries(
     # Said so, as the sorting of the database may put "" anywhere.
     order = (found.c.name.is_(None), found.c.place, found.c.id)
     asked = select(found)
+    if hidden is not None:
+        asked = asked.where(found.c.hidden.is_(hidden))
     if place is not None:
         name, last = place
         at = tuple_(literal(name == ""), literal(name), literal(last))
@@ -252,8 +261,9 @@ async def replace_fetched(
     several have, or one of several that a member has, may be a reception's: it would take
     somebody's place in the list, and hiding the one would hide the other.
 
-    A hidden member signed in to it: an entry that is new is hidden, link or not. One that
-    everybody sees already stays as it is, and gets no link, which would hide it."""
+    Only an administrator hides or shows. So no link is made between one who is hidden and
+    one who is not: it would hide the other. The one exception is an entry that is new, of
+    an account a hidden member is signed in to. It is hidden, link or not."""
     row = m.DirectoryPerson
     mine = (row.tenant_id == tenant_id, row.source == source)
     await one_at_a_time(db, tenant_id)
@@ -278,11 +288,14 @@ async def replace_fetched(
     to_hide: list[str] = []
     for there, members in signed_in.items():
         key = entry_key(source, there)
-        if key not in hidden and any(entry_key("member", str(one)) in hidden for one in members):
-            if there in before:
-                continue
+        hidden_members = {one for one in members if entry_key("member", str(one)) in hidden}
+        is_hidden = key in hidden
+        if hidden_members and not is_hidden and there not in before:
             to_hide.append(key)
-        if len(members) == 1 and accounts[only := min(members)] == 1:
+            is_hidden = True
+        if len(members) != 1 or accounts[only := min(members)] != 1:
+            continue
+        if is_hidden is (only in hidden_members):
             read[there]["member_id"] = only
     gone = [id_ for there, id_ in before.items() if there not in read]
     await db.execute(delete(row).where(*mine, one_of(row.id, gone)))

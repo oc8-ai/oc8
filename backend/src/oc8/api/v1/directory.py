@@ -128,11 +128,15 @@ async def list_directory_entries(
     q: Search = "",
     cursor: Cursor = None,
     limit: Limit = _PAGE,
+    hidden: bool | None = None,
 ) -> DirectoryEntriesDTO:
     """Also while the directory is off, to fill it before. What was typed and fetched as it
-    is, not put together: which of them are one person is not said here."""
+    is, not put together: which of them are one person is not said here. `hidden=true`: only
+    the hidden ones, `false`: only the others."""
     try:
-        found = await store.entries(db, principal.tenant_id, text=q, after=cursor, limit=limit)
+        found = await store.entries(
+            db, principal.tenant_id, text=q, after=cursor, limit=limit, hidden=hidden
+        )
     except ValueError:
         raise _bad_cursor() from None
     return DirectoryEntriesDTO(items=[_entry(one) for one in found.items], cursor=found.next)

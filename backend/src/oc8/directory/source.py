@@ -83,6 +83,16 @@ async def _registered(db: AsyncSession) -> tuple[str, RegisteredDirectory, str] 
     return None
 
 
+async def is_registered(db: AsyncSession) -> bool:
+    """Whether a capa that reads a directory is switched on here."""
+    return await _registered(db) is not None
+
+
+async def _has_login(db: AsyncSession, row: m.DirectorySource) -> bool:
+    login = await db.get(m.OAuthConnection, row.login_id) if row.login_id else None
+    return login is not None and login.status != "revoked"
+
+
 async def way(db: AsyncSession, tenant_id: uuid.UUID) -> Way | None:
     """The login the people came with, or another of the same company, before any other."""
     registered = await _registered(db)
@@ -132,10 +142,13 @@ async def fetched_people(db: AsyncSession, tenant_id: uuid.UUID) -> int:
 
 
 async def status(db: AsyncSession, tenant_id: uuid.UUID, *, now: dt.datetime) -> Status | None:
-    """None: there is no login that could read it."""
-    if await way(db, tenant_id) is None:
-        return None
+    """None: there is no login that could read it. `not_enabled`: it was read, and the capa
+    that did is switched off. What it read stays as it is."""
     row = await state_of(db, tenant_id)
+    if await way(db, tenant_id) is None:
+        if row is None or await is_registered(db) or not await _has_login(db, row):
+            return None
+        return Status("not_enabled", row.read_at, await fetched_people(db, tenant_id), None)
     if row is None or not await switched_on(db, tenant_id):
         return NEVER
     state = "reading" if is_claimed(row, now) else row.state
@@ -199,14 +212,16 @@ async def ask_to_read(db: AsyncSession, tenant_id: uuid.UUID, *, now: dt.datetim
 
 
 async def accept(db: AsyncSession, principal: Principal, *, found: int, now: dt.datetime) -> bool:
-    """Take over the next reading if it has at least `found` people. False: nothing is
-    asked."""
+    """Take over the next reading if it has at least `found` people, which is what the last
+    one had. False: nothing is asked, or something else is."""
     tenant_id = principal.tenant_id
-    if not await switched_on(db, tenant_id):
+    if not await switched_on(db, tenant_id) or await way(db, tenant_id) is None:
         return False
     await one_at_a_time(db, tenant_id)
     row = await state_of(db, tenant_id)
     if row is None or row.state != "asks" or is_claimed(row, now):
+        return False
+    if found < 1 or found != row.found:
         return False
     row.accepted = found
     _due(row)

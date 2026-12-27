@@ -1693,11 +1693,12 @@ class DirectorySettingsRequest(CamelModel):
 
 
 class AcceptDirectoryReadingRequest(CamelModel):
-    """`found`: how many people were seen when it was accepted."""
+    """`found`: how many people the reading had that is asked about. Not 0: a company
+    without anybody is not taken over, the directory is switched off instead."""
 
     model_config = ConfigDict(extra="forbid")
 
-    found: Annotated[StrictInt, Field(ge=0, le=2_000_000_000)]
+    found: Annotated[StrictInt, Field(ge=1, le=2_000_000_000)]
 
 
 def _one_line(value: object) -> object:
