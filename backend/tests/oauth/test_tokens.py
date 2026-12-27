@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import asyncpg
 import httpx
 import pytest
 from sqlalchemy import func, select
@@ -488,6 +489,28 @@ async def test_too_many_renewals_at_once_are_busy(
         # Nobody's place was lost.
         assert await get_access_token(db, tenant_id=tenant, connection_id=conn_id) == "at9"
     assert not places.locked()
+    assert len(rec.calls) == 1
+
+
+async def test_a_database_without_connections_is_busy(
+    app_session: AppSessionFactory, _transport: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing wraps what is refused while a connection is opened."""
+
+    async def refuses(*_: Any, **__: Any) -> Any:
+        raise asyncpg.TooManyConnectionsError("sorry, too many clients already")
+
+    rec = _Recorder(_ROTATED)
+    _install(rec)
+    tenant = uuid.uuid4()
+    conn_id = await _stored(app_session, tenant)
+    async with app_session(tenant) as db:
+        await db.get_one(m.OAuthConnection, conn_id)
+        with monkeypatch.context() as full:
+            full.setattr(asyncpg, "connect", refuses)
+            with pytest.raises(OAuthBusy):
+                await get_access_token(db, tenant_id=tenant, connection_id=conn_id)
+        assert await get_access_token(db, tenant_id=tenant, connection_id=conn_id) == "at9"
     assert len(rec.calls) == 1
 
 

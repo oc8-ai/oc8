@@ -490,8 +490,10 @@ async def _renew_apart(
                 token = await _renew(own, tenant_id, connection_id)
             except OAuthReauthRequired as exc:
                 refused = exc  # Raised once `needs_reauth` is stored.
-    except DBAPIError as exc:
-        if getattr(exc.orig, "sqlstate", None) not in _BUSY:
+    except Exception as exc:
+        # The driver's own, unwrapped, if a connection cannot even be opened.
+        said = exc.orig if isinstance(exc, DBAPIError) else exc
+        if getattr(said, "sqlstate", None) not in _BUSY:
             raise
         raise OAuthBusy("the token cannot be renewed now") from None
     finally:
