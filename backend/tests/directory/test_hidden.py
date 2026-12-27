@@ -14,7 +14,9 @@ import pytest
 from sqlalchemy import select, update
 
 from oc8 import models as m
+from oc8.auth.password import hash_password
 from oc8.auth.principal import Principal
+from oc8.authz.scope import subject_uuid_for
 from oc8.backup.service import restore_from_archive
 from oc8.directory.read import MOST_PEOPLE
 from oc8.directory.store import (
@@ -29,6 +31,7 @@ from oc8.directory.store import (
 from tests.backup.test_oscar_chats_stay_out import _export
 from tests.backup.test_restore_service import _kek  # noqa: F401
 from tests.conftest import AppSessionFactory
+from tests.connections.helpers import api, headers
 from tests.directory.rows import Firm, firm
 
 pytestmark = pytest.mark.asyncio
@@ -349,3 +352,53 @@ async def test_a_member_changes_nobodys_row_but_their_own(
         assert await seen() == before, (name, mail)
         await anna.read(nobody=True) if not is_fetched else None
         assert await seen() == before, (name, mail)
+
+
+@pytest.mark.usefixtures("redis_url")
+@pytest.mark.parametrize("is_fetched", [True, False])
+async def test_nor_by_the_ways_a_member_has(
+    app_session: AppSessionFactory, is_fetched: bool
+) -> None:
+    """Without a mail server an address is taken at once, and confirmed by nobody."""
+    acme = await firm(app_session)
+    boss = await acme.member("Boss", "boss@example.com")
+    victim = await acme.member("Victim", "victim@example.com")
+    await acme.entry("Boss", member_id=boss, hidden=True)
+    if is_fetched:
+        await acme.fetched("V. Victim", member_id=victim)
+    mine, password = "mallory@example.com", "correct-horse-battery"
+    mallory = await acme.member(
+        "Mallory",
+        mine,
+        subject=mine,
+        subject_uuid=subject_uuid_for(mine),
+        password_hash=hash_password(password),
+    )
+
+    async def others() -> tuple[object, ...]:
+        told = await acme.people()
+        async with app_session(acme.tenant) as db:
+            name = await db.scalar(select(m.OrgMember.display_name).filter_by(id=mallory))
+            kept = set(await db.scalars(select(m.DirectoryHidden.key)))
+        # Two of one name differ by nothing else: theirs is one of them.
+        left = [one.name for one in told]
+        if not is_fetched:
+            left.remove(name or "")
+        return left, await Anna(acme).listed(), kept
+
+    before = await others()
+    assert before[0] == (["V. Victim"] if is_fetched else ["Victim"])
+    for name, mail in (("Boss", "boss@example.com"), ("Victim", "victim@example.com")):
+        async with api() as client:
+            for path, body in (
+                ("display-name", {"displayName": name}),
+                ("email", {"currentPassword": password, "newEmail": mail}),
+            ):
+                sent = headers(acme.tenant, mine)
+                got = await client.put(f"/api/v1/auth/me/{path}", json=body, headers=sent)
+                assert got.status_code == 200, got.text
+                assert await others() == before, (path, name)
+        mine = mail
+    async with app_session(acme.tenant) as db:
+        row = await db.get_one(m.OrgMember, mallory)
+        assert (row.display_name, row.email) == ("Victim", "victim@example.com")

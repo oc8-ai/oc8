@@ -21,11 +21,9 @@ class Firm:
 
     async def member(self, name: str = "", mail: str | None = None, **fields: Any) -> uuid.UUID:
         async with self.app_session(self.tenant) as db:
-            subject = fields.pop("subject", uuid.uuid4().hex)
+            fields = {"subject": uuid.uuid4().hex, "subject_uuid": uuid.uuid4(), **fields}
             row = m.OrgMember(
                 tenant_id=self.tenant,
-                subject=subject,
-                subject_uuid=uuid.uuid4(),
                 display_name=name,
                 email=mail,
                 **fields,
