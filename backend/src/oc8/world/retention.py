@@ -11,6 +11,7 @@ from sqlalchemy import ColumnElement, and_, delete, exists, false, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.world.own import gone as own_gone
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,8 @@ GATE_KEY: Final = "oc8:world:prune"
 
 
 async def prune(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | None = None) -> int:
-    before = (now or dt.datetime.now(dt.UTC)) - KEPT_FOR
+    now = now or dt.datetime.now(dt.UTC)
+    before = now - KEPT_FOR
     removed = 0
     for table, at in ((m.WorldEvent, m.WorldEvent.happened_at), (m.WorldTouch, m.WorldTouch.at)):
         result = await db.execute(
@@ -36,7 +38,8 @@ async def prune(db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | No
         .where(m.WorldNote.tenant_id == tenant_id, m.WorldNote.created_at < before, _gone())
         .execution_options(synchronize_session=False)
     )
-    return removed + int(getattr(result, "rowcount", 0) or 0)
+    removed += int(getattr(result, "rowcount", 0) or 0)
+    return removed + await own_gone.prune(db, tenant_id=tenant_id, now=now)
 
 
 def _gone() -> ColumnElement[bool]:

@@ -733,6 +733,35 @@ async def on_source_stopped(db: AsyncSession, source: m.WorldSource) -> None:
     await _guarded(db, f"stopped source {source.id}", _hook)
 
 
+async def on_own_source_stopped(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, source_id: uuid.UUID
+) -> None:
+    """Tell a member, and nobody else, that their own appointments or mails are no longer
+    read. Called once, with the stop (`world.own.sync`). It says no more than that: it
+    also goes to a locked phone."""
+
+    async def _hook() -> None:
+        await notify(
+            db,
+            tenant_id=tenant_id,
+            member_ids=[member_id],
+            kind="world.own_stopped",
+            subject_id=source_id,
+            title=(
+                "One of your own logins has to be checked",
+                "Einer deiner eigenen Zugänge muss geprüft werden",
+            ),
+            body=(
+                "Oscar no longer gets anything new from it. Please sign in again.",
+                "Oscar bekommt daraus nichts Neues mehr. Bitte melde dich neu an.",
+            ),
+            link="/connections",
+            classification="internal",
+        )
+
+    await _guarded(db, f"stopped own source {source_id}", _hook)
+
+
 async def on_agents_wait_for_a_decision(
     db: AsyncSession, *, tenant_id: uuid.UUID, now: dt.datetime | None = None
 ) -> bool:

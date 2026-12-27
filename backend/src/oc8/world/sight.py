@@ -64,6 +64,7 @@ from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 from oc8.world.contract import WITHIN_A_THING, all_of
 from oc8.world.fetch import NO_RECORD, NOTHING, Level, Question, Shown, look, open_sessions
 from oc8.world.keys import RULES
+from oc8.world.own import OWN_MARK
 from oc8.world.sources import (
     Login,
     SourceRefused,
@@ -209,6 +210,9 @@ class WorldSight:
     #: By source, where the asker's own login leads to the place its records are from.
     own: Mapping[uuid.UUID, Own] = field(default_factory=dict)
     member_id: uuid.UUID | None = None
+    #: The person asks themselves, or through their Oscar, and the question may use what
+    #: is their own: nothing else gets what is theirs alone (`world.own`).
+    themselves: bool = False
     #: What a run may have read whose work the asker may hear of.
     marks: frozenset[str] = frozenset()
     #: What the records it opens can be to oc8, whether or not there are any.
@@ -366,12 +370,17 @@ async def world_sight(
         marks.add(OUTSIDE_WORDS)
     if member is not None and granted.themselves and own_login:
         marks |= {f"{key}:member:{member.id}" for key in releases.systems}
+    themselves = agent is None or agent.is_tenant_assistant
+    if member is not None and themselves:
+        # Of no system, so always.
+        marks.add(OWN_MARK(member.id))
     return WorldSight(
         tenant_id,
         entries=entries,
         kinds=shown,
         own=own,
         member_id=member.id if member is not None else None,
+        themselves=member is not None and themselves and own_login,
         marks=frozenset(marks),
         shows=frozenset(shows),
         places=places,

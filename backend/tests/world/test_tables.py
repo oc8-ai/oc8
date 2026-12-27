@@ -177,7 +177,9 @@ _FULL = {**dict.fromkeys(_ALL, 1), "world_ref": 2}
 
 
 async def test_every_table_of_the_map_is_tested_here() -> None:
-    assert {name for name in Base.metadata.tables if name.startswith("world_")} == set(_ALL)
+    # Members' own ones: `tests.world.own.test_tables`.
+    shared = {name for name in Base.metadata.tables if not name.startswith("world_own_")}
+    assert {name for name in shared if name.startswith("world_")} == set(_ALL)
 
 
 @pytest.mark.parametrize("name", _ALL)

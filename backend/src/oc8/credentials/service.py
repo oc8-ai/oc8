@@ -354,6 +354,10 @@ async def create_credential(
         secret_refs[key] = ref
     cred.secret_refs = secret_refs
     await db.flush()
+    if owner_member_id is not None:
+        from oc8.world.own.sources import connected
+
+        await connected(db, cred)
     return cred
 
 
@@ -437,6 +441,12 @@ async def update_credential(
             from oc8.events.sources import LoginTarget, reset_cursors_on_login
 
             await reset_cursors_on_login(db, LoginTarget("credential", cred.id))
+            # The same for what the map holds of its owner's own mails.
+            # The login's row first, as its removal locks them.
+            from oc8.world.own import gone
+
+            await db.flush()
+            await gone.account_changed(db, cred)
         secret_refs = dict(cred.secret_refs)
         for key in secret_keys:
             value = field_values.get(key)

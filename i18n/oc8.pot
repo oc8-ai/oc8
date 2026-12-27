@@ -12542,6 +12542,9 @@ msgstr ""
 msgid "Your own answer replaces the ticked options."
 msgstr ""
 
+msgid "Your own logins that have to be checked"
+msgstr ""
+
 msgid "Your password"
 msgstr ""
 

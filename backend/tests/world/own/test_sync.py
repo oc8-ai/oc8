@@ -1,0 +1,944 @@
+"""Reads the feeds of members' own logins, each for its member alone."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select, text
+
+from oc8 import models as m
+from oc8.capas import contributions
+from oc8.capas.contributions import PluginContributions
+from oc8.capas.discovery import find_plugin
+from oc8.capas.loader import load_plugin
+from oc8.credentials.service import create_credential
+from oc8.db.session import bind_member
+from oc8.oauth import tokens
+from oc8.oauth.errors import OAuthExchangeFailed, OAuthReauthRequired
+from oc8.world.own import sources, store, sync
+from oc8.world.own.contract import (
+    Busy,
+    LoginRefused,
+    OwnChange,
+    OwnGone,
+    OwnToken,
+    Participant,
+    ResyncRequired,
+    ScopeMissing,
+    days,
+)
+from oc8.world.own.gone import login_edited
+from oc8.world.sync import run_world_sync
+from tests.connections.helpers import enable_plugin_row
+from tests.world.own.feed import MAX, Feed, mail
+from tests.world.own.rows import NOW, login, source
+from tests.world.source import MARKER, Bridge, Company, records
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("bridge", "redis_url")]
+
+CAPA = "microsoft365"
+DAY = dt.timedelta(days=1)
+
+
+@dataclass
+class Own:
+    """Anna's mailbox, connected and switched on."""
+
+    acme: Company
+    feed: Feed
+    anna: uuid.UUID
+    login: uuid.UUID
+    id: uuid.UUID
+    clock: dt.datetime = NOW
+    results: list[sync.PassResult] = field(default_factory=list)
+
+    async def once(self) -> sync.PassResult:
+        """A pass, after the time until it is due."""
+        done = await sync.sync_own(
+            self.id, tenant_id=self.acme.tenant, member_id=self.anna, now=self.clock
+        )
+        self.clock += dt.timedelta(minutes=15)
+        self.results.append(done)
+        return done
+
+    async def quiet(self) -> None:
+        for _ in range(50):
+            assert (await self.once()).problem is None
+            if self.results[-1].finished:
+                return
+        raise AssertionError("it never ends")
+
+    async def source(self) -> m.WorldOwnSource:
+        async with self.acme.app_session(self.acme.tenant) as db:
+            await bind_member(db, self.anna)
+            return await db.get_one(m.WorldOwnSource, self.id)
+
+    async def entries(self) -> dict[str, m.WorldOwnEntry]:
+        async with self.acme.app_session(self.acme.tenant) as db:
+            await bind_member(db, self.anna)
+            return {one.there: one for one in await db.scalars(select(m.WorldOwnEntry))}
+
+    async def notices(self) -> list[m.MemberNotification]:
+        async with self.acme.app_session(self.acme.tenant) as db:
+            return list(await db.scalars(select(m.MemberNotification)))
+
+    async def sign_in_again(self, **fields: Any) -> None:
+        async with self.acme.app_session(self.acme.tenant) as db:
+            row = await db.get_one(m.OAuthConnection, self.login)
+            for name, value in {"status": "active", **fields}.items():
+                setattr(row, name, value)
+            await db.flush()
+            await login_edited(db, row)
+
+
+@pytest.fixture
+def feed(shipped_capas: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Feed]:
+    """The feed "mail" of two shipped capas, in place of their own."""
+    made = Feed()
+    before = dict(contributions._catalogue)
+    for name, login_type in (
+        (CAPA, {"provider": "microsoft", "needs_scopes": ("Mail.Read", "Mail.ReadWrite")}),
+        ("odoo_mcp", {"credential_type": "odoo_login"}),
+    ):
+        found = find_plugin(name)
+        assert found is not None and load_plugin(found)
+        contrib = PluginContributions(name)
+        contrib.add_own_feed("mail", made, **login_type)
+        contributions.record(contrib)
+
+    async def token(*_: Any, **__: Any) -> str:
+        return "access"
+
+    monkeypatch.setattr(tokens, "get_access_token", token)
+    yield made
+    contributions._catalogue.clear()
+    contributions._catalogue.update(before)
+
+
+@pytest.fixture
+async def own(acme: Company, feed: Feed) -> Own:
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    anna = await acme.person("anna")
+    async with acme.app_session(acme.tenant) as db:
+        signed_in = await login(db, acme.tenant, anna, "anna@acme.test")
+        signed_in.scopes = ["https://graph.microsoft.com/Mail.ReadWrite", "User.Read"]
+        of = await source(db, signed_in, feed="mail", state="filling")
+        return Own(acme, feed, anna, signed_in.id, of.id)
+
+
+# ------------------------------------------------------------------- what is read
+
+
+async def test_a_mailbox_is_filled_and_followed(own: Own) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(5)))
+    done = await own.once()
+    assert (done.pages, done.finished, done.problem) == (3, True, None)
+    row = await own.source()
+    assert (row.state, row.problem, row.claimed_until) == ("live", None, None)
+    assert row.next_at is not None
+    assert sync.INTERVAL <= row.next_at - NOW <= sync.INTERVAL + sync.SPREAD + DAY / 1440
+    assert set(await own.entries()) == {f"m{n}" for n in range(5)}
+    window = own.feed.windows[0]
+    assert (window.since, window.until) == (NOW - 90 * DAY, NOW + 180 * DAY)
+    signed_in = own.feed.logins[0]
+    assert (signed_in.account, signed_in.fields["access_token"]) == ("anna@acme.test", "access")
+    assert "access" not in repr(signed_in)
+
+    own.feed.put(mail("m9"))
+    own.feed.change("m0", title="Another")
+    own.feed.drop("m1")
+    await own.once()
+    # Went on where it was, and read nothing twice.
+    assert own.feed.began == [None, {"log": 5}]
+    found = await own.entries()
+    assert set(found) == {"m0", "m2", "m3", "m4", "m9"} and found["m0"].title == "Another"
+
+
+async def test_nothing_reaches_the_shared_map(own: Own) -> None:
+    shared = [m.WorldRef, m.WorldKey, m.WorldLink, m.WorldJoin, m.WorldEvent, m.WorldSource]
+
+    async def rows() -> list[int]:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            return [await db.scalar(select(func.count()).select_from(one)) or 0 for one in shared]
+
+    before = await rows()
+    own.feed.put(mail("m1"))
+    await own.once()
+    assert await rows() == before and await own.entries()
+
+
+async def test_the_last_of_a_page_counts(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    await own.once()
+    own.feed.ahead = [mail("m2"), OwnGone("m2"), OwnGone("m1"), mail("m1", title="Back")]
+    await own.once()
+    assert {one: row.title for one, row in (await own.entries()).items()} == {"m1": "Back"}
+
+
+async def test_moved_and_cancelled_appointments(own: Own) -> None:
+    def lunch(there: str, start: dt.datetime, **fields: Any) -> OwnChange:
+        ends = start + dt.timedelta(hours=1)
+        return mail(there, kind="appointment", starts_at=start, ends_at=ends, **fields)
+
+    # Of a series each one has an id of its own.
+    own.feed.put(*(lunch(f"s{n}", NOW + n * DAY) for n in range(3)))
+    own.feed.put(lunch("far", NOW + 200 * DAY))
+    await own.once()
+    assert set(await own.entries()) == {"s0", "s1", "s2"}
+    own.feed.change("s0", starts_at=NOW + 200 * DAY, ends_at=NOW + 201 * DAY)
+    own.feed.change("s1", cancelled=True)
+    own.feed.change("far", starts_at=NOW + DAY, ends_at=NOW + 2 * DAY)
+    await own.once()
+    found = await own.entries()
+    assert {one: row.cancelled for one, row in found.items()} == {
+        "s1": True,
+        "s2": False,
+        "far": False,
+    }
+
+
+@pytest.mark.parametrize("hours", [13, 1, 0, -8])
+async def test_an_all_day_one_is_its_days_wherever_the_owner_is(own: Own, hours: int) -> None:
+    """However a feed hands it over: by `days`, or as midnight where the owner is."""
+    zone = dt.timezone(dt.timedelta(hours=hours))
+    first = (NOW + 3 * DAY).date()
+    start = dt.datetime.combine(first, dt.time(), zone)
+    by_days = days(first, first + 2 * DAY)
+    whole: dict[str, Any] = {"kind": "appointment", "all_day": True}
+    own.feed.put(
+        mail("said", starts_at=start, ends_at=start + 2 * DAY, **whole),
+        mail("days", starts_at=by_days[0], ends_at=by_days[1], **whole),
+        mail("open", starts_at=start, **whole),
+    )
+    await own.once()
+    midnight = dt.datetime.combine(first, dt.time(), dt.UTC)
+    assert {one: (row.starts_at, row.ends_at) for one, row in (await own.entries()).items()} == {
+        "said": (midnight, midnight + 2 * DAY),
+        "days": (midnight, midnight + 2 * DAY),
+        "open": (midnight, midnight + DAY),
+    }
+
+
+async def test_a_login_with_a_password(own: Own) -> None:
+    async with own.acme.app_session(own.acme.tenant) as db:
+        mailbox = await db.get_one(
+            m.Credential, await own.acme.credential(owner=own.anna, username="anna@kunde.test")
+        )
+        own.id = (
+            await source(db, mailbox, feed="mail", account="anna@kunde.test", state="filling")
+        ).id
+    own.feed.put(mail("m1"))
+    await own.once()
+    signed_in = own.feed.logins[0]
+    assert (signed_in.credential_type, signed_in.provider) == ("odoo_login", None)
+    assert signed_in.fields["username"] == "anna@kunde.test" and signed_in.fields["password"]
+    assert signed_in.fields["password"] not in repr(signed_in)
+    assert set(await own.entries()) == {"m1"}
+
+
+# ------------------------------------------------------------ in portions, cut off
+
+
+async def test_a_large_mailbox_is_read_in_portions(own: Own) -> None:
+    own.feed.size = 1
+    own.feed.put(*(mail(f"m{n:03}") for n in range(45)))
+    first = await own.once()
+    assert (first.pages, first.finished) == (sync.PASS_PAGES, False) == (20, False)
+    row = await own.source()
+    # Not done: its turn comes again with the next round, behind the others.
+    assert (row.state, row.claimed_until) == ("filling", None)
+    assert row.next_at is not None and row.next_at - NOW < dt.timedelta(minutes=1)
+    assert len(await own.entries()) == 20
+    await own.quiet()
+    assert [done.pages for done in own.results] == [20, 20, 5]
+    assert len(await own.entries()) == 45 and (await own.source()).state == "live"
+
+
+async def test_a_page_without_an_end_does_not_pile_up(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sync, "MOST_WAITING", 10)
+    stored: list[int] = []
+
+    async def counted(db: Any, of: Any, changes: Any, **kwargs: Any) -> bool:
+        changes = list(changes)
+        stored.append(len(changes))
+        return await store.put(db, of, changes, **kwargs)
+
+    monkeypatch.setattr(sync, "put", counted)
+    own.feed.size = 25
+    own.feed.put(*(mail(f"m{n:03}") for n in range(25)))
+    await own.once()
+    assert stored[:3] == [10, 10, 5] and len(await own.entries()) == 25
+
+
+async def test_a_pass_ends_with_its_time(own: Own, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sync, "PASS_TIMEOUT_S", 0.3)
+    own.feed.put(*(mail(f"m{n}") for n in range(6)))
+    own.feed.before = lambda page: asyncio.sleep(30 if page == 2 else 0)
+    done = await asyncio.wait_for(own.once(), timeout=10)
+    # What came until then is there, and nothing is wrong.
+    assert (done.pages, done.finished, done.problem) == (2, False, None)
+    assert len(await own.entries()) == 4 and own.feed.now == 0
+    own.feed.before = lambda page: asyncio.sleep(30)
+    done = await asyncio.wait_for(own.once(), timeout=10)
+    assert (done.pages, done.problem) == (0, "no_answer")
+    row = await own.source()
+    assert (row.state, row.problem) == ("filling", "no_answer") and len(await own.entries()) == 4
+
+
+async def test_it_goes_on_after_a_crash_between_two_tokens(own: Own) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(6)))
+    own.feed.ahead = [mail("half")]
+
+    def dies(page: int) -> None:
+        if page == 1:
+            # As when the process ends: nothing that would tidy up runs.
+            raise asyncio.CancelledError
+
+    own.feed.before = dies
+    with pytest.raises(asyncio.CancelledError):
+        await own.once()
+    # What came before the token is there with it, what came after it is not.
+    assert set(await own.entries()) == {"m0", "m1"}
+    own.feed.before, own.feed.ahead = None, []
+    own.clock = NOW + dt.timedelta(minutes=1)
+    assert (await own.once()).pages == 0
+    own.clock = NOW + sync.CLAIM + dt.timedelta(seconds=1)
+    await own.once()
+    assert own.feed.began == [None, {"after": "m1", "log": 6}]
+    assert set(await own.entries()) == {f"m{n}" for n in range(6)}
+
+
+async def test_a_page_that_cannot_be_stored_leaves_its_token(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+    real, calls = store.remove, 0
+
+    async def fails(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError
+        await real(*args, **kwargs)
+
+    # After the entries of the page were written.
+    monkeypatch.setattr(sync, "remove", fails)
+    assert (await own.once()).problem == "unreachable"
+    assert set(await own.entries()) == {"m0", "m1"}
+    await own.quiet()
+    assert own.feed.began[1] == {"after": "m1", "log": 4}
+    assert len(await own.entries()) == 4
+
+
+async def test_two_workers_read_once(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    own.feed.before = lambda _: asyncio.sleep(0.1)
+    both = [
+        sync.sync_own(own.id, tenant_id=own.acme.tenant, member_id=own.anna, now=NOW)
+        for _ in range(2)
+    ]
+    done = await asyncio.gather(*both)
+    assert sorted(one.pages for one in done) == [0, 1] and len(own.feed.began) == 1
+
+
+# ------------------------------------------------------------- read again as a whole
+
+
+async def test_a_resync_removes_only_when_the_new_reading_ended(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(6)))
+    await own.once()
+    own.feed.drop("m0", "m5", quietly=True)
+    own.feed.put(mail("m7"))
+    own.feed.expired = len(own.feed.log)
+    monkeypatch.setattr(sync, "PASS_PAGES", 2)
+    done = await own.once()
+    assert (done.finished, done.problem) == (False, None) and own.feed.began[-1] is None
+    # What did not come yet may still come.
+    assert {"m0", "m5"} <= set(await own.entries())
+    assert (await own.source()).state == "live"
+    await own.quiet()
+    assert set(await own.entries()) == {"m1", "m2", "m3", "m4", "m7"}
+
+
+async def test_a_reading_that_fails_removes_nothing(own: Own) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+    await own.once()
+    own.feed.drop("m0", quietly=True)
+    own.feed.expired = 99
+    own.feed.log += ["m1"] * 99
+
+    def fails(page: int) -> None:
+        if own.feed.began[-1] is None and page == 1:
+            raise RuntimeError
+
+    own.feed.before = fails
+    assert (await own.once()).problem == "unreachable"
+    assert len(await own.entries()) == 4
+    own.feed.before = None
+    await own.quiet()
+    assert set(await own.entries()) == {"m1", "m2", "m3"}
+
+
+async def test_a_feed_that_only_wants_to_begin_anew_is_left_alone(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    await own.once()
+    own.feed.expired = 99
+    assert (await own.once()).problem == "no_answer"
+    assert own.feed.began[1:] == [{"log": 1}, None]
+    assert set(await own.entries()) == {"m1"}
+
+
+async def test_every_night_the_whole_is_read_again(own: Own) -> None:
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+    await own.once()
+    # Gone without a word.
+    own.feed.drop("m2", quietly=True)
+    await own.once()
+    assert len(await own.entries()) == 4
+    own.clock = NOW + DAY
+    await own.once()
+    assert own.feed.began == [None, {"log": 4}, None]
+    assert own.feed.windows[-1].until == NOW + 181 * DAY
+    assert set(await own.entries()) == {"m0", "m1", "m3"}
+    await own.once()
+    assert own.feed.began[-1] == {"log": 4}
+
+
+async def test_not_all_are_read_anew_at_the_same_time() -> None:
+    zone = dt.UTC
+    two = dt.datetime(2026, 12, 27, 2, 30, tzinfo=zone)
+    nights = [sync.night_of(uuid.uuid4(), two, zone) for _ in range(200)]
+    assert {"2026-12-26", "2026-12-27"} == set(nights)
+    late = two.replace(hour=2 + sync.NIGHT_HOURS)
+    assert {sync.night_of(uuid.uuid4(), late, zone) for _ in range(200)} == {"2026-12-27"}
+
+
+# ------------------------------------------------------------------ what goes wrong
+
+
+@pytest.mark.parametrize("how", ["the feed", "the token", "the connection"])
+async def test_a_refused_login_stops_and_tells_its_owner_once(
+    own: Own, how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Somebody who is told of the organisation's systems.
+    await own.acme.change(m.OrgMember, own.acme.admin, last_token_role="org_admin")
+    own.feed.put(mail("m1"))
+    await own.once()
+
+    async def refused(*_: Any, **__: Any) -> str:
+        raise OAuthReauthRequired(MARKER)
+
+    def refuses(_: int) -> None:
+        raise LoginRefused(MARKER)
+
+    if how == "the feed":
+        own.feed.before = refuses
+    elif how == "the token":
+        monkeypatch.setattr(tokens, "get_access_token", refused)
+    else:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            (await db.get_one(m.OAuthConnection, own.login)).status = "needs_reauth"
+    for _ in range(3):
+        await own.once()
+    row = await own.source()
+    assert (row.state, row.problem, row.claimed_until) == ("paused", "login_refused", None)
+    assert set(await own.entries()) == {"m1"}
+    told = await own.notices()
+    assert [(one.kind, one.member_id) for one in told] == [("world.own_stopped", own.anna)]
+    said = f"{told[0].title} {told[0].body}"
+    assert "anna@" not in said and MAX not in said and MARKER not in said
+
+    calls = len(own.feed.began)
+    own.feed.before = None
+    monkeypatch.undo()
+    monkeypatch.setattr(tokens, "get_access_token", _a_token)
+    await own.sign_in_again()
+    own.feed.put(mail("m2"))
+    await own.once()
+    # The same account: it goes on where it was.
+    assert own.feed.began[calls:] == [{"log": 1}]
+    assert set(await own.entries()) == {"m1", "m2"} and (await own.source()).state == "live"
+
+
+async def _a_token(*_: Any, **__: Any) -> str:
+    return "access"
+
+
+@pytest.mark.parametrize("how", ["said by the feed", "seen before it is asked"])
+async def test_a_login_without_the_permission(own: Own, how: str) -> None:
+    def missing(_: int) -> None:
+        raise ScopeMissing
+
+    if how == "said by the feed":
+        own.feed.before = missing
+    else:
+        await own.sign_in_again(scopes=["User.Read", "Calendars.Read"])
+    assert (await own.once()).problem == "scope_missing"
+    assert (await own.source()).state == "paused"
+    assert len(own.feed.began) == (how == "said by the feed")
+    assert [one.member_id for one in await own.notices()] == [own.anna]
+
+
+async def test_what_passes_is_tried_again_later_and_told_nobody(own: Own) -> None:
+    def busy(_: int) -> None:
+        raise Busy(1800)
+
+    own.feed.before = busy
+    began = own.clock
+    assert (await own.once()).problem == "busy"
+    row = await own.source()
+    assert row.next_at is not None and row.next_at >= began + dt.timedelta(minutes=30)
+    waits = []
+    own.feed.before = lambda _: 1 / 0
+    for _ in range(3):
+        own.clock = began = own.clock + DAY
+        await own.once()
+        row = await own.source()
+        assert row.next_at is not None
+        waits.append(round((row.next_at - began).total_seconds() / 60))
+    assert waits == [2, 4, 8]
+    assert (row.state, row.problem) == ("filling", "unreachable") and not await own.notices()
+    own.feed.before, own.clock = None, own.clock + DAY
+    await own.once()
+    assert (await own.source()).problem is None
+
+
+async def test_a_capa_switched_off_is_not_asked(own: Own) -> None:
+    async with own.acme.app_session(own.acme.tenant) as db:
+        capa = await db.scalar(select(m.Capa.id).where(m.Capa.name == CAPA))
+        installed = await db.scalars(
+            select(m.CapaInstallation).where(m.CapaInstallation.capa_id == capa)
+        )
+        installed.one().status = "installed"
+    assert (await own.once()).problem == "not_enabled"
+    assert own.feed.began == [] and not await own.notices()
+
+
+@pytest.mark.parametrize("what", ["another account", "the same account", "off", "removed"])
+async def test_what_happens_to_the_login_during_a_pass(own: Own, what: str) -> None:
+    """The pass that is at it stores nothing more, and undoes nothing."""
+    own.feed.put(*(mail(f"m{n}") for n in range(4)))
+
+    async def meanwhile(page: int) -> None:
+        if page != 1:
+            return
+        if what == "another account":
+            await own.sign_in_again(account_label="other@acme.test")
+        elif what == "the same account":
+            await own.sign_in_again()
+            raise LoginRefused
+        else:
+            async with own.acme.app_session(own.acme.tenant) as db:
+                if what == "off":
+                    await bind_member(db, own.anna)
+                    await sources.switch_off(db, await db.get_one(m.WorldOwnSource, own.id))
+                else:
+                    await db.delete(await db.get_one(m.OAuthConnection, own.login))
+
+    own.feed.before = meanwhile
+    done = await own.once()
+    assert done.problem is None and not await own.notices()
+    kept = {"m0", "m1"} if what == "the same account" else set()
+    assert set(await own.entries()) == kept
+    if what == "removed":
+        return
+    row = await own.source()
+    assert (row.state, row.next_at) == ("off" if what == "off" else "filling", None)
+    own.feed.before = None
+    own.clock = NOW + dt.timedelta(seconds=1)
+    assert (await own.once()).pages == {"off": 0, "the same account": 1}.get(what, 2)
+
+
+async def test_an_account_that_changed_without_a_word_is_read_anew(own: Own) -> None:
+    own.feed.put(mail("m1"))
+    await own.once()
+    async with own.acme.app_session(own.acme.tenant) as db:
+        (await db.get_one(m.OAuthConnection, own.login)).account_label = "eva@acme.test"
+    own.feed.drop("m1")
+    own.feed.put(mail("e1"))
+    # The old one's are gone before anything of the new one is asked for.
+    assert (await own.once()).pages == 0 and await own.entries() == {}
+    assert len(own.feed.began) == 1
+    await own.once()
+    assert own.feed.began[-1] is None and set(await own.entries()) == {"e1"}
+    assert (await own.source()).account == "eva@acme.test"
+
+
+def _broken(**fields: Any) -> OwnChange:
+    return replace(mail("m1", title=f"{MARKER} salary"), **fields)
+
+
+async def test_no_failure_quotes_an_entry(
+    own: Own, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every way a pass fails, with a subject in all that is at hand."""
+    caplog.set_level(logging.DEBUG)
+    own.feed.put(_broken(), _broken(there="m2"), _broken(there="m3"))
+    own.feed.ahead = [_broken(there="ahead")]
+
+    def raising(exc: BaseException, at: int = 0) -> Any:
+        def before(page: int) -> None:
+            if page == at:
+                raise exc
+
+        return before
+
+    async def no_token(*_: Any, **__: Any) -> str:
+        raise OAuthExchangeFailed(MARKER)
+
+    async def no_notice(*_: Any, **__: Any) -> None:
+        raise RuntimeError("a notice failed")
+
+    problems: list[str | None] = []
+
+    async def fail() -> None:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await bind_member(db, own.anna)
+            row = await db.get_one(m.WorldOwnSource, own.id)
+            row.state, row.next_at, row.claimed_until, row.token = "filling", None, None, None
+        own.clock += DAY
+        await sync._guarded((own.acme.tenant, own.anna, own.id), asyncio.Event())
+        problems.append((await own.source()).problem)
+
+    for exc in (
+        RuntimeError(MARKER),
+        TimeoutError(MARKER),
+        ResyncRequired(MARKER),
+        Busy(MARKER),  # type: ignore[arg-type]
+        LoginRefused(MARKER),
+        ScopeMissing(MARKER),
+    ):
+        # Once with nothing read, once with an entry waiting for its token.
+        for page in range(2):
+            own.feed.before = raising(exc, page)
+            await fail()
+    own.feed.before = None
+    # What is no entry is left out, and the rest is read.
+    for broken in (
+        _broken(kind="secret"),
+        _broken(starts_at=MARKER),
+        _broken(starts_at=NOW.replace(tzinfo=None)),
+        _broken(people=(Participant(MAX, MARKER, "nobody"),)),  # type: ignore[arg-type]
+    ):
+        own.feed.there["m1"] = broken
+        await fail()
+        assert problems.pop() is None
+
+    async def refused(db: Any, of: Any, changes: Any, **_: Any) -> bool:
+        """As the database would, which quotes what it was given."""
+        if not (changes := list(changes)):
+            return await store.put(db, of, changes)
+        await db.execute(text("SELECT CAST(:it AS integer)"), {"it": changes[0].title})
+        raise AssertionError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sync, "put", refused)
+        await fail()
+        assert "DBAPIError" in caplog.text or "DataError" in caplog.text
+    own.feed.there["m1"] = _broken()
+    own.feed.ahead = [MARKER, OwnToken({"at": object()})]
+    await fail()
+    own.feed.ahead = [OwnToken({MARKER: object()})]
+    await fail()
+    own.feed.ahead = []
+    with monkeypatch.context() as patched:
+        patched.setattr(tokens, "get_access_token", no_token)
+        await fail()
+    with monkeypatch.context() as patched:
+        patched.setattr("oc8.notifications.events.notify", no_notice)
+        own.feed.before = raising(LoginRefused(MARKER))
+        await fail()
+    # It did fail each time.
+    assert set(problems) == {
+        "unreachable",
+        "no_answer",
+        "busy",
+        "login_refused",
+        "scope_missing",
+    }
+    assert "RuntimeError" in caplog.text and "failed" in caplog.text
+    notices = " ".join(f"{one.title} {one.body}" for one in await own.notices())
+    for quoted in (MARKER, "salary", MAX, "anna@"):
+        assert quoted not in caplog.text and quoted not in notices
+
+
+# ----------------------------------------------------------- which feeds there are
+
+
+async def _states(acme: Company, member: uuid.UUID) -> list[tuple[str, str, str | None]]:
+    async with acme.app_session(acme.tenant) as db:
+        await bind_member(db, member)
+        rows = await db.scalars(select(m.WorldOwnSource).order_by(m.WorldOwnSource.account))
+        return [(row.account, row.state, row.problem) for row in rows]
+
+
+async def test_a_new_login_is_switched_on_an_older_one_offered(acme: Company, feed: Feed) -> None:
+    anna = await acme.person("anna")
+    async with acme.app_session(acme.tenant) as db:
+        old = await login(db, acme.tenant, anna, "a-old@acme.test")
+        new = await login(db, acme.tenant, anna, "b-new@acme.test")
+        less = await login(db, acme.tenant, anna, "c-less@acme.test")
+        old.scopes = new.scopes = ["Mail.Read"]
+        less.scopes = ["User.Read"]
+        # Its capa is not switched on here.
+        await sources.connected(db, new)
+    assert await _states(acme, anna) == []
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    async with acme.app_session(acme.tenant) as db:
+        for id_ in (new.id, less.id):
+            await sources.connected(db, await db.get_one(m.OAuthConnection, id_))
+    wanted = [
+        ("b-new@acme.test", "filling", None),
+        ("c-less@acme.test", "paused", "scope_missing"),
+    ]
+    assert await _states(acme, anna) == wanted
+    for _ in range(2):
+        async with acme.app_session(acme.tenant) as db:
+            await sources.offer(db, acme.tenant)
+    assert await _states(acme, anna) == [("a-old@acme.test", "offered", None), *wanted]
+    # What is only offered is not read.
+    due = await sync.due_sources(acme.tenant, NOW + DAY)
+    assert len(due) == 1
+
+    async with acme.app_session(acme.tenant) as db:
+        await bind_member(db, anna)
+        rows = await db.scalars(select(m.WorldOwnSource).order_by(m.WorldOwnSource.account))
+        await sources.switch_on(db, rows.first())  # type: ignore[arg-type]
+    assert len(await sync.due_sources(acme.tenant, NOW + DAY)) == 2
+
+
+async def test_only_members_logins_have_feeds(acme: Company, feed: Feed) -> None:
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    anna, left = await acme.person("anna"), await acme.person("left")
+    async with acme.app_session(acme.tenant) as db:
+        ours = await login(db, acme.tenant, anna, "ours@acme.test")
+        ours.owner_member_id = None
+        await login(db, acme.tenant, left, "left@acme.test")
+        (await db.get_one(m.OrgMember, left)).deleted_at = NOW
+        await db.flush()
+        await sources.connected(db, ours)
+        await sources.offer(db, acme.tenant)
+    assert await _states(acme, anna) == await _states(acme, left) == []
+
+
+async def test_connecting_a_mailbox_with_a_password_switches_it_on(
+    acme: Company, feed: Feed
+) -> None:
+    anna = await acme.person("anna")
+    values = {
+        "url": "https://odoo.acme.test",
+        "database": "acme",
+        "username": "anna",
+        "password": "p",
+    }
+    async with acme.app_session(acme.tenant) as db:
+        for owner in (anna, None):
+            await create_credential(
+                db,
+                tenant_id=acme.tenant,
+                name=f"Mailbox {owner}",
+                credential_type="odoo_login",
+                field_values={**values, "database": f"acme{owner}"},
+                owner_member_id=owner,
+            )
+    assert await _states(acme, anna) == [("anna", "filling", None)]
+    # A feed says which logins of its type it can read.
+    contrib = PluginContributions("odoo_mcp")
+    contrib.add_own_feed(
+        "mail", feed, credential_type="odoo_login", reads=lambda values: values["url"] == "imap"
+    )
+    contributions.record(contrib)
+    async with acme.app_session(acme.tenant) as db:
+        row = await db.scalar(select(m.Credential).where(m.Credential.owner_member_id == anna))
+        assert row is not None and await sources.feeds_of(db, row) == {}
+
+
+async def test_a_capa_gets_no_login_but_of_its_own_kind(acme: Company, feed: Feed) -> None:
+    """A feed names a login type its capa's tools do not sign in with."""
+    contrib = PluginContributions("odoo_mcp")
+    contrib.add_own_feed("mail", feed, provider="microsoft")
+    contributions.record(contrib)
+    anna = await acme.person("anna")
+    async with acme.app_session(acme.tenant) as db:
+        await sources.connected(db, await login(db, acme.tenant, anna))
+    assert await _states(acme, anna) == []
+
+
+async def test_signing_in_switches_the_feed_on(
+    acme: Company, feed: Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from oc8.api.v1 import oauth
+
+    async def kept(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(oauth, "persist_tokens", kept)
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    anna = await acme.person("anna")
+
+    async def sign_in(label: str, subject: str) -> None:
+        async with acme.app_session(acme.tenant) as db:
+            assert await oauth._store_connection(
+                db,
+                st=SimpleNamespace(tenant_id=acme.tenant, member_id=anna, scopes=[]),  # type: ignore[arg-type]
+                provider="microsoft",
+                owner_member_id=anna,
+                client=SimpleNamespace(source="platform"),  # type: ignore[arg-type]
+                tokens=SimpleNamespace(  # type: ignore[arg-type]
+                    scope="Mail.Read", refresh_token="r", expires_in=3600, id_token=None
+                ),
+                identity=SimpleNamespace(label=label, subject=subject),  # type: ignore[arg-type]
+            )
+
+    await sign_in("anna@acme.test", "1")
+    assert await _states(acme, anna) == [("anna@acme.test", "filling", None)]
+    async with acme.app_session(acme.tenant) as db:
+        await bind_member(db, anna)
+        row = (await db.scalars(select(m.WorldOwnSource))).one()
+        await sources.switch_off(db, row)
+    # Signing in again does not undo what the member chose.
+    await sign_in("anna@acme.test", "1")
+    assert await _states(acme, anna) == [("anna@acme.test", "off", None)]
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"key": ""},
+        {"feed": object()},
+        {"provider": None},
+        {"credential_type": "mail_account"},
+    ],
+)
+async def test_a_feed_is_contributed_whole(wrong: dict[str, Any]) -> None:
+    given = {"key": "mail", "feed": Feed(), "provider": "microsoft", **wrong}
+    with pytest.raises(ValueError):
+        PluginContributions("x").add_own_feed(given.pop("key"), given.pop("feed"), **given)
+
+
+# -------------------------------------------------------------------------- the runner
+
+
+async def test_members_do_not_delay_the_organisations_systems(
+    own: Own, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """200 mailboxes that do not answer, and Odoo beside them."""
+    acme = own.acme
+    people = [await acme.person(f"p{n}") for n in range(20)]
+    async with acme.app_session(acme.tenant) as db:
+        for n, who in enumerate(people):
+            for k in range(10):
+                signed_in = await login(db, acme.tenant, who, f"p{n}-{k}@acme.test")
+                signed_in.scopes = ["Mail.Read"]
+                await source(db, signed_in, feed="mail", state="filling")
+    erp = await acme.on(state="filling")
+    bridge.searches = True
+    bridge.records = {"res.partner": records(3)}
+    stop, full, read = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def hangs(_: int) -> None:
+        if own.feed.now == sync.OWN_AT_ONCE:
+            full.set()
+        await stop.wait()
+
+    async def asked() -> None:
+        read.set()
+
+    async def tenants() -> list[uuid.UUID]:
+        return [acme.tenant]
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_runnable_tenant_ids", tenants)
+    own.feed.before, bridge.meanwhile = hangs, asked
+    members = asyncio.create_task(sync.run_own_sync(stop))
+    await asyncio.wait_for(full.wait(), timeout=20)
+    theirs = asyncio.create_task(run_world_sync(stop))
+    try:
+        await asyncio.wait_for(read.wait(), timeout=10)
+        assert own.feed.now == own.feed.most == sync.OWN_AT_ONCE == 4
+        assert (await acme.source(erp)) is not None
+    finally:
+        stop.set()
+        await asyncio.wait_for(asyncio.gather(members, theirs), timeout=30)
+    assert own.feed.most == 4
+
+
+async def test_a_free_place_is_taken_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not with the next look: 400 mailboxes are due every ten minutes."""
+    tenant, stop = uuid.uuid4(), asyncio.Event()
+    waiting = [(tenant, uuid.uuid4(), uuid.uuid4()) for _ in range(40)]
+    slow = waiting[0]
+    read: list[Any] = []
+
+    async def tenants() -> list[uuid.UUID]:
+        return [tenant]
+
+    async def due(*_: Any) -> list[Any]:
+        return waiting
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    async def one(which: Any, _: asyncio.Event) -> None:
+        read.append(which)
+        if len(read) == len(waiting):
+            stop.set()
+        await (stop.wait() if which == slow else asyncio.sleep(0))
+
+    monkeypatch.setattr("oc8.triggers.scheduler.list_runnable_tenant_ids", tenants)
+    monkeypatch.setattr(sync, "due_sources", due)
+    monkeypatch.setattr(sync, "_offer", nothing)
+    monkeypatch.setattr(sync, "_guarded", one)
+    await asyncio.wait_for(sync.run_own_sync(stop), timeout=5)
+    assert sorted(read) == sorted(waiting)
+
+
+async def test_a_tenant_that_fails_holds_up_no_other(
+    own: Own, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    broken, stop, real = uuid.uuid4(), asyncio.Event(), sync.due_sources
+
+    async def tenants() -> list[uuid.UUID]:
+        return [broken, own.acme.tenant]
+
+    async def due(tenant: uuid.UUID, now: dt.datetime) -> Any:
+        if tenant == broken:
+            raise RuntimeError(MARKER)
+        return await real(tenant, now)
+
+    own.feed.before = lambda _: stop.set()
+    monkeypatch.setattr("oc8.triggers.scheduler.list_runnable_tenant_ids", tenants)
+    monkeypatch.setattr(sync, "due_sources", due)
+    await asyncio.wait_for(sync.run_own_sync(stop), timeout=10)
+    assert own.feed.began == [None] and MARKER not in caplog.text
+
+
+async def test_what_is_due(own: Own) -> None:
+    mine = (own.acme.tenant, own.anna, own.id)
+    assert await sync.due_sources(own.acme.tenant, NOW) == [mine]
+    await own.once()
+    assert await sync.due_sources(own.acme.tenant, NOW) == []
+    assert await sync.due_sources(own.acme.tenant, NOW + DAY) == [mine]
+    async with own.acme.app_session(own.acme.tenant) as db:
+        (await db.get_one(m.OrgMember, own.anna)).deleted_at = NOW
+    assert await sync.due_sources(own.acme.tenant, NOW + DAY) == []
+
+
+async def test_the_scheduler_starts_it() -> None:
+    import inspect
+
+    from oc8 import cli
+
+    assert "asyncio.create_task(run_own_sync(stop))" in inspect.getsource(cli)

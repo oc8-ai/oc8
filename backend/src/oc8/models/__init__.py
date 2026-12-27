@@ -123,6 +123,7 @@ from oc8.models.world import (
     WorldSource,
     WorldTouch,
 )
+from oc8.models.world_own import WorldOwnEntry, WorldOwnPerson, WorldOwnSource
 
 __all__ = [
     "RULE_DECISIONS",
@@ -247,6 +248,9 @@ __all__ = [
     "WorldKey",
     "WorldLink",
     "WorldNote",
+    "WorldOwnEntry",
+    "WorldOwnPerson",
+    "WorldOwnSource",
     "WorldRef",
     "WorldSource",
     "WorldTouch",

@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from oc8.channels.base import ChannelFactory
     from oc8.events.sources import Poller, RegisteredPoller
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from oc8.knowledge.vector_indexes.base import VectorIndex
     from oc8.modelrouter.registry import ProviderEntry
     from oc8.runtime.adapter import RuntimeAdapter
+    from oc8.world.own.contract import OwnFeed, RegisteredFeed
 
 
 class PluginContributions:
@@ -64,6 +65,8 @@ class PluginContributions:
         self.principal_resolvers: dict[str, PrincipalResolver] = {}
         # connector type id -> asks the source live whether a person can still read.
         self.access_verifiers: dict[str, AccessVerifier] = {}
+        # key -> reads members' own appointments or mails (`oc8.world.own`).
+        self.own_feeds: dict[str, RegisteredFeed] = {}
 
     def add_connector(self, connector: Connector) -> None:
         type_id = getattr(connector, "type_id", "")
@@ -281,6 +284,36 @@ class PluginContributions:
             handshake=handshake,
         )
 
+    def add_own_feed(
+        self,
+        key: str,
+        feed: OwnFeed,
+        *,
+        provider: str | None = None,
+        credential_type: str | None = None,
+        needs_scopes: tuple[str, ...] = (),
+        reads: Callable[[Mapping[str, Any]], bool] | None = None,
+    ) -> None:
+        """A feed of members' own appointments ("calendar") or mails ("mail"): see
+        `oc8.world.own.contract`. Read with members' own logins, never the
+        organisation's, and shown to that member alone.
+
+        Name the login this plugin's tools sign in with, an OAuth `provider` or a
+        `credential_type`; another one is never handed over. `needs_scopes`: any one
+        of them opens the feed. `reads(values) -> bool`: whether a login of that type
+        has such a feed at all, by its values without passwords (POP3 has none)."""
+        from oc8.world.own.contract import RegisteredFeed
+
+        if not key:
+            raise ValueError("a feed needs a key")
+        if not callable(getattr(feed, "changes", None)):
+            raise ValueError("a feed needs `changes`")
+        if bool(provider) == bool(credential_type):
+            raise ValueError("a feed reads one kind of login")
+        self.own_feeds[key] = RegisteredFeed(
+            feed, provider or None, credential_type or None, tuple(needs_scopes), reads
+        )
+
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:
         """The choices of a trigger setting that names `options_from = name`
         in this plugin's manifest: `async source(login_fields) -> [{"value":
@@ -377,6 +410,13 @@ def webhook_sources_for(plugin_id: str) -> dict[str, WebhookSource]:
     tenant may use one is `oc8.events.webhooks.accept`'s job."""
     entry = _catalogue.get(plugin_id)
     return dict(entry.webhook_sources) if entry is not None else {}
+
+
+def own_feeds_for(plugin_id: str) -> dict[str, RegisteredFeed]:
+    """Feeds of members' own logins contributed by ONE plugin, by key. Whose login
+    may use one is `oc8.world.own.sources`' job."""
+    entry = _catalogue.get(plugin_id)
+    return dict(entry.own_feeds) if entry is not None else {}
 
 
 def forget(plugin_id: str) -> None:

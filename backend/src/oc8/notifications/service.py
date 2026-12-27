@@ -46,6 +46,7 @@ NotificationKind = Literal[
     "trigger.paused",
     "data_rights.review",
     "world.source_stopped",
+    "world.own_stopped",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).
 AGENT_MESSAGE: NotificationKind = "agent.message"
