@@ -1354,25 +1354,21 @@ function ClarificationPane({
       <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-panel px-6 py-3">
         {!mayAct ? (
           <p className="mr-auto text-xs text-muted-foreground">
-            {seated
+            {/* Withheld, it may be asked of one member alone, whoever decides here. */}
+            {seated || clarification.contentHidden
               ? t(
                   "The question is waiting for somebody else.",
                   "Die Frage wartet auf jemand anderen.",
                 )
-              : clarification.contentHidden
+              : viewOnlyBecause === "role"
                 ? t(
-                    "Whoever may decide in this department answers the question.",
-                    "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.",
+                    "You can read every department's questions, but answer none — your role is read-only.",
+                    "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
                   )
-                : viewOnlyBecause === "role"
-                  ? t(
-                      "You can read every department's questions, but answer none — your role is read-only.",
-                      "Du kannst die Fragen aller Abteilungen lesen, aber keine beantworten — deine Rolle ist nur lesend.",
-                    )
-                  : t(
-                      "You can read this question, but not answer it — your seat in this department is view-only.",
-                      "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
-                    )}
+                : t(
+                    "You can read this question, but not answer it — your seat in this department is view-only.",
+                    "Du kannst diese Frage lesen, aber nicht beantworten — dein Platz in dieser Abteilung ist nur lesend.",
+                  )}
           </p>
         ) : (
           <button

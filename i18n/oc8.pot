@@ -6566,6 +6566,9 @@ msgstr ""
 msgid "Not in the company overview"
 msgstr ""
 
+msgid "Not known to be a direct chat, so nothing is sent there any more. Link it again in a direct chat with the bot."
+msgstr ""
+
 msgid "Not now"
 msgstr ""
 
@@ -12276,9 +12279,6 @@ msgid "Whoever in {departments} can ask {agent} then gets: {areas} in {system}."
 msgstr ""
 
 msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
-msgstr ""
-
-msgid "Whoever may decide in this department answers the question."
 msgstr ""
 
 msgid "Whoever may see this entry can read the note."

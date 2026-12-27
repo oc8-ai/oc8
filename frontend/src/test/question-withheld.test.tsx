@@ -19,7 +19,7 @@ import * as hooks from "@/lib/hooks";
 import { LanguageProvider } from "@/lib/i18n";
 
 const WITHHELD = "Dieser Inhalt ist für dich nicht freigegeben.";
-const WHO_ANSWERS = "Die Frage beantwortet, wer in dieser Abteilung entscheiden darf.";
+const SOMEBODY_ELSE = "Die Frage wartet auf jemand anderen.";
 
 const show = (ui: React.ReactElement) =>
   render(
@@ -78,13 +78,14 @@ afterEach(() => {
 });
 
 describe("a withheld question", () => {
-  it("is listed and opened in My work with the one sentence and who answers it", () => {
+  it("is listed and opened in My work with the one sentence, and waits for somebody else", () => {
     show(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: new RegExp(WITHHELD) }));
     const dialog = screen.getByRole("dialog", { name: WITHHELD });
     expect(within(dialog).getByTestId("content-withheld")).toHaveTextContent(WITHHELD);
     expect(within(dialog).getByText("Nora")).toBeInTheDocument();
-    expect(within(dialog).getByText(WHO_ANSWERS)).toBeInTheDocument();
+    // Not that whoever decides here answers it: it may be asked of one member alone.
+    expect(within(dialog).getByText(SOMEBODY_ELSE)).toBeInTheDocument();
     // Neither "waiting on your answer" nor "you can read this question".
     expect(within(dialog).queryByText(/deine Antwort|kannst diese Frage lesen/)).toBeNull();
     expect(within(dialog).queryByRole("textbox")).toBeNull();
@@ -96,8 +97,7 @@ describe("a withheld question", () => {
     show(<ApprovalsWidget config={{}} onConfigChange={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: new RegExp(WITHHELD) }));
     const dialog = screen.getByRole("dialog", { name: WITHHELD });
-    expect(within(dialog).getByText("Die Frage wartet auf jemand anderen.")).toBeInTheDocument();
-    expect(within(dialog).queryByText(WHO_ANSWERS)).toBeNull();
+    expect(within(dialog).getByText(SOMEBODY_ELSE)).toBeInTheDocument();
     expect(within(dialog).queryByRole("textbox")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Antworten" })).toBeNull();
   });
