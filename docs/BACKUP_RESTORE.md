@@ -50,7 +50,9 @@ limit who can read it, and delete copies you no longer need.
 Of [Who's who](user/company-overview.md#whos-who) the export has the entries an
 administrator typed, and who is hidden, as ids without a name. A restore replaces the
 typed entries and adds to those hidden now. People read from Microsoft are not in it:
-they are read again.
+they are read again. Until then, somebody hidden can show again
+([when, and what helps](user/company-overview.md#for-administrators)): check the list
+after a restore.
 
 ## When to run backups
 

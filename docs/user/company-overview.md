@@ -314,12 +314,21 @@ Open **Who's who**, tab **Manage**. It is off until you **switch it on**.
 - **Switch off** deletes what was read from Microsoft. Typed entries, and who is
   hidden, stay.
 
-**Check who is hidden when the list changes over:** after the first reading from
-Microsoft, after switching off, and after the Microsoft connection was removed.
-oc8 hides a person by their Microsoft ID or their oc8 account, never by name. Where
-it does not know that two entries are the same person, somebody you had hidden **can
-show again**, until you hide them again. The same holds for somebody who was removed
-from oc8 and added again.
+**Somebody hidden can show again.** oc8 knows a hidden person by their Microsoft ID
+and their oc8 account, never by name. Where it does not know that two entries are the
+same person, only the one you hid stays hidden. So check the list, and hide them again
+if need be:
+
+- when they first appear in a reading from Microsoft, be it the first or a later one
+- after Who's who was switched off, or the Microsoft connection was removed
+- after a backup was restored, until the next reading from Microsoft
+- when their Microsoft account was made anew
+- when they were removed from oc8 and added again
+
+**What helps:** if the person is a member of oc8, add an entry for them, choose who it
+is **In oc8**, and hide that. They then stay hidden as a member. Their entry from
+Microsoft is hidden too once oc8 knows that it is theirs: when they have connected
+their own Microsoft account, from the next reading on.
 
 The [audit log](ui/audit.md) notes that an entry was added, changed, hidden or
 deleted, not what it says. A backup contains the typed entries and who is hidden,
@@ -333,6 +342,8 @@ not the people from Microsoft: they are read again.
 - They get the same three things as you, of at most 20 people at a time.
 - What an agent was told stays in that chat or run, also if somebody is hidden
   afterwards.
+- In chats with people from outside, an agent does not recall what Who's who told it
+  earlier.
 - An agent that may send without an approval can also name a colleague in a mail to a
   customer. If you do not want that, let a person
   [approve](governance-and-approvals.md) what it sends.
