@@ -3,15 +3,16 @@ somebody's own or a temporary one, and a reason such an agent gave for a decisio
 said there is for that person alone, so nothing of it may become something others read.
 
 The run they come in at gets an entry among those of what it read
-(`touched.PRIVATE_WORDS`), which goes wherever these go. It hides nothing from anybody."""
+(`touched.PRIVATE_WORDS`), which goes wherever these go, but not through the agents'
+memory (`memory.router`). It hides nothing from anybody."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Collection, Mapping
-from typing import Any, Final
+from typing import Final
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -99,24 +100,6 @@ def pins_nobody_can_tell(manifest: object) -> bool:
     )
 
 
-def notes_that_say_none() -> Any:
-    """The queried note surely holds no private words: it has no such entry, and a person
-    wrote it or a run that would say so."""
-    source = m.MemoryRecord.source_run_id
-    runs = select(m.AgentRun.id).where(m.AgentRun.says_private_words.is_(True))
-    held = m.MemoryRecord.record_metadata[AREAS_KEY].contains([PRIVATE_WORDS])
-    by_person = and_(m.MemoryRecord.origin == "manual", source.is_(None))
-    return and_(held.is_not(True), or_(by_person, source.in_(runs)))
-
-
-async def notes_hold_private_words(db: AsyncSession, notes: Collection[m.MemoryRecord]) -> bool:
-    ids = {note.id for note in notes}
-    if not ids:
-        return False
-    these = select(m.MemoryRecord.id).where(m.MemoryRecord.id.in_(ids), notes_that_say_none())
-    return bool(ids - set(await db.scalars(these)))
-
-
 async def _is_somebodys_own(db: AsyncSession, agent_id: uuid.UUID) -> bool:
     """Oscar is, to each who talks to him."""
     from oc8.departments.personal import withholds_content_from_trail
@@ -146,8 +129,6 @@ __all__ = [
     "PRIVATE_WORDS_KEY",
     "begins_in_private",
     "holds_private_words",
-    "notes_hold_private_words",
-    "notes_that_say_none",
     "pins_nobody_can_tell",
     "private_chats",
 ]

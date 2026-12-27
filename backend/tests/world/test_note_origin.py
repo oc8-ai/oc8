@@ -19,10 +19,11 @@ from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_ROOT_KEY, TRIGGER_ID_KEY
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.conversations.log import HISTORY_LIMIT, recent
-from oc8.data_rights.asker import ASKER_KEY, AUTOMATIC, asker_stamp
+from oc8.data_rights.asker import ASKER_KEY, AUTOMATIC, Asker, asker_stamp
 from oc8.data_rights.private_work import PRIVATE_WORDS_KEY, holds_private_words
 from oc8.data_rights.results import content_audience, hidden_runs, readable_runs
 from oc8.data_rights.touched import (
+    AREAS_KEY,
     FLOW_AREAS_KEY,
     PRIVATE_WORDS,
     entries_of,
@@ -33,18 +34,22 @@ from oc8.data_rights.touched import (
     runs_mark,
 )
 from oc8.db.session import tenant_session
-from oc8.memory.router import _pass_on_areas, write_memory
+from oc8.memory.router import retrieve_context, write_memory
 from oc8.modelrouter import ToolCall
+from oc8.world import read
 from oc8.world.tool_schemas import offered_of
 from oc8.world.tools import execute_world_tool, world_tools_for
 from tests.data_rights.rights import ALL_ODOO
+from tests.data_rights.test_touched import _embedder
 from tests.world.chart import Chart
 from tests.world.test_notes import _stored
 from tests.world.test_sight import _agent
 from tests.world.test_tools import _in_process, _inside, _offers
 from tests.world.test_tools import _run_of as _stored_run
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+__all__ = ["_embedder"]
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url", "_embedder")]
 
 STAMP = asker_stamp(AUTOMATIC)
 
@@ -772,45 +777,98 @@ async def test_the_result_of_who_was_asked_to_help(chart: Chart) -> None:
     assert not await _may(chart, lead, agent)
 
 
-@pytest.mark.parametrize("private", [True, False])
-async def test_what_an_agent_remembers(chart: Chart, private: bool) -> None:
-    agent = await _agent(chart, *ALL_ODOO)
-    begun = await _begins(chart, "oscar" if private else "department")
-    told = await _delegated(chart, agent, begun)
-    run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+async def _recalls(
+    chart: Chart, run_id: uuid.UUID, agent: m.Agent, asker: Asker = AUTOMATIC
+) -> str:
+    """What the run is given of its agent's memory as it starts."""
     async with chart.acme.app_session(chart.acme.tenant) as db:
+        return await retrieve_context(
+            db,
+            tenant_id=chart.acme.tenant,
+            agent=await db.get_one(m.Agent, agent.id),
+            frame={"memory": {"department": ["read"]}},
+            query_text="something else",
+            run=await db.get_one(m.AgentRun, run_id),
+            asker=asker,
+        )
+
+
+async def _remembers(
+    chart: Chart, agent: m.Agent, told: uuid.UUID, tier: str = "agent"
+) -> m.MemoryRecord:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        return await write_memory(
+            db,
+            tenant_id=chart.acme.tenant,
+            agent=await db.get_one(m.Agent, agent.id),
+            tier=tier,
+            content="Always greet politely.",
+            source_run_id=told,
+        )
+
+
+@pytest.mark.parametrize("marked", [False, True])
+async def test_what_oscar_had_remembered_for_the_team_stops_no_notes(
+    chart: Chart, marked: bool
+) -> None:
+    """Q36: a memory is a shared place already, and every run recalls it."""
+    nora, tom = await _agent(chart, *ALL_ODOO), await _agent(chart, *ALL_ODOO)
+    await chart.acme.change(m.Agent, tom.id, department_id=nora.department_id)
+    tom.department_id = nora.department_id
+    told = await _delegated(chart, nora, await _begins(chart, "oscar"))
+    note = await _remembers(chart, nora, told, tier="department")
+    assert PRIVATE_WORDS not in entries_of(note.record_metadata)
+    if marked:
+        metadata = {**note.record_metadata, AREAS_KEY: [PRIVATE_WORDS]}
+        await chart.acme.change(m.MemoryRecord, note.id, record_metadata=metadata)
+    # What the run that wrote it was told stays with that run.
+    assert not await _may(chart, told, nora)
+    for agent in (nora, tom):
+        run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+        assert "greet politely" in await _recalls(chart, run_id, agent)
+        assert await _may(chart, run_id, agent)
+
+
+async def test_a_memory_from_before_the_update_stops_no_notes(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    note = await _remembers(chart, agent, await _old(chart, agent))
+    for _ in range(2):
+        run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+        assert "greet politely" in await _recalls(chart, run_id, agent)
+        assert await _may(chart, run_id, agent)
+        await _remembers(chart, agent, run_id)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        old = await db.get_one(m.MemoryRecord, note.id)
         row = await db.get_one(m.Agent, agent.id)
         of = {"tenant_id": chart.acme.tenant, "agent": row, "tier": "agent"}
-        note = await write_memory(db, **of, content="They are broke", source_run_id=told)
-        assert (PRIVATE_WORDS in entries_of(note.record_metadata)) is private
-        run = await db.get_one(m.AgentRun, run_id)
-        await _pass_on_areas(db, run, [note], asker=AUTOMATIC)
-    assert await _may(chart, run_id, agent) is not private
+        new = await write_memory(db, **of, content="Hello", source_run_id=run_id, replaces=old)
+        assert PRIVATE_WORDS not in entries_of(new.record_metadata)
 
 
-async def test_what_was_remembered_before_notes_said_so(chart: Chart) -> None:
+async def test_a_private_run_stays_private_whatever_it_recalls(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
-    old = await _old(chart, agent)
-    for source, origin, may in (
-        (old, "agent", False),
-        (None, "agent", False),
-        (None, "manual", True),
-    ):
-        run_id = await _run_of(chart, agent, source="cron", context=STAMP)
-        async with chart.acme.app_session(chart.acme.tenant) as db:
-            row = await db.get_one(m.Agent, agent.id)
-            store = m.MemoryStore(tenant_id=chart.acme.tenant, tier="agent", owner_id=uuid.uuid4())
-            db.add(store)
-            await db.flush()
-            note = m.MemoryRecord(
-                tenant_id=chart.acme.tenant,
-                store_id=store.id,
-                content="x",
-                written_by=row.id,
-                origin=origin,
-                source_run_id=source,
-            )
-            db.add(note)
-            await db.flush()
-            await _pass_on_areas(db, await db.get_one(m.AgentRun, run_id), [note], asker=AUTOMATIC)
-        assert await _may(chart, run_id, agent) is may, origin
+    told = await _delegated(chart, agent, await _begins(chart, "oscar"))
+    await _remembers(chart, agent, told)
+    assert "greet politely" in await _recalls(chart, told, agent)
+    assert not await _may(chart, told, agent)
+
+
+async def test_whose_data_a_memory_holds_still_hides_the_note(chart: Chart) -> None:
+    anna = await chart.person("anna", *ALL_ODOO)
+    ben = await chart.person("ben", *ALL_ODOO)
+    agent = await _agent(chart, *ALL_ODOO)
+    note = await _remembers(chart, agent, await _run_of(chart, agent, source="cron", context=STAMP))
+    hers = f"{chart.keys['odoo']}:member:{anna}"
+    metadata = {**(note.record_metadata or {}), AREAS_KEY: [hers, PRIVATE_WORDS]}
+    await chart.acme.change(m.MemoryRecord, note.id, record_metadata=metadata)
+    run_id = await _run_of(chart, agent, anna)
+    assert "greet politely" in await _recalls(chart, run_id, agent, Asker("person", anna))
+    assert entries_of((await _run(chart, run_id)).context) == {hers}
+    firm = await chart.ref("Solar21")
+    call = {"ref": str(firm), "text": "They pay late"}
+    said = await _in_process(chart, run_id, agent, "world_note", call)
+    assert said.startswith("Noted")
+    for who, sees in ((anna, True), (ben, False)):
+        async with chart.asks(who) as (db, sight):
+            thing = await read.view(db, sight, firm)
+            assert thing is not None and bool(thing.notes) is sees
