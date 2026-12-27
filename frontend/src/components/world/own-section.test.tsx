@@ -48,6 +48,7 @@ const source = (over: Partial<OwnSource> = {}): OwnSource => ({
   problem: null,
   connectionId: "c1",
   integration: "microsoft365",
+  readAt: null,
   ...over,
 });
 const page = (entries: OwnEntry[], cursor: string | null = null) => ({ entries, cursor });

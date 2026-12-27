@@ -10634,6 +10634,9 @@ msgstr ""
 msgid "This account belongs to a different organisation than the one connected before. Please sign in with the right account."
 msgstr ""
 
+msgid "This account has no mailbox."
+msgstr ""
+
 msgid "This account is already connected by someone else."
 msgstr ""
 

@@ -51,6 +51,7 @@ const source = (over: Partial<OwnSource> = {}): OwnSource => ({
   problem: null,
   connectionId: "c1",
   integration: "microsoft365",
+  readAt: null,
   ...over,
 });
 type Page = { entries: OwnEntry[]; cursor: string | null };
@@ -682,6 +683,41 @@ describe("how the accounts stand", () => {
     expect(within(await section("Today")).getByText("Loading…")).toBeInTheDocument();
     await act(async () => answer(page([])));
     expect(await screen.findByText("Nothing planned for today.")).toBeInTheDocument();
+  });
+
+  it("leaves what it says of an empty list while a pass is looked up", async () => {
+    let readAt = "2026-12-27T07:50:00Z";
+    sources = () => [source({ readAt })];
+    await show();
+    const said = () => [
+      screen.queryByText("Nothing planned for today."),
+      screen.queryByText("Nothing planned yet."),
+    ];
+    await screen.findByText("Nothing planned for today.");
+    let answer: (one: Page) => void = () => undefined;
+    appointments = () => new Promise<Page>((resolve) => (answer = resolve));
+    const before = asked().length;
+    readAt = "2026-12-27T08:00:00Z";
+    await act(() => vi.advanceTimersByTimeAsync(60_100));
+    // Asked for, and not answered yet.
+    expect(asked().length).toBeGreaterThan(before);
+    expect(said()).not.toContain(null);
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+    await act(async () => answer(page([])));
+    expect(said()).not.toContain(null);
+  });
+
+  it("does not say nothing while filling, however often it is read", async () => {
+    let readAt = "2026-12-27T07:59:00Z";
+    sources = () => [source({ state: "filling", readAt })];
+    await show();
+    await screen.findByText(/still being read/);
+    for (const minute of ["00", "01"]) {
+      readAt = `2026-12-27T08:${minute}:00Z`;
+      await act(() => vi.advanceTimersByTimeAsync(5_100));
+      expect(screen.getByText(/still being read/)).toBeInTheDocument();
+      expect(screen.queryByText(/^Nothing planned/)).not.toBeInTheDocument();
+    }
   });
 
   it("does not take an answer for new that was asked for before the change", async () => {

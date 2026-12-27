@@ -29,6 +29,7 @@ const source = (id: string, over: Partial<OwnSource> = {}): OwnSource => ({
   problem: null,
   connectionId: "c1",
   integration: "microsoft365",
+  readAt: null,
   ...over,
 });
 
@@ -205,6 +206,25 @@ describe("a problem", () => {
     expect(post).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: /^Try|versuchen$/ })).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["en", "This account has no mailbox.", "Try", "Switch off"],
+    ["de", "Dieses Konto hat kein Postfach.", "versuchen", "ausschalten"],
+  ] as const)(
+    "of an account without a mailbox is told as it is (%s)",
+    async (lang, text, again, off) => {
+      sources = [source("s1", { state: "paused", problem: "no_mailbox" })];
+      show(lang);
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      const names = screen
+        .getAllByRole("button")
+        .map((one) => one.getAttribute("aria-label") ?? "");
+      expect(names).toHaveLength(2);
+      expect(names.some((name) => name.includes(again))).toBe(true);
+      expect(names.some((name) => name.includes(off))).toBe(true);
+      expect(names.join()).not.toMatch(/Connect|verbinden/);
+    },
+  );
 
   it("can be tried again where it is not known what to connect", async () => {
     sources = [source("s1", { state: "paused", problem: "login_refused", integration: null })];

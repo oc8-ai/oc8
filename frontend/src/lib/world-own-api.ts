@@ -29,6 +29,8 @@ export interface OwnSource {
   /** Its login, as Connections knows it, and what that is a login to. */
   connectionId: string | null;
   integration: string | null;
+  /** When a pass over it last ended well: what is read of it may be other since. */
+  readAt: string | null;
 }
 
 export type OwnKind = "appointment" | "mail";
@@ -39,15 +41,16 @@ export const OWN_FEEDS: Partial<Record<string, OwnKind>> = {
   mail: "mail",
 };
 
-/** What helps: to connect the account again, to agree to more while doing so, or only
- *  to wait, as oc8 goes on trying. */
-export type OwnHelp = "connect" | "agree" | "wait";
+/** What helps: to connect the account again, to agree to more while doing so, only to
+ *  wait, as oc8 goes on trying, or nothing, as the account has no such thing. */
+export type OwnHelp = "connect" | "agree" | "wait" | "none";
 
 export const OWN_PROBLEMS: Partial<Record<string, OwnHelp>> = {
   login_refused: "connect",
   scope_missing: "agree",
   not_reachable: "wait",
   failed: "wait",
+  no_mailbox: "none",
 };
 
 /** null: there is no problem. Of a code that is not in the table the state says enough:
@@ -129,12 +132,17 @@ export function useReadOwnAnew() {
 interface Known {
   sources: OwnSource[];
   turn: number;
+  /** The last turn that was more than one more pass over the same sources. An empty list
+   *  from before it says nothing; one from after it stands until it is read anew. */
+  doubt: number;
 }
 
 /** All of a source counts, whatever the server tells of it: its state, its problem, when
  *  it was read. */
 const standOf = (sources: OwnSource[]) =>
   JSON.stringify(sources.filter(isRead).sort((a, b) => (a.id < b.id ? -1 : 1)));
+
+const butWhen = (sources: OwnSource[]) => sources.map((one) => ({ ...one, readAt: null }));
 
 const knownOf = (qc: QueryClient, person: string | null) =>
   qc.getQueryData<Known>(sourcesKey(person));
@@ -144,8 +152,10 @@ const sourcesQuery = (qc: QueryClient, person: string | null) => ({
   queryFn: async (): Promise<Known> => {
     const sources = await read<OwnSource[]>("/world/own/sources");
     const was = knownOf(qc, person);
-    if (!was) return { sources, turn: 0 };
-    return { sources, turn: was.turn + Number(standOf(was.sources) !== standOf(sources)) };
+    if (!was) return { sources, turn: 0, doubt: 0 };
+    const turn = was.turn + Number(standOf(was.sources) !== standOf(sources));
+    const isOther = standOf(butWhen(was.sources)) !== standOf(butWhen(sources));
+    return { sources, turn, doubt: isOther ? turn : was.doubt };
   },
   gcTime: 0,
   retry: retryUnlessRefused,
@@ -249,11 +259,8 @@ function useOwnPages(queryKey: readonly unknown[], ask: () => Asked, enabled: bo
   }, [error, qc, key]);
 
   // Whoever shows entries also shows how the sources stand, and so asks for them.
-  const { data: turn = 0 } = useQuery({
-    ...sourcesQuery(qc, person),
-    select: (known) => known.turn,
-    enabled: false,
-  });
+  const { data: known } = useQuery({ ...sourcesQuery(qc, person), enabled: false });
+  const { turn, doubt } = known ?? { turn: 0, doubt: 0 };
   const readIn = data?.pages[0].turn;
   const isOld = readIn !== undefined && readIn !== turn;
   // Once for each change: one that fails is asked for again by the person.
@@ -298,8 +305,8 @@ function useOwnPages(queryKey: readonly unknown[], ask: () => Asked, enabled: bo
   return {
     ...query,
     look,
-    /** From before the last change of the sources. */
-    isOld,
+    /** From before the sources stood as they do now. */
+    isOld: readIn !== undefined && readIn < doubt,
     entries: entries && [...new Map(entries.map((one) => [one.id, one])).values()],
   };
 }

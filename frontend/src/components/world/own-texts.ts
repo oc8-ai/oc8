@@ -183,6 +183,9 @@ export function ownProblemText(source: OwnSource, button: boolean, t: T): string
       "oc8 darf das noch nicht lesen. Verbinde das Konto noch einmal und stimme dabei zu.",
     );
   }
+  if (help === "none") {
+    return t("This account has no mailbox.", "Dieses Konto hat kein Postfach.");
+  }
   return button
     ? t(
         "oc8 cannot read this right now. Connect the account again.",
