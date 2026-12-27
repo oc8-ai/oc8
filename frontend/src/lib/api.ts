@@ -600,12 +600,17 @@ async function request<T>(
   method: string,
   path: string,
   body?: unknown,
-  extra?: { headers?: Record<string, string>; credentials?: RequestCredentials },
+  extra?: {
+    headers?: Record<string, string>;
+    credentials?: RequestCredentials;
+    cache?: RequestCache;
+  },
 ): Promise<T> {
   const send = (token: string) =>
     fetch(`${API_URL}${path}`, {
       method,
       credentials: extra?.credentials,
+      cache: extra?.cache,
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${token}`,
@@ -728,7 +733,9 @@ async function toError(res: Response): Promise<Error> {
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>("GET", path),
+  /** `cache: "no-store"`: nothing of the answer may stay on the disk. */
+  get: <T>(path: string, extra?: { cache?: RequestCache }) =>
+    request<T>("GET", path, undefined, extra),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
   put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
   patch: <T>(path: string, body?: unknown) => request<T>("PATCH", path, body),

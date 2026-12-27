@@ -60,6 +60,7 @@ let permissions: string[];
 let me: { subject: string; memberId: string };
 let state: { on: boolean; mayCorrect: boolean; kinds: string[] };
 let sources: unknown[];
+let refusesState: number | null;
 /** What `/world/things` and `/world/search` answer. */
 let answer: (path: string) => unknown;
 
@@ -74,11 +75,15 @@ beforeEach(() => {
   me = { subject: "anna", memberId: "m1" };
   state = { on: true, mayCorrect: false, kinds: ["company", "invoice", "person", "ticket"] };
   sources = [];
+  refusesState = null;
   answer = () => page([card("a")]);
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { ...me, role: "member", kind: "x" };
     if (path === "/governance") return { callerPermissions: permissions };
-    if (path === "/world/state") return state;
+    if (path === "/world/state") {
+      if (refusesState) throw refused(refusesState, "x");
+      return state;
+    }
     if (path === "/world/sources") return sources;
     if (path.startsWith("/i18n")) return { locales: [] };
     return answer(path);
@@ -492,12 +497,35 @@ describe("nothing to show", () => {
     expect(asked()).toEqual([]);
   });
 
-  it("says the same without the right to the page, and asks nothing", async () => {
-    permissions = [];
-    await show();
-    expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
-    expect(get).not.toHaveBeenCalledWith("/world/state");
-  });
+  it.each([false, true])(
+    "says the same without the right to the page (refused: %s)",
+    async (no) => {
+      permissions = ["world:manage"];
+      if (no) refusesState = 403;
+      await show();
+      expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
+      expect(asked()).toEqual([]);
+      expect(get).not.toHaveBeenCalledWith("/world/sources");
+    },
+  );
+
+  it.each([400, 404, 500])(
+    "says that it could not load where that was no refusal (%s), and tries again",
+    async (status) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      permissions = [];
+      refusesState = status;
+      await show();
+      // One of the server's own is tried a few times first.
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      const again = await screen.findByRole("button", { name: "Try again" });
+      expect(screen.queryByText(NOTHING.en)).not.toBeInTheDocument();
+      refusesState = null;
+      state = { on: false, mayCorrect: false, kinds: [] };
+      fireEvent.click(again);
+      expect(await screen.findByText(NOTHING.en)).toBeInTheDocument();
+    },
+  );
 
   it.each([
     ["en", "The company overview is not switched on yet.", "Go to Connections"],

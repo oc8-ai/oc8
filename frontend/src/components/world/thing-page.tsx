@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { useRefreshThing, useWorldThing, type WorldThing } from "@/lib/world-map-api";
 import { CommissionDialog } from "./commission-dialog";
 import { Notice, OverviewGate } from "./overview-gate";
+import { OwnSection } from "./own-section";
 import {
   BelongsTogether,
   CorrectionsSection,
@@ -46,7 +47,12 @@ export function ThingPage({ refId }: { refId: string }) {
       <Back />
       <OverviewGate>
         {(state) =>
-          isUuid(refId) ? <Loaded refId={refId} mayCorrect={state.mayCorrect} /> : <NothingHere />
+          // Also open to who has only something of their own: no thing is theirs to see.
+          state.on && isUuid(refId) ? (
+            <Loaded refId={refId} mayCorrect={state.mayCorrect} own={state.own} />
+          ) : (
+            <NothingHere />
+          )
         }
       </OverviewGate>
     </div>
@@ -107,7 +113,7 @@ function NothingHere({
   );
 }
 
-function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
+function Loaded({ refId, mayCorrect, own }: { refId: string; mayCorrect: boolean; own: boolean }) {
   const t = useT();
   const query = useWorldThing(refId);
   // Also while it only waits to be read: there is no connection.
@@ -137,6 +143,7 @@ function Loaded({ refId, mayCorrect }: { refId: string; mayCorrect: boolean }) {
             refId={refId}
             isFetching={query.isFetching}
             isReading={isReading}
+            own={own}
             correcting={mayCorrect ? correcting : null}
             onCommission={mayStart ? () => setCommissioning(true) : null}
           />
@@ -158,6 +165,7 @@ function Thing({
   refId,
   isFetching,
   isReading,
+  own,
   correcting,
   onCommission,
 }: {
@@ -165,6 +173,8 @@ function Thing({
   refId: string;
   isFetching: boolean;
   isReading: boolean;
+  /** The person has appointments or mails of their own. */
+  own: boolean;
   correcting: ReturnType<typeof useCorrecting> | null;
   onCommission: (() => void) | null;
 }) {
@@ -208,6 +218,7 @@ function Thing({
             thing={thing}
             isReading={isReading}
           />
+          {own && <OwnSection refId={refId} />}
           <NotesSection thing={thing} refId={refId} />
           <HistorySection thing={thing} />
           {correcting && <SuggestionsSection thing={thing} correcting={correcting} />}

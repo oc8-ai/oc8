@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { CustomMcpWizard } from "@/components/custom-mcp-wizard";
 import { ConnectSystemButton } from "@/components/systems/connect-system-button";
+import { OwnSources } from "@/components/world/own-sources";
 import { WorldSources } from "@/components/world/world-source-card";
 import { Button } from "@/components/ui/button";
 import {
@@ -301,6 +302,12 @@ export function ConnectionsPage({
   const open = (integration: string, owner: Owner, editCredentialId?: string) =>
     setDialog({ integration, owner, editCredentialId });
 
+  // A login with a password is changed, one with a provider signed in anew.
+  const reconnectOwn = (integration: string, id: string | null) => {
+    const login = mine.data?.find((c) => c.id === id);
+    open(integration, "me", login?.kind === "credential" ? login.id : undefined);
+  };
+
   const owner: Owner = tab === "organisation" ? "organisation" : "me";
   const matches = (c: Connection) => {
     const q = query.trim().toLowerCase();
@@ -392,7 +399,8 @@ export function ConnectionsPage({
             </TabsList>
             {tab !== "members" && toolbar}
           </div>
-          <TabsContent value="mine" className="mt-3">
+          <TabsContent value="mine" className="mt-3 space-y-4">
+            <OwnSources connections={mine.data} onReconnect={reconnectOwn} />
             <Panel className="px-4 py-1">{mineList}</Panel>
           </TabsContent>
           <TabsContent value="organisation" className="mt-3 space-y-4">
@@ -439,6 +447,7 @@ export function ConnectionsPage({
       ) : (
         <section aria-label={t("My connections", "Meine Verbindungen")} className="space-y-3">
           <div className="flex justify-end">{toolbar}</div>
+          <OwnSources connections={mine.data} onReconnect={reconnectOwn} />
           <Panel className="px-4 py-1">{mineList}</Panel>
         </section>
       )}
