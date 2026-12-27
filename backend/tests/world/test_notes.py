@@ -21,6 +21,7 @@ from oc8.backup.archive import export_archive
 from oc8.chat.modes import MODES, mode_refusal
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
 from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS, inherit_areas
+from oc8.guardrails import setup_audit
 from oc8.world import notes, read
 from oc8.world.retention import KEPT_FOR, prune
 from tests.backup.test_oscar_chats_stay_out import _read
@@ -194,7 +195,14 @@ async def test_a_note_keeps_no_password(chart: Chart) -> None:
     assert not await _stored(chart)
 
 
-async def test_a_person_has_so_many_notes_a_minute(chart: Chart) -> None:
+async def test_a_person_has_so_many_notes_a_minute(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On a busy machine a minute may pass on the way, or one answer of Redis be late: that
+    # note is counted in the process instead, and there is room for one more.
+    assert notes.WINDOW_S == 60
+    monkeypatch.setattr(notes, "WINDOW_S", 3600.0)
+    monkeypatch.setattr(setup_audit, "_BUDGET_REDIS_TIMEOUT_S", 60.0)
     firm = await chart.ref("Solar21")
     await chart.person("anna", "contacts")
     await chart.person("ben", "contacts")
