@@ -170,7 +170,7 @@ from oc8.realtime.emit import (
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
-from oc8.records.sources import number_records, sent_in_words
+from oc8.records.sources import number_records, told_in_words
 from oc8.runtime.approval_resume import (
     call_target,
     claim_approval,
@@ -1196,15 +1196,6 @@ async def _call_tool(
     value_spec = cfg.get("value_spec") if isinstance(cfg.get("value_spec"), dict) else None
     focus_spec = cfg.get("focus_spec") if isinstance(cfg.get("focus_spec"), dict) else None
     outward_tools = cfg.get("outward_tools") if isinstance(cfg.get("outward_tools"), list) else None
-    # Before anything judges the call: it is this one that is sent.
-    arguments = await sent_in_words(
-        db,
-        run,
-        name,
-        arguments,
-        core=is_core_call(name, routed=routed),
-        config=cfg,
-    )
     scopes = _manifest_scopes(conn)
     if conn is not None and scopes is None:
         warn_unclassified_connection(conn.id, conn.name)
@@ -1284,7 +1275,7 @@ async def _call_tool(
         )
 
         try:
-            questions = parse_questions(arguments)
+            questions = parse_questions(await told_in_words(db, run.id, name, arguments))
         except QuestionError as exc:
             # Same guard as control_tools.py: a malformed or empty question is a
             # model error, never a park a human would stare at.

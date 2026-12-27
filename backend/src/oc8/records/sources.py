@@ -18,9 +18,8 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote, urlsplit
 
@@ -30,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, entries_of, read_by, system_key
 from oc8.db.savepoints import contained
-from oc8.records.citations import citations, cited_numbers, defined_numbers
+from oc8.records.citations import citations, cited_numbers
 from oc8.records.links import _item_ref, records_in, safe_url, without_replay_note
 from oc8.runtime.fencing import one_line
 
@@ -349,19 +348,17 @@ def in_words(
     how: How = "place",
     *,
     unseen: Iterable[Mapping[str, Any]] = (),
-    defined: Collection[int] = (),
 ) -> str:
     """`text` with each number that cites one of `items` replaced. `place`: by the link
     under the system's name, or that name without one, as what the record is called stays
     readable for whoever may read the text later; `name`: by system and record; `drop`: by
-    nothing, as each of `unseen`. Every other number stays, also those `defined` elsewhere
-    in the same message."""
+    nothing, as each of `unseen`. Every other number stays."""
     said = {item["n"]: "" for item in unseen if isinstance(item.get("n"), int)}
     said |= {item["n"]: _said(item, how) for item in items if isinstance(item.get("n"), int)}
     out, end = "", 0
     for match in citations(text) if said else ():
         words = said.get(int(match[1]))
-        if words is None or int(match[1]) in defined:
+        if words is None:
             continue
         out += text[end : match.start()]
         end = match.end()
@@ -370,6 +367,8 @@ def in_words(
         link = words[words.find("](") + 1 :] if "](" in words else ""
         if not words or (link and bare.endswith(link)):
             out = bare
+            if not bare or bare.endswith("\n"):
+                end += len(text[end:]) - len(text[end:].lstrip(" \t"))
         else:
             out = f"{bare} ({words})" if bare and not bare.endswith("\n") else f"{out}({words})"
     return out + text[end:]
@@ -419,12 +418,10 @@ async def without_sources(db: AsyncSession, run: m.AgentRun | None, text: str) -
     return await worded(db, run, text, "drop")
 
 
-async def _worder(
-    db: AsyncSession, run: m.AgentRun | None, how: How, defined: Collection[int] = ()
-) -> Callable[[str], str]:
+async def _worder(db: AsyncSession, run: m.AgentRun | None, how: How) -> Callable[[str], str]:
     items = await stored_sources(db, run.id) if run is not None else []
     told = [] if run is None or how == "drop" else await _may_be_told(db, run, items)
-    return lambda text: in_words(text, told, how, unseen=items, defined=defined)
+    return lambda text: in_words(text, told, how, unseen=items)
 
 
 async def _may_be_told(
@@ -461,80 +458,34 @@ def _is_marked(item: Mapping[str, Any]) -> bool:
     return isinstance(item.get(AREAS_KEY), list)
 
 
-#: Core tools whose texts go to somebody the run knows, and what a number in them becomes.
-#: In those of every other it becomes nothing: colleagues read them, whose rights nobody
-#: asks here.
-_ELSEWHERE: Final[Mapping[str, How]] = {
+#: The tools by which oc8 itself says something to a person, and what a number in it
+#: becomes: nothing where others read it than whoever the run answers to.
+_TOLD: Final[Mapping[str, How]] = {
     "ask_user": "name",
-    "delegate_task": "place",
+    "notify_owner": "drop",
+    "request_decision": "drop",
     "responsibility_close": "name",
     "responsibility_open": "name",
     "responsibility_update": "name",
-    "schedule_followup": "name",
-    "submit_result": "place",
+    "suggest_replies": "drop",
 }
-#: Core tools that take a question or a command and leave no text for anybody.
-_AS_WRITTEN: Final = frozenset(
-    {
-        "fetch_url",
-        "find_tools",
-        "read_chat_file",
-        "read_context",
-        "read_instruction_file",
-        "read_reference_file",
-        "read_resource",
-        "read_run_file",
-        "run_program",
-        "run_shell",
-        "search_chat_files",
-        "search_knowledge",
-        "search_memory",
-        "web_search",
-        "world_ask",
-        "world_connect",
-        "world_find",
-        "world_look",
-    }
-)
-#: Files that are read as they are written; in any other `[1]` may be a value.
-_PROSE: Final = frozenset({"", ".htm", ".html", ".markdown", ".md", ".txt"})
 
 
-async def sent_in_words(
-    db: AsyncSession,
-    run: m.AgentRun | None,
-    tool: str,
-    arguments: dict[str, Any],
-    *,
-    core: bool,
-    config: Mapping[str, Any] | None = None,
+async def told_in_words(
+    db: AsyncSession, run_id: uuid.UUID | None, tool: str, arguments: dict[str, Any]
 ) -> dict[str, Any]:
-    """The arguments of a call without the run's numbers, which stand for nothing outside
-    the chat. All calls pass here before anything judges them, so what is approved is what
-    is sent. Who reads what a system's tool writes nobody knows: they get neither the number
-    nor what it stands for. `config`: its connection's."""
-    texts = list(_texts(arguments))
-    if not any(cited_numbers(text) for text in texts):
+    """What a core tool says to a person, with the numbers of the run in words. Every other
+    call runs as the model wrote it: in a path, in code or in a query `[1]` is no citation,
+    and a changed one does something else."""
+    how = _TOLD.get(tool)
+    if how is None or run_id is None or not any(cited_numbers(one) for one in _texts(arguments)):
         return arguments
-    if core:
-        if tool in _AS_WRITTEN:
-            return arguments
-        how = _ELSEWHERE.get(tool, "drop")
-        # Choices go to the messenger the person wrote from, a question alone does not.
-        choices = tool == "ask_user" and arguments.get("questions")
-        if choices and not await _asks_in_private(db, run):
-            how = "drop"
-    elif _only_reads(tool, config or {}):
-        return arguments
-    else:
+    run = await db.get(m.AgentRun, run_id)
+    # Choices go to the messenger the person wrote from, a question alone does not.
+    choices = tool == "ask_user" and arguments.get("questions")
+    if choices and not await _asks_in_private(db, run):
         how = "drop"
-    word = await _worder(db, run, how, defined_numbers(texts))
-    if core and tool == "write_output_file":
-        name, content = str(arguments.get("filename") or ""), arguments.get("content")
-        if PurePath(name).suffix.lower() not in _PROSE or not isinstance(content, str):
-            return arguments
-        return {**arguments, "content": word(content)}
-    changed: dict[str, Any] = _each_text(arguments, word)
+    changed: dict[str, Any] = _each_text(arguments, await _worder(db, run, how))
     return changed
 
 
@@ -553,25 +504,9 @@ def _texts(value: Any) -> Iterable[str]:
     return [text for one in some for text in _texts(one)] if isinstance(value, dict | list) else []
 
 
-def _only_reads(tool: str, config: Mapping[str, Any]) -> bool:
-    """As its capa says. What nobody classified may write."""
-    from oc8.authz.pdp import required_right
-    from oc8.capas.discovery import resolve_tool_pack_connection
-
-    declared = resolve_tool_pack_connection(
-        str(config.get("_plugin_name", "")), str(config.get("_connection_key", ""))
-    )
-    scopes = declared.scopes if declared is not None else None
-    return required_right(tool, scopes if isinstance(scopes, dict) else None) == "read"
-
-
-#: A list or an object written as a text.
-_DATA: Final = re.compile(r"\s*[\[{(][\s\S]*[\]})]\s*")
-
-
 def _each_text(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
-        return value if _DATA.fullmatch(value) else change(value)
+        return change(value)
     if isinstance(value, dict):
         return {name: _each_text(one, change) for name, one in value.items()}
     if isinstance(value, list):

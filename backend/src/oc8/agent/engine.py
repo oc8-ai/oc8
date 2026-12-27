@@ -299,7 +299,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
-from oc8.records.sources import number_records, sent_in_words, without_sources
+from oc8.records.sources import number_records, without_sources
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import (
@@ -3909,15 +3909,6 @@ async def run_agent(
                         owner.config
                         if owner is not None and isinstance(owner.config, dict)
                         else connection_config
-                    )
-                    # Before anything judges the call: it is this one that is sent.
-                    tc.arguments = auth_tc.arguments = await sent_in_words(
-                        db,
-                        run_row,
-                        auth_tc.name,
-                        tc.arguments,
-                        core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
-                        config=call_config,
                     )
                     call_value_spec: dict[str, Any] | None = per_value
                     if skill_metric_keys:

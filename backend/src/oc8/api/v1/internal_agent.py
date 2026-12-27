@@ -264,7 +264,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
-from oc8.records.sources import number_records, sent_in_words
+from oc8.records.sources import number_records
 from oc8.runtime.approval_resume import (
     Decisions,
     HeldCall,
@@ -4709,7 +4709,7 @@ async def _dispatch_one_tool(
         run,
         ctx,
         body.name,
-        await sent_in_words(db, run, tc.name, tc.arguments, core=is_control_call, config=cfg),
+        tc.arguments,
         strict=not is_control_call,
         connection=conn.name if conn is not None and not is_control_call else None,
     )

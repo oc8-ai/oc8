@@ -41,6 +41,8 @@ HOST: Final = "https://odoo.acme.test"
 PAGES: Final = "https://pages.test"
 SOLAR: Final = f"{HOST}/web#id=1&model=res.partner&view_type=form"
 HIT: Final = {"n": 1, "title": "Prices", "url": "https://prices.test/a", "snippet": "up"}
+#: Of a run: what nobody is shown. The harness keeps the calls as the model made them.
+UNSEEN: Final = ("record_sources", "transcript", "harness")
 INTERNAL: Final = ("data_areas", "data_areas_read_by", "record_sources", "odoo_mcp")
 
 
@@ -589,55 +591,85 @@ async def test_a_name_makes_no_link_and_no_markup() -> None:
     assert in_words("`a[1]` [4] [1](b)", items) == "`a[1]` [4] [1](b)"
 
 
-async def test_what_an_agent_sends_out_has_no_bare_number(nora: Citing) -> None:
-    await nora.open(definition={"clarify_before_irreversible": False})
+#: A path, code, a query, ids and a mail: each is something else without its number.
+AS_WRITTEN: Final = (
+    "docs/Angebot [1] final.pdf\nfor n in [1]:\n    return [1];\nselect any(array [1])\n[1]\n"
+    "Your order is on its way [1]."
+)
+
+
+async def test_a_call_arrives_as_the_model_wrote_it(nora: Citing) -> None:
+    await nora.open(definition={"clarify_before_irreversible": False, "b5_grants": []})
     await nora.reads()
     await nora.goes_on()
-    message = {"model": PARTNER, "record_id": 1, "body": "Your order is on its way [1]."}
+    message = {"model": PARTNER, "record_id": 1, "body": AS_WRITTEN}
+    held = await nora.call("post_message", message)
+    assert held.approvals == 1, held.text
+    [card] = await nora.cards()
+    assert card.payload["arguments"] == message
+    await nora.decided_by("ben@acme.test", "approve")
     await nora.call("post_message", message)
-    [(_, sent)] = [call for call in nora.bridge.calls if call[0] == "post_message"]
-    # To somebody who may be outside: neither the number nor what it stands for.
-    assert sent["body"] == "Your order is on its way."
+    assert _sent(nora) == [message]
+    kept = json.dumps((await nora.run()).context)
+    assert json.dumps(AS_WRITTEN).strip('"') in kept and "on its way." not in kept
 
 
-async def test_no_call_that_writes_has_a_bare_number(desk: Citing) -> None:
+async def test_the_words_of_whoever_approves_are_sent(nora: Citing) -> None:
+    """They mean an enclosure and no record."""
+    await nora.open(definition={"clarify_before_irreversible": False, "b5_grants": []})
+    await nora.reads()
+    await nora.goes_on()
+    message = {"model": PARTNER, "record_id": 1, "body": "On its way."}
+    edited = {**message, "body": "On its way, see enclosure [1]."}
+    await nora.call("post_message", message)
+    await nora.decided_by("ben@acme.test", "approve", arguments=edited)
+    await nora.call("post_message", edited)
+    assert _sent(nora) == [edited] and len(await nora.cards()) == 1
+
+
+def _sent(nora: Citing) -> list[dict[str, Any]]:
+    return [arguments for tool, arguments in nora.bridge.calls if tool == "post_message"]
+
+
+async def test_a_file_is_kept_as_the_model_wrote_it(
+    desk: Citing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept: list[bytes] = []
+
+    async def store(*_: Any, raw: bytes, **__: Any) -> SimpleNamespace:
+        kept.append(raw)
+        return SimpleNamespace(size_bytes=len(raw), id=uuid.uuid4())
+
+    monkeypatch.setattr("oc8.agent.control_tools.store_attachment_bytes", store)
+    await desk.open()
+    await desk.reads()
+    await desk.goes_on()
+    await desk.call("write_output_file", {"filename": "a.md", "content": "A customer [1]."})
+    assert kept == [b"A customer [1]."]
+
+
+async def test_only_what_oc8_says_to_a_person_is_put_into_words(desk: Citing) -> None:
+    from oc8.agent.control_tools import CONTROL_TOOL_NAMES
+
     await desk.open()
     await desk.has(record_sources=[_source(1, "Solar21", desk.entry("contacts"))])
-    text = {"body": "Paid [1].", "ids": "[1]", "domain": "[('id', 'in', [1])]", "file": "a[1].pdf"}
-
-    async def sent(tool: str, core: bool = False, **more: Any) -> dict[str, Any]:
-        async with desk.world.app_session(desk.world.tenant) as db:
-            run = await db.get_one(m.AgentRun, desk.run_id)
-            given = {**text, **more}
-            config = dict(desk.conn.config)
-            return await sources.sent_in_words(db, run, tool, given, core=core, config=config)
-
-    worded = {**text, "body": "Paid."}
-    for tool in ("update_record", "nobody_classified_it"):
-        assert await sent(tool) == worded
-    assert await sent("search_records") == text
-    # A core tool is what it is, whatever the run's connection says.
-    for tool in ("propose_change", "board_write", "world_note", "memory_write", "a_new_one"):
-        assert await sent(tool, core=True) == worded
-    for tool in ("run_shell", "web_search", "read_run_file"):
-        assert await sent(tool, core=True) == text
-    # What one part of a message says a number is, holds for all of it.
-    footnote = {"notes": "[1] https://law.test/ruling"}
-    assert await sent("update_record", **footnote) == text | footnote
-    for name, content in (("a.md", "Paid."), ("a", "Paid."), ("a.json", "Paid [1].")):
-        file = {"filename": name, "content": "Paid [1]."}
-        assert (await sent("write_output_file", core=True, **file))["content"] == content
-
-
-async def test_a_message_keeps_its_own_footnotes(nora: Citing) -> None:
-    """What is approved is what is sent, and neither differs from what the model wrote."""
-    await nora.open(definition={"clarify_before_irreversible": False})
-    await nora.reads()
-    await nora.goes_on()
-    body = "As your lawyer wrote in [1]:\n[1] https://law.test/ruling\n    x = rows[1]"
-    await nora.call("post_message", {"model": PARTNER, "record_id": 1, "body": body})
-    [(_, sent)] = [call for call in nora.bridge.calls if call[0] == "post_message"]
-    assert sent["body"] == body
+    changed = {}
+    async with desk.world.app_session(desk.world.tenant) as db:
+        for tool in sorted(CONTROL_TOOL_NAMES):
+            given = {"text": "It is paid [1]."}
+            told = await sources.told_in_words(db, desk.run_id, tool, given)
+            if told != given:
+                changed[tool] = told["text"]
+    named, nothing = "It is paid (odoo, Solar21).", "It is paid."
+    assert changed == {
+        "ask_user": named,
+        "notify_owner": nothing,
+        "request_decision": nothing,
+        "responsibility_close": named,
+        "responsibility_open": named,
+        "responsibility_update": named,
+        "suggest_replies": nothing,
+    }
 
 
 async def test_an_answer_with_footnotes_lists_no_record_for_them(nora: Citing) -> None:
@@ -663,7 +695,7 @@ async def test_choices_name_the_record_only_where_one_person_reads_them(
     question = {"id": "q", "prompt": "Shall I write to them [1]?", "options": options}
     asked = await nora.call("ask_user", {"questions": [question]})
     context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in ("record_sources", "transcript")}
+    kept = {k: v for k, v in context.items() if k not in UNSEEN}
     said = (
         asked.text
         + json.dumps(kept)
@@ -690,7 +722,7 @@ async def test_nor_a_question(nora: Citing) -> None:
     await nora.goes_on()
     await nora.call("ask_user", {"question": "Shall I write to them [1]?"})
     context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in ("record_sources", "transcript")}
+    kept = {k: v for k, v in context.items() if k not in UNSEEN}
     assert "write to them [1]" not in json.dumps(kept)
     asked = [str(vars(one)) for one in await nora.rows(m.Clarification)]
     assert all("write to them (odoo, Solar21)?" in one for one in asked), asked
@@ -702,7 +734,7 @@ async def test_nobody_outside_is_asked_with_what_it_stands_for(nora: Citing) -> 
     await nora.has(record_sources=[_source(1, "Solar21", nora.entry("contacts"))])
     await nora.call("ask_user", {"question": "Shall we write to you [1]?"})
     context = (await nora.run()).context
-    kept = {k: v for k, v in context.items() if k not in ("record_sources", "transcript")}
+    kept = {k: v for k, v in context.items() if k not in UNSEEN}
     said = json.dumps(kept) + "".join(str(vars(one)) for one in await nora.rows(m.Clarification))
     assert "write to you [1]" not in said and "Solar21" not in said
 

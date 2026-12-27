@@ -228,7 +228,9 @@ the same list.
   word or to code is no source and stays as it is.
 - Outside the chat there are no numbers. The result of a run and a direct message
   have the link behind the statement, under the name of the system, for those who
-  may see the record. Files, mails, tasks and records in your systems have neither.
+  may see the record.
+- What an agent writes into a file or into one of your systems stays as it wrote it.
+  Agents are told not to cite there; should a stray "[3]" appear, it means nothing.
 - **People from outside get no sources**, neither a name nor a link.
 
 ## Who sees what

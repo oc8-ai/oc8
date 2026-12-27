@@ -18,7 +18,7 @@ import logging
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import case, or_, select
@@ -4701,6 +4701,9 @@ async def execute_control_tool(
         return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
 
     from oc8.copilot.tools import execute_copilot_tool
+    from oc8.records.sources import told_in_words
+
+    tc = replace(tc, arguments=await told_in_words(db, run_id, tc.name, tc.arguments))
 
     if tc.name in COPILOT_TOOL_NAMES and decision.effect is not Effect.ALLOW:
         # A mode (/plan, /ask) or any other refusal: these tools change state.
