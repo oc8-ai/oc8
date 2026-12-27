@@ -96,7 +96,7 @@ from oc8.agent.tool_idempotency import (
     replayed_result,
     warn_unclassified_connection,
 )
-from oc8.agent.tool_routing import Route, build_routes, resolve
+from oc8.agent.tool_routing import Route, build_routes, names_connection_tool, resolve
 from oc8.agent.tool_semantics import (
     focus_ref_id,
     record_title,
@@ -1723,7 +1723,15 @@ async def _call_tool(
         resource={
             "tool": tc.name,
             "arguments": told_arguments(
-                tc.name, tc.arguments, core=is_core_call(tc.name, routed=routed)
+                tc.name,
+                tc.arguments,
+                core=is_core_call(tc.name, routed=routed),
+                offered=route is not None
+                or names_connection_tool(
+                    name,
+                    offered={each.tool for each in routes.values()},
+                    connections=[each.name for each in conns],
+                ),
             ),
             **run_link(run.id, run.context),
         },

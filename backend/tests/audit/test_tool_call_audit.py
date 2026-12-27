@@ -862,6 +862,69 @@ async def test_a_connections_namesake_keeps_its_arguments_in_the_audit(
     assert (call.decision, call.resource["arguments"]) == (decision, arguments), call.reason
 
 
+_MISSPELLED = ["functions.world_find", "World_Find", "mcp__oc8__world_find", "world_find "]
+
+
+@pytest.mark.parametrize("offered", [False, True])
+@pytest.mark.parametrize("name", _MISSPELLED)
+@pytest.mark.parametrize("runtime", ["engine", "isolated", "gateway"])
+async def test_a_misspelled_name_tells_the_words_only_if_a_connection_offers_it(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: str,
+    name: str,
+    offered: bool,
+) -> None:
+    from tests.api.test_internal_agent import _mcp_backed_run, _post_tool
+    from tests.api.test_mcp_gateway import _FakeMcp, _rpc, _seed, _token
+
+    from oc8.agent import mcp_pool
+
+    tools = ["search_records", *([name] if offered else [])]
+    call = ToolCall(id="c1", name=name, arguments={"text": _SEARCHED})
+    monkeypatch.setattr(
+        "oc8.agent.engine.stream_completion_with_fallback",
+        _ScriptedStream([_turn("", call), _turn("Done.")]),
+    )
+    monkeypatch.setattr(_FakeMcp, "by_command", {"x": tools})
+    monkeypatch.setattr(
+        "oc8.agent.mcp_client.McpSession",
+        _session_factory(_RecordingServer(delay_s=0.0), tools) if runtime == "engine" else _FakeMcp,
+    )
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        if runtime == "engine":
+            agent, conn = await _fixture(db, tenant, tool_scopes={})
+            run = m.AgentRun(
+                tenant_id=tenant, agent_id=agent.id, state="running", context={**NOBODY_ASKED}
+            )
+            db.add(run)
+            await db.flush()
+            of = {"agent": agent, "tenant_id": tenant, "mcp_conn": conn, "run_id": run.id}
+            await run_agent(db, task_text="go", **of)
+        elif runtime == "isolated":
+            agent_id, run_id = await _mcp_backed_run(db, tenant)
+            run = await db.get_one(m.AgentRun, run_id)
+            listed = [{"name": tool, "parameters": {"type": "object"}} for tool in tools]
+            run.context = {**run.context, "tool_schemas": listed, "tool_file_arguments": {}}
+        else:
+            agent_id, run_id, _task = await _seed(db, tenant)
+    if runtime == "isolated":
+        code, body = await _post_tool(tenant, agent_id, run_id, name, call.arguments)
+        assert code == 200, body
+    elif runtime == "gateway":
+        params = {"name": name, "arguments": call.arguments}
+        code, body = await _rpc(_token(tenant, agent_id, run_id), "tools/call", params)
+        assert code == 200, body
+    await mcp_pool.close_all()
+    async with app_session(tenant) as db:
+        rows = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action.startswith("tool.call:"))
+        )
+        (event,) = rows.all()
+    assert event.resource["arguments"] == (call.arguments if offered else {})
+
+
 async def test_a_usage_limit_refusal_tells_the_arguments(app_session: AppSessionFactory) -> None:
     """Only a call that goes to a connection has a limit."""
     from oc8.agent.harness.stages.b_usage_limit import record_limit_refusal

@@ -38,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -142,6 +142,14 @@ def addresses_connection(name: str, connection: str) -> bool:
     return name.startswith(_UNSAFE.sub("_", connection) + SEPARATOR) or name.startswith(
         connection + _LEGACY_SEPARATOR
     )
+
+
+def names_connection_tool(
+    name: str, *, offered: Collection[str], connections: Iterable[str]
+) -> bool:
+    """Whether a call by this name was meant for one of the run's connections: a tool one
+    of them offers, or one of its own that this run is not offered."""
+    return name in offered or any(addresses_connection(name, each) for each in connections)
 
 
 def bare_tool(name: str, connection: str) -> str | None:

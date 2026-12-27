@@ -160,7 +160,7 @@ from oc8.agent.run_files import (
 )
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
-from oc8.agent.tool_routing import build_routes
+from oc8.agent.tool_routing import build_routes, names_connection_tool
 from oc8.agent.view_images import CARRIED_KEY as CARRIED_IMAGES_KEY
 from oc8.agent.view_images import (
     NO_VISION_TIER,
@@ -980,7 +980,7 @@ async def _answer_withheld_local_calls(
             action=f"tool.call:{call.name}",
             resource={
                 "tool": call.name,
-                "arguments": told_arguments(call.name, call.arguments, core=True),
+                "arguments": told_arguments(call.name, call.arguments, core=True, offered=False),
                 **run_link(run.id, run.context),
             },
             decision="deny",
@@ -1852,11 +1852,7 @@ async def _finish_elicitation(
             actor_id=agent.id,
             category="tool_action",
             action=f"tool.call:{tool}",
-            resource={
-                "tool": tool,
-                "arguments": arguments,
-                **run_link(run.id, run.context),
-            },
+            resource={"tool": tool, "arguments": arguments, **run_link(run.id, run.context)},
             decision={"run": "allow", "refuse": "deny", "park": "require_approval"}[effect],
             reason=why or None,
             originating_operator=ctx.get("originating_operator"),
@@ -5044,7 +5040,16 @@ async def _dispatch_one_tool(
             else {
                 "tool": tc.name,
                 "arguments": told_arguments(
-                    tc.name, tc.arguments, core=is_core_call(tc.name, routed=renamed)
+                    tc.name,
+                    tc.arguments,
+                    core=is_core_call(tc.name, routed=renamed),
+                    offered=_route_of(run.context, body.name) is not None
+                    or _listed_schema(ctx.get("tool_schemas"), body.name) is not None
+                    or names_connection_tool(
+                        body.name,
+                        offered=(),
+                        connections=[c.name for c in await batch.connections(db, run, dept)],
+                    ),
                 ),
                 **run_link(run.id, run.context),
                 **audit_terms,

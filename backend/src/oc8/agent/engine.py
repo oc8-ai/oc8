@@ -176,7 +176,7 @@ from oc8.agent.run_files import (
 )
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
-from oc8.agent.tool_routing import RoutedToolset
+from oc8.agent.tool_routing import RoutedToolset, names_connection_tool
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
@@ -2485,11 +2485,7 @@ async def run_agent(
                             actor_id=agent.id,
                             category="tool_action",
                             action=f"tool.call:{tool_name}",
-                            resource={
-                                "tool": tool_name,
-                                "arguments": arguments,
-                                **audit_link,
-                            },
+                            resource={"tool": tool_name, "arguments": arguments, **audit_link},
                             decision={
                                 "run": "allow",
                                 "refuse": "deny",
@@ -4159,6 +4155,12 @@ async def run_agent(
                                         tc.arguments,
                                         core=is_core_call(
                                             auth_tc.name, routed=auth_tc.name != tc.name
+                                        ),
+                                        offered=found is not None
+                                        or names_connection_tool(
+                                            tc.name,
+                                            offered={t.name for t in tools},
+                                            connections=conns_by_key,
                                         ),
                                     ),
                                     **audit_link,
