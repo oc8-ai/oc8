@@ -22,6 +22,7 @@ from oc8.chat.service import record_assistant_reply
 from oc8.chat.turn_context import transcript_lines
 from oc8.data_rights.asker import OUTSIDE, UNIDENTIFIED
 from oc8.data_rights.decide import DataCheck, entries_read
+from oc8.data_rights.touched import AREAS_KEY, PRIVATE_WORDS, take_over_private_words
 from oc8.modelrouter import ToolCall
 from oc8.records import sources
 from oc8.records.sources import Source, give_numbers, in_words, record_key, run_sources
@@ -542,6 +543,21 @@ async def test_while_its_agent_is_in_review_a_source_is_shown_as_before(nora: Ci
     assert [item["title"] for item in _items(await nora.shown())] == ["Solar21"]
     await nora.world.change(m.Agent, nora.agent.id, data_rights_review_until=in_days(-1))
     assert not _items(await nora.shown())
+
+
+async def test_private_words_hide_no_source(desk: Citing) -> None:
+    """They are of no area that somebody could lack."""
+    await desk.open()
+    await desk.reads()
+    async with desk.world.app_session(desk.world.tenant) as db:
+        await take_over_private_words(db, await db.get_one(m.AgentRun, desk.run_id))
+    [one] = (await desk.run()).context["record_sources"]
+    await desk.has(record_sources=[{**one, AREAS_KEY: [*one[AREAS_KEY], PRIVATE_WORDS]}])
+    await desk.answers("It is a customer [1].")
+    assert [item["title"] for item in _items(await desk.shown())] == ["Solar21"]
+    async with desk.world.app_session(desk.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, desk.run_id)
+        assert await sources.worded(db, run, "Paid [1].") == f"Paid ([odoo]({SOLAR}))."
 
 
 async def test_what_nobody_asked_for_names_them_for_whoever_may_see_the_run(desk: Citing) -> None:

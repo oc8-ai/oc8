@@ -21,7 +21,7 @@ from oc8.auth import get_identity_provider
 from oc8.authz.pdp import Decision, Effect
 from oc8.config import get_settings
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED
-from oc8.data_rights.touched import AREAS_KEY
+from oc8.data_rights.touched import AREAS_KEY, PRIVATE_WORDS, take_over
 from oc8.db.session import tenant_session
 from oc8.modelrouter import ToolCall
 from oc8.modelrouter.router import ModelRouter
@@ -519,16 +519,22 @@ async def test_of_a_kind_that_is_hidden_nothing_is_said(chart: Chart) -> None:
     assert refused.startswith("ERROR") and "ticket" in refused
 
 
-async def test_a_look_for_some_kinds_marks_as_wide_as_the_whole_look(chart: Chart) -> None:
+@pytest.mark.parametrize("private", [frozenset(), frozenset({PRIVATE_WORDS})])
+async def test_a_look_for_some_kinds_marks_as_wide_as_the_whole_look(
+    chart: Chart, private: frozenset[str]
+) -> None:
     """That there is no invoice tells of the invoices."""
     firm = await chart.ref("Solar21")
     agent = await _agent(chart, *ALL_ODOO)
     marks = []
     for more in ({}, {"kinds": ["invoice"]}, {"kinds": ["order"]}):
         run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            await take_over(db, await db.get_one(m.AgentRun, run_id), private, readers=())
         await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm), **more})
         marks.append(set((await _context(chart, run_id))[AREAS_KEY]))
-    assert marks[0] == marks[1] == marks[2] == {chart.entry(area) for area in ALL_ODOO}
+    areas = {chart.entry(area) for area in ALL_ODOO}
+    assert marks[0] == marks[1] == marks[2] == areas | private
 
 
 async def test_two_databases_share_no_number(chart: Chart) -> None:
