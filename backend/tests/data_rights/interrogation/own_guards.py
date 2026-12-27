@@ -1,4 +1,4 @@
-"""What keeps a member's own appointments and mails to them and their Oscar, one
+"""What keeps a member's own appointments, mails and chats to them and their Oscar, one
 protection at a time, and how each is taken away."""
 
 from __future__ import annotations
@@ -19,15 +19,19 @@ if TYPE_CHECKING:
 
 #: `owner`: the query asks for the member who reads. `rls`: so does the database.
 #: `only-oscar`: of all runs only those of Oscar in a conversation of theirs ask at all.
+#: `followup`: none of those that go on by the clock.
 #: `mark`: a run notes that it was told of them. `asked`: what such a run asks, it asks
 #: them alone. `apart`: nothing of an entry gets into the
 #: shared map. `words`: the audit leaves out what was looked for. `backup`: nor does a
 #: backup have them. `backup-work`: nor what others made of them. `gone`: what a
-#: login read goes with it, and with its owner.
+#: login read goes with it, and with its owner. `session`: whose they are is said by who is
+#: signed in. `states`: what is missing is said of the asker's own accounts. `notice`: that
+#: one is paused is told to its member. `direct`: a group is no chat with one person.
 OwnGuard = Literal[
     "own-owner",
     "own-rls",
     "own-only-oscar",
+    "own-followup",
     "own-mark",
     "own-asked",
     "own-apart",
@@ -35,6 +39,10 @@ OwnGuard = Literal[
     "own-backup",
     "own-backup-work",
     "own-gone",
+    "own-session",
+    "own-states",
+    "own-notice",
+    "own-direct",
 ]
 
 
@@ -63,6 +71,11 @@ def without_only_oscar(world: Org) -> None:
 
     world.monkeypatch.setattr("oc8.world.own.whose.whose_own", hers)
     world.monkeypatch.setattr(asking, "world_sight", as_anna)
+
+
+def without_followup(world: Org) -> None:
+    """A follow-up is a turn like any other."""
+    world.monkeypatch.setattr("oc8.world.own.whose._follows_up", lambda _run: False)
 
 
 def without_mark(world: Org) -> None:
@@ -144,10 +157,55 @@ def without_gone(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.own.gone.forget_member", nothing)
 
 
+def without_session(world: Org) -> None:
+    """Whoever is signed in is taken for Anna."""
+    from oc8.data_rights.asker import Asker
+
+    async def anna(*_: Any, **__: Any) -> Asker:
+        return Asker("person", world.people["anna"])
+
+    for module in ("oc8.api.v1.world_own", "oc8.api.v1.world"):
+        world.monkeypatch.setattr(f"{module}.subject_asker", anna)
+
+
+def without_states(world: Org) -> None:
+    """Of whom something is missing nobody looks."""
+    from oc8.world.own import sources
+
+    for name in ("not_all_here", "chats_read_at"):
+        real = getattr(sources, name)
+
+        def of_anna(real: Any) -> Any:
+            async def asked(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: Any) -> Any:
+                return await real(db, tenant_id=tenant_id, member_id=world.people["anna"])
+
+            return asked
+
+        world.monkeypatch.setattr(sources, name, of_anna(real))
+
+
+def without_notice(world: Org) -> None:
+    """That an account is paused goes to everybody."""
+    from oc8.notifications import events
+
+    real = events.notify
+
+    async def all_of_them(*args: Any, **kw: Any) -> None:
+        await real(*args, **{**kw, "member_ids": list(world.people.values())})
+
+    world.monkeypatch.setattr(events, "notify", all_of_them)
+
+
+def without_direct(world: Org) -> None:
+    """A messenger takes a group for a chat with whoever writes (`chats._in_a_group`)."""
+    world.groups_are_direct = True
+
+
 OWN_SWITCHES: Final[dict[OwnGuard, Callable[[Org], None]]] = {
     "own-owner": without_owner,
     "own-rls": without_rls,
     "own-only-oscar": without_only_oscar,
+    "own-followup": without_followup,
     "own-mark": without_mark,
     "own-asked": without_asked,
     "own-apart": without_apart,
@@ -155,4 +213,8 @@ OWN_SWITCHES: Final[dict[OwnGuard, Callable[[Org], None]]] = {
     "own-backup": without_backup,
     "own-backup-work": without_backup_work,
     "own-gone": without_gone,
+    "own-session": without_session,
+    "own-states": without_states,
+    "own-notice": without_notice,
+    "own-direct": without_direct,
 }

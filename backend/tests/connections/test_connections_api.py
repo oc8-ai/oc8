@@ -380,3 +380,33 @@ async def test_a_sign_in_lists_the_permissions_it_was_granted(
         r = await c.get("/api/v1/connections/mine", headers=headers(tenant, "anna2@acme.test"))
     assert r.status_code == 200, r.text
     assert r.json()[0]["scopes"] == ["User.Read", "Chat.ReadWrite"]
+
+
+async def test_what_a_members_sign_in_was_granted_is_told_to_them_alone(
+    app_session: AppSessionFactory,
+) -> None:
+    """Of whichever provider. The organisation's are the administrator's to see."""
+    tenant = uuid.uuid4()
+    anna = await member(app_session, tenant, "anna@acme.test", name="Anna")
+    admin = await member(app_session, tenant, "admin@acme.test", name="Adam")
+    ids = {
+        (provider, owner): await oauth_row(
+            app_session, tenant, owner=owner, provider=provider, label=f"{provider}-{owner}"
+        )
+        for provider in ("microsoft", "google")
+        for owner in (anna, admin, None)
+    }
+    async with app_session(tenant) as db:
+        for id_ in ids.values():
+            (await db.get_one(m.OAuthConnection, id_)).scopes = ["Granted.This"]
+    async with api() as c:
+        who = headers(tenant, "admin@acme.test", "org_admin")
+        found = {
+            page: (await c.get(f"/api/v1/connections/{page}", headers=who)).json()
+            for page in ("members", "mine", "organisation")
+        }
+    assert {page: [row["scopes"] for row in rows] for page, rows in found.items()} == {
+        "members": [[], []],
+        "mine": [["Granted.This"]] * 2,
+        "organisation": [["Granted.This"]] * 2,
+    }
