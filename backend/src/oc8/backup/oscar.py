@@ -12,6 +12,17 @@ What Oscar handed to another agent is that agent's work and stays in. Where
 such a row names a chat, run or task that stayed out, the id goes and the row
 stays (`without_oscars_ids`).
 
+But not work told of a member's own appointments or mails (`world.own`): that
+is theirs alone, whichever agent it reached. A run that holds their mark counts
+as Oscar's here (`_own_runs`), with its task and all other runs of that, the
+chat it was in, the flow it was a stage of and what was handed on from there
+(`_own_tasks`, `_own_chats`, `_own_flows`). A row that keeps such a mark
+itself stays out by that as well (`_marked_own`).
+
+Nor a task that was handed on and has no run, once the task it came from stays
+out (`_lost_tasks`): the reference is all that says that nobody may read its
+title (`data_rights.results.tasks_hidden`).
+
 One thing oc8 itself carries over: what a member pins into a chat with another
 agent is copied into that turn's run (`chat.context.manifest`). Such a run
 stays out with what hangs on it (`_quoting`), and so does the pin; the messages
@@ -46,14 +57,19 @@ from sqlalchemy import (
     or_,
     select,
     true,
+    union,
 )
 from sqlalchemy import column as sql_column
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8 import models as m
 from oc8.backup.tables import table_by_name
+from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.copilot.privacy import oscar_agent_ids
+from oc8.data_rights.touched import AREAS_KEY, FLOW_AREAS_KEY, run_is_marked, run_mark
 from oc8.db.lists import one_of
+from oc8.world.own import holds_own_sql
 
 #: The manifest's "excluded" entry for all of this.
 OSCAR_CHATS: Final = "oscar_chats"
@@ -113,6 +129,141 @@ def _ids_as_text(name: str, tenant_id: uuid.UUID, prefix: str = "") -> Select[tu
     return select(func.concat(prefix, cast(ids.c.id, String)))
 
 
+@lru_cache(maxsize=1)  # as `_quoting`
+def _told_runs(tenant_id: uuid.UUID) -> CTE:
+    """The runs that were told of a member's own, by their mark."""
+    context = m.AgentRun.context
+    return (
+        select(
+            m.AgentRun.id,
+            m.AgentRun.agent_id,
+            m.AgentRun.task_id,
+            _as_id(context[FLOW_ROOT_KEY].astext).label("flow_run_id"),
+        )
+        .where(
+            m.AgentRun.tenant_id == tenant_id,
+            run_is_marked(),
+            holds_own_sql(run_mark()[AREAS_KEY]),
+        )
+        .cte("told_run")
+    )
+
+
+@lru_cache(maxsize=1)
+def _own_flows(tenant_id: uuid.UUID) -> CTE:
+    """The flow runs with such a run in them, or begun by what one said."""
+    told = _told_runs(tenant_id)
+    begun = m.FlowRun.context[FLOW_AREAS_KEY][AREAS_KEY]
+    return (
+        select(m.FlowRun.id)
+        .where(
+            m.FlowRun.tenant_id == tenant_id,
+            or_(m.FlowRun.id.in_(select(told.c.flow_run_id)), holds_own_sql(begun)),
+        )
+        .cte("own_flow_run")
+    )
+
+
+def _own_handoff(handoff: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """It says what such work found. One an agent made without naming its task or flow may
+    be from any run of that agent."""
+    told = _told_runs(tenant_id)
+    unnamed = and_(handoff.c.source_task_id.is_(None), handoff.c.flow_run_id.is_(None))
+    return or_(
+        handoff.c.source_task_id.in_(select(told.c.task_id)),
+        handoff.c.target_task_id.in_(select(told.c.task_id)),
+        handoff.c.flow_run_id.in_(select(_own_flows(tenant_id).c.id)),
+        and_(unnamed, handoff.c.created_by.in_(select(told.c.agent_id))),
+    )
+
+
+@lru_cache(maxsize=1)
+def _own_tasks(tenant_id: uuid.UUID) -> CTE:
+    """The tasks of such runs, whose titles say what they were told, and those handed on
+    from there, which may not have begun yet."""
+    told = _told_runs(tenant_id)
+    handoff = table_by_name("handoff").alias("own_handoff")
+    return union(
+        select(told.c.task_id.label("id")).where(told.c.task_id.is_not(None)),
+        select(handoff.c.target_task_id).where(
+            handoff.c.tenant_id == tenant_id,
+            handoff.c.target_task_id.is_not(None),
+            _own_handoff(handoff, tenant_id),
+        ),
+    ).cte("own_task")
+
+
+@lru_cache(maxsize=1)
+def _own_runs(tenant_id: uuid.UUID) -> CTE:
+    """Those runs, and the others of their tasks."""
+    of_task = select(m.AgentRun.id).where(
+        m.AgentRun.tenant_id == tenant_id,
+        m.AgentRun.task_id.in_(select(_own_tasks(tenant_id).c.id)),
+    )
+    return union(select(_told_runs(tenant_id).c.id), of_task).cte("own_run")
+
+
+@lru_cache(maxsize=1)
+def _own_chats(tenant_id: uuid.UUID) -> CTE:
+    """The chats such a run was a turn of. Whole: later turns quote it."""
+    runs = select(_own_runs(tenant_id).c.id)
+    return union(
+        select(_as_id(m.AgentRun.context["chat_session_id"].astext).label("id")).where(
+            m.AgentRun.tenant_id == tenant_id, m.AgentRun.id.in_(runs)
+        ),
+        select(m.ChatMessage.session_id).where(
+            m.ChatMessage.tenant_id == tenant_id, m.ChatMessage.run_id.in_(runs)
+        ),
+    ).cte("own_chat")
+
+
+def _is_own(name: str, table: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    of = {
+        "agent_run": _own_runs,
+        "chat_session": _own_chats,
+        "flow_run": _own_flows,
+        "task": _own_tasks,
+    }[name]
+    return table.c.id.in_(select(of(tenant_id).c.id))
+
+
+def _marked_own(column: str) -> Callable[[Table, uuid.UUID], ColumnElement[bool]]:
+    """Rows that say themselves, in `column`, what they were told of."""
+    return lambda table, _tenant_id: holds_own_sql(table.c[column][AREAS_KEY])
+
+
+def _own_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return _is_own("chat_session", table, tenant_id)
+
+
+def _own_flow(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return _is_own("flow_run", table, tenant_id)
+
+
+@lru_cache(maxsize=1)
+def _lost_tasks(tenant_id: uuid.UUID) -> CTE:
+    task, parent = (table_by_name("task").alias(name) for name in ("lost", "from_task"))
+    run = table_by_name("agent_run")
+    without_a_run = and_(
+        task.c.tenant_id == tenant_id, ~select(run.c.id).where(run.c.task_id == task.c.id).exists()
+    )
+    stays_out = or_(
+        parent.c.assigned_agent_id.in_(oscar_agent_ids()), _is_own("task", parent, tenant_id)
+    )
+    first = select(task.c.id).join_from(task, parent, parent.c.id == task.c.parent_task_id)
+    lost = first.where(without_a_run, stays_out).cte("lost_task", recursive=True)
+    return lost.union(
+        select(task.c.id)
+        .join_from(task, lost, lost.c.id == task.c.parent_task_id)
+        .where(without_a_run)
+    )
+
+
+def _own_or_lost_task(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    lost = table.c.id.in_(select(_lost_tasks(tenant_id).c.id).distinct())  # as `_in_quoting`
+    return or_(_is_own("task", table, tenant_id), lost)
+
+
 def _of_a_chat(chat: ColumnElement[str], tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """`chat`, a chat's id as text, is one with Oscar -- or names a chat that
     was deleted: whose it was cannot be told any more, so it counts as his."""
@@ -126,8 +277,8 @@ def _as_id(raw: ColumnElement[Any]) -> ColumnElement[uuid.UUID | None]:
 
 def _none_of(name: str, tenant_id: uuid.UUID, ref: ColumnElement[Any]) -> ColumnElement[bool]:
     """`ref`, an id or one as text, names no row of `name` that is Oscar's or none that
-    exists (whose it was cannot be told). Asks what is Oscar's own only, not
-    what else stays out: `_quoting` builds the rest on it."""
+    exists (whose it was cannot be told). Asks what is Oscar's own or a member's only,
+    not what else stays out: `_quoting` builds the rest on it."""
     table = table_by_name(name).alias()
     if name == "approval_request":
         owned = _oscars_card(table, tenant_id)
@@ -137,6 +288,8 @@ def _none_of(name: str, tenant_id: uuid.UUID, ref: ColumnElement[Any]) -> Column
         owned = _none_of("chat_session", tenant_id, table.c.session_id)
     else:
         owned = table.c.agent_id.in_(oscar_agent_ids())
+        if name in ("agent_run", "chat_session"):
+            owned = or_(owned, _is_own(name, table, tenant_id))
     # Looked up by its key for each `ref`: a list of every id, as NOT IN reads
     # it, stops fitting in memory in a big organisation. No id finds no row.
     others = select(table.c.id).where(
@@ -159,6 +312,7 @@ def _oscars_card(card: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
         or_(
             card.c.agent_id.in_(oscar_agent_ids()),
             card.c.task_id.in_(his_tasks.correlate(None)),
+            _as_id(card.c.payload["flow_run_id"].astext).in_(select(_own_flows(tenant_id).c.id)),
             and_(run.is_not(None), _none_of("agent_run", tenant_id, run)),
             _of_a_chat(chat, tenant_id),
         ),
@@ -184,6 +338,7 @@ def _oscars_file(file: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     )
     of_run = _none_of("agent_run", tenant_id, owner)
     return or_(
+        holds_own_sql(file.c.data_rights[AREAS_KEY]),
         and_(file.c.owner_type == "chat_message", of_chat),
         and_(file.c.owner_type == "agent_run", of_run),
     )
@@ -259,8 +414,8 @@ def _in_quoting(ref: ColumnElement[Any], name: str, tenant_id: uuid.UUID) -> Col
     return ref.in_(select(_quoting(tenant_id).c[name]).distinct())
 
 
-def _quoting_run(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    return _in_quoting(table.c.id, "id", tenant_id)
+def _own_or_quoting_run(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return or_(_is_own("agent_run", table, tenant_id), _in_quoting(table.c.id, "id", tenant_id))
 
 
 def _of_a_quoting_task(task_id: ColumnElement[Any], tenant_id: uuid.UUID) -> ColumnElement[bool]:
@@ -274,8 +429,9 @@ def _call_of_a_quoting_task(table: Table, tenant_id: uuid.UUID) -> ColumnElement
     return _of_a_quoting_task(table.c.task_id, tenant_id)
 
 
-def _handoff_of_a_quoting_task(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    return _of_a_quoting_task(table.c.source_task_id, tenant_id)
+def _own_or_quoting_handoff(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    quoting = _of_a_quoting_task(table.c.source_task_id, tenant_id)
+    return or_(_own_handoff(table, tenant_id), quoting)
 
 
 def _summary_of_a_quoting_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
@@ -322,6 +478,28 @@ def _note_of_oscars(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     )
 
 
+def _note_of_oscars_or_own(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    return or_(_note_of_oscars(table, tenant_id), _marked_own("metadata")(table, tenant_id))
+
+
+def _learned_from_a_card(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """Its pattern is made of what the cards for that tool held, and it does not say of
+    which: one that stays out is enough."""
+    signal = table_by_name("agent_rule_signal")
+    return (
+        select(signal.c.id)
+        .where(
+            signal.c.tenant_id == tenant_id,
+            signal.c.agent_id == table.c.agent_id,
+            signal.c.connection == table.c.connection,
+            signal.c.tool == table.c.tool,
+            signal.c.approval_id.in_(_ids("approval_request", tenant_id)),
+        )
+        .correlate(table)
+        .exists()
+    )
+
+
 def _issued_in_a_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """`records.registry.link_scope` spells what a link was issued in."""
     scope = table.c.scope
@@ -338,7 +516,10 @@ _OF_OSCARS = Rule(omit={"agent_id": OSCAR})
 RULES: Final[Mapping[str, Rule]] = {
     # The conversation.
     "chat_session": Rule(
-        omit={"agent_id": OSCAR}, clear={"task_id": "task"}, within=("current_leaf_id",)
+        omit={"agent_id": OSCAR},
+        clear={"task_id": "task"},
+        extra=_own_chat,
+        within=("current_leaf_id",),
     ),
     "chat_message": Rule(
         omit={"session_id": "chat_session"},
@@ -365,7 +546,9 @@ RULES: Final[Mapping[str, Rule]] = {
     "ingestion_job": Rule(omit={"kb_id": "knowledge_base", "data_source_id": "data_source"}),
     # Oscar's runs and what they left. A run of another agent he handed work
     # to is that agent's.
-    "agent_run": Rule(omit={"agent_id": OSCAR}, clear={"task_id": "task"}, extra=_quoting_run),
+    "agent_run": Rule(
+        omit={"agent_id": OSCAR}, clear={"task_id": "task"}, extra=_own_or_quoting_run
+    ),
     "run_cancellation": _OF_A_RUN,
     "run_input": _OF_A_RUN,
     "run_message": _OF_A_RUN,
@@ -380,12 +563,16 @@ RULES: Final[Mapping[str, Rule]] = {
     # A line without its run would be open to whoever sees the feed.
     "activity_event": Rule(omit={"agent_id": OSCAR, "run_id": "agent_run"}),
     # A chat's task has the first message as its title.
-    "task": Rule(omit={"assigned_agent_id": OSCAR}, clear={"parent_task_id": "task"}),
+    "task": Rule(
+        omit={"assigned_agent_id": OSCAR},
+        clear={"parent_task_id": "task"},
+        extra=_own_or_lost_task,
+    ),
     "tool_invocation": Rule(omit={"task_id": "task"}, extra=_call_of_a_quoting_task),
     "handoff": Rule(
-        omit={"source_task_id": "task"},
+        omit={"source_task_id": "task", "flow_run_id": "flow_run"},
         clear={"target_task_id": "task"},
-        extra=_handoff_of_a_quoting_task,
+        extra=_own_or_quoting_handoff,
     ),
     # Cards he raised, and what was granted or learned from them. An allow
     # rule of his names the web host a chat asked for.
@@ -399,12 +586,12 @@ RULES: Final[Mapping[str, Rule]] = {
         omit={"agent_id": OSCAR, "created_from_approval_id": "approval_request"}
     ),
     "agent_rule_signal": Rule(omit={"agent_id": OSCAR, "approval_id": "approval_request"}),
-    "agent_rule_suggestion": _OF_OSCARS,
+    "agent_rule_suggestion": Rule(omit={"agent_id": OSCAR}, extra=_learned_from_a_card),
     # What he keeps for a member: notes, lessons, responsibilities and their
     # follow-ups, proposals. The last two exist for him only.
     "memory_record": Rule(
         omit={"written_by": OSCAR, "source_run_id": "agent_run"},
-        extra=_note_of_oscars,
+        extra=_note_of_oscars_or_own,
         within=("store_id",),
     ),
     "responsibility": Rule(
@@ -431,12 +618,16 @@ RULES: Final[Mapping[str, Rule]] = {
             "agent_run_id": "agent_run",
         }
     ),
-    "agent_batch": _OF_OSCARS,
+    # A flow's own run: Oscar is no stage of one (`collab.flow_agent_stage`).
+    "flow_run": Rule(extra=_own_flow),
+    "agent_batch": Rule(omit={"agent_id": OSCAR, "flow_run_id": "flow_run"}),
     "agent_batch_row": Rule(omit={"batch_id": "agent_batch", "agent_run_id": "agent_run"}),
     # He writes none; a run that quotes his chats may have.
-    "world_note": Rule(omit={"run_id": "agent_run", "agent_id": OSCAR}),
+    "world_note": Rule(
+        omit={"run_id": "agent_run", "agent_id": OSCAR}, extra=_marked_own("data_rights")
+    ),
     # Rows a run wrote to a board. Oscar has no tool for it.
-    "data_board_batch": _OF_A_RUN,
+    "data_board_batch": Rule(omit={"run_id": "agent_run"}, extra=_marked_own("data_rights")),
     "data_board_record": Rule(omit={"run_id": "agent_run", "batch_id": "data_board_batch"}),
 }
 
@@ -490,7 +681,6 @@ KEPT: Final[Mapping[str, str]] = {
     "world_correction": "two record ids, whether they are the same thing, who said so: no text",
     "department": _COMPANY,
     "flow": _COMPANY,
-    "flow_run": "a flow's own run; Oscar is no stage of one (`collab.flow_agent_stage`)",
     "flow_version": _COMPANY,
     "handoff_type": _COMPANY,
     "imported_skill_file": _SKILL,

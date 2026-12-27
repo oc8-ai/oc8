@@ -22,7 +22,8 @@ if TYPE_CHECKING:
 #: `mark`: a run notes that it was told of them. `asked`: what such a run asks, it asks
 #: them alone. `apart`: nothing of an entry gets into the
 #: shared map. `words`: the audit leaves out what was looked for. `backup`: nor does a
-#: backup have them. `gone`: what a login read goes with it, and with its owner.
+#: backup have them. `backup-work`: nor what others made of them. `gone`: what a
+#: login read goes with it, and with its owner.
 OwnGuard = Literal[
     "own-owner",
     "own-rls",
@@ -32,6 +33,7 @@ OwnGuard = Literal[
     "own-apart",
     "own-words",
     "own-backup",
+    "own-backup-work",
     "own-gone",
 ]
 
@@ -107,6 +109,13 @@ def without_backup(world: Org) -> None:
     world.monkeypatch.setattr(tables, "EXCLUDED_TABLES", frozenset(kept))
 
 
+def without_backup_work(world: Org) -> None:
+    """Only what Oscar himself did stays out of a backup."""
+    from sqlalchemy import false
+
+    world.monkeypatch.setattr("oc8.backup.oscar.holds_own_sql", lambda _entries: false())
+
+
 def without_gone(world: Org) -> None:
     """What a login read outlives it, and so does what a member had who left."""
 
@@ -144,5 +153,6 @@ OWN_SWITCHES: Final[dict[OwnGuard, Callable[[Org], None]]] = {
     "own-apart": without_apart,
     "own-words": without_words,
     "own-backup": without_backup,
+    "own-backup-work": without_backup_work,
     "own-gone": without_gone,
 }

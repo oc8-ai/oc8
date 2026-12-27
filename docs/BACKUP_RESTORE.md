@@ -31,6 +31,17 @@ readable copy of the tenant. It deliberately includes the content of
 members' personal agents, which no other administrator can open in the app.
 With a passphrase it also holds every stored credential.
 
+Two things stay out, as whoever may export is not the person they belong to:
+
+- **Conversations with Oscar**, with their runs, tasks, files and approvals.
+- **Members' own appointments and mails, and all work that was told of them.** When
+  Oscar hands such work to another agent, that agent's run stays out too, with its
+  task, questions, approvals, files, activity, handoffs and the chat or flow it
+  belonged to. In doubt more stays out than needs to.
+
+Other work that Oscar handed on is in the export. What stays out is **gone after a
+restore into an empty system**. A database backup (`pg_dump`) holds everything.
+
 For that reason `backup:export` belongs to the organisation administrator role
 (`org_admin`) only. It cannot be added to a custom role. Treat an export
 archive like the personal content and credentials it contains: encrypt it,

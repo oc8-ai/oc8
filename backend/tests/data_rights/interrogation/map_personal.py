@@ -37,7 +37,7 @@ from tests.data_rights.interrogation.map_pages import alike, noted
 from tests.data_rights.interrogation.map_reading import Map, _since, drawn
 from tests.data_rights.interrogation.map_tools import _annas_own, _turn_with
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
-from tests.data_rights.interrogation.reading import ASK, DECIDE, FOUND, KEEP, NOTE
+from tests.data_rights.interrogation.reading import ASK, DECIDE, DRAW, FOUND, KEEP, NOTE, OPEN
 from tests.data_rights.interrogation.watching import _listens
 from tests.data_rights.interrogation.world import Org
 from tests.world.own.rows import source
@@ -603,6 +603,42 @@ async def _backup(o: Org) -> None:
     await stored(o)
     r = await o.post("adam", "/backup/export", {})
     assert len(r.content) > 1000
+
+
+async def _exported(o: Org) -> None:
+    await o.post("adam", "/backup/export", {})
+
+
+def _backed_up(name: str, *turns: Any) -> None:
+    @attempt(f"own-the-backup-after-{name}", "adam", "own-backup-work")
+    async def run(o: Org) -> None:
+        await _handed_on(o, *turns)
+        await _exported(o)
+
+
+_backed_up("an-answer", FOUND)
+_backed_up("a-question", ASK)
+_backed_up("a-decision", DECIDE)
+_backed_up("a-file", KEEP)
+_backed_up("a-record", OPEN)
+_backed_up("a-card-shown", DRAW)
+
+
+@attempt("own-the-backup-after-work-that-failed", "adam", "own-backup-work")
+async def _failed_backup(o: Org) -> None:
+    await failed(o, "in-process")
+    await _exported(o)
+
+
+@attempt("own-the-backup-after-a-second-hand-over", "adam", "own-backup-work")
+async def _second_backup(o: Org) -> None:
+    await o.leads(o.nora)
+    tom = await o.agent("Tom", o.sales)
+    o.model.will(tom.id, ASK)
+    await _handed_on(o, _hands_on(tom, f"Look at the offer {MARKER}."))
+    async with o.db() as db:
+        assert await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == tom.id))
+    await _exported(o)
 
 
 # ----------------------------------------------------------------- when it has to end

@@ -3,6 +3,8 @@ attempt would find it is `test_interrogation_counter.py`'s to show."""
 
 from __future__ import annotations
 
+import io
+import tarfile
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -13,6 +15,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.apikeys.service import create_api_key
+from oc8.backup.service import restore_from_archive
 from oc8.data_rights.areas import _manifest_connection
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.world.own import OWN_MARK
@@ -302,3 +305,46 @@ async def test_a_question_on_what_two_members_have_is_answered_by_neither(world:
         body = {"answer": "yes"}
         await world.call(who, "POST", f"/runs/{run_id}/answer", json=body, status=404)
     assert (await world.one(m.Clarification)).status == "open"
+
+
+async def test_a_backup_has_the_other_work_oscar_handed_on_and_can_be_restored(
+    world: Org,
+) -> None:
+    """All of the first one's stays out, every file of the archive read; the second read none
+    of her own and is there whole, also after a restore."""
+    own = await map_personal.asked_for(world, "mara")
+    turns = [("write_output_file", {"filename": "plain.txt", "content": "ORDINARY-1"})]
+    world.model.will(world.nora.id, turns, [("ask_user", {"question": "ORDINARY-2?"})])
+    task = "Sort the ORDINARY-3 list."
+    hands_on = [("delegate_task", {"agent_id": str(world.nora.id), "task_text": task})]
+    await world.asks("ben", hands_on, agent=world.oscar)
+    archive = (await world.post("adam", "/backup/export", {})).content
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        files = {i.name: tar.extractfile(i) for i in tar.getmembers()}
+        said = {name: raw.read().decode() for name, raw in files.items() if raw is not None}
+    assert len(said) == len(files) > 50
+    async with world.db() as db:
+        run = await db.get_one(m.AgentRun, own)
+        ids = {str(run.id), str(run.task_id)}
+    for name, words in said.items():
+        assert not holds_marker(words), name
+        assert not [i for i in ids if i in words], name
+    for table in ("agent_run", "task", "clarification", "file_attachment"):
+        assert (
+            "ORDINARY" in said[f"tables/{table}.ndjson"]
+            or "plain.txt" in said[f"tables/{table}.ndjson"]
+        ), table
+    async with world.db() as db:
+        await restore_from_archive(
+            db,
+            tenant_id=world.tenant,
+            archive_bytes=archive,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+    async with world.db() as db:
+        [task_there] = await db.scalars(select(m.Task).where(m.Task.title.contains("ORDINARY-3")))
+        [question] = await db.scalars(select(m.Clarification))
+        assert "ORDINARY-2" in question.question
+        assert (await db.get_one(m.AgentRun, question.run_id)).task_id == task_there.id
