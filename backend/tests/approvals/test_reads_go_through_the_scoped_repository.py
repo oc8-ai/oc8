@@ -67,6 +67,7 @@ ALLOWED: dict[str, str] = {
     # What a pinned card quotes from its run marks the run it is pinned to, so
     # that fewer people see that one.
     "data_rights/pins.py": "finds the run behind a pinned card; nothing is shown",
+    "data_rights/private_work.py": "asks if a flow's card has a private reason; nothing is shown",
     "collab/flow_approval_stage.py": "expires and records the flow's own cards; nothing is shown",
 }
 

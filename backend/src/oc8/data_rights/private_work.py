@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Collection
+from typing import Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +17,10 @@ from oc8.data_rights.pins import pinned_ids
 from oc8.data_rights.touched import flow_agent_runs, handed_to
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
+
+#: On a card, and in the context of the run that gets its reason: an agent that decided
+#: for somebody wrote it, out of a conversation of theirs.
+PRIVATE_WORDS_KEY: Final = "private_words"
 
 
 async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
@@ -36,6 +41,8 @@ async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
             if top is current or top.id in seen:
                 return True
             waiting.append(chain.pop())
+        if await _got_private_words(db, {one.id for one in chain}):
+            return True
         for one in chain:
             seen.add(one.id)
             if await _is_private(db, one):
@@ -83,6 +90,14 @@ async def _pinned(db: AsyncSession, run: m.AgentRun) -> list[m.AgentRun] | None:
     return runs if len(runs) == len(ids) else None
 
 
+async def _got_private_words(db: AsyncSession, runs: Collection[uuid.UUID]) -> bool:
+    """Asked of the database: a decision may arrive while the run works."""
+    marked = select(m.AgentRun.id).where(
+        one_of(m.AgentRun.id, runs), m.AgentRun.context.has_key(PRIVATE_WORDS_KEY)
+    )
+    return await db.scalar(marked.limit(1)) is not None
+
+
 async def _is_somebodys_own(db: AsyncSession, agent_id: uuid.UUID) -> bool:
     """Oscar is, to each who talks to him."""
     from oc8.departments.personal import withholds_content_from_trail
@@ -125,7 +140,10 @@ async def _set_off_by(db: AsyncSession, flows: Collection[uuid.UUID]) -> list[m.
         flow = await db.get(m.FlowRun, flow_id)
         if flow is None:
             return None
-        held = one_of(m.AgentRun.id, await flow_agent_runs(db, flow) - {None})
+        runs = {one for one in await flow_agent_runs(db, flow) if one is not None}
+        if await _got_private_words(db, runs) or await _decided_in_private(db, flow_id):
+            return None
+        held = one_of(m.AgentRun.id, runs)
         for agent_id in await db.scalars(select(m.AgentRun.agent_id).where(held).distinct()):
             if await _is_somebodys_own(db, agent_id):
                 return None
@@ -143,4 +161,14 @@ async def _set_off_by(db: AsyncSession, flows: Collection[uuid.UUID]) -> list[m.
     return found
 
 
-__all__ = ["began_in_private"]
+async def _decided_in_private(db: AsyncSession, flow_id: uuid.UUID) -> bool:
+    """Later stages may be told the reason of an approval stage."""
+    card = select(m.ApprovalRequest.id).where(
+        m.ApprovalRequest.action_type == "flow_approval",
+        m.ApprovalRequest.payload["flow_run_id"].astext == str(flow_id),
+        m.ApprovalRequest.payload.has_key(PRIVATE_WORDS_KEY),
+    )
+    return await db.scalar(card.limit(1)) is not None
+
+
+__all__ = ["PRIVATE_WORDS_KEY", "began_in_private"]

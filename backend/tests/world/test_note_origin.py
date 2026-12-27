@@ -11,11 +11,17 @@ import pytest
 from sqlalchemy import delete, select
 
 from oc8 import models as m
+from oc8.approvals.service import decide_approval
+from oc8.authz.scope import AgentActor
+from oc8.collab import flow_approval_stage
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.data_rights.asker import AUTOMATIC, asker_stamp
 from oc8.data_rights.private_work import began_in_private
+from oc8.db.session import tenant_session
+from oc8.modelrouter import ToolCall
 from oc8.world.tool_schemas import offered_of
+from oc8.world.tools import execute_world_tool, world_tools_for
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import Chart
 from tests.world.test_notes import _stored
@@ -323,7 +329,7 @@ async def test_a_chain_that_goes_in_a_circle_tells_no_origin(chart: Chart) -> No
     assert not await _may(chart, last, agent)
 
 
-# --------------------------------------------------------------- and what is pinned
+# ------------------------------------------------- what comes in on the way: a reason
 
 
 async def _anna(chart: Chart) -> uuid.UUID:
@@ -333,6 +339,138 @@ async def _anna(chart: Chart) -> uuid.UUID:
         )
         assert found is not None
         return found
+
+
+async def _decides(
+    chart: Chart,
+    run_id: uuid.UUID,
+    *,
+    oscar: bool,
+    kind: str = "tool_send",
+    decision: str = "reject",
+    reason: str | None = "Anna told me that they are broke",
+    **payload: Any,
+) -> None:
+    """A card of the run is decided for Anna by Oscar, or by herself."""
+    run = await _run(chart, run_id)
+    card = m.ApprovalRequest(
+        tenant_id=chart.acme.tenant,
+        agent_id=run.agent_id,
+        task_id=run.task_id,
+        action_type=kind,
+        title="Send?",
+        status="pending",
+        payload={"run_id": str(run_id), "tool": "x", "arguments": {}, **payload},
+    )
+    await chart.add(card)
+    actor: Any = await chart.acme.actor(await _anna(chart))
+    if oscar:
+        actor = AgentActor(member=actor.member, scope=actor.scope)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await decide_approval(
+            db,
+            await db.get_one(m.ApprovalRequest, card.id),
+            decision=decision,
+            tenant_id=chart.acme.tenant,
+            actor=actor,
+            reason=reason,
+        )
+
+
+async def _boss(chart: Chart) -> None:
+    await chart.acme.change(
+        m.OrgMember, await chart.person("anna", *ALL_ODOO), all_departments=True
+    )
+
+
+BY = pytest.mark.parametrize(
+    ("oscar", "reason", "may"),
+    [(True, "They are broke", False), (False, "They are broke", True), (True, " ", True)],
+)
+
+
+@BY
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_a_held_call_that_goes_on_with_a_reason_of_oscars(
+    chart: Chart, oscar: bool, reason: str, may: bool, decision: str
+) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, source="cron", context=STAMP, state="waiting_for_approval")
+    assert await _may(chart, run_id, agent)
+    await _decides(chart, run_id, oscar=oscar, reason=reason, decision=decision)
+    assert (await _run(chart, run_id)).state == "queued"
+    assert await _may(chart, run_id, agent) is may
+    # And whatever it hands on, or has handed to it.
+    assert await _may(chart, await _delegated(chart, agent, run_id), agent) is may
+
+
+@BY
+async def test_what_carries_out_a_decision_with_a_reason_of_oscars(
+    chart: Chart, oscar: bool, reason: str, may: bool
+) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    begun = await _run_of(chart, agent, source="cron", context=STAMP)
+    await _decides(chart, begun, oscar=oscar, reason=reason, kind="decision", decision="approve")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        after = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.source == "decision"))
+    assert after is not None
+    task = (await _run(chart, begun)).task_id
+    await chart.acme.change(m.AgentRun, after, task_id=task)  # as when it starts
+    assert await _may(chart, after, agent) is may
+    # The run that asked did not get it.
+    assert await _may(chart, begun, agent)
+
+
+async def test_a_reason_that_arrives_while_the_run_works_counts_at_its_next_call(
+    chart: Chart,
+) -> None:
+    await _boss(chart)
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+    async with tenant_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert "world_note" in await world_tools_for(
+            db, run=run, agent=await db.get_one(m.Agent, agent.id)
+        )
+        await _decides(chart, run_id, oscar=True)
+        call = ToolCall(id="c", name="world_note", arguments={"ref": str(firm), "text": "x"})
+        said = await execute_world_tool(
+            db, run=run, agent=await db.get_one(m.Agent, agent.id), tc=call
+        )
+    assert said.startswith("ERROR: No note can be written") and not await _stored(chart)
+
+
+@BY
+async def test_a_flow_with_a_decision_with_a_reason_of_oscars(
+    chart: Chart, oscar: bool, reason: str, may: bool
+) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    flow = await _flow(chart)
+    run_id = await _stage(chart, agent, flow)
+    of = {"flow_run_id": str(flow), "stage_id": "look"}
+    await _decides(chart, run_id, oscar=oscar, reason=reason, kind="flow_approval", **of)
+    await flow_approval_stage.wait_idle()
+    assert await _may(chart, run_id, agent) is may
+    # Another flow was not told.
+    assert await _may(chart, await _stage(chart, agent, await _flow(chart)), agent)
+
+
+async def test_a_flow_with_what_a_run_made_of_a_reason_of_oscars(chart: Chart) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    earlier = await _run_of(chart, agent, source="flow", context=STAMP)
+    flow = await _flow(chart, context={"stages": {"look": {"run_id": str(earlier)}}})
+    run_id = await _stage(chart, agent, flow)
+    assert await _may(chart, run_id, agent)
+    await _decides(chart, earlier, oscar=True)
+    assert not await _may(chart, run_id, agent)
+
+
+# --------------------------------------------------------------- and what is pinned
 
 
 @pytest.mark.parametrize("where", ["oscar", "own", "temporary", "department"])
