@@ -141,8 +141,11 @@ async def test_a_real_mailbox(mailbox_there: Any, make_mail: Any) -> None:
             b"Subject: Hello", b"Subject: " + subject.encode()
         )
         mailbox_there.append(raw)
+    came = (dt.datetime.now(dt.UTC) - dt.timedelta(days=1)).replace(hour=9, microsecond=0)
     mailbox_there.append(
-        make_mail(sender="agent@example.com", to="Max <max@kunde.example>"), folder="Gone-out"
+        make_mail(sender="agent@example.com", to="Max <max@kunde.example>"),
+        folder="Gone-out",
+        came=came,
     )
     reader = Reader(mailbox_there.fields(sent_folder="Gone-out"), dt.datetime.now(dt.UTC))
     await reader.read()
@@ -152,7 +155,7 @@ async def test_a_real_mailbox(mailbox_there: Any, make_mail: Any) -> None:
         Participant("agent@example.com", None, "from"),
         Participant("max@kunde.example", "Max", "to"),
     )
-    assert abs((sent.starts_at - dt.datetime.now(dt.UTC)).total_seconds()) < 600
+    assert sent.starts_at == came
     assert SECRET not in repr(reader.entries)
     # Nobody has read them.
     conn = mailbox_there.imap()
