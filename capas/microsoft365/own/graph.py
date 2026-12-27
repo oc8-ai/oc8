@@ -1,0 +1,194 @@
+"""What both feeds ask Microsoft Graph with.
+
+Only what a feed names is taken out of an answer (`keep`), before anything else sees it:
+Graph sends the text of appointments along. An error holds a status and a code, never
+what Graph wrote."""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
+from typing import Any, Final
+from urllib.parse import urlsplit
+
+import httpx
+
+from oc8.world.own.contract import (
+    Busy,
+    LoginRefused,
+    Participant,
+    ResyncRequired,
+    Role,
+    ScopeMissing,
+)
+
+GRAPH: Final = "https://graph.microsoft.com/v1.0"
+_CODE: Final = re.compile(r"[A-Za-z0-9_.]{1,64}")
+#: Graph no longer knows where a link goes on. Compared in lower case.
+_LOST: Final = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
+#: The account has no Exchange mailbox: another one may have.
+_NO_MAILBOX: Final = frozenset({"mailboxnotenabledforrestapi", "mailboxnotsupportedforrestapi"})
+#: Not our turn. Without a time to wait core knows one.
+_BUSY: Final = frozenset({429, 503, 504})
+
+
+class GraphFailed(Exception):
+    """Graph cannot be read now."""
+
+
+class Answered(GraphFailed):
+    """With a status that is an error."""
+
+
+class NotThere(Answered):
+    """What was asked for by its id is gone."""
+
+
+class Unreadable(GraphFailed):
+    """Graph does not hand over this one, though it does the others."""
+
+
+@dataclass(frozen=True)
+class Page:
+    items: list[dict[str, Any]] = field(repr=False)
+    #: Where it goes on, None if nowhere, and whether that is where the changes begin.
+    link: str | None = field(default=None, repr=False)
+    up_to_date: bool = False
+
+
+class Graph:
+    def __init__(self, client: httpx.AsyncClient, token: str) -> None:
+        self._client = client
+        self._headers = {"Authorization": f"Bearer {token}"}
+
+    async def page(
+        self,
+        url: str,
+        keep: Collection[str],
+        params: Mapping[str, str] | None = None,
+        prefer: str = "",
+    ) -> Page:
+        answer = await self._get(url, params, prefer)
+        items = answer.get("value")
+        if not isinstance(items, list):
+            raise GraphFailed("no list")
+        kept = [_kept(item, keep) for item in items if isinstance(item, dict)]
+        for name, up_to_date in (("@odata.deltaLink", True), ("@odata.nextLink", False)):
+            if name in answer:
+                return Page(kept, _to_graph(answer[name]), up_to_date)
+        return Page(kept)
+
+    async def one(
+        self, url: str, keep: Collection[str], params: Mapping[str, str], prefer: str = ""
+    ) -> dict[str, Any]:
+        """One by its id. That it cannot be read must not stop all the others."""
+        try:
+            return _kept(await self._get(url, params, prefer), keep)
+        except NotThere:
+            raise
+        except (Answered, ScopeMissing):
+            raise Unreadable from None
+
+    async def _get(self, url: str, params: Mapping[str, str] | None, prefer: str) -> dict[str, Any]:
+        headers = {**self._headers, **({"Prefer": prefer} if prefer else {})}
+        try:
+            answer = await self._client.get(_to_graph(url), params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise GraphFailed(type(exc).__name__) from None
+        if answer.status_code != 200:
+            raise _refusal(answer)
+        try:
+            body = answer.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise GraphFailed("no JSON object")
+        return body
+
+
+def _kept(item: Mapping[str, Any], keep: Collection[str]) -> dict[str, Any]:
+    return {name: item[name] for name in keep if name in item}
+
+
+def _to_graph(link: Any) -> str:
+    """The link, if it leads to Graph: the token goes along."""
+    parts = urlsplit(link) if isinstance(link, str) else None
+    if (
+        parts is None
+        or (parts.scheme, parts.netloc) != ("https", "graph.microsoft.com")
+        or not parts.path.startswith("/v1.0/")
+    ):
+        raise GraphFailed("a link that leads elsewhere")
+    return str(link)
+
+
+def _refusal(answer: httpx.Response) -> Exception:
+    status = answer.status_code
+    try:
+        code = answer.json()["error"]["code"]
+    except (KeyError, TypeError, ValueError):
+        code = ""
+    if not isinstance(code, str) or not _CODE.fullmatch(code):
+        code = ""
+    if status == 410 or code.lower() in _LOST:
+        return ResyncRequired()
+    if status in _BUSY:
+        return Busy(_pause(answer.headers.get("Retry-After", "")))
+    if status == 401:
+        return LoginRefused()
+    if status == 403 or code.lower() in _NO_MAILBOX:
+        return ScopeMissing()
+    return (NotThere if status == 404 else Answered)(f"{status} {code}".strip())
+
+
+def _pause(said: str) -> float | None:
+    """Seconds, or a date."""
+    try:
+        return max(0.0, float(said))
+    except ValueError:
+        pass
+    try:
+        until = parsedate_to_datetime(said)
+        return max(0.0, (until - dt.datetime.now(dt.UTC)).total_seconds())
+    except (TypeError, ValueError):
+        return None
+
+
+# ------------------------------------------------------------- what is in an item
+
+
+def text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def web(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.startswith("https://") else None
+
+
+def participant(recipient: Any, role: Role) -> Participant | None:
+    """Of `{"emailAddress": {"name", "address"}}`, None if it says neither."""
+    said = recipient.get("emailAddress") if isinstance(recipient, dict) else None
+    if not isinstance(said, dict):
+        return None
+    mail, name = text(said.get("address")) or None, text(said.get("name")) or None
+    return Participant(mail, name, role) if mail or name else None
+
+
+def participants(recipients: Any, role: Role) -> list[Participant]:
+    listed = recipients if isinstance(recipients, list) else []
+    return [who for one in listed if (who := participant(one, role)) is not None]
+
+
+def moment(said: Any) -> dt.datetime:
+    """An ISO time. One without a zone is in UTC, as was asked for."""
+    if not isinstance(said, str):
+        raise ValueError("no time")
+    when = dt.datetime.fromisoformat(said)
+    return when if when.tzinfo is not None else when.replace(tzinfo=dt.UTC)
+
+
+def iso(when: dt.datetime) -> str:
+    return when.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
