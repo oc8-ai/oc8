@@ -2746,7 +2746,8 @@ class ConnectionDTO(CamelModel):
     incomplete: list[str] = []
     used_by: ConnectionUsedByDTO = ConnectionUsedByDTO()
     #: A sign-in only: the permissions it was granted (names, not tokens), so
-    #: a reconnect can keep the optional ones already switched on.
+    #: a reconnect can keep the optional ones already switched on. Empty for
+    #: another member's sign-in: that is not said, and not that it has none.
     scopes: list[str] = []
 
 
