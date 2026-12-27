@@ -481,6 +481,69 @@ describe("Microsoft", () => {
     expect(count()).toBe(before);
   });
 
+  describe("that nothing ever reads", () => {
+    const never = microsoft({ state: "waiting", readAt: null, people: 0 });
+    const STOPPED = "Nothing was read yet, and this page has stopped looking.";
+    const minutes = (n: number) => pass(n * 60_000);
+
+    it("is asked for less often after two minutes, and not at all after ten", async () => {
+      await showSource(never);
+      let before = count();
+      await minutes(1.9);
+      expect(count() - before).toBeGreaterThanOrEqual(20);
+      await minutes(0.5);
+      before = count();
+      await minutes(5);
+      expect(count() - before).toBeGreaterThanOrEqual(9);
+      expect(count() - before).toBeLessThanOrEqual(11);
+      expect(screen.queryByText(STOPPED)).not.toBeInTheDocument();
+      await minutes(4);
+      expect(screen.getByText(STOPPED).closest("[role=status]")).not.toBeNull();
+      expect(screen.queryByText(/begins by itself/)).not.toBeInTheDocument();
+      before = count();
+      await minutes(30);
+      expect(count()).toBe(before);
+    });
+
+    it("can be looked for again, and is followed from the start then", async () => {
+      const inside = await showSource(never);
+      await minutes(11);
+      const again = inside.getByRole("button", { name: "Look again" });
+      again.focus();
+      const before = count();
+      fireEvent.click(again);
+      expect(await inside.findByText(/^Not read yet/)).toBeInTheDocument();
+      expect(inside.queryByRole("button", { name: "Look again" })).not.toBeInTheDocument();
+      expect(document.body).not.toHaveFocus();
+      expect(api.post).not.toHaveBeenCalled();
+      await waitFor(() => expect(count()).toBe(before + 1));
+      source = microsoft();
+      await pass(5_100);
+      expect(await inside.findByText("120 people")).toBeInTheDocument();
+    });
+
+    it("is followed from the start after Read now too", async () => {
+      const inside = await showSource(never);
+      await minutes(11);
+      api.post.mockImplementation(async () => settings());
+      fireEvent.click(inside.getByRole("button", { name: "Read now" }));
+      await waitFor(() => expect(inside.queryByText(STOPPED)).not.toBeInTheDocument());
+      const before = count();
+      await pass(11_000);
+      expect(count() - before).toBeGreaterThanOrEqual(2);
+    });
+
+    it("is said in German too, and with people from before", async () => {
+      const inside = await showSource(microsoft({ state: "waiting" }), "de");
+      await minutes(11);
+      expect(
+        inside.getByText("Es wurde noch nicht neu gelesen, und diese Seite sieht nicht mehr nach."),
+      ).toBeInTheDocument();
+      expect(inside.getByText("120 Personen")).toBeInTheDocument();
+      expect(inside.getByRole("button", { name: "Noch einmal nachsehen" })).toBeInTheDocument();
+    });
+  });
+
   it("is not asked for while the page is hidden", async () => {
     await showSource(microsoft({ state: "waiting" }));
     const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
@@ -567,10 +630,13 @@ describe("Microsoft", () => {
   });
 
   it.each([
-    ["en", "Until the first reading has ended, everybody with access to oc8 is listed by name."],
+    [
+      "en",
+      "Until people were read from Microsoft, everybody with access to oc8 is listed by name.",
+    ],
     [
       "de",
-      "Bis das erste Lesen beendet ist, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
+      "Bis Personen aus Microsoft gelesen sind, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
     ],
   ] as const)("is told of before switching on with a login (%s)", async (lang, text) => {
     permissions = MANAGER;

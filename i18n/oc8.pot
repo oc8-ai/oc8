@@ -5147,6 +5147,9 @@ msgstr ""
 msgid "It was not carried out."
 msgstr ""
 
+msgid "It was not read again yet, and this page has stopped looking."
+msgstr ""
+
 msgid "Item"
 msgstr ""
 
@@ -5574,6 +5577,9 @@ msgid "Logs"
 msgstr ""
 
 msgid "Look"
+msgstr ""
+
+msgid "Look again"
 msgstr ""
 
 msgid "Look in the list"
@@ -6843,6 +6849,9 @@ msgid "Nothing to fix"
 msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
+msgstr ""
+
+msgid "Nothing was read yet, and this page has stopped looking."
 msgstr ""
 
 msgid "Nothing was saved."
@@ -11861,7 +11870,7 @@ msgstr ""
 msgid "Until it is settled, {system} needs approval for everything"
 msgstr ""
 
-msgid "Until the first reading has ended, everybody with access to oc8 is listed by name."
+msgid "Until people were read from Microsoft, everybody with access to oc8 is listed by name."
 msgstr ""
 
 msgid "up to"

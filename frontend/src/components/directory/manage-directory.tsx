@@ -14,7 +14,7 @@ import {
   useDirectoryEntries,
   useSwitchDirectory,
   type DirectoryEntry,
-  type DirectorySettings,
+  type DirectoryNow,
   type EntryChange,
 } from "@/lib/directory-api";
 import { useMay } from "@/lib/governance-hooks";
@@ -32,17 +32,19 @@ import { EntryDialog } from "./entry-dialog";
 import { Microsoft } from "./microsoft";
 import { PagedList } from "./paged-list";
 
-export function ManageDirectory({ settings }: { settings: DirectorySettings }) {
+export function ManageDirectory({ settings }: { settings: DirectoryNow }) {
   return (
     <div className="space-y-4">
       <Switch settings={settings} />
-      {settings.enabled && <Microsoft source={settings.source ?? null} />}
+      {settings.enabled && (
+        <Microsoft source={settings.source ?? null} stopped={settings.stopped} />
+      )}
       <Entries />
     </div>
   );
 }
 
-function Switch({ settings: { enabled, source } }: { settings: DirectorySettings }) {
+function Switch({ settings: { enabled, source } }: { settings: DirectoryNow }) {
   const t = useT();
   const change = useSwitchDirectory();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -94,8 +96,8 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
               "oc8 liest die Kollegen dann auch aus Microsoft.",
             )}{" "}
             {t(
-              "Until the first reading has ended, everybody with access to oc8 is listed by name.",
-              "Bis das erste Lesen beendet ist, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
+              "Until people were read from Microsoft, everybody with access to oc8 is listed by name.",
+              "Bis Personen aus Microsoft gelesen sind, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
             )}{" "}
             {mayShowAgainText(t)}
           </p>
