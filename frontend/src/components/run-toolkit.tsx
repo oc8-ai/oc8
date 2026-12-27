@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 
 import { ChatMarkdown } from "@/components/chat-markdown";
-import { Cited } from "@/components/cited";
+import { Cited, inWords } from "@/components/cited";
 import { objectHref } from "@/components/conversation/object-links";
 import { FanConnector, TONES, toneOf, type Tone } from "@/components/run-rich-components";
 import { downloadFileAttachment } from "@/lib/api";
@@ -115,7 +115,7 @@ export function PlainFallback({
   const walk = (v: unknown, label: string, depth: number) => {
     if (lines.length >= 20 || depth > 3) return;
     if (typeof v === "string" || (typeof v === "number" && Number.isFinite(v))) {
-      const s = String(v).trim();
+      const s = inWords(String(v).trim());
       if (s) lines.push([label, s.length > 300 ? `${s.slice(0, 299)}…` : s]);
     } else if (Array.isArray(v)) {
       v.slice(0, 10).forEach((x) => walk(x, label, depth + 1));
@@ -133,7 +133,9 @@ export function PlainFallback({
           {lines.map(([k, v], i) => (
             <div key={i} className="flex gap-2">
               {k && <dt className="shrink-0 text-muted-foreground">{k}:</dt>}
-              <dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd>
+              <dd className="min-w-0 [overflow-wrap:anywhere]">
+                <Cited text={v} />
+              </dd>
             </div>
           ))}
         </dl>
@@ -186,7 +188,9 @@ function Pairs({ items }: { items: Record<string, unknown>[] }) {
     <dl className="divide-y divide-border">
       {items.map((it, i) => (
         <div key={i} className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 py-2">
-          <dt className="text-muted-foreground">{text(it.label)}</dt>
+          <dt className="text-muted-foreground">
+            <Cited text={text(it.label)} />
+          </dt>
           <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
             <Cited text={text(it.value)} />
           </dd>
@@ -402,7 +406,9 @@ export function Timeline({ props }: Props) {
                 )}
                 aria-hidden
               />
-              <div className="text-xs tabular-nums text-muted-foreground">{text(e.date)}</div>
+              <div className="text-xs tabular-nums text-muted-foreground">
+                <Cited text={text(e.date)} />
+              </div>
               <div className="font-medium">
                 <Cited text={text(e.title)} />
               </div>
@@ -534,7 +540,7 @@ export function CardsGrid({ props }: Props) {
                       key={k}
                       className="rounded-full bg-muted px-2 py-0.5 text-[0.75em] font-medium"
                     >
-                      {b.slice(0, 40)}
+                      {inWords(b).slice(0, 40)}
                     </span>
                   ))}
                 </div>
@@ -548,7 +554,7 @@ export function CardsGrid({ props }: Props) {
                     FOCUS,
                   )}
                 >
-                  {optText(link?.label) ?? text(c.title)}
+                  {inWords(optText(link?.label) ?? text(c.title))}
                 </a>
               )}
             </div>
@@ -610,7 +616,7 @@ export function Tabs({ props }: Props) {
               FOCUS,
             )}
           >
-            {text(s.title)}
+            {inWords(text(s.title))}
           </button>
         ))}
       </div>
@@ -641,7 +647,7 @@ export function Accordion({ props }: Props) {
                 FOCUS,
               )}
             >
-              {text(s.title)}
+              {inWords(text(s.title))}
               <ChevronDown
                 className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
                 aria-hidden
@@ -830,7 +836,7 @@ export function PieChart({ props }: Props) {
           viewBox="0 0 120 120"
           className="size-32 shrink-0"
           role="img"
-          aria-label={title ?? undefined}
+          aria-label={title ? inWords(title) : undefined}
         >
           {arcs}
           {donut && (
@@ -856,7 +862,9 @@ export function PieChart({ props }: Props) {
                 className="size-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: PALETTE[i % PALETTE.length] }}
               />
-              <span className="min-w-0 flex-1 truncate">{s.label}</span>
+              <span className="min-w-0 flex-1 truncate">
+                <Cited text={s.label} />
+              </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {fmt.format(s.value)} · {Math.round((s.value / total) * 100)} %
               </span>
@@ -893,7 +901,9 @@ export function Divider({ props }: Props) {
     <div data-component="divider" role="separator" className="flex items-center gap-3 py-1">
       <span className="h-px flex-1 bg-border" />
       {label && (
-        <span className="text-xs uppercase tracking-wide text-muted-foreground">{label}</span>
+        <span className="text-xs uppercase tracking-wide text-muted-foreground">
+          <Cited text={label} />
+        </span>
       )}
       {label && <span className="h-px flex-1 bg-border" />}
     </div>
@@ -1026,7 +1036,7 @@ function NodeBox({ node, className }: { node: TreeNodeData; className?: string }
       )}
       {optText(node.badge) && (
         <span className="mt-1 inline-block rounded-full bg-foreground/10 px-2 py-0.5 text-[0.75em] font-semibold">
-          {text(node.badge)}
+          {inWords(text(node.badge))}
         </span>
       )}
     </div>

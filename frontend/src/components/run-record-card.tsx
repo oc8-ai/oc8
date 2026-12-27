@@ -74,7 +74,9 @@ export function RecordCard({ props }: { props: Record<string, unknown> }) {
         <dl className="mt-2 space-y-1">
           {fields.map((f, i) => (
             <div key={i} className="flex justify-between gap-3 text-xs">
-              <dt className="text-muted-foreground">{f.label}</dt>
+              <dt className="text-muted-foreground">
+                <Cited text={f.label} />
+              </dt>
               <dd>
                 <Cited text={f.value} />
               </dd>

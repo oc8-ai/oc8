@@ -12,7 +12,7 @@
 import { useContext, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
-import { Cited, CitedSources, uncited } from "@/components/cited";
+import { Cited, CitedSources, inWords } from "@/components/cited";
 import { useLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -136,8 +136,8 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
     }));
     if (!sort) return indexed;
     return [...indexed].sort((a, b) => {
-      const x = uncited(String(a.row[sort.key] ?? ""), sources);
-      const y = uncited(String(b.row[sort.key] ?? ""), sources);
+      const x = inWords(String(a.row[sort.key] ?? ""), sources);
+      const y = inWords(String(b.row[sort.key] ?? ""), sources);
       const nx = cellNumber(x);
       const ny = cellNumber(y);
       const cmp =
@@ -186,11 +186,11 @@ export function DataTable({ props }: { props: Record<string, unknown> }) {
                         }
                         className="inline-flex items-center gap-1 rounded-md hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        {c.label}
+                        {inWords(c.label)}
                         <Icon className={cn("size-3", !active && "opacity-40")} aria-hidden />
                       </button>
                     ) : (
-                      c.label
+                      inWords(c.label)
                     )}
                   </th>
                 );
