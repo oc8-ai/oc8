@@ -65,7 +65,8 @@ SEARCHED_AT_ONCE = 50_000
 _MOST_THERE = 5_000_000
 _MOST_FOUND = 500_000
 _HIGHEST_UID: Final = 2**32 - 1
-#: Of one reading, to get round mails that a server does not hand over.
+#: Of one pass, to get round mails over which a server ends the connection. More than it
+#: takes to find one among `PAGE_SIZE`, so each pass gets further.
 _RECONNECTS: Final = 20
 _GOODBYE_S: Final = 1.0
 #: A sender chooses how much a mail says of itself, and some such mails must neither fill
@@ -90,6 +91,15 @@ class MailboxFailed(Exception):
 
 class _Refused(Exception):
     """The server says NO to a command, and the connection goes on."""
+
+
+class _Closed(_Refused):
+    """The login may not open this folder."""
+
+
+class _LoginInDoubt(Exception):
+    """The login is refused, and not said to be wrong: many servers word too many
+    connections, or a trouble of their own, like that."""
 
 
 class Mail:
@@ -122,7 +132,8 @@ class _Reading:
         self, fields: Mapping[str, str], token: dict[str, Any] | None, window: Window
     ) -> None:
         self._fields = fields
-        #: By folder `uidvalidity` and `last_uid`, the last one read.
+        #: By folder `uidvalidity` and `last_uid`, the last one read, or `closed`. By no
+        #: name `refused`: that the last login was in doubt.
         self._at: dict[str, dict[str, int]] = {**(token or {})}
         self._window = window
         self._pages = self._read()
@@ -155,23 +166,39 @@ class _Reading:
 
     def _read(self) -> Generator[list[Item]]:
         try:
-            self._open()
+            try:
+                self._open()
+            except _LoginInDoubt:
+                if self._at.pop("", None) is not None:
+                    yield [OwnToken({**self._at})]
+                    raise LoginRefused from None
+                yield [OwnToken({**self._at, "": {"refused": 1}})]
+                raise MailboxFailed from None
+            if self._at.pop("", None) is not None:
+                yield [OwnToken({**self._at})]
             folders = self._folders()
             self._at = {name: self._at[name] for name in folders if name in self._at}
             for folder in folders:
-                uidvalidity, there = self._examine(folder)
+                if "closed" in self._at.get(folder, {}):
+                    continue
+                try:
+                    uidvalidity, there = self._examine(folder)
+                except _Closed:
+                    # The next reading as a whole tries it again.
+                    logger.warning("own: a sent folder may not be opened and was left out")
+                    self._at[folder] = {"closed": 1}
+                    yield [OwnToken({**self._at})]
+                    continue
                 at = self._at.get(folder) or {"uidvalidity": uidvalidity, "last_uid": 0}
                 if at["uidvalidity"] != uidvalidity:
                     # Its uids name other mails, and nothing says which are the same.
                     raise ResyncRequired
                 self._folder = folder
                 uids = self._new(there, at["last_uid"])
-                for start in range(0, max(len(uids), 1), PAGE_SIZE):
-                    some = uids[start : start + PAGE_SIZE]
-                    items: list[Item] = [*self._entries(some, uidvalidity)]
-                    last = some[-1] if some else at["last_uid"]
+                pages = self._read_mails(uids, uidvalidity) if uids else [([], at["last_uid"])]
+                for entries, last in pages:
                     self._at[folder] = {"uidvalidity": uidvalidity, "last_uid": last}
-                    yield [*items, OwnToken({**self._at})]
+                    yield [*entries, OwnToken({**self._at})]
         finally:
             self._close()
 
@@ -185,7 +212,7 @@ class _Reading:
             self._conn = session.__enter__()
         except mailbox.MailError as exc:
             if exc.reason == "auth":
-                raise LoginRefused from None
+                raise (_LoginInDoubt if exc.may_pass else LoginRefused) from None
             raise
         self._session, self._account = session, account
         self._reader = _Reader(self._conn.file)
@@ -235,6 +262,8 @@ class _Reading:
         if typ != "OK":
             if folder == "INBOX" and b"[NONEXISTENT]" in (said[0] or b"").upper():
                 raise NoMailbox
+            if folder != "INBOX" and not mailbox._FOR_NOW.search(str(said[0])):
+                raise _Closed
             raise _Refused
         return int(uidvalidity[0]), int(said[0] or 0)
 
@@ -263,15 +292,71 @@ class _Reading:
             logger.warning("own: a folder is too large, only its newest mails are read")
         return uids[-_MOST_FOUND:]
 
-    def _entries(self, uids: Sequence[int], uidvalidity: int) -> list[OwnChange]:
+    def _read_mails(
+        self, uids: Sequence[int], uidvalidity: int
+    ) -> Iterator[tuple[list[OwnChange], int]]:
+        """Page after page, each with the last uid it goes to.
+
+        What a server does not hand over is asked for in halves, down to the mail it is,
+        which is left out: it must not stop the others. Before each new connection what was
+        reached is a page, so that the next pass goes on there."""
+        entries: list[OwnChange] = []
+        at = kept = searched = 0
+        size, good = PAGE_SIZE, None
+        while at < len(uids):
+            some, failed = uids[at : at + size], None
+            try:
+                records = self._fetch(some, _ABOUT)
+            except TimeoutError:
+                raise
+            except (_Refused, imaplib.IMAP4.error, OSError) as exc:
+                failed = exc
+            if failed is None:
+                entries += self._entries(records, some, uidvalidity)
+                at, good = at + len(some), some[-1]
+                if at >= searched:
+                    size = min(size * 2, PAGE_SIZE)
+            else:
+                if at > kept:
+                    yield entries, uids[at - 1]
+                    entries, kept = [], at
+                if not isinstance(failed, _Refused):
+                    self._reconnect(uidvalidity)
+                if len(some) > 1:
+                    size, searched = len(some) // 2, max(searched, at + len(some))
+                    continue
+                other = good or (uids[0] if at else uids[-1])
+                self._prove_it_answers(dict.fromkeys((other, *some)), uidvalidity)
+                logger.warning("own: %d mails that cannot be read were left out", 1)
+                at = searched = at + 1
+            if at - kept >= PAGE_SIZE or at == len(uids):
+                yield entries, uids[at - 1]
+                entries, kept = [], at
+
+    def _prove_it_answers(self, uids: Iterable[int], uidvalidity: int) -> None:
+        """Of any of these: else it is not the one mail."""
+        failed: Exception = MailboxFailed()
+        for uid in uids:
+            try:
+                self._fetch([uid], "(UID INTERNALDATE)")
+                return
+            except TimeoutError:
+                raise
+            except _Refused as exc:
+                failed = exc
+            except (imaplib.IMAP4.error, OSError) as exc:
+                failed = exc
+                self._reconnect(uidvalidity)
+        raise failed
+
+    def _entries(
+        self, records: Iterable[bytes], uids: Sequence[int], uidvalidity: int
+    ) -> list[OwnChange]:
         entries: list[OwnChange] = []
         odd = 0
-        for record in self._fetched(uids, uidvalidity) if uids else ():
+        for record in records:
             if self._is_cut:
                 raise TimeoutError
-            if record is None:
-                odd += 1
-                continue
             try:
                 said = _said(record)
                 if "ENVELOPE" not in said:
@@ -287,32 +372,13 @@ class _Reading:
             logger.warning("own: %d mails that cannot be read were left out", odd)
         return entries
 
-    def _fetched(self, uids: Sequence[int], uidvalidity: int) -> Iterator[bytes | None]:
-        """What the server says of these, and None for each it does not hand over: one that
-        is too much for it must not stop all the others."""
-        try:
-            records = self._fetch(uids, _ABOUT)
-        except _Refused:
-            pass
-        except imaplib.IMAP4.error:
-            self._reconnect(uidvalidity)
-        else:
-            yield from records
-            return
-        if len(uids) == 1:
-            # If it is silent about anything else too, it is not the mail.
-            self._fetch(uids, "(UID INTERNALDATE)")
-            yield None
-            return
-        half = len(uids) // 2
-        yield from self._fetched(uids[:half], uidvalidity)
-        yield from self._fetched(uids[half:], uidvalidity)
-
     def _reconnect(self, uidvalidity: int) -> None:
         self._close()
         self._reconnects += 1
         if self._reconnects > _RECONNECTS:
             raise MailboxFailed
+        if self._is_cut:
+            raise TimeoutError
         self._open()
         if self._examine(self._folder)[0] != uidvalidity:
             raise ResyncRequired

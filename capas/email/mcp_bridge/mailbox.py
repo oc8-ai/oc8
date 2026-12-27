@@ -157,11 +157,12 @@ _TEXT_TYPES = {
 
 class MailError(Exception):
     """A failure whose message is safe to show anyone: our own wording, no
-    secret. `reason` is "auth", "unreachable" or "invalid"."""
+    secret. `reason` is "auth", "unreachable" or "invalid". `may_pass`: an "auth"
+    whose server did not say that it is the password."""
 
-    def __init__(self, message: str, *, reason: str = "invalid") -> None:
+    def __init__(self, message: str, *, reason: str = "invalid", may_pass: bool = False) -> None:
         super().__init__(message)
-        self.reason = reason
+        self.reason, self.may_pass = reason, may_pass
 
 
 class NotOnPop3(MailError):
@@ -629,8 +630,9 @@ def _fail(
     )
 
 
-def _rejected(side: str) -> MailError:
-    return MailError(f"The {side} server rejected the username or password.", reason="auth")
+def _rejected(side: str, *, may_pass: bool = False) -> MailError:
+    said = f"The {side} server rejected the username or password."
+    return MailError(said, reason="auth", may_pass=may_pass)
 
 
 # --- addresses and text -------------------------------------------------------
@@ -1262,6 +1264,7 @@ def _is_for_now(exc: imaplib.IMAP4.error) -> bool:
 
 
 _FOR_NOW = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG)\]", re.I)
+_WRONG_PASSWORD = re.compile(r"\[(?:AUTHENTICATIONFAILED|EXPIRED)\]", re.I)
 
 
 @contextmanager
@@ -1297,7 +1300,8 @@ def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imapl
         with suppress(Exception):
             conn.shutdown()
         if isinstance(exc, imaplib.IMAP4.error) and not _is_for_now(exc):
-            raise _rejected("incoming") from None
+            may_pass = _WRONG_PASSWORD.search(str(exc)) is None
+            raise _rejected("incoming", may_pass=may_pass) from None
         raise _fail("incoming", host, exc, account, before_login=True) from None
     try:
         yield conn

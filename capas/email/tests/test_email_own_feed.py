@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import logging
 import sys
+import threading
 import time
 import tracemalloc
 from collections.abc import Iterator
@@ -570,7 +571,7 @@ async def test_a_page_of_many_large_mails_comes_in_smaller_portions(
     monkeypatch.setattr(feed, "_MOST_KEPT", 500_000)
     imap.put(**{f"u{n}": Mail(to=[ADA] * 500) for n in range(1, 101)})
     await reader.read()
-    assert len(reader.entries) == 100 and imap.logins == 4
+    assert len(reader.entries) == 100 and imap.logins == 3
 
 
 @pytest.mark.parametrize(
@@ -808,7 +809,8 @@ async def test_a_long_page_ends_when_nobody_waits_for_it(
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.5):
             await reader.read()
-    await _until(lambda: imap.open == 0)
+    # The connection is cut at once, and tells nothing of the thread.
+    await _until(lambda: not any(t.name.startswith("own-imap") for t in threading.enumerate()))
     assert made < 30
 
 
@@ -876,15 +878,93 @@ async def test_a_server_that_does_not_say_goodbye(imap: FakeImap, reader: Reader
     assert len(reader.entries) == 1
 
 
-async def test_a_server_that_hands_over_no_mail_at_all_is_not_tried_for_each(
+@pytest.mark.parametrize("answer", [DROP, [b"NO not this one"]])
+@pytest.mark.parametrize(
+    "odd",
+    [{7, 8, 260, 261, 499}, set(range(100, 160)), {1}, {600}, set(range(1, 101))],
+    ids=["some", "sixty in a row", "the first", "the last", "a hundred at first"],
+)
+async def test_mails_that_end_the_connection_never_stop_the_others(
+    imap: FakeImap, reader: Reader, caplog: pytest.LogCaptureFixture, odd: set[int], answer: Any
+) -> None:
+    imap.put(**{f"u{n}": Mail() for n in range(1, 601)})
+
+    def instead(command: str) -> Any:
+        if not (command.startswith("UID FETCH") and "ENVELOPE" in command):
+            return None
+        return answer if any(_names(command.split()[2], one) for one in odd) else None
+
+    imap.instead = instead
+    last, logins = 0, 0
+    while True:
+        try:
+            await reader.read()
+            break
+        except feed.MailboxFailed:
+            # So many for each pass, and each gets further.
+            assert imap.logins - logins <= 21 and reader.token is not None
+            logins = imap.logins
+            assert reader.token["INBOX"]["last_uid"] > last
+            last = reader.token["INBOX"]["last_uid"]
+    assert set(reader.entries) == {f"INBOX:7:{n}" for n in range(1, 601) if n not in odd}
+    said = [one.getMessage() for one in caplog.records if "left out" in one.msg]
+    assert sum(int(one.split()[1]) for one in said) == len(odd)
+
+
+async def test_a_mail_is_found_quickly(imap: FakeImap, reader: Reader) -> None:
+    """A login each time it was in the way, and the rest is not asked for one by one."""
+    imap.put(**{f"u{n}": Mail() for n in range(1, 501)})
+    imap.instead = lambda command: (
+        DROP if "ENVELOPE" in command and _names(command.split()[2], 260) else None
+    )
+    await reader.read()
+    assert len(reader.entries) == 499
+    assert imap.logins <= 10 and len(imap.asked("UID FETCH")) <= 30
+
+
+async def test_a_mail_the_server_says_nothing_of_at_all(imap: FakeImap, reader: Reader) -> None:
+    """Not even its time. That it says so of another shows that it is the mail."""
+    imap.put(**{f"u{n}": Mail() for n in range(1, 41)})
+    imap.instead = lambda command: (
+        DROP if command.startswith("UID FETCH") and _names(command.split()[2], 13) else None
+    )
+    await reader.read()
+    assert len(reader.entries) == 39
+
+
+async def test_a_connection_that_is_reset(
+    imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which is no error of `imaplib`'s."""
+    imap.put(**{f"u{n}": Mail() for n in range(1, 41)})
+    real = feed._Reading._fetch
+
+    def fetch(self: Any, uids: Any, what: str) -> Any:
+        if 13 in uids and "ENVELOPE" in what:
+            raise ConnectionResetError
+        return real(self, uids, what)
+
+    monkeypatch.setattr(feed._Reading, "_fetch", fetch)
+    await reader.read()
+    assert len(reader.entries) == 39
+
+
+async def test_a_folder_made_anew_while_a_mail_is_looked_for(
     imap: FakeImap, reader: Reader
 ) -> None:
-    imap.put(**{f"u{n}": Mail() for n in range(1, 101)})
-    imap.instead = lambda command: DROP if "ENVELOPE" in command else None
-    with pytest.raises(Exception) as failed:
+    """Its uids name other mails: they must not be stored by the old number."""
+    imap.put(**{f"u{n}": Mail() for n in range(1, 41)})
+
+    def instead(command: str) -> Any:
+        if not command.startswith("UID FETCH") or imap.folders["INBOX"].uidvalidity == 8:
+            return None
+        imap.folders["INBOX"].uidvalidity = 8
+        return DROP
+
+    imap.instead = instead
+    with pytest.raises(ResyncRequired):
         await reader.read()
-    assert str(failed.value) == "MailboxFailed" and reader.token is None
-    assert imap.logins <= 21
+    assert not reader.entries
 
 
 async def test_a_server_that_does_not_answer_at_all_gives_up_by_itself(
@@ -914,7 +994,9 @@ async def test_whoever_stops_reading_leaves_no_connection(imap: FakeImap, reader
     ("said", "error"),
     [
         (b"NO [AUTHENTICATIONFAILED] " + SECRET.encode(), LoginRefused),
-        (b"NO no", LoginRefused),
+        (b"NO [authenticationfailed] no", LoginRefused),
+        (b"NO [EXPIRED] no", LoginRefused),
+        (b"NO no", None),
         # Its member would sign in again for nothing.
         (b"NO [UNAVAILABLE] " + SECRET.encode(), None),
         (b"NO [LIMIT] too many connections", None),
@@ -938,6 +1020,95 @@ async def test_a_login_that_lacks_something(imap: FakeImap, reader: Reader) -> N
     with pytest.raises(LoginRefused):
         await reader.read()
     assert imap.commands == []
+
+
+async def test_a_refusal_that_may_pass_is_one_only_the_second_time(
+    imap: FakeImap, reader: Reader
+) -> None:
+    """Many a server says so of too many connections, or while it has a trouble."""
+    imap.put(u5=Mail())
+    refused = [b"NO [ALERT] Too many simultaneous connections. (Failure)"]
+    breaks = "LOGIN"
+    imap.instead = lambda command: refused if breaks and command.startswith(breaks) else None
+    with pytest.raises(feed.MailboxFailed):
+        await reader.read()
+    # Once a pass: core waits between them.
+    assert len(imap.asked("LOGIN")) == 1
+    # A login that is taken in between begins the count anew, whatever comes after it.
+    breaks = "LIST"
+    with pytest.raises(feed.MailboxFailed):
+        await reader.read()
+    breaks = "LOGIN"
+    with pytest.raises(feed.MailboxFailed):
+        await reader.read()
+    with pytest.raises(LoginRefused):
+        await reader.read()
+    assert len(imap.asked("LOGIN")) == 4
+    # Whoever switches it on again has both again.
+    with pytest.raises(feed.MailboxFailed):
+        await reader.read()
+    breaks = ""
+    await reader.read()
+    assert list(reader.entries) == ["INBOX:7:5"] and set(reader.token or {}) == {"INBOX", "Sent"}
+
+
+async def test_a_refusal_in_the_midst_of_a_pass_is_not_of_the_password(
+    imap: FakeImap, reader: Reader
+) -> None:
+    """The same one was taken a moment ago."""
+    imap.put(**{f"u{n}": Mail() for n in range(1, 41)})
+    asked = 0
+
+    def instead(command: str) -> Any:
+        nonlocal asked
+        if command.startswith("LOGIN"):
+            asked += 1
+            return None if asked % 2 else [b"NO too many"]
+        return DROP if command.startswith("UID FETCH") else None
+
+    imap.instead = instead
+    for _ in range(3):
+        with pytest.raises(feed.MailboxFailed):
+            await reader.read()
+    assert asked == 6
+
+
+def _opens_sent(command: str) -> bool:
+    return command.startswith("EXAMINE") and "Sent" in command
+
+
+@pytest.mark.parametrize("said", [b"NO [NOPERM] no", b"NO no", b"NO [NONEXISTENT] no"])
+async def test_a_sent_folder_that_may_not_be_opened(
+    imap: FakeImap, reader: Reader, caplog: pytest.LogCaptureFixture, said: bytes
+) -> None:
+    imap.put(u5=Mail())
+    imap.put("Sent", u1=Mail("mine"))
+    imap.instead = lambda command: [said] if _opens_sent(command) else None
+    await reader.read()
+    assert list(reader.entries) == ["INBOX:7:5"]
+    [line] = [one.getMessage() for one in caplog.records if "opened" in one.msg]
+    assert "Sent" not in line
+    imap.put(u6=Mail())
+    await reader.read()
+    assert "INBOX:7:6" in reader.entries and sum(map(_opens_sent, imap.commands)) == 1
+    # The next reading as a whole.
+    imap.instead, reader.token = lambda _: None, None
+    await reader.read()
+    assert "Sent:7:1" in reader.entries
+
+
+@pytest.mark.parametrize("answer", [DROP, [b"NO [UNAVAILABLE] later"], [b"BAD what"]])
+async def test_a_sent_folder_that_cannot_be_opened_now(
+    imap: FakeImap, reader: Reader, answer: Any
+) -> None:
+    """Its mails would be taken for gone."""
+    imap.put("Sent", u1=Mail("mine"))
+    imap.instead = lambda command: answer if _opens_sent(command) else None
+    with pytest.raises(feed.MailboxFailed):
+        await reader.read()
+    imap.instead = lambda _: None
+    await reader.read()
+    assert reader.titles == ["mine"]
 
 
 async def test_an_account_without_a_mailbox(imap: FakeImap, reader: Reader) -> None:
