@@ -21,7 +21,7 @@ from oc8.agent.harness.prompts import resolve_timezone
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.capas.discovery import find_plugin
-from oc8.capas.loader import import_entry_point
+from oc8.capas.loader import import_entry_point, load_plugin
 from oc8.db.session import bind_member
 from oc8.oauth import http as oauth_http
 from oc8.oauth import tokens
@@ -1048,7 +1048,8 @@ def graph(own: Own, shipped_capas: None, monkeypatch: pytest.MonkeyPatch) -> Ite
     assert found is not None
     shipped = PluginContributions(CAPA)
     import_entry_point(str(found.path), "own:register")(shipped)  # type: ignore[operator]
-    monkeypatch.setitem(contributions._catalogue, CAPA, shipped)
+    # `feed` puts back what was there. `monkeypatch` would do it after that, with its fake.
+    contributions.record(shipped)
     changes: Any = type(shipped.own_feeds["teams"].feed).changes
     monkeypatch.setitem(changes.__globals__, "APART_S", 0.0)
     made = Teams()
@@ -1104,7 +1105,8 @@ async def test_no_word_of_a_teams_message_is_stored(
 ) -> None:
     """The feed of the shipped capa, up to the tables."""
     found = find_plugin(CAPA)
-    assert found is not None
+    # Loaded now, so that all it offers is what is put back.
+    assert found is not None and load_plugin(found)
     shipped = PluginContributions(CAPA)
     import_entry_point(str(found.path), "own:register")(shipped)  # type: ignore[operator]
     monkeypatch.setitem(contributions._catalogue, CAPA, shipped)

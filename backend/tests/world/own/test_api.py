@@ -17,6 +17,7 @@ from oc8.capas.contributions import PluginContributions
 from oc8.db.session import bind_member
 from oc8.world.own import read as own_read
 from oc8.world.own.contract import OwnProblem
+from tests.capas.registry import as_it_was
 from tests.connections.helpers import api, headers, install
 from tests.world.chart import NOW, Chart
 from tests.world.own.feed import Feed
@@ -164,9 +165,8 @@ async def test_a_look_is_for_ones_own_alone(chart: Chart) -> None:
         fits = {"provider": "microsoft", "when_looked_at": True}
         contrib.add_own_feed("teams", Feed(), **fits)
         contrib.add_own_feed("mail", Feed(), provider="microsoft")
-        before = dict(contributions._catalogue)
+    with as_it_was():
         contributions.record(contrib)
-    try:
         anna, ben = await chart.person("anna"), await chart.person("ben")
         later = dt.datetime.now(dt.UTC) + DAY
         theirs = {
@@ -198,9 +198,6 @@ async def test_a_look_is_for_ones_own_alone(chart: Chart) -> None:
         # Of mails, which are read all the time, it says nothing.
         await chart.person("eva")
         assert (await _call(chart, "POST", "/own/look", "eva")).json() == {"reading": False}
-    finally:
-        contributions._catalogue.clear()
-        contributions._catalogue.update(before)
 
 
 async def test_a_source_of_somebody_else_is_none(chart: Chart) -> None:

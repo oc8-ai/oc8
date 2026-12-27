@@ -17,7 +17,7 @@ from oc8 import models as m
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.capas.discovery import find_plugin
-from oc8.capas.loader import import_entry_point
+from oc8.capas.loader import import_entry_point, load_plugin
 from oc8.config import get_settings
 from oc8.db.session import bind_member
 from oc8.oauth import http as oauth_http
@@ -130,8 +130,8 @@ async def microsoft(o: Org) -> Microsoft:
     patch(settings, "microsoft_oauth_client_secret", "secret")
     await o.capa(CAPA)
     found = find_plugin(CAPA)
-    assert found is not None
-    # The loader fills the catalogue once in a process, and other tests empty it.
+    # Loaded now, so that all it offers is what is put back.
+    assert found is not None and load_plugin(found)
     shipped = PluginContributions(CAPA)
     import_entry_point(str(found.path), "own:register")(shipped)  # type: ignore[operator]
     o.monkeypatch.setitem(contributions._catalogue, CAPA, shipped)
