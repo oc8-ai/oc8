@@ -82,6 +82,10 @@ class OwnToken:
     """Where to go on from. Stored together with everything that came before it."""
 
     value: dict[str, Any] = field(repr=False)
+    #: Whether the feed got further with it. False where it only notes something for the
+    #: next call, such as that a login was refused in doubt: it is stored, and the source
+    #: is still taken for stuck.
+    is_progress: bool = True
 
 
 class LoginRefused(Exception):
@@ -122,7 +126,8 @@ class OwnFeed(Protocol):
         reading, and changes made meanwhile must come after it. A feed that yields none
         is read as a whole each time. After 5000 changes without a token, repeated ones
         counted, the feed has failed: none of them is stored. So has one whose token is
-        longer than a million characters.
+        longer than a million characters. One that is no step further says so
+        (`is_progress`): a source that gets no further for a day is paused.
 
         May raise `ResyncRequired` (the token is no longer taken: core begins without
         one), `LoginRefused`, `ScopeMissing`, `NoMailbox` and `Busy`. Everything else is

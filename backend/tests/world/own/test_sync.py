@@ -752,6 +752,37 @@ async def test_a_link_that_is_refused_for_good_is_paused_though_pages_come(own: 
     assert len(await own.notices()) == 1
 
 
+async def test_nor_does_a_token_that_says_so_itself(
+    own: Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A login refused in doubt and one that is taken, by turns, and never a page."""
+    own.feed.put(mail("m1"))
+    await own.quiet()
+    read_at = (await own.source()).read_at
+    known = (await own.source()).token or {}
+    began: list[dict[str, Any]] = []
+
+    async def changes(_login: Any, token: dict[str, Any] | None, _window: Any) -> Any:
+        at = dict(token or {})
+        began.append(dict(at))
+        at = {**at, "doubt": 1} if "doubt" not in at else {**known["at"]}
+        yield OwnToken(at, is_progress=False)
+        raise RuntimeError
+
+    monkeypatch.setattr(own.feed, "changes", changes)
+    monkeypatch.setattr(sync, "night_of", lambda *_: known["night"])
+    own.clock += dt.timedelta(hours=1)
+    await _fail_for(own, 23)
+    # It is kept all the same.
+    assert ["doubt" in one for one in began[:4]] == [False, True, False, True]
+    row = await own.source()
+    assert row.state == "live" and row.read_at == read_at
+    assert (row.token or {})["failures"] == len(began)
+    own.clock += dt.timedelta(hours=1)
+    assert (await own.once()).pages == 0
+    assert (await own.source()).state == "paused" and len(await own.notices()) == 1
+
+
 async def test_nor_does_the_first_page_of_the_night_count(
     own: Own, monkeypatch: pytest.MonkeyPatch
 ) -> None:

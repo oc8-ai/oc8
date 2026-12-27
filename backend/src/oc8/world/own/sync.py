@@ -419,9 +419,12 @@ class _Pass:
                     if len(json.dumps(item.value)) > MOST_TOKEN:
                         raise ValueError("a token of any length")
                     # The first pages of one more new reading are no progress yet.
-                    got = self.progress.with_ if self.is_anew else self.progress.further
+                    is_further = item.is_progress and not self.is_anew
+                    got = self.progress.further if is_further else self.progress.with_
                     await self._store(waiting, got(at=item.value))
                     waiting, said = {}, 0
+                    if not item.is_progress:
+                        continue
                     self.result.pages += 1
                     if self.result.pages >= PASS_PAGES:
                         return False
