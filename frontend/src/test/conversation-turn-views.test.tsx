@@ -482,6 +482,14 @@ describe("sources from the company overview", () => {
       expect(inCells()).toEqual([]);
     });
 
+    it("lead nowhere where the address of the source itself is not for the web", () => {
+      const bad = "javascript:alert(1)";
+      const props = { columns: plain, rows: [{ a: `[S00162](${bad}) [5]` }] };
+      wrap(drawing([{ componentKey: "data_table", props }], [{ ...order, url: bad }]));
+      expect(screen.getByRole("cell")).toHaveTextContent("S00162 [5]");
+      expect(inCells()).toEqual([]);
+    });
+
     it("keep brackets in their text", () => {
       expect(table(`[Offer [5] final](${url})`, "[Offer \\[A\\]](https://a.example.com)")).toEqual([
         "Offer [5] final",
@@ -503,6 +511,7 @@ describe("sources from the company overview", () => {
       "[S00162](https://a.example.com",
       "[net](see below)",
       "[net](approx.)",
+      "[Discount](net:12)",
       "`[S00162](https://a.example.com)`",
     ])("stay as they are where they are none: %s", (cell) => {
       expect(table(cell)).toEqual([cell]);

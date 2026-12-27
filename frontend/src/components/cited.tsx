@@ -43,7 +43,8 @@ type Piece = { at: number; end: number } & (
 const LINK =
   /(?<!\\)\[((?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])+)\]\(\s*(?:<([^<>\n]*)>|((?:\\.|[^\s()\\]|\((?:[^\s()]|\([^\s()]*\))*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
 /** Else it is a remark in brackets, which must not vanish. */
-const ADDRESS = /^(?:[a-z][a-z0-9+.-]*:|\.{0,2}\/|#|www\.)/i;
+const ADDRESS =
+  /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|mailto|tel|javascript|data):|\.{0,2}\/|#|www\.)/i;
 
 function sameAddress(one: unknown, other: string): boolean {
   if (!isWebAddress(one) || !isWebAddress(other)) return false;
