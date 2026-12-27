@@ -1097,6 +1097,7 @@ async def execute_builder_tool(
                 now=dt.datetime.now(tz=dt.UTC),
                 may_create_departments=may_create_department(authority),
                 boards_tenant_wide=reads_every_agent(authority),
+                run_id=run.id,
             )
     except BuilderInvalid as exc:
         return ControlOutcome(output=_refusal(exc))

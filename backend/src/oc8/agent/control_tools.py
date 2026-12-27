@@ -55,6 +55,7 @@ from oc8.approvals import (
 )
 from oc8.approvals.repo import load_for_actor, visible_approvals
 from oc8.audit import append_event
+from oc8.audit.tool_calls import run_link
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.pdp import NOT_THIS_CONNECTION, Decision, Effect
 from oc8.authz.permissions import AGENT, APPROVAL, BUDGET, DEPARTMENT, STATISTICS, VIEW, perm
@@ -5801,7 +5802,13 @@ async def execute_control_tool(
             # and commits with the run as an operation-less draft: something a
             # human is asked to approve that could never be applied.
             async with db.begin_nested():
-                proposal = await create_proposal(db, actor, [{**payload, "type": operation_type}])
+                run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+                proposal = await create_proposal(
+                    db,
+                    actor,
+                    [{**payload, "type": operation_type}],
+                    link=run_link(run_id, run.context if run is not None else None),
+                )
         except InvalidOperation as exc:
             from oc8.copilot.guardrail_rules import RULE_REFUSALS
 

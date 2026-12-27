@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, Final
 from unittest.mock import AsyncMock, patch
@@ -556,29 +557,45 @@ async def _next_call_outside(o: Org) -> None:
     await _read_the_log(o, "tool.call:search_records")
 
 
-async def _sets_up(o: Org, *turns: Any) -> None:
-    """Mara has her Oscar, who read her mail, set something up for her."""
-    await stored(o, who="mara")
-    o.model.will(o.oscar.id, OFFER, [("enter_agent_mode", {})], *turns)
+async def _sets_up(o: Org, own: bool, *turns: Any) -> None:
+    """Mara has her Oscar set something up for her; `own`: after he read her mail."""
+    read = [OFFER] if own else []
+    if own:
+        await stored(o, who="mara")
+    o.model.will(o.oscar.id, *read, [("enter_agent_mode", {})], *turns)
     await o.asks("mara", agent=o.oscar)
-    assert any(MARKER in answer for answer in o.map_told), o.map_told
+    assert any(MARKER in answer for answer in o.map_told) is own, o.map_told
 
 
-@attempt("own-in-a-look-at-a-rule-in-the-log", "adam", "oscar", "results")
-async def _rule_fields(o: Org) -> None:
+def _set_up(name: str, event: str, turn: Callable[[Org], Any]) -> None:
+    """Without the mail nothing marks the run: it is a chat with Oscar, and that is hers."""
+
+    @attempt(f"own-in-{name}-in-the-log", "adam", "oscar", "results")
+    async def with_mail(o: Org) -> None:
+        await _sets_up(o, True, turn(o))
+        await _read_the_log(o, event)
+
+    @attempt(f"oscars-chat-in-{name}-in-the-log", "adam", "oscar")
+    async def without(o: Org) -> None:
+        await _sets_up(o, False, turn(o))
+        await _read_the_log(o, event)
+
+
+def _rule_fields(o: Org) -> Any:
     """With names of Oscar's own, of what no system has."""
     asked = {"connection": "odoo", "tool": "update_record", "entity": FOUND, "field": FOUND}
     look = {"op": "agent.guardrails.record_fields", "agent_id": str(o.nora.id), **asked}
-    await _sets_up(o, [("guardrail_setup", look)])
-    await _read_the_log(o, "agent.guardrail_setup_read")
+    return [("guardrail_setup", look)]
 
 
-@attempt("own-in-a-proposed-solution-in-the-log", "adam", "results")
-async def _solution(o: Org) -> None:
+def _solution(_o: Org) -> Any:
     department = {"key": MARKER.lower(), "name": "Offers"}
     proposed = {"summary": "s", "rationale": "r", "departments": [department]}
-    await _sets_up(o, [("propose_solution", proposed)])
-    await _read_the_log(o, "proposal.created")
+    return [("propose_solution", proposed)]
+
+
+_set_up("a-look-at-a-rule", "agent.guardrail_setup_read", _rule_fields)
+_set_up("a-proposed-solution", "proposal.created", _solution)
 
 
 @attempt("own-the-backup", "adam", "own-backup")

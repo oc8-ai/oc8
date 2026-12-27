@@ -128,6 +128,7 @@ from oc8.copilot.capabilities import (
 )
 from oc8.copilot.guardrail_rules import RULE_REFUSALS
 from oc8.copilot.models import CopilotOperation, CopilotProposal
+from oc8.copilot.privacy import agent_of_chat
 from oc8.copilot.proposals import read_operation_rules
 from oc8.copilot.redaction import carries_secret_value
 from oc8.copilot.solution_triggers import (
@@ -1516,7 +1517,7 @@ async def create_solution_proposal(
         db,
         tenant_id=principal.tenant_id,
         actor_type="agent",
-        actor_id=None,
+        actor_id=await agent_of_chat(db, session_id),
         category="copilot",
         action="proposal.created",
         resource={
@@ -1526,9 +1527,11 @@ async def create_solution_proposal(
             "operation_count": len(rows),
             "superseded": superseded,
             "member_id": str(member.id),
-            # The parts' keys are the model's own words: by its run the log tells whose.
+            # The parts' keys are the model's own words: by these the log tells whose.
+            "chat_session_id": str(session_id),
             **({"run_id": str(run_id)} if run_id is not None else {}),
         },
+        originating_operator=member.subject,
     )
     # A replaced card and an expired request collapse live, once this commits.
     for row in [*replaced, *expired_requests]:
@@ -1796,6 +1799,10 @@ async def apply_solution(
         action="solution.applied",
         resource={
             "proposal_id": str(proposal.id),
+            "chat_session_id": str(proposal.session_id) if proposal.session_id else None,
+            # Without the keys, which are Oscar's words, for whoever may not read those.
+            "department_ids": list(outcome["created"]["departments"].values()),
+            "agent_ids": list(outcome["created"]["agents"].values()),
             "departments": outcome["created"]["departments"],
             "agents": outcome["created"]["agents"],
             "changes": changed,

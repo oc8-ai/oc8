@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +48,7 @@ from oc8.guardrails.catalog import internal_domains
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, OwnAction, parse_guardrails
 from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
+from oc8.ids import uuid_or_none
 
 
 class ProposalRejected(ValueError):
@@ -82,7 +84,9 @@ async def create_proposal(
     operations: object,
     *,
     idempotency_key: uuid.UUID | None = None,
+    link: Mapping[str, str] | None = None,
 ) -> CopilotProposal:
+    """`link`: the run and chat it was proposed in (`audit.tool_calls.run_link`)."""
     parsed = parse_operations(operations)
     if any(operation.type in BOARD_OPERATION_TYPES for operation in parsed):
         # Boards reach a tenant only through builder proposals, which apply the
@@ -116,10 +120,14 @@ async def create_proposal(
         db,
         tenant_id=actor.tenant_id,
         actor_type=actor.kind,
-        actor_id=None,
+        actor_id=uuid_or_none(actor.subject) if actor.kind == "agent" else None,
         category="copilot",
         action="proposal.created",
-        resource={"proposal_id": str(proposal.id), "operation_count": len(parsed)},
+        resource={
+            "proposal_id": str(proposal.id),
+            "operation_count": len(parsed),
+            **(link or {}),
+        },
         principal=actor,
     )
     return proposal
