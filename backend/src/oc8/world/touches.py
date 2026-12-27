@@ -66,7 +66,7 @@ from sqlalchemy.util import await_only
 from oc8 import models as m
 from oc8.agent.bulk_calls import created_in, record_identities, stands_for
 from oc8.agent.rehearsal import is_rehearsal
-from oc8.agent.tool_idempotency import kept_under
+from oc8.agent.tool_idempotency import ALREADY_DONE, REPLAY_NOTE, kept_under
 from oc8.agent.tool_routing import qualified
 from oc8.agent.tool_semantics import record_ids
 from oc8.approvals.repo import (
@@ -96,6 +96,7 @@ from oc8.data_rights.touched import (
     readers_of,
     run_mark,
     stored_mark,
+    system_key,
 )
 from oc8.db.lists import one_of
 from oc8.db.savepoints import contained, rolled_back_by, staged_inside
@@ -489,6 +490,28 @@ class _System:
             tool, arguments, self.focus, self.config, result=answer, stopped=stopped
         )
         return [(entity, ref, "created") for entity, ref in created]
+
+
+def one_record(
+    conn: m.McpConnection, tool: str, arguments: Mapping[str, Any], result: str
+) -> Record | None:
+    """The one record that a call which worked read, changed or made, also one whose
+    earlier result came again. None: an error, a list, several, or of no map."""
+    if result.startswith((_ERROR, ALREADY_DONE)):
+        return None
+    system = _System.of(conn)
+    answer = result.partition(f"\n\n{REPLAY_NOTE}")[0]
+    touched = system.touched(tool, arguments, answer) if system is not None else []
+    return touched[0][:2] if len(touched) == 1 else None
+
+
+async def place_of_call(
+    db: AsyncSession, conn: m.McpConnection, login: uuid.UUID
+) -> tuple[str, str] | None:
+    """The system and place an id of a call means that ran on `login`
+    (`decide.login_key`). None: not known."""
+    place = await _place(db, conn, login)
+    return (system_key(conn), place) if place is not None else None
 
 
 def _touch(

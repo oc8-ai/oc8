@@ -154,11 +154,11 @@ async def _run_states(db: AsyncSession, path: list[m.ChatMessage]) -> dict[uuid.
 
 
 def _assistant_text(
-    message: m.ChatMessage, *, model_locality: str, states: Mapping[uuid.UUID, str]
+    message: m.ChatMessage, *, model_locality: str, states: Mapping[uuid.UUID, str], told: Told
 ) -> str:
     if withheld(message, model_locality=model_locality):
         return RESTRICTED_PLACEHOLDER
-    text = message.content
+    text = told.answer(message)
     if not text:
         state = states.get(message.run_id, "unknown") if message.run_id else "unknown"
         text = NO_ANSWER.format(state=state)
@@ -182,7 +182,9 @@ async def message_turns(
             )
             turns.append(NeutralMessage(role=role, content=HIDDEN_PLACEHOLDER))
         elif message.role == "assistant":
-            content = _assistant_text(message, model_locality=model_locality, states=states)
+            content = _assistant_text(
+                message, model_locality=model_locality, states=states, told=told
+            )
             turns.append(NeutralMessage(role="assistant", content=content))
         elif message.role == "user":
             files = notes.get(message.id)

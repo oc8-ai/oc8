@@ -69,6 +69,8 @@ class Office(Gate):
     """Nora works for Anna on a system whose invoices 7 and 8 are on the map."""
 
     source: uuid.UUID
+    #: What the model writes once it makes no more calls.
+    says: str = "done"
 
     async def open(self, **fields: Any) -> None:
         self.tools = [*TOOLS, "update_records", "create_records"]
@@ -181,7 +183,7 @@ class Office(Gate):
                     await asyncio.sleep(600)
                 yield chunk_from_result(
                     CompletionResult(
-                        text="" if turn else "done",
+                        text="" if turn else self.says,
                         tool_calls=list(turn),  # type: ignore[arg-type]
                         usage=Usage(tokens_in=1, tokens_out=1),
                         stop_reason="tool_use" if turn else "stop",

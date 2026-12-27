@@ -46,9 +46,14 @@ WORLD_LOOK = NeutralTool(
     description=(
         "Everything the overview has on one thing: its records with facts, notes, linked orders, "
         "invoices and so on, history with decisions, the queries world_ask takes, and the tool "
-        "that reads a record in its system."
+        "that reads a record in its system. With `kinds` only its linked records of these, and "
+        "more of them."
     ),
-    parameters={"type": "object", "properties": {"ref": _REF}, "required": ["ref"]},
+    parameters={
+        "type": "object",
+        "properties": {"ref": _REF, "kinds": {"type": "array", "items": {"type": "string"}}},
+        "required": ["ref"],
+    },
 )
 
 WORLD_CONNECT = NeutralTool(
@@ -92,5 +97,3 @@ WORLD_NOTE = NeutralTool(
 
 WORLD_TOOLS: Final = (WORLD_FIND, WORLD_LOOK, WORLD_CONNECT, WORLD_ASK, WORLD_NOTE)
 WORLD_TOOL_NAMES: Final = frozenset(tool.name for tool in WORLD_TOOLS)
-#: What an agent may use for somebody outside the organisation.
-FOR_OUTSIDE: Final = frozenset({WORLD_FIND.name, WORLD_LOOK.name})

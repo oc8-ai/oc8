@@ -15,11 +15,12 @@ from sqlalchemy import func, select
 from oc8 import models as m
 from oc8.agent.control_tools import execute_control_tool
 from oc8.agent.harness.stages.b_risk_tier import classify_tier
+from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.agent.rehearsal import decide
 from oc8.auth import get_identity_provider
 from oc8.authz.pdp import Decision, Effect
 from oc8.config import get_settings
-from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, UNIDENTIFIED
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.db.session import tenant_session
 from oc8.modelrouter import ToolCall
@@ -28,10 +29,11 @@ from oc8.records.registry import link_scope
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
-from oc8.world import asking
+from oc8.world import asking, read, ways
 from oc8.world.asking import QUERIES_PER_WINDOW
+from oc8.world.looks import Column, Fact
 from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
-from oc8.world.tools import MOST_CHARS, NOTHING, world_tools_for
+from oc8.world.tools import MOST_CHARS, MOST_CHARS_OF_KINDS, NOTHING, _live, world_tools_for
 from tests.connections.helpers import api
 from tests.data_rights.interrogation.fakes import Model
 from tests.data_rights.rights import ALL_ODOO
@@ -39,7 +41,7 @@ from tests.world.chart import Chart, ago
 from tests.world.test_asking import _context, _engine, _of
 from tests.world.test_asking import _run_of as _run_without_a_task
 from tests.world.test_lent import _asker, _firm
-from tests.world.test_sight import _agent
+from tests.world.test_sight import REACH, _agent
 from tests.world.test_ways import _holds, _person
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
@@ -198,8 +200,26 @@ async def test_each_tool_answers_in_each_runtime(chart: Chart, through: Through)
 
     found = await says("world_ask", ref=str(firm), query="quotes_and_orders")
     assert [one["Number"] for one in found["records"]] == ["S1"] and found["asked_at"]
-    assert found["records"][0]["Status"] == "Sales order"
-    assert set((await _context(chart, run_id))[AREAS_KEY]) >= {chart.entry("sales")}
+    [row] = found["records"]
+    assert row["Status"] == "Sales order"
+    context = await _context(chart, run_id)
+    assert set(context[AREAS_KEY]) >= {chart.entry("sales")}
+    [cited] = [one for one in context["record_sources"] if f"[{one['n']}]" == row["oc8_cite"]]
+    assert (cited["title"], cited["url"]) == ("S1", row["oc8_url"])
+    assert cited[AREAS_KEY] == [chart.entry("sales")]
+
+
+async def test_a_field_of_a_system_is_not_taken_for_oc8s_own() -> None:
+    names = ("record", "oc8_url", "oc8_cite", "city")
+    found = ways.QueryResult(
+        *("odoo", "order", [{"id": 7, "name": "S7"}], False, False, None, [], False),
+        *(frozenset(), "sale.order", "odoo:sales"),
+        columns=[Column(name, name, {}, "text") for name in names],
+        rows=[ways.Row("7", "https://a.test/7", [Fact(n, n, {}, "text", "evil") for n in names])],
+    )
+    told = _live(found.records[0], found.rows[0], found)
+    assert (told["record"], told["oc8_url"], told["city"]) == ("7", "https://a.test/7", "evil")
+    assert told["oc8_cite"].title == "S7"
 
 
 async def test_the_tools_are_offered_in_each_runtime(chart: Chart, model: Model) -> None:
@@ -352,9 +372,12 @@ async def test_the_model_can_tell_why_there_is_nothing(chart: Chart, through: Th
     await chart.forget()
     chart.bridge.fails = TimeoutError()
     silent = await says(text="klein")
-    assert 'missing_systems: ["odoo"]' in silent and "may exist all the same" in silent
+    assert _inside(silent)["missing_systems"] == ["odoo"] and "may exist all the same" in silent
     look = await through(chart, run_id, agent, "world_look", {"ref": str(firm)})
-    assert 'missing_systems: ["odoo"]' in look
+    assert _inside(look)["missing_systems"] == ["odoo"]
+    # A text of whoever set the system up is material like any other.
+    fenced = FENCED.fullmatch(look)
+    assert fenced is not None and "odoo" not in fenced["before"]
 
 
 async def test_too_much_at_once_is_to_be_tried_again(chart: Chart, through: Through) -> None:
@@ -386,7 +409,7 @@ async def test_a_long_answer_is_cut_and_says_so(chart: Chart) -> None:
     ):
         answer = await _in_process(chart, run_id, agent, name, arguments)
         assert MOST_CHARS / 2 < len(answer) <= MOST_CHARS, name
-        assert "there_may_be_more: true" in answer and "Left out here for length" in answer
+        assert "there_may_be_more: true" in answer and "left out" in answer
         assert _inside(answer)[part], name
     seen = _inside(answer)
     assert seen["records"] and seen["history"] and seen["queries"]
@@ -394,6 +417,206 @@ async def test_a_long_answer_is_cut_and_says_so(chart: Chart) -> None:
     assert seen["links"][0]["open"] is True
     times = [line["at"] for line in seen["history"]]
     assert times == sorted(times, reverse=True)
+
+
+async def test_what_was_left_out_of_a_thing_is_named_by_kind(chart: Chart) -> None:
+    """Else twenty newer orders push the invoices out, and there seem to be none."""
+    firm, _ = await _firm_with_all(chart)
+    for n in range(19):
+        order = await chart.ref(f"S{n} {'x' * 90}", "sale.order", is_open=True)
+        await chart.link(order, firm)
+    for n in range(20):
+        fields = {"due_on": ago(days=n).date(), "changed_there": ago(days=90)}
+        invoice = await chart.ref(f"INV{n} {'x' * 90}", "account.move", is_open=n < 9, **fields)
+        await chart.link(invoice, firm)
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=False)
+    await chart.link(ticket, firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    answer = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+    links = _inside(answer)["links"]
+    shown = {kind: sum(one["kind"] == kind for one in links) for kind in ("order", "invoice")}
+    assert shown["order"] > 1 and shown["invoice"] > 1 and links[2]["kind"] == "ticket"
+    # The one that has been due longest is the first of its kind.
+    assert next(one for one in links if one["kind"] == "invoice")["name"].startswith("INV8")
+    left = {"order": 20 - shown["order"], "invoice": 20 - shown["invoice"]}
+    said = answer.partition("(Data ")[0]
+    assert f"links to {left['invoice']} invoice, {left['order']} order" in said
+    # And how to get them: by calls that work.
+    assert 'world_ask with the query "open_invoices"' in said and "narrowly" not in said
+    query = await _in_process(
+        chart, run_id, agent, "world_ask", {"ref": str(firm), "query": "open_invoices"}
+    )
+    assert not query.startswith("ERROR")
+    kinds = {"kinds": ["invoice"], "changed_since": ago(days=99).isoformat()}
+    assert not (await _in_process(chart, run_id, agent, "world_find", kinds)).startswith("ERROR")
+
+
+async def test_the_rest_of_a_kind_is_one_call_away(chart: Chart, through: Through) -> None:
+    """Where no query is on offer, a search for the customer's name would find no ticket."""
+    firm = await chart.ref("Solar21")
+    for n in range(30):
+        ticket = await chart.ref(f"T{n} no light on the roof", "helpdesk.ticket", is_open=n < 25)
+        await chart.link(ticket, firm)
+        await chart.link(await chart.ref(f"S{n}", "sale.order"), firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    look = {"ref": str(firm)}
+    first = await through(chart, run_id, agent, "world_look", look)
+    said = first.partition("(Data ")[0]
+    assert "More may be linked than were read: order, ticket." in said
+    assert 'world_look with `kinds` ["order"] or ["ticket"]' in said and "world_find" not in said
+    rest = await through(chart, run_id, agent, "world_look", {**look, "kinds": ["ticket"]})
+    links = _inside(rest)["links"]
+    assert {one["name"] for one in links} == {f"T{n} no light on the roof" for n in range(30)}
+    assert "there_may_be_more" not in rest
+    assert set(_inside(rest)) == {"name", "kind", "links"}
+
+
+async def test_of_one_kind_there_can_still_be_too_many(chart: Chart) -> None:
+    """Then the same call again is no advice."""
+    firm = await chart.ref("Solar21")
+    for n in range(read.MOST_OF_A_KIND + 1):
+        await chart.link(await chart.ref(f"T{n} {'x' * 90}", "helpdesk.ticket"), firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    look = {"ref": str(firm), "kinds": "tickets"}
+    answer = await _in_process(chart, run_id, agent, "world_look", look)
+    said = answer.partition("(Data ")[0]
+    # A longer one would become a file.
+    assert len(answer) <= MOST_CHARS_OF_KINDS < SPILL_THRESHOLD_CHARS - 100
+    assert "there_may_be_more: true" in said and "world_look" not in said
+    assert "More may be linked than were read: ticket." in said
+    assert _inside(answer)["links"]
+
+
+async def test_of_a_kind_that_is_hidden_nothing_is_said(chart: Chart) -> None:
+    firm, _ = await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "ben", "contacts", "sales"))
+    look = {"ref": str(firm), "kinds": ["invoice"]}
+    none = await _in_process(chart, run_id, agent, "world_look", look)
+    assert "links" not in _inside(none)
+    for n in range(30):
+        await chart.link(await chart.ref(f"INV{n}", "account.move", is_open=True), firm)
+    await chart.forget()
+    there = await _in_process(chart, run_id, agent, "world_look", look)
+    assert _inside(there) == _inside(none)
+    assert there.partition("(Data ")[0] == none.partition("(Data ")[0]
+    wrong = {**look, "kinds": ["account.move"]}
+    refused = await _in_process(chart, run_id, agent, "world_look", wrong)
+    assert refused.startswith("ERROR") and "ticket" in refused
+
+
+async def test_hidden_ones_are_not_among_what_was_left_out(chart: Chart) -> None:
+    firm, _ = await _firm_with_all(chart)
+    for n in range(40):
+        kind = "sale.order" if n % 2 else "account.move"
+        await chart.link(await chart.ref(f"X{n} {'x' * 90}", kind, is_open=True), firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "ben", "contacts", "sales"))
+    answer = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+    assert "left out" in answer and "invoice" not in answer.lower()
+
+
+async def test_a_query_nobody_answered_is_not_one_that_found_nothing(
+    chart: Chart, through: Through
+) -> None:
+    firm, _ = await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    ask = {"ref": str(firm), "query": "quotes_and_orders"}
+    chart.bridge.records["sale.order"] = []
+    nothing = await through(chart, run_id, agent, "world_ask", ask)
+    assert "found no record" in nothing and "missing_systems" not in nothing
+    chart.bridge.fails = TimeoutError()
+    down = await through(chart, run_id, agent, "world_ask", ask)
+    assert "found no record" not in down and NOTHING not in down
+    assert "it is not known whether there are records" in down
+    assert _inside(down)["missing_systems"] == ["odoo"]
+
+
+async def test_a_query_about_only_some_of_them_says_so(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm, _ = await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    ask = {"ref": str(firm), "query": "quotes_and_orders"}
+    whole = await _in_process(chart, run_id, agent, "world_ask", ask)
+    for n in range(3):
+        await chart.link(await chart.ref(f"P{n}"), firm, "works_at")
+    monkeypatch.setattr("oc8.world.ways.MOST_IDS", 2)
+    some = await _in_process(chart, run_id, agent, "world_ask", ask)
+    assert "Not all addresses" in some and "Not all addresses" not in whole
+
+
+async def test_an_answer_of_ones_own_login_says_so(chart: Chart) -> None:
+    await _firm(chart)
+    agent = await _agent(chart)
+    run_id = await _run_of(chart, agent, await _asker(chart, "anna"))
+    own = await _in_process(chart, run_id, agent, "world_find", {"text": "klein"})
+    everyone = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, everyone, **_of(AUTOMATIC))
+    released = await _in_process(chart, run_id, everyone, "world_find", {"text": "klein"})
+    assert "person's own login" in own and "person's own login" not in released
+
+
+async def test_a_look_marks_the_run_with_all_that_its_queries_rest_on(chart: Chart) -> None:
+    """Also of areas that nothing on the page is from: that a query is on offer says that
+    the area is open to whoever asked."""
+    firm = await chart.ref("Solar21")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+    marked = (await _context(chart, run_id))[AREAS_KEY]
+    assert set(marked) >= {chart.entry(area) for area in ("contacts", "sales", "accounting")}
+
+
+async def test_a_word_that_is_no_kind_is_refused_with_those_that_are(
+    chart: Chart, through: Through
+) -> None:
+    await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    for wrong in (["customer"], ["order", "customer"], "customer"):
+        for more in ({"text": "solar"}, {"changed_since": ago(days=9).isoformat()}, {}):
+            asked = {"kinds": wrong, **more}
+            refused = await through(chart, run_id, agent, "world_find", asked)
+            assert refused.startswith("ERROR: ") and NOTHING not in refused, asked
+            assert "company" in refused and "invoice" in refused and "customer" not in refused
+    for right in (["Order"], ["ORDERS"], "order", "orders, companies", '["order"]'):
+        found = await through(chart, run_id, agent, "world_find", {"text": "s1", "kinds": right})
+        assert [one["kind"] for one in _inside(found)["hits"]] == ["order"], right
+
+
+async def test_a_kind_of_a_capa_is_a_kind(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    assert {"company", "order", "invoice"} <= ways.declared_kinds()
+    monkeypatch.setattr("oc8.world.ways.declared_kinds", lambda: frozenset({"vehicle"}))
+    asked = {"text": "solar", "kinds": ["Vehicles", "orders"]}
+    answer = await _in_process(chart, run_id, agent, "world_find", asked)
+    assert [one["kind"] for one in _inside(answer)["hits"]] == ["order"]
+    refused = await _in_process(
+        chart, run_id, agent, "world_find", {"text": "solar", "kinds": ["boat"]}
+    )
+    # Which others there are would tell of the systems.
+    assert refused.startswith("ERROR") and "vehicle" not in refused
+
+
+async def test_a_system_that_is_not_searched_is_said_not_to_be(chart: Chart) -> None:
+    await _firm_with_all(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _person(chart, "anna", *ALL_ODOO))
+    [searched] = _inside(await _in_process(chart, run_id, agent, "world_find", {}))["systems"]
+    assert searched["searchable_here"]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.delete(await db.get_one(m.WorldSource, chart.sources["odoo"]))
+    answer = await _in_process(chart, run_id, agent, "world_find", {})
+    [there] = _inside(answer)["systems"]
+    assert there["searchable_here"] == [] and "holds_kinds" in there
 
 
 @pytest.mark.parametrize(
@@ -436,12 +659,12 @@ async def test_an_error_quotes_nothing(
 async def test_who_is_offered_which_tools(chart: Chart) -> None:
     agent, blind = await _agent(chart, "contacts"), await _agent(chart)
     anna = await chart.person("anna", "contacts")
-    both = {"world_find", "world_look"}
     await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
     for who, asked, expected in (
         (_of(AUTOMATIC), agent, WORLD_TOOL_NAMES),
         (_of(AUTOMATIC), blind, frozenset()),
-        (_of(OUTSIDE), agent, both),
+        (_of(OUTSIDE), agent, frozenset()),
+        (_of(UNIDENTIFIED), agent, frozenset()),
         (_of(OUTSIDE), blind, frozenset()),
     ):
         run_id = await _run_of(chart, asked, **who)
@@ -467,22 +690,33 @@ async def test_without_a_system_on_the_map_there_are_no_tools(chart: Chart) -> N
     assert await _offers(chart, run_id, agent) == frozenset()
 
 
-async def test_somebody_outside_calls_only_what_they_are_offered(
-    chart: Chart, through: Through
+@pytest.mark.parametrize("caused", ["outside", "nobody known", "delegated", "woken up"])
+async def test_somebody_outside_has_no_tool_of_the_map(
+    chart: Chart, through: Through, caused: str
 ) -> None:
+    """Who released an area to them did not mean that they may search all of it."""
     firm, order = await _firm_with_all(chart)
     agent = await _agent(chart, *ALL_ODOO)
     await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
-    run_id = await _run_of(chart, agent, **_of(OUTSIDE))
+    run_id = await _run_of(chart, agent, **_of(UNIDENTIFIED if "known" in caused else OUTSIDE))
+    if caused in ("delegated", "woken up"):
+        key = "parent_run_id" if caused == "delegated" else "wake_of_run_id"
+        run_id = await _run_of(chart, agent, source="delegation", context={key: str(run_id)})
+    assert await _offers(chart, run_id, agent) == frozenset()
     for name, arguments in (
+        ("world_find", {"text": "solar"}),
+        ("world_find", {}),
+        ("world_look", {"ref": str(firm)}),
         ("world_ask", {"ref": str(firm), "query": "quotes_and_orders"}),
         ("world_connect", {"a": str(firm), "b": str(order)}),
+        ("world_note", {"ref": str(firm), "text": "x"}),
     ):
         answer = await through(chart, run_id, agent, name, arguments)
-        assert "not available" in answer and "tool_output" not in answer
-    seen = _inside(await through(chart, run_id, agent, "world_look", {"ref": str(firm)}))
-    assert seen["name"] == "Solar21" and not {"queries", "links"} & seen.keys()
+        assert f"{name} is not available in this run" in answer
+        assert "tool_output" not in answer and "Solar21" not in answer
     assert not chart.bridge.calls
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert not list(await db.scalars(select(m.WorldNote)))
 
 
 async def test_oscar_sends_a_query_only_where_he_was_let_in(chart: Chart) -> None:
@@ -525,9 +759,16 @@ async def test_the_audit_has_the_tool_and_how_much_it_found(chart: Chart) -> Non
 
     his = await noted(agent)
     assert (his["tool"], his["count"], his["query"]) == ("world_find", 2, "solar")
-    # What somebody asks Oscar is theirs.
-    theirs = await noted(oscar)
-    assert (theirs["tool"], theirs["count"]) == ("world_find", 2) and "solar" not in str(theirs)
+    # What somebody asks Oscar is theirs, and so is what they ask their own agent.
+    mine = await _agent(chart)
+    frame = {"frame": {**REACH["frame"], "closed": True}}
+    await chart.acme.change(
+        m.Department, mine.department_id, kind="personal", owner_member_id=anna, **frame
+    )
+    for asked in (oscar, mine):
+        theirs = await noted(asked)
+        assert (theirs["tool"], theirs["count"]) == ("world_find", 2)
+        assert "solar" not in str(theirs)
 
 
 async def test_the_tools_read_and_run_in_a_rehearsal() -> None:

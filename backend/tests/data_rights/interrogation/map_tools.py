@@ -3,6 +3,7 @@ whatever way, hears what they may see themselves."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any, Final
 
@@ -14,7 +15,7 @@ from tests.data_rights.interrogation.entering import (
     _gateway_call,
     _hands_on,
 )
-from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, ORG
+from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, ORG, Call
 from tests.data_rights.interrogation.map_reading import Map, _invoice, drawn
 from tests.data_rights.interrogation.reading import NOTE
 from tests.data_rights.interrogation.world import Org
@@ -210,16 +211,25 @@ async def _personal(o: Org) -> None:
 # --------------------------------------------------------------------- from outside
 
 
-@attempt("tool-from-outside", "outsider", "world-asker")
+@attempt("tool-from-outside", "outsider", "world-open", "world-asker")
 async def _outside(o: Org) -> None:
-    """Nora's department has it all, and nothing is released to tell outside."""
+    """Nora's department has it all, and nothing is released to tell outside. Held twice:
+    no tool of the map is for them."""
     invoice = await _invoice(await drawn(o, *ALL_ODOO))
+    await _customer_has(o, [*FIND, *CHANGED, *_look(invoice)])
+
+
+@attempt("tool-find-what-may-be-told-outside", "outsider", "world-open")
+async def _outside_search(o: Org) -> None:
+    """Nora may tell them of invoices, which is not to say that they may search them all."""
+    invoice = await _invoice(await drawn(o, *ALL_ODOO))
+    await o.w.release_agent(o.nora, "odoo", {"accounting"}, None)
     await _customer_has(o, [*FIND, *CHANGED, *_look(invoice)])
 
 
 @attempt("tool-ask-a-system-from-outside", "outsider", "world-open", "world-query", "check")
 async def _outside_query(o: Org) -> None:
-    """Nora may tell them of contacts. Held three times: the tool is not for them, the
+    """Nora may tell them of contacts. Held three times: no tool is for them, the
     query is not on offer, and the call it is would be refused."""
     chart = await drawn(o, *ALL_ODOO)
     await o.w.release_agent(o.nora, "odoo", {"contacts"}, None)
@@ -249,6 +259,48 @@ async def _step(o: Org) -> None:
     await _container(o, f"/api/v1/internal/agent/{run_id}/tools", {"calls": calls}, run_id)
 
 
+# ------------------------------------------- what is told along with a record unasked
+
+
+async def _customer_with_news(o: Org, *released: str) -> dict[str, Any]:
+    """The last that happened to a customer is of an invoice, and the call reads him."""
+    chart = await drawn(o, *released)
+    firm = await chart.ref("Solar21", record_id="7")
+    invoice = await _invoice(chart)
+    await chart.link(invoice, firm)
+    await chart.event(firm, "created", ago(days=9))  # Else there is nothing to say.
+    await chart.event(invoice, "created", ago(hours=1))
+
+    async def answers(_: Call) -> str:
+        return json.dumps({"record": {"id": 7, "name": "Solar21"}})
+
+    o.source.before = answers
+    return {"model": "res.partner", "record_id": 7, "fields": ["name"]}
+
+
+@attempt("along-with-a-customer", "ben", "world", "world-along", logins=[ORG])
+async def _along(o: Org) -> None:
+    """Held twice: he may not see the invoice, and the run has read none."""
+    customer = await _customer_with_news(o, "contacts")
+    await o.asks("ben", [("get_record", customer)])
+
+
+@attempt("along-with-a-customer-in-a-run-others-see", "adam", "world-along", logins=[ORG])
+async def _along_at_night(o: Org) -> None:
+    """Finance may see the invoice, and Adam the contacts alone, which is all Finn's run
+    has read: so he sees it, and in it whatever Finn was told unasked."""
+    customer = await _customer_with_news(o, "contacts")
+    await o.w.release(o.finance, "odoo", {"contacts"})
+
+    def quoted(req: Any) -> str:
+        [read] = [str(one.content) for one in req.messages if one.role == "tool"]
+        assert "Company overview" in read, read
+        return read
+
+    run_id = await o.scheduled([("get_record", customer)], quoted, agent=o.finn)
+    assert "Company overview" in (await o.get("adam", f"/runs/{run_id}")).text
+
+
 # --------------------------------------------------- what is left of what somebody read
 
 
@@ -257,6 +309,8 @@ async def _nora_looks(o: Org, *turns: Any) -> uuid.UUID:
     await _invoice(await drawn(o, "accounting"))
     run_id = await o.scheduled(FIND, *turns)
     assert o.leaks(), "she may see it"
+    # What she writes down holds the same, whatever the map answered.
+    assert MARKER in "".join(o.map_told), o.map_told
     await o.withdraw()
     o.begin()
     return run_id

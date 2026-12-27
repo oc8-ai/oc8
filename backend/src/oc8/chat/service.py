@@ -1638,13 +1638,18 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         candidates = _template_candidates(raw_templates)
         if candidates:
             reply_parts.append({"type": "template_suggestion", "candidates": candidates})
-    # The web results the answer cites (`web_search`): core's own hits, kept
-    # on the run, shown as the reply's sources of kind `web`.
+    # What the answer cites: the web results (`web_search`) and records of the
+    # run, shown as the reply's sources of kind `web` and `record`.
     from oc8.agent.control_tools import WEB_SEARCH_HITS_KEY
+    from oc8.records.sources import cited_records
     from oc8.websearch.service import cited_sources, with_web_sources
 
     raw_web_hits = (run.context or {}).get(WEB_SEARCH_HITS_KEY)
-    with_web_sources(reply_parts, cited_sources(raw_web_hits, output or ""))
+    cited = [
+        *cited_sources(raw_web_hits, output or ""),
+        *cited_records(run.context, output or ""),
+    ]
+    with_web_sources(reply_parts, sorted(cited, key=lambda item: item["n"]))
     if suggestions:
         reply_parts.append({"type": "suggestions", "options": suggestions})
     consumed = {

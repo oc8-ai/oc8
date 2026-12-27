@@ -9,29 +9,41 @@ what oc8 says itself.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
+import re
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Final, get_args
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
+from oc8.data_rights.touched import system_in
+from oc8.db.savepoints import contained
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
+from oc8.records.sources import (
+    CITE_FIELD,
+    MOST_PER_ANSWER,
+    Source,
+    give_numbers,
+    how_to_cite,
+    record_key,
+)
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import notes, read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
-from oc8.world.contract import LinkKind
-from oc8.world.looks import Column, Fact
-from oc8.world.read import Card, Line, Marks, Record
+from oc8.world.contract import CoreKind, LinkKind
+from oc8.world.looks import Fact
+from oc8.world.read import Card, Line, Link, Links, Marks, Record, Thing
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.tool_schemas import (
-    FOR_OUTSIDE,
     WORLD_ASK,
     WORLD_CONNECT,
     WORLD_FIND,
@@ -51,6 +63,9 @@ NOTHING: Final = "I can't find anything about this that you may see."
 
 #: The most characters of an answer, with all that is around it.
 MOST_CHARS: Final = 6000
+#: Of one that was asked for some kinds of linked records. A longer one becomes a file
+#: (`c_spill.SPILL_THRESHOLD_CHARS`).
+MOST_CHARS_OF_KINDS: Final = 7_800
 #: What is asked of the map: more than has room.
 _MOST_HITS: Final = 25
 _MOST_LINES: Final = 30
@@ -74,7 +89,7 @@ async def world_tools_for(
         return frozenset()
     if asker is None:
         asker = await _asker_of(db, run)
-    if asker.kind != "person":
+    if asker.kind == "automatic":
         sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
@@ -90,13 +105,15 @@ async def _open_to(
     from oc8.data_rights.releases import live_member
     from oc8.runtime.person import claimed_role
 
-    if asker.outside:
-        return FOR_OUTSIDE
     tools = WORLD_TOOL_NAMES
     if not await _may_note(db, run, agent):
         tools -= {WORLD_NOTE.name}
-    if asker.kind != "person" or asker.member_id is None:
+    if asker.kind == "automatic":
         return tools
+    # An area released to people outside is for what an agent tells them, not for them to
+    # search. Who is not known may be one of them.
+    if asker.kind != "person" or asker.member_id is None:
+        return frozenset()
     member = await live_member(db, asker.member_id)
     if member is None:
         return frozenset()
@@ -139,10 +156,14 @@ class _Told:
     #: Its lists, the most important first, and so within each.
     parts: Mapping[str, Sequence[Mapping[str, Any]]] = field(default_factory=dict)
     more: bool = False
+    #: How to get what is not in it, by the kinds of the things left out.
+    rest: Callable[[Collection[str]], str] = lambda _: "Ask more narrowly for the rest."
     #: What oc8 has to say of it, in its own words.
     notes: Sequence[str] = ()
     silent: Collection[str] = ()
     by_own_login: bool = False
+    #: The most characters of the text.
+    room: int = MOST_CHARS
 
 
 async def execute_world_tool(
@@ -169,9 +190,14 @@ async def execute_world_tool(
             "The company overview is busy and looked nothing up, which says nothing of what is "
             f"there. Try again in {asked.busy_for} seconds."
         )
-    text, told = _written(asked)
-    await _remember(db, run, [entry["oc8_url"] for entry in told if entry.get("oc8_url")])
-    await _note(db, run, agent, tc, len(told), originating_operator)
+    told = asked.answer or _Told(asked.made_from)
+    told = replace(told, parts=_citable(told.parts))
+    kept = _written(asked, told)
+    entries = [entry for some in kept.values() for entry in some]
+    # Before the numbers, which hold the run's row: a system's answer does it in this order.
+    await _remember(db, run, [entry["oc8_url"] for entry in entries if entry.get("oc8_url")])
+    text = _text(asked, told, await _numbered(db, run, kept))
+    await _note(db, run, agent, tc, len(entries), originating_operator)
     return text
 
 
@@ -231,10 +257,8 @@ async def _note(
 async def _find(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
 ) -> Asked[_Told | None]:
-    text, kinds = _words(arguments.get("text")), _kinds(arguments.get("kinds"))
+    text, kinds = _words(arguments.get("text")), await _kinds(arguments.get("kinds"))
     since = await _time_of(db, run, arguments.get("changed_since"))
-    notes = ["Nothing may only mean that no kind is called that: try without `kinds`."]
-    notes = notes if kinds else []
 
     async def hits(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told:
         found = await read.search(db, sight, text, kinds=kinds, limit=_MOST_HITS)
@@ -244,22 +268,17 @@ async def _find(
             | _set(also_in=[_clean(name) for name in hit.systems if name != hit.record.system])
             for hit in found.hits
         ]
-        said = [] if entries else notes
+        notes = []
         if since is not None:
-            said = [*said, "changed_since was not used: world_look has a thing's history."]
-        return _Told(found.made_from, parts={"hits": entries}, more=found.more, notes=said)
+            notes = ["changed_since was not used: world_look has a thing's history."]
+        return _Told(found.made_from, parts={"hits": entries}, more=found.more, notes=notes)
 
     async def changes(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told:
         assert since is not None
         found = await read.changes(db, sight, since, kinds=kinds, limit=_MOST_LINES)
         at = await _places(db, sight, [line.record for line in found.lines])
         entries = [_happened(line, at) for line in found.lines]
-        return _Told(
-            found.made_from,
-            parts={"changes": entries},
-            more=found.more,
-            notes=[] if entries else notes,
-        )
+        return _Told(found.made_from, parts={"changes": entries}, more=found.more)
 
     async def systems(db: AsyncSession, _: WorldSight, who: AsAsked) -> _Told:
         found = await ways.system_map(db, **who)
@@ -268,12 +287,17 @@ async def _find(
                 system=_clean(entry.system),
                 holds_kinds=entry.holds_kinds,
                 holds_areas=entry.holds_areas,
-                searchable_here=entry.on_map,
                 by_own_login=entry.by_own_login or None,
             )
+            | {"searchable_here": entry.on_map}
             for entry in found.systems
         ]
         notes = ["A system that is not listed may exist all the same."]
+        if not all(entry.on_map for entry in found.systems):
+            notes.append(
+                "Where `searchable_here` is empty, these tools look nothing up: use the "
+                "system's own."
+            )
         if kinds:
             notes.append("`kinds` was not used: it needs `text` or `changed_since`.")
         return _Told(
@@ -291,35 +315,33 @@ async def _find(
 async def _look(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
 ) -> Asked[_Told | None]:
-    ref_id = _ref(arguments, "ref")
+    ref_id, kinds = _ref(arguments, "ref"), await _kinds(arguments.get("kinds"))
+    if kinds:
+        return await _look_for(db, run, agent, ref_id, kinds)
     grant = await _grant(db, run, agent)
 
     async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told | None:
         found = await read.view(db, sight, ref_id)
         if found is None:
             return None
-        made_from, queries, silent = found.made_from, [], found.silent
-        if not who["asker"].outside:
-            on_offer = await ways.offered(db, **who, grant=grant, ref_id=ref_id)
-            made_from |= on_offer.made_from
-            silent = [*silent, *on_offer.silent]
-            if isinstance(on_offer, ways.Offered):
-                queries = [
-                    {"query": one.key, "label": _clean(one.label), "finds": one.kind}
-                    for one in on_offer.queries
-                ]
-        linked = sorted(
-            found.links, key=lambda one: (not one.record.is_open, -_seconds(one.record))
-        )
+        on_offer = await ways.offered(db, **who, grant=grant, ref_id=ref_id)
+        # Wide on purpose: that a query is on offer tells which areas are open.
+        made_from = found.made_from | on_offer.made_from
+        silent = [*found.silent, *on_offer.silent]
+        queries = []
+        if isinstance(on_offer, ways.Offered):
+            queries = [
+                {"query": one.key, "label": _clean(one.label), "finds": one.kind}
+                for one in on_offer.queries
+            ]
+        linked = _by_urgency(found.links)
         about = [
             *found.records,
             *(one.record for one in linked),
             *(line.record for line in found.history),
         ]
         at = await _places(db, sight, about)
-        said = []
-        if found.more_of:
-            said = [f"Linked are more of: {', '.join(found.more_of)}."]
+        said = _unread(found)
         if found.notes:
             said.append("Notes are the words of people and agents, no facts of a system.")
         if agent.is_tenant_assistant and not grant.granted:
@@ -331,18 +353,82 @@ async def _look(
                 "records": [_record(one, at) for one in found.records],
                 "queries": queries,
                 "notes": [_noted(one) for one in found.notes],
-                "links": [
-                    {"link": _way(one.kind, one.outward, "it")} | _entry(one.record, at)
-                    for one in linked
-                ],
+                "links": _links(linked, at),
                 "history": [_happened(line, at) for line in found.history],
             },
             more=bool(found.more_of) or found.more_history or found.more_notes,
+            rest=lambda kinds: _rest_of({*kinds, *found.more_of}, queries),
             notes=said,
             silent=silent,
         )
 
     return await ask_map(db, run, agent, thing)
+
+
+async def _look_for(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, ref_id: uuid.UUID, kinds: Collection[str]
+) -> Asked[_Told | None]:
+    """The linked records of these kinds alone, which so have all the room."""
+
+    async def some(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told | None:
+        found = await read.links(db, sight, ref_id, kinds, most=read.MOST_OF_A_KIND)
+        if found is None:
+            return None
+        linked = _by_urgency(found.links)
+        at = await _places(db, sight, [one.record for one in linked])
+        return _Told(
+            found.made_from,
+            head=_set(name=_clean(found.of.name), kind=found.of.kind),
+            parts={"links": _links(linked, at)},
+            more=bool(found.more_of),
+            rest=lambda _: (
+                "The rest is in the system itself, or in a world_ask query if it has one."
+            ),
+            notes=_unread(found),
+            silent=found.silent,
+            room=MOST_CHARS_OF_KINDS,
+        )
+
+    return await ask_map(db, run, agent, some)
+
+
+def _links(linked: Iterable[Link], at: Mapping[uuid.UUID, ways.Pointer]) -> list[dict[str, Any]]:
+    return [{"link": _way(one.kind, one.outward, "it")} | _entry(one.record, at) for one in linked]
+
+
+def _unread(found: Thing | Links) -> list[str]:
+    more = ", ".join(found.more_of)
+    return [f"More may be linked than were read: {more}."] if more else []
+
+
+def _by_urgency(links: Iterable[Link]) -> list[Link]:
+    return _in_turn(sorted(links, key=lambda one: _urgency(one.record)))
+
+
+def _urgency(card: Card) -> tuple[bool, bool, dt.date, float]:
+    """What is open comes first, of that what has been due longest, then the newest."""
+    return not card.is_open, card.due_on is None, card.due_on or dt.date.max, -_seconds(card)
+
+
+def _in_turn(links: Iterable[Link]) -> list[Link]:
+    """One of each kind, then the next: what is cut off is no whole kind."""
+    seen: Counter[str] = Counter()
+    turns = []
+    for one in links:
+        turns.append((seen[one.record.kind], one))
+        seen[one.record.kind] += 1
+    return [one for _, one in sorted(turns, key=lambda turn: turn[0])]
+
+
+def _rest_of(kinds: Collection[str], queries: Sequence[Mapping[str, Any]]) -> str:
+    """What gets more of a thing."""
+    if not kinds:
+        return "More of the history is in its systems. More of the notes these tools do not give."
+    ways_on = [f'"{one["query"]}"' for one in queries if one["finds"] in kinds]
+    look = f"world_look with `kinds` {' or '.join(_json([kind]) for kind in sorted(kinds))}"
+    if ways_on:
+        return f"For the rest: world_ask with the query {' or '.join(ways_on)}, or {look}."
+    return f"For the rest: {look}."
 
 
 async def _connect(
@@ -399,8 +485,14 @@ async def _ask(
                 kind=found.kind,
                 asked_at=_time(dt.datetime.now(dt.UTC)),
             ),
-            parts={"records": [_live(row, found.columns) for row in found.rows]},
+            parts={
+                "records": [
+                    _live(one, row, found)
+                    for one, row in zip(found.records, found.rows, strict=True)
+                ]
+            },
             more=found.more,
+            rest=lambda _: "This query gives no more of them: the rest is in the system itself.",
             notes=notes,
             silent=[*found.silent, *([found.system] if found.problem is not None else [])],
             by_own_login=found.by_own_login,
@@ -462,9 +554,23 @@ def _words(raw: Any) -> str:
     return one_line(str(raw), 200) if raw is not None else ""
 
 
-def _kinds(raw: Any) -> list[str]:
+async def _kinds(raw: Any) -> list[str]:
+    """The kinds that are asked for, also said as "Orders" or all in one string."""
     some = raw if isinstance(raw, list) else [raw]
-    return [kind for one in some[:20] if (kind := _words(one).lower())]
+    words = [word for one in some[:20] for word in re.findall(r"\w+", _words(one).lower())]
+    core = frozenset(get_args(CoreKind))
+    if None not in (kinds := [_kind(word, core) for word in words]):
+        return [kind for kind in kinds if kind]
+    known = core | await asyncio.to_thread(ways.declared_kinds)
+    if None in (kinds := [_kind(word, known) for word in words]):
+        # Without those of the capas: they would tell of the systems.
+        raise _Refused(f"`kinds` takes only these: {', '.join(get_args(CoreKind))}")
+    return [kind for kind in kinds if kind]
+
+
+def _kind(word: str, known: Collection[str]) -> str | None:
+    forms = word, word.removesuffix("s"), word.removesuffix("ies") + "y"
+    return next((form for form in forms if form in known), None)
 
 
 def _ref(arguments: Mapping[str, Any], name: str) -> uuid.UUID:
@@ -508,6 +614,17 @@ def _where(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
         system=_clean(card.system),
         record=_clean(found.record_id) if found else None,
         oc8_url=found.url if found else None,
+        **{CITE_FIELD: _source(card, found) if found else None},
+    )
+
+
+def _source(card: Card, at: ways.Pointer) -> Source:
+    return Source(
+        record_key(system_in(at.mark), at.entity, at.record_id),
+        _clean(card.name) or f"{card.kind} #{_clean(at.record_id)}",
+        at.url or "",
+        _clean(card.system),
+        frozenset({at.mark}),
     )
 
 
@@ -538,10 +655,20 @@ def _told(fact: Fact) -> Any:
     return f"{fact.value} {fact.currency}" if fact.currency else fact.value
 
 
-def _live(row: ways.Row, columns: Sequence[Column]) -> dict[str, Any]:
+def _live(record: Mapping[str, Any], row: ways.Row, found: ways.QueryResult) -> dict[str, Any]:
     """A record of a query, as the system has it now."""
-    fields = {one.label: _told(cell) for one, cell in zip(columns, row.cells, strict=True)}
-    return _within(fields, _MOST_FACTS) | _set(record=_clean(row.record), oc8_url=row.url)
+    name = record.get("name")
+    source = Source(
+        record_key(system_in(found.mark), found.entity, row.record),
+        _clean(name) if name and isinstance(name, str) else f"{found.kind} #{_clean(row.record)}",
+        row.url or "",
+        _clean(found.system),
+        frozenset({found.mark}),
+    )
+    own = _set(record=_clean(row.record), oc8_url=row.url, **{CITE_FIELD: source})
+    fields = {one.label: _told(cell) for one, cell in zip(found.columns, row.cells, strict=True)}
+    # The system may have a field named like oc8's own.
+    return own | _within({k: v for k, v in fields.items() if k not in own}, _MOST_FACTS)
 
 
 def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
@@ -616,21 +743,55 @@ def _json(value: Any) -> str:
 # -------------------------------------------------------------------------- the answer
 
 
-def _written(asked: Asked[_Told | None]) -> tuple[str, list[Mapping[str, Any]]]:
-    """The text for the model, no longer than `MOST_CHARS`, and the entries in it."""
-    told = asked.answer or _Told(asked.made_from)
-    room = MOST_CHARS
+_Parts = Mapping[str, Sequence[Mapping[str, Any]]]
+
+
+async def _numbered(db: AsyncSession, run: m.AgentRun, kept: _Parts) -> _Parts:
+    """The first records with the numbers they are cited by: only what is told gets one."""
+    sources = [entry[CITE_FIELD] for some in kept.values() for entry in some if CITE_FIELD in entry]
+    numbers: Mapping[str, int] = {}
+    try:
+        async with contained(db):
+            numbers = await give_numbers(db, run, sources)
+    except Exception as exc:
+        logger.warning("records of the map got no numbers: %s", type(exc).__name__)
+    return _cited(kept, {key: f"[{n}]" for key, n in numbers.items()})
+
+
+def _citable(parts: _Parts) -> _Parts:
+    """Only the first records with what makes them citable."""
+    found = [entry[CITE_FIELD] for some in parts.values() for entry in some if CITE_FIELD in entry]
+    keys = list(dict.fromkeys(source.key for source in found))[:MOST_PER_ANSWER]
+    return _cited(parts, {source.key: source for source in found if source.key in keys})
+
+
+def _cited(parts: _Parts, by_key: Mapping[str, Any]) -> _Parts:
+    """Each entry cited as `by_key` has it, or not at all."""
+    return {
+        part: [
+            {
+                name: by_key[value.key] if name == CITE_FIELD else value
+                for name, value in entry.items()
+                if name != CITE_FIELD or value.key in by_key
+            }
+            for entry in some
+        ]
+        for part, some in parts.items()
+    }
+
+
+def _written(asked: Asked[_Told | None], told: _Told) -> _Parts:
+    """The entries that have room in the text."""
+    room = told.room
     while True:
         kept = _fitting(told.parts, room)
-        text = _text(asked, told, kept)
-        if len(text) <= MOST_CHARS or not any(kept.values()):
-            return text, [entry for some in kept.values() for entry in some]
-        room -= len(text) - MOST_CHARS
+        size = len(_text(asked, told, kept))
+        if size <= told.room or not any(kept.values()):
+            return kept
+        room -= size - told.room
 
 
-def _fitting(
-    parts: Mapping[str, Sequence[Mapping[str, Any]]], room: int
-) -> dict[str, Sequence[Mapping[str, Any]]]:
+def _fitting(parts: _Parts, room: int) -> dict[str, Sequence[Mapping[str, Any]]]:
     """The first entries of each part: as many as its share has room for, and then what
     the others left free."""
     sizes = {name: [len(_json(entry)) + 2 for entry in some] for name, some in parts.items()}
@@ -646,32 +807,36 @@ def _fitting(
     return {name: some[: count[name]] for name, some in parts.items()}
 
 
-def _text(
-    asked: Asked[_Told | None], told: _Told, kept: Mapping[str, Sequence[Mapping[str, Any]]]
-) -> str:
+def _text(asked: Asked[_Told | None], told: _Told, kept: _Parts) -> str:
     left_out = {
-        name: len(all_) - len(kept[name])
+        name: all_[len(kept[name]) :]
         for name, all_ in told.parts.items()
         if len(all_) > len(kept[name])
     }
     lines = []
     if not told.head and not any(told.parts.values()):
         lines.append(NOTHING)
+    chunks = []
     if asked.silent:
-        names = _json([one_line(name, 60) for name in asked.silent[:20]])
+        # In the fence: whoever connected a system has named it.
+        chunks = [f'"missing_systems":{_json([one_line(name, 60) for name in asked.silent[:20]])}']
         lines.append(
-            f"missing_systems: {names}. They did not answer, so what they hold is not in here "
-            "and may exist all the same. Say so."
+            "The missing_systems did not answer, so what they hold is not in here and may "
+            "exist all the same. Say so."
         )
     if told.more or left_out:
-        lines.append("there_may_be_more: true. Ask more narrowly for the rest.")
+        kinds = {entry["kind"] for entry in left_out.get("links", ())}
+        lines.append(f"there_may_be_more: true. {told.rest(kinds)}")
     if left_out:
-        counts = ", ".join(f"{count} {name}" for name, count in left_out.items())
-        lines.append(f"Left out here for length: {counts}.")
+        counts = "; ".join(_counted(name, some) for name, some in left_out.items())
+        lines.append(f"Read, but left out here for length: {counts}.")
     lines += told.notes
     if asked.by_own_login:
         lines.append("Of some systems only what the person's own login opens is shown.")
-    chunks = [f"{_json(name)}:{_json(value)}" for name, value in told.head.items()]
+    cited = [entry[CITE_FIELD] for some in kept.values() for entry in some if CITE_FIELD in entry]
+    if cited:
+        lines.append(how_to_cite(str(cited[0])))
+    chunks += [f"{_json(name)}:{_json(value)}" for name, value in told.head.items()]
     for name, some in kept.items():
         if some:
             chunks.append(f"{_json(name)}:[\n" + ",\n".join(map(_json, some)) + "\n]")
@@ -680,4 +845,11 @@ def _text(
     return "\n".join(lines)
 
 
-__all__ = ["MOST_CHARS", "NOTHING", "execute_world_tool", "world_tools_for"]
+def _counted(name: str, left_out: Sequence[Mapping[str, Any]]) -> str:
+    if name != "links":
+        return f"{len(left_out)} {name}"
+    of = Counter(str(entry["kind"]) for entry in left_out)
+    return "links to " + ", ".join(f"{count} {kind}" for kind, count in sorted(of.items()))
+
+
+__all__ = ["MOST_CHARS", "MOST_CHARS_OF_KINDS", "NOTHING", "execute_world_tool", "world_tools_for"]

@@ -20,6 +20,7 @@ import re
 import uuid
 from typing import Any, Final
 
+from oc8.records.sources import without_numbers
 from oc8.runtime.fencing import fence, one_line
 
 DIGEST_LIMIT: Final = 1500
@@ -51,7 +52,8 @@ def _line(call: dict[str, Any], *, run_id: uuid.UUID, restricted: bool) -> str:
         ARGS_LIMIT,
     )
     line = f"{call.get('tool')} {args} → {outcome}"
-    result = str(call.get("result") or "")
+    # A number is good for its own run only.
+    result = without_numbers(str(call.get("result") or ""))
     if outcome not in ("ok", "error") or not result:
         return line
     spilled = _SPILLED.search(result)

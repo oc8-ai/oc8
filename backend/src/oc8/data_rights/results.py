@@ -72,6 +72,21 @@ def shared(entries: Collection[str]) -> frozenset[str]:
     return frozenset(entry for entry in entries if member_of(entry) is None)
 
 
+async def seen_of_a_record(
+    db: AsyncSession,
+    *,
+    member_id: uuid.UUID | None,
+    entries: Collection[str],
+    agent: m.Agent | None,
+) -> frozenset[str]:
+    """Those of `entries` by which the member may be told of a single record `agent` read:
+    what is theirs now, or what they may learn through it."""
+    seen = await seen_entries(db, member_id=member_id, entries=entries, agent=agent)
+    if agent is not None and await agents_in_review(db, [agent.id]):
+        seen |= shared(entries)
+    return seen
+
+
 async def hidden_runs(
     db: AsyncSession, runs: Iterable[m.AgentRun], *, member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:

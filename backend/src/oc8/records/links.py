@@ -361,6 +361,14 @@ def related_links(ctx: LinkContext | None, arguments: Mapping[str, Any]) -> list
     return out
 
 
+def without_replay_note(output: str) -> tuple[str, str]:
+    """A tool's answer as it came, and the note a replayed one ends with (or nothing)."""
+    from oc8.agent.tool_idempotency import REPLAY_NOTE
+
+    note = f"\n\n{REPLAY_NOTE}"
+    return (output[: -len(note)], note) if output.endswith(note) else (output, "")
+
+
 async def enrich_and_remember(
     db: AsyncSession,
     *,
@@ -382,11 +390,9 @@ async def enrich_and_remember(
     if ctx is None:
         return output, []
     # Lazy for the same cycle as `call_entity` in `enrich`.
-    from oc8.agent.tool_idempotency import REPLAY_NOTE
     from oc8.records.registry import remember_links
 
-    note = f"\n\n{REPLAY_NOTE}"
-    body, suffix = (output[: -len(note)], note) if output.endswith(note) else (output, "")
+    body, suffix = without_replay_note(output)
     new, issued = enrich(ctx, tool_name, arguments, body)
     if issued:
         try:
