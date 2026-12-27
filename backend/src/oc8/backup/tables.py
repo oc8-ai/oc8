@@ -81,6 +81,11 @@ EXCLUDED_TABLES: frozenset[str] = frozenset(
         "world_join",
         "world_event",
         "world_touch",
+        # members' own appointments and mails: whoever makes a backup may not
+        # see them. They are fetched again
+        "world_own_source",
+        "world_own_entry",
+        "world_own_person",
     }
 )
 
