@@ -1931,6 +1931,8 @@ NAMES_THE_TABLES = {
     "world/ways.py",
     # What a source's records are called, and the link to them.
     "world/looks.py",
+    # Which visible records a member's own mails have to do with.
+    "world/own/read.py",
     # Fill the map, and answer nobody.
     "world/fetch.py",
     "world/joins.py",
@@ -1986,7 +1988,13 @@ def _names(source: str, tables: tuple[str, ...]) -> bool:
 
 #: What gives references out, before or after asking who may see them: for the door.
 OF_THE_DOOR = {"askable", "confirmed", "naming", "released", "visible", "visible_refs"}
-USES_THE_DOOR = {"world/read.py", "world/things.py", "world/ways.py", "api/v1/world.py"}
+USES_THE_DOOR = {
+    "world/read.py",
+    "world/things.py",
+    "world/ways.py",
+    "world/own/read.py",
+    "api/v1/world.py",
+}
 
 
 def _uses_the_door(source: str) -> bool:

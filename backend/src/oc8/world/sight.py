@@ -64,6 +64,7 @@ from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 from oc8.world.contract import WITHIN_A_THING, all_of
 from oc8.world.fetch import NO_RECORD, NOTHING, Level, Question, Shown, look, open_sessions
 from oc8.world.keys import RULES
+from oc8.world.own import OWN_MARK
 from oc8.world.sources import (
     Login,
     SourceRefused,
@@ -366,6 +367,9 @@ async def world_sight(
         marks.add(OUTSIDE_WORDS)
     if member is not None and granted.themselves and own_login:
         marks |= {f"{key}:member:{member.id}" for key in releases.systems}
+    if member is not None and (agent is None or agent.is_tenant_assistant):
+        # Of no system, so always; but no other agent hears of their own mails.
+        marks.add(OWN_MARK(member.id))
     return WorldSight(
         tenant_id,
         entries=entries,

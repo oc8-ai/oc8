@@ -49,10 +49,12 @@ async def bind_member(db: AsyncSession, member_id: uuid.UUID | None) -> None:
     """Open the rows that are `member_id`'s alone (`models.world_own`) to this transaction;
     None closes them again. To be called right before each statement about them: many
     places end a transaction and bind only the organisation again (`lent` for one), and
-    without a member there is nothing to see, never everybody's."""
+    without a member there is nothing to see, never everybody's. Pending changes are not
+    sent first: they would go under the binding before."""
     await db.execute(
         text("SELECT set_config('app.member_id', :mid, true)"),
         {"mid": str(member_id) if member_id is not None else ""},
+        execution_options={"autoflush": False},
     )
 
 

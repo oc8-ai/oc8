@@ -15,11 +15,13 @@ NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)
 OWN = (m.WorldOwnSource, m.WorldOwnEntry, m.WorldOwnPerson)
 
 
-async def login(db: AsyncSession, tenant: uuid.UUID, owner: uuid.UUID) -> m.OAuthConnection:
+async def login(
+    db: AsyncSession, tenant: uuid.UUID, owner: uuid.UUID, account: str = ""
+) -> m.OAuthConnection:
     row = m.OAuthConnection(
         tenant_id=tenant,
         provider="microsoft",
-        account_label=f"{owner}@acme.test",
+        account_label=account or f"{owner}@acme.test",
         access_secret_ref="",
         client_source="platform",
         owner_member_id=owner,
