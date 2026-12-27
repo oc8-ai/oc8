@@ -5123,6 +5123,9 @@ msgstr ""
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
+msgid "It is not known whether that worked. Please look in the list how the entry stands now."
+msgstr ""
+
 msgid "It is not known whether the change was saved. Please look in the list whether the change is there."
 msgstr ""
 
@@ -5571,6 +5574,9 @@ msgid "Logs"
 msgstr ""
 
 msgid "Look"
+msgstr ""
+
+msgid "Look in the list"
 msgstr ""
 
 msgid "Looked for a tool"
@@ -11853,6 +11859,9 @@ msgid "Until it is clarified, everything on {system} needs approval"
 msgstr ""
 
 msgid "Until it is settled, {system} needs approval for everything"
+msgstr ""
+
+msgid "Until the first reading has ended, everybody with access to oc8 is listed by name."
 msgstr ""
 
 msgid "up to"

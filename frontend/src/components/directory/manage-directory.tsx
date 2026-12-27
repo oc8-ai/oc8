@@ -23,6 +23,7 @@ import {
   directoryName,
   entryErrorText,
   failedText,
+  isRefused,
   mayShowAgainText,
   namelessText,
   withoutMicrosoftText,
@@ -92,6 +93,10 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
               "oc8 then also reads your colleagues from Microsoft.",
               "oc8 liest die Kollegen dann auch aus Microsoft.",
             )}{" "}
+            {t(
+              "Until the first reading has ended, everybody with access to oc8 is listed by name.",
+              "Bis das erste Lesen beendet ist, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
+            )}{" "}
             {mayShowAgainText(t)}
           </p>
         )}
@@ -138,7 +143,15 @@ function Entries() {
       // The row goes, and the button that had the focus with it.
       if (goes) add.current?.focus();
     } catch (error) {
-      toast.error(entryErrorText(error, t));
+      if (isRefused(error)) toast.error(entryErrorText(error, t));
+      else {
+        toast.warning(
+          t(
+            "It is not known whether that worked. Please look in the list how the entry stands now.",
+            "Es ist nicht bekannt, ob das geklappt hat. Bitte sieh in der Liste nach, wie der Eintrag jetzt steht.",
+          ),
+        );
+      }
     }
   };
   const remove = async (button: HTMLElement, entry: DirectoryEntry) => {
