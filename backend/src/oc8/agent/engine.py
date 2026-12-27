@@ -1283,6 +1283,10 @@ async def run_agent(
             resume_task_id=resume_task_id,
             rehearsal=hooks_off,
         )
+        if run_row is not None:
+            # From here on, however the run ends: who may read the task's title and what
+            # closes the task are both found by its run.
+            run_row.task_id = task.id
         # The conversation (else task chain) this run's record links are issued
         # in and checked against -- the executor computes the same one.
         links_scope = await link_scope(db, run=run_row, task_id=task.id)

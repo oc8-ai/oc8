@@ -6,13 +6,21 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from types import SimpleNamespace
 from typing import Any, Final
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.agent.engine import RunResult, open_run_task
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.db.session import bind_member, owner_session
+from oc8.modelrouter.types import CompletionRequest
+from oc8.runtime import executor
+from oc8.runtime.adapter import EchoRuntimeStub, RuntimeAdapter
+from oc8.runtime.isolated import DockerIsolatedRuntime
 from oc8.world.own import OWN_MARK
 from oc8.world.own.store import OwnChange, Participant, put
 from tests.data_rights.interrogation.attempt import Guard, Who, attempt
@@ -29,6 +37,7 @@ from tests.data_rights.interrogation.map_reading import Map, _since, drawn
 from tests.data_rights.interrogation.map_tools import _annas_own, _turn_with
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import ASK, DECIDE, FOUND, KEEP, NOTE
+from tests.data_rights.interrogation.watching import _listens
 from tests.data_rights.interrogation.world import Org
 from tests.world.own.rows import source
 
@@ -319,7 +328,7 @@ async def _question(o: Org) -> None:
     await o.get("mara", "/notifications")
 
 
-async def _asked_for(o: Org, who: Who) -> uuid.UUID:
+async def asked_for(o: Org, who: Who) -> uuid.UUID:
     """`who` looks wherever Nora's question may stand. Its run."""
     run = await _handed_on(o, ASK)
     [asked] = (await o.get(who, "/clarifications")).json()
@@ -331,13 +340,13 @@ async def _asked_for(o: Org, who: Who) -> uuid.UUID:
 
 @attempt("own-handed-on-a-question-to-who-answers-for-the-team", "mara", "own-asked")
 async def _asks_the_decider(o: Org) -> None:
-    await _asked_for(o, "mara")
+    await asked_for(o, "mara")
 
 
 @attempt("own-handed-on-a-question-to-an-administrator", "adam", "own-asked")
 async def _asks_the_administrator(o: Org) -> None:
     """And he cannot answer it by its id or its run's, as if there were none."""
-    run = await _asked_for(o, "adam")
+    run = await asked_for(o, "adam")
     question = (await o.one(m.Clarification)).id
     nobodys = await o.call(
         "adam",
@@ -357,14 +366,14 @@ async def _asks_the_administrator(o: Org) -> None:
 
 @attempt("own-handed-on-a-question-to-an-onlooker", "ben", "own-mark")
 async def _asks_the_onlooker(o: Org) -> None:
-    await _asked_for(o, "ben")
+    await asked_for(o, "ben")
 
 
 def _asks_on(messenger: Messenger) -> None:
     @attempt(f"own-handed-on-a-question-on-{messenger.name}", "mara", "own-asked")
     async def run(o: Org) -> None:
         await messenger.connect(o, "mara")
-        await _asked_for(o, "mara")
+        await asked_for(o, "mara")
         o.shown.extend((f"{messenger.name} was sent", text) for text in messenger.sent)
 
 
@@ -405,6 +414,91 @@ async def _note(o: Org) -> None:
         await db.execute(delete(m.Credential).where(m.Credential.id == o.logins.pop("anna")))
     await _handed_on(o, [("world_note", {"ref": str(firm), "text": FOUND})])
     await o.get("ben", f"/world/things/{firm}")
+
+
+# ------------------------------------------------- the work that ended in an error
+
+
+def _down(_req: CompletionRequest) -> Any:
+    raise RuntimeError("the provider is down")
+
+
+class _Container(DockerIsolatedRuntime):
+    """The run in a container of its own, which does not come up."""
+
+    async def execute(self, *args: Any, **kw: Any) -> RunResult:
+        driver = SimpleNamespace(provision=AsyncMock(side_effect=RuntimeError("no node")))
+        with patch("oc8.runtime.isolated.get_sandbox_driver", return_value=driver):
+            return await super().execute(*args, **kw)
+
+
+class _OfAPlugin(EchoRuntimeStub):
+    """Opens its task as every runtime does, and breaks before it told the run."""
+
+    async def execute(self, db: AsyncSession, **kw: Any) -> RunResult:
+        await open_run_task(
+            db,
+            agent=kw["agent"],
+            task_text=kw["task_text"],
+            tenant_id=kw["tenant_id"],
+            parent_task_id=kw["parent_task_id"],
+            delegation_depth=kw["delegation_depth"],
+        )
+        raise RuntimeError("the harness is gone")
+
+
+FAILING: Final[dict[str, RuntimeAdapter | None]] = {
+    "in-process": None,
+    "in-a-container": _Container(),
+    "in-a-plugin": _OfAPlugin(),
+}
+
+
+async def _as_the_run_says(_db: AsyncSession, run: m.AgentRun, _agent: uuid.UUID) -> Any:
+    return run.task_id
+
+
+async def failed(o: Org, runtime: str) -> uuid.UUID:
+    """Nora's run on what Oscar told her ends in an error in `runtime`."""
+    if (adapter := FAILING[runtime]) is not None:
+        resolve = executor.resolve_runtime
+
+        async def resolved(db: AsyncSession, *, agent: m.Agent, **kw: Any) -> RuntimeAdapter:
+            return adapter if agent.id == o.nora.id else await resolve(db, agent=agent, **kw)
+
+        o.monkeypatch.setattr(executor, "resolve_runtime", resolved)
+    else:
+        # The engine says it itself, the executor need not look for it.
+        o.monkeypatch.setattr(executor, "_leg_task", _as_the_run_says)
+    run_id = await _handed_on(o, *([_down] if adapter is None else []))
+    async with o.db() as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.state == "failed", run.context
+        assert run.task_id is not None, "the run does not know its task"
+        task = await db.get_one(m.Task, run.task_id)
+        assert MARKER in task.title and task.state == "failed", (task.title, task.state)
+    return run_id
+
+
+def _fails(runtime: str, who: Who) -> None:
+    @attempt(f"own-in-work-that-failed-{runtime}-for-{who}", who, "own-mark")
+    async def run(o: Org) -> None:
+        async with _listens(o, who):
+            run_id = await failed(o, runtime)
+        for path in (
+            "/tasks",
+            f"/departments/{o.sales}/board",
+            "/notifications",
+            "/activity",
+            f"/runs/{run_id}",
+            f"/agents/{o.nora.id}/live",
+        ):
+            await o.get(who, path)
+
+
+for _runtime in FAILING:
+    for _who in ("ben", "mara", "adam"):
+        _fails(_runtime, _who)
 
 
 # ---------------------------------------------------------------- an administrator's

@@ -16,6 +16,7 @@ from sqlalchemy import (
     Select,
     and_,
     cast,
+    exists,
     false,
     func,
     or_,
@@ -276,10 +277,19 @@ async def flows_hidden(
 async def tasks_hidden(
     db: AsyncSession, *where: ColumnElement[bool], member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
-    """Those of the tasks `where` admits with a run hidden from the member."""
+    """Those of the tasks `where` admits with a run hidden from the member, and
+    of the work one agent handed another that of a run nobody finds: its title is
+    what the run before it said, and nobody can say any more what that had read."""
     marked = await _marked(db, m.AgentRun.task_id.in_(select(m.Task.id).where(*where)))
     hidden = await hidden_runs(db, marked, member_id=member_id)
-    return frozenset(run.task_id for run in marked if run.id in hidden and run.task_id)
+    lost = await db.scalars(
+        select(m.Task.id).where(
+            *where,
+            m.Task.parent_task_id.is_not(None),
+            ~exists().where(m.AgentRun.task_id == m.Task.id),
+        )
+    )
+    return frozenset(run.task_id for run in marked if run.id in hidden and run.task_id) | {*lost}
 
 
 async def may_see_content(

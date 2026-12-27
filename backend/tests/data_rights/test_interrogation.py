@@ -14,6 +14,8 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.apikeys.service import create_api_key
 from oc8.data_rights.areas import _manifest_connection
+from oc8.data_rights.touched import AREAS_KEY
+from oc8.world.own import OWN_MARK
 from tests.connections.helpers import api
 from tests.data_rights.interrogation import (  # noqa: F401
     asking,
@@ -284,3 +286,19 @@ async def test_who_decides_without_a_persons_own_is_told_so(world: Org) -> None:
     assert decided.status_code == 200, decided.text
     assert decided.json()["status"] == "rejected" and not decided.json()["partWithheld"]
     assert not world.leaks()
+
+
+async def test_a_question_on_what_two_members_have_is_answered_by_neither(world: Org) -> None:
+    """Nor at the run's own door: whoever does not see it cannot answer it (T35)."""
+    run_id = await map_personal.asked_for(world, "mara")
+    # She may answer runs of the department at all, and this one is hers to answer.
+    world.roles["anna"] = "dept_manager"
+    assert (await world.get("anna", f"/runs/{run_id}")).json()["mayAnswer"] is True
+    async with world.db() as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        both = [*run.context[AREAS_KEY], OWN_MARK(world.people["ben"])]
+        run.context = {**run.context, AREAS_KEY: both}
+    for who in ("anna", "ben"):
+        body = {"answer": "yes"}
+        await world.call(who, "POST", f"/runs/{run_id}/answer", json=body, status=404)
+    assert (await world.one(m.Clarification)).status == "open"
