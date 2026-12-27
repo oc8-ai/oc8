@@ -184,7 +184,9 @@ def create_app(
     if settings.otel_enabled:
         from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-        FastAPIInstrumentor.instrument_app(app)
+        from oc8.observability import drop_query
+
+        FastAPIInstrumentor.instrument_app(app, server_request_hook=drop_query)
 
     @app.exception_handler(TenantInactive)
     async def tenant_inactive(request: Request, exc: TenantInactive) -> JSONResponse:

@@ -80,3 +80,36 @@ async def test_app_starts_with_otel_console(monkeypatch: pytest.MonkeyPatch) -> 
     from oc8.observability import shutdown_observability
 
     shutdown_observability()
+
+
+@pytest.mark.parametrize("names", ["old", "http", "http/dup"])
+async def test_a_trace_of_a_request_has_no_query_string(
+    monkeypatch: pytest.MonkeyPatch, names: str
+) -> None:
+    """What somebody searches for is there, and the collector is another's to read."""
+    import httpx
+    from opentelemetry import trace
+    from opentelemetry.instrumentation._semconv import _OpenTelemetrySemanticConventionStability
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from oc8 import config
+
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", names)
+    monkeypatch.setattr(_OpenTelemetrySemanticConventionStability, "_initialized", False)
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    settings = config.get_settings()
+    monkeypatch.setattr(settings, "otel_enabled", True, raising=False)
+    app = create_app(settings)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for path in ("/health", "/api/v1/world/search"):
+            await client.get(f"{path}?q=divorce&ref=x")
+    spans = exporter.get_finished_spans()
+    said = [str(dict(span.attributes or {})) for span in spans]
+    assert any("/api/v1/world/search" in one for one in said)
+    assert not any("divorce" in one or "ref=" in one for one in said), said

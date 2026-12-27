@@ -191,6 +191,16 @@ def _build_metric_reader(settings: Settings) -> Any:
     )
 
 
+def drop_query(span: Any, scope: Any) -> None:
+    """For the span of a request to oc8. As in the log (`logs.QueryFilter`), what
+    somebody searches for and the token of a WebSocket do not belong there."""
+    if not span.is_recording():
+        return
+    for name in ("http.url", "http.target", "url.full", "url.query"):
+        if isinstance(said := span.attributes.get(name), str):
+            span.set_attribute(name, "" if name == "url.query" else said.partition("?")[0])
+
+
 def setup_observability(settings: Settings) -> None:
     """Idempotent. Does nothing when otel_enabled is False."""
     global _providers_set

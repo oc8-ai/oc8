@@ -1145,6 +1145,9 @@ connections themselves.
 ## Operating notes
 
 - **Logs:** `docker compose logs -f backend` (or `worker`, `scheduler`, …).
+  The backend logs method, path and status of each request, without the query
+  string, which can hold what somebody searched for or a session token. A reverse
+  proxy in front of oc8 keeps its own log, usually with it: turn that off there.
 - **Backup and restore:** follow [the pilot backup/restore runbook](PILOT_BACKUP_RESTORE.md)
   and rehearse it before inviting pilot users.
 - **Reset data:** `docker compose down -v` drops the Postgres volume; the next

@@ -14,7 +14,15 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
+import time
 import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI, WebSocket
 
 from oc8.config import Settings
 from oc8.observability.logs import setup_logging
@@ -202,6 +210,20 @@ def test_a_log_call_with_mismatched_args_still_does_not_raise() -> None:
     assert (record.msg, record.args) == ("%d items", ("x",))
 
 
+@pytest.fixture
+def _uvicorn_logs() -> Iterator[None]:
+    """At uvicorn's own level, whatever root's is, and as they were afterwards."""
+    loggers = [logging.getLogger(n) for n in ("uvicorn", "uvicorn.access", "uvicorn.error")]
+    before = [(one, one.level, one.propagate, [*one.handlers], [*one.filters]) for one in loggers]
+    for one in loggers:
+        one.setLevel(logging.INFO)
+    yield
+    for one, level, propagate, handlers, filters in before:
+        one.setLevel(level)
+        one.propagate, one.handlers, one.filters = propagate, handlers, filters
+
+
+@pytest.mark.usefixtures("_uvicorn_logs")
 def test_uvicorns_own_handlers_are_redacted_too() -> None:
     """uvicorn's access and error loggers do not propagate to root: their own
     handlers get the filter as well."""
@@ -211,11 +233,12 @@ def test_uvicorns_own_handlers_are_redacted_too() -> None:
     try:
         setup_logging(Settings(), root=_target())
         access.info("GET /bot123:SECRET/x")
-        assert "SECRET" not in theirs.stream.getvalue()
+        assert "GET /bot***/x" in theirs.stream.getvalue()
     finally:
         access.removeHandler(theirs)
 
 
+@pytest.mark.usefixtures("_uvicorn_logs")
 def test_uvicorns_access_format_still_works_after_redaction() -> None:
     """uvicorn's access formatter unpacks `record.args`: redaction masks the
     path inside the args instead of collapsing them, so the line still prints."""
@@ -247,8 +270,6 @@ def test_uvicorns_access_format_still_works_after_redaction() -> None:
 def test_a_secret_in_a_non_string_argument_is_masked() -> None:
     """httpx logs its request URL as an `httpx.URL`, not a str: the masked
     record must not print the token whatever the argument's type."""
-    import httpx
-
     root = _target()
     keeping = _Keeping()
     root.addHandler(keeping)
@@ -260,3 +281,78 @@ def test_a_secret_in_a_non_string_argument_is_masked() -> None:
 
     assert all("SECRET" not in r.getMessage() for r in keeping.records)
     assert len(keeping.records) == 2
+
+
+# ------------------------------------------------------- what somebody asks for
+#
+# A search is in the query string (`/world/search?q=`), and the container log is
+# read by others than the one who searched.
+
+
+@pytest.mark.usefixtures("_uvicorn_logs")
+@pytest.mark.parametrize("http", ["httptools", "h11"])
+def test_a_running_server_logs_no_query_string(http: str, capsys: Any) -> None:
+    """uvicorn as it is started for real: its own handlers and formatters."""
+    import uvicorn
+    from websockets.sync.client import connect
+
+    app = FastAPI()
+
+    @app.get("/things/{name}")
+    async def things(name: str) -> str:
+        if name == "broken":
+            raise RuntimeError("it broke at /bot123:SECRET/x")
+        return name
+
+    @app.websocket("/live")
+    async def live(socket: WebSocket) -> None:
+        await socket.accept()
+        await socket.close()
+
+    # It sets its loggers up here, and oc8 later, when the app starts.
+    server = uvicorn.Server(uvicorn.Config(app, port=0, http=http))  # type: ignore[arg-type]
+    setup_logging(Settings(), root=_target())
+    thread = threading.Thread(target=server.run)
+    thread.start()
+    try:
+        until = time.monotonic() + 10
+        while not server.started and time.monotonic() < until:
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        for path in ("things/a", "things/broken", "nowhere", "things/b%3Fc"):
+            httpx.get(f"http://127.0.0.1:{port}/{path}?q=divorce&ref=1?2")
+        with connect(f"ws://127.0.0.1:{port}/live?token=divorce"):
+            pass
+    finally:
+        server.should_exit = True
+        thread.join(10)
+    said = capsys.readouterr()
+    assert "divorce" not in said.out + said.err and "ref=" not in said.out + said.err
+    for line in (
+        '"GET /things/a HTTP/1.1" 200 OK',
+        '"GET /things/broken HTTP/1.1" 500 Internal Server Error',
+        '"GET /nowhere HTTP/1.1" 404 Not Found',
+        '"GET /things/b%3Fc HTTP/1.1" 200 OK',
+    ):
+        assert line in said.out
+    assert '"WebSocket /live" [accepted]' in said.err and "it broke at /bot***/x" in said.err
+
+
+@pytest.mark.usefixtures("_uvicorn_logs")
+def test_the_query_string_goes_whoever_owns_the_handler() -> None:
+    """Also with a log config of the operator's, set up twice."""
+    root = _target()
+    setup_logging(Settings(), root=root)
+    setup_logging(Settings(), root=root)
+    access, keeping = logging.getLogger("uvicorn.access"), _Keeping()
+    access.addHandler(keeping)
+
+    line = '%s - "%s %s HTTP/%s" %d'
+    access.info(line, "127.0.0.1:1", "GET", "/search?q=divorce", "1.1", 200)
+    access.info("no args, is that right?")
+
+    assert [r.getMessage() for r in keeping.records] == [
+        '127.0.0.1:1 - "GET /search HTTP/1.1" 200',
+        "no args, is that right?",
+    ]
+    assert len(access.filters) == 1
