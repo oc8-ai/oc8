@@ -327,7 +327,8 @@ async def show_state(request: Request, db: DbSession, principal: CurrentPrincipa
     """Asked for with every page of the app: nothing is counted, and no system asked."""
     asker = await subject_asker(db, principal.tenant_id, principal.subject)
     member_id, own = asker.member_id, False
-    if member_id is not None:
+    # As in `world_own`: a token that is not a person's has nothing of its own.
+    if member_id is not None and principal.kind == "operator":
         own = await has_any(db, tenant_id=principal.tenant_id, member_id=member_id)
     if not await holds(request, db, principal, perm(WORLD, VIEW)):
         return WorldStateDTO(on=False, may_correct=False, kinds=[], own=own)
