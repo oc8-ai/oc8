@@ -153,7 +153,9 @@ async def test_no_number_of_hidden_people_is_told(
     async with app_session(acme.tenant) as db:
         told = await preview_restore(db, tenant_id=acme.tenant, archive_bytes=data)
     assert "directory_person" in told.table_counts
-    assert "directory_hidden" not in told.table_counts
+    assert "directory_hidden" not in str((told.table_counts, told.manifest))
+    # The archive has them, and says so itself.
+    assert _read(data)[0]["tables"]["directory_hidden"]["rows"] == 1
     done = await _restore(acme, data)
     assert "directory_person" in done.tables and "directory_hidden" not in done.tables
     async with app_session(acme.tenant) as db:

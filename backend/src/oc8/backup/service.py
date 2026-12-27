@@ -73,8 +73,10 @@ async def preview_restore(
         archive_count = len(parsed.tables.get(name, []))
         if archive_count or current:
             counts[name] = {"archive": archive_count, "current": current}
+    # The archive says how many rows it has of each table.
+    told = {name: of for name, of in parsed.manifest.get("tables", {}).items() if name != ADDED_TO}
     return RestorePreview(
-        manifest=parsed.manifest,
+        manifest={**parsed.manifest, "tables": told},
         table_counts=counts,
         has_secrets=parsed.secrets_ciphertext is not None,
         problems=problems,

@@ -4439,7 +4439,8 @@ class DirectoryEntryDTO(CamelModel):
     """For who manages the directory. No address, and not that a member is linked."""
 
     id: uuid.UUID
-    #: None: of a hidden person who was fetched once, nothing else is kept.
+    #: None: a hidden person of whom no entry is left, typed or fetched. Only that they are
+    #: hidden is kept, so that they can be shown again.
     name: str | None
     department: str | None
     job_title: str | None

@@ -3,6 +3,7 @@ happens to them in between and in whatever order. And no member hides or shows a
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import itertools
 import random
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 
 import pytest
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.auth.password import hash_password
@@ -267,6 +269,39 @@ async def test_what_a_backup_has_of_a_hidden_member_is_hidden_for_good(
     anna.typed = first
     await anna.typed_is_nobodys()
     assert await acme.shown() == []
+
+
+@pytest.mark.parametrize("first", ["the reading", "the hiding"])
+async def test_a_reading_and_a_hiding_wait_for_each_other(
+    app_session: AppSessionFactory, first: str
+) -> None:
+    """Else neither knows what the other found, and one id of hers is not kept."""
+    acme = await firm(app_session)
+    anna = Anna(acme, member=await acme.member("Anna K."))
+    await anna.read(without_her=True)
+    await anna.typed_anew()
+
+    async def read(db: AsyncSession) -> None:
+        there = [FetchedPerson("ben", "Ben"), _hers(anna.member)]
+        await replace_fetched(db, acme.tenant, "microsoft", there)
+
+    async def hide(db: AsyncSession) -> None:
+        assert anna.typed is not None
+        await change(db, anna.admin, anna.typed, {"hidden": True})
+
+    async def apart(what: Callable[[AsyncSession], Awaitable[None]]) -> None:
+        async with app_session(acme.tenant) as db:
+            await what(db)
+
+    one, other = (read, hide) if first == "the reading" else (hide, read)
+    async with app_session(acme.tenant) as db:
+        await one(db)
+        waiting = asyncio.create_task(apart(other))
+        await asyncio.wait({waiting}, timeout=1)
+    await waiting
+    assert await acme.shown() == [BEN]
+    await anna.typed_goes()
+    assert await acme.shown() == [BEN]
 
 
 async def test_showing_undoes_what_hiding_did(app_session: AppSessionFactory) -> None:
