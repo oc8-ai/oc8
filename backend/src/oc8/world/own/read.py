@@ -1,4 +1,4 @@
-"""The only reader of members' own appointments and mails.
+"""The only reader of members' own appointments, mails and chats.
 
 It answers the member they are of, themselves or through their Oscar (`sight.themselves`),
 and anybody else as if there were none, another agent of theirs too. The query asks for the
@@ -126,7 +126,7 @@ async def entries(
     limit: int = MOST_ENTRIES,
     with_map: bool = True,
 ) -> OwnFound:
-    """The appointments and mails of `member_id`, who has to be the one that asks
+    """The appointments, mails and chats of `member_id`, who has to be the one that asks
     (`sight.themselves`). `text`: all its words are in the title, the place or the people;
     the first `MOST_WORDS` count.
     `ref_id`: with somebody of this thing; a hidden one is answered as one that is not

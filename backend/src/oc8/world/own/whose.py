@@ -1,5 +1,5 @@
-"""Whose own appointments and mails a run may read: decided here alone, for the offer of
-the tool, for its call and for the sight the reader takes."""
+"""Whose own appointments, mails and chats a run may read: decided here alone, for the
+offer of the tool, for its call and for the sight the reader takes."""
 
 from __future__ import annotations
 
