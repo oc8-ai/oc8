@@ -4,6 +4,7 @@ has is Caddy's to decide."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -113,3 +114,11 @@ def test_a_new_caddyfile_reaches_the_pod() -> None:
 
     assert pod() == pod()
     assert pod() != pod("--set", "fullnameOverride=other")
+
+
+def test_the_label_goes_with_the_file() -> None:
+    """`docker compose up` leaves a running Caddy alone, with the old file, unless something
+    of the service changed: so each change of the file has to change the label."""
+    service = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())["services"]["caddy"]
+    now = hashlib.sha256((REPO_ROOT / "Caddyfile").read_bytes()).hexdigest()[:12]
+    assert service["labels"]["ai.oc8.caddyfile"] == now, f'set ai.oc8.caddyfile to "{now}"'
