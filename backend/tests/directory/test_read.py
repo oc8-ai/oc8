@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import re
 import time
 import uuid
 
@@ -15,8 +16,10 @@ from oc8 import models as m
 from oc8.db.base import uuid7
 from oc8.directory.hiding import entry_key, hide, settle
 from oc8.directory.read import Colleague, people
+from oc8.directory.store import FetchedPerson, entries, replace_fetched
 from tests.conftest import AppSessionFactory
 from tests.directory.rows import Firm, firm
+from tests.world.test_read import statements
 
 pytestmark = pytest.mark.asyncio
 
@@ -157,15 +160,16 @@ BLANK = (
 async def test_no_blank_rows(acme: Firm, name: str) -> None:
     await acme.member(name, ANNA)
     assert await acme.shown() == []
-    await acme.fetched(name[:200])
-    assert await acme.shown() == []
 
 
 async def test_no_address_in_any_field(acme: Firm) -> None:
-    """Whatever the table has: the one who tells looks again."""
-    await acme.fetched("Ben", department=ANNA, job_title=f"Lead, ask {ANNA.upper()}")
-    await acme.fetched("Carl", department="Sales @ Berlin", job_title="\u200b")
-    await acme.fetched(f"Dora {ANNA}")
+    persons = [
+        FetchedPerson("b", "Ben", ANNA, f"Lead, ask {ANNA.upper()}"),
+        FetchedPerson("c", "Carl", "Sales @ Berlin", "\u200b"),
+        FetchedPerson("d", f"Dora {ANNA}"),
+    ]
+    async with acme.app_session(acme.tenant) as db:
+        await replace_fetched(db, acme.tenant, "microsoft", persons)
     assert await acme.shown() == [("Ben", None, None), ("Carl", "Sales @ Berlin", None)]
     assert await acme.shown("anna") == []
 
@@ -293,6 +297,28 @@ async def test_a_cursor_is_for_its_question(acme: Firm, app_session: AppSessionF
     async with app_session(other.tenant) as db:
         with pytest.raises(ValueError):
             await people(db, text=None, after=after, limit=1)
+
+
+async def test_nothing_stored_is_cleaned_again(acme: Firm) -> None:
+    """That was done when it was written. Done for everybody there is, whatever the page,
+    it took nearly all of the time. Only what members call themselves is looked at."""
+    works = r"\b(?:translate|regexp_\w+|replace|btrim|strpos|left)\(+(?:\w+\(+)*([\w.]+)"
+    async with acme.app_session(acme.tenant) as db:
+        for wanted in ("", "anna sales"):
+            for ask, looked_at in (
+                (people(db, text=wanted, after=None, limit=1), {"org_member.display_name"}),
+                (entries(db, acme.tenant, text=wanted, after=None, limit=1), set()),
+            ):
+                with statements() as made:
+                    await ask
+                [asked] = [one for one in made if "directory_person" in one and "LIMIT" in one]
+                assert set(re.findall(works, asked)) == looked_at
+                assert not re.search(r"directory_person\.\w+ !?~ ", asked)
+
+
+async def test_a_long_name_does_not_end_in_a_space(acme: Firm) -> None:
+    await acme.member("A" * 199 + " Klein")
+    assert await acme.shown() == [("A" * 199, None, None)]
 
 
 async def test_twenty_thousand_within_a_second(acme: Firm) -> None:

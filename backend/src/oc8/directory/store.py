@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     literal,
     null,
+    or_,
     select,
     true,
     tuple_,
@@ -48,10 +49,10 @@ from oc8.directory.hiding import (
 from oc8.directory.read import (
     MOST_PEOPLE,
     Page,
+    is_still_there,
     matching,
     place_after,
     place_in,
-    shown,
 )
 from oc8.directory.texts import fetched
 
@@ -109,23 +110,29 @@ async def entries(
     hidden: bool | None = None,
 ) -> Page[Entry]:
     """All of them, the hidden ones too, for who manages them. After every name come those
-    hidden of whom no entry is left. `hidden`: only who is, or only who is not. `after` as
-    in `read.people`, for the same `text` and `hidden`."""
+    hidden of whom no entry is left. What was typed of a member who was removed is told to
+    nobody, and is listed only while it is hidden.
+
+    `hidden`: only who is, or only who is not. `after` as in `read.people`, for the same
+    `text` and `hidden`."""
     row = m.DirectoryPerson
     kept = m.DirectoryHidden
     wanted = " ".join(text.split())
     question = ("directory-entries", tenant_id, wanted, hidden)
     place = place_in(after, question)
-    said = (shown(row.name), shown(row.department), shown(row.job_title))
+    said = (row.name, row.department, row.job_title)
+    is_hidden = own_key().in_(hidden_keys(tenant_id))
     named = select(
         row.id,
-        said[0].label("name"),
-        said[1].label("department"),
-        said[2].label("job_title"),
+        *said,
         row.source,
-        own_key().in_(hidden_keys(tenant_id)).label("hidden"),
-        func.lower(func.coalesce(said[0], "")).label("place"),
-    ).where(row.tenant_id == tenant_id, *matching(wanted, *said))
+        is_hidden.label("hidden"),
+        func.lower(row.name).label("place"),
+    ).where(
+        row.tenant_id == tenant_id,
+        or_(is_still_there(tenant_id), is_hidden),
+        *matching(wanted, *said),
+    )
     nothing = cast(null(), Text)
     typed = func.bool_and(kept.key.not_like(f"{MICROSOFT}:%"))
     nameless = (
@@ -283,7 +290,8 @@ async def replace_fetched(
     }
     signed_in = {one.there: one.members for one in persons if one.there in read}
     accounts = Counter(member for members in signed_in.values() for member in members)
-    before = dict((await db.execute(select(row.there, row.id).where(*mine))).tuples().all())
+    known = (await db.execute(select(row.there, row.id, row.member_id).where(*mine))).tuples()
+    before = {there: (id_, member) for there, id_, member in known}
     hidden = set(await db.scalars(hidden_keys(tenant_id)))
     to_hide: list[str] = []
     for there, members in signed_in.items():
@@ -297,23 +305,30 @@ async def replace_fetched(
             continue
         if is_hidden is (only in hidden_members):
             read[there]["member_id"] = only
-    gone = [id_ for there, id_ in before.items() if there not in read]
+    gone = [id_ for there, (id_, _) in before.items() if there not in read]
     await db.execute(delete(row).where(*mine, one_of(row.id, gone)))
     # First of all, as a link may go from one entry to another.
+    unlinked = [
+        id_
+        for there, (id_, member) in before.items()
+        if member is not None and there in read and read[there]["member_id"] != member
+    ]
     await db.execute(
         update(row)
-        .where(*mine, row.member_id.is_not(None))
+        .where(*mine, one_of(row.id, unlinked))
         .values(member_id=None)
         .execution_options(synchronize_session=False)
     )
     if read:
         new = insert(row)
         said = ("name", "department", "job_title", "member_id")
-        known = new.on_conflict_do_update(
+        anew = new.on_conflict_do_update(
             constraint="uq_directory_person_there",
             set_={name: new.excluded[name] for name in said},
+            # Most of them are as they were the day before.
+            where=or_(*(getattr(row, one).is_distinct_from(new.excluded[one]) for one in said)),
         )
-        await db.execute(known, list(read.values()))
+        await db.execute(anew, list(read.values()))
         await hide(db, tenant_id, *to_hide)
     return len(persons) - len(read)
 

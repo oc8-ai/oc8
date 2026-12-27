@@ -144,19 +144,22 @@ def place_in(cursor: str | None, question: Sequence[object]) -> tuple[str, uuid.
     return plain[16:].decode(), uuid.UUID(bytes=plain[:16])
 
 
-def shown(column: ColumnElement[Any] | InstrumentedAttribute[Any]) -> ColumnElement[Any]:
-    """NULL for what nobody can read, and for what has an address in it: many accounts are
-    named by theirs, which is told to nobody. On one line, as `texts.one_line` does it: a
-    member's own name and a backup did not come that way."""
-    column = func.translate(column, SPACES + GONE, " " * len(SPACES), type_=Text)
-    column = func.btrim(func.regexp_replace(column, " {2,}", " ", "g"), type_=Text)
-    text = func.left(column, DIRECTORY_CHARS)
+def _shown(column: InstrumentedAttribute[Any]) -> ColumnElement[Any]:
+    """What a member calls themselves, as `texts.fetched` would keep it. NULL for what
+    nobody can read, and for what has an address in it: many accounts are named by theirs,
+    which is told to nobody.
+
+    Only for that: an entry was cleaned when it was written, and here it would be done for
+    everybody there is, for each page."""
+    line = func.translate(column, SPACES + GONE, " " * len(SPACES), type_=Text)
+    line = func.btrim(func.regexp_replace(line, " {2,}", " ", "g"), type_=Text)
+    text = func.btrim(func.left(line, DIRECTORY_CHARS), type_=Text)
     return case(
         (
             and_(
                 text.regexp_match(f"[^{UNSEEN}]"),
                 # The first costs nothing, and is true of nearly all.
-                or_(func.strpos(column, "@") == 0, not_(column.regexp_match(ADDRESS))),
+                or_(func.strpos(line, "@") == 0, not_(line.regexp_match(ADDRESS))),
             ),
             text,
         ),
@@ -172,41 +175,41 @@ def _told_id(tenant_id: uuid.UUID, row_id: uuid.UUID) -> uuid.UUID:
     )
 
 
+def is_still_there(tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """What was typed of a member goes with them. Who was fetched still works there."""
+    row, account = m.DirectoryPerson, m.OrgMember
+    works_here = select(account.id).where(
+        account.tenant_id == tenant_id, account.deleted_at.is_(None)
+    )
+    return or_(row.source != "hand", row.member_id.is_(None), row.member_id.in_(works_here))
+
+
 def _persons(tenant_id: uuid.UUID) -> CTE:
     """One row for each person who may be shown: `id` (of what is known first), `name`
     (NULL: none is known), `department`, `job_title`."""
     row, account = m.DirectoryPerson, m.OrgMember
     hidden = hidden_keys(tenant_id)
     typed = row.source == "hand"
-    works_here = and_(account.tenant_id == tenant_id, account.deleted_at.is_(None))
-    entries = (
-        select(
-            func.coalesce(row.member_id, row.id).label("key"),
-            # The company's directory says it first.
-            case((typed, 1), else_=0).label("rank"),
-            row.id,
-            shown(row.name).label("name"),
-            shown(row.department).label("department"),
-            shown(row.job_title).label("job_title"),
-            own_key().in_(hidden).label("out"),
-        )
-        .outerjoin(account, and_(account.id == row.member_id, works_here))
-        .where(
-            row.tenant_id == tenant_id,
-            # What was typed of a member goes with them. Who was fetched still works there.
-            or_(not_(typed), row.member_id.is_(None), account.id.is_not(None)),
-        )
-    )
+    entries = select(
+        func.coalesce(row.member_id, row.id).label("key"),
+        # The company's directory says it first.
+        case((typed, 1), else_=0).label("rank"),
+        row.id,
+        row.name.label("name"),
+        row.department.label("department"),
+        row.job_title.label("job_title"),
+        own_key().in_(hidden).label("out"),
+    ).where(row.tenant_id == tenant_id, is_still_there(tenant_id))
     is_fetched = select(row.id).where(row.tenant_id == tenant_id, not_(typed)).exists()
     members = select(
         account.id,
         literal(2, Integer),
         account.id,
-        shown(account.display_name),
+        _shown(account.display_name),
         cast(null(), Text),
         cast(null(), Text),
         member_key(account.id).in_(hidden),
-    ).where(works_here, not_(is_fetched))
+    ).where(account.tenant_id == tenant_id, account.deleted_at.is_(None), not_(is_fetched))
     part = union_all(entries, members).cte("part")
 
     def first(column: ColumnElement[Any]) -> Any:

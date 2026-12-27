@@ -30,7 +30,7 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
-from oc8.backup.directory import ADDED_TO
+from oc8.backup.directory import ADDED_TO, as_kept
 from oc8.backup.errors import BackupError
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
@@ -156,6 +156,11 @@ async def restore_from_archive(
                 # Only the upgrade gives agents a review, never an archive: a
                 # date from it would lift the data rights here.
                 row["data_rights_review_until"] = None
+            elif name == "directory_person":
+                kept = as_kept(row)
+                if kept is None:
+                    continue
+                row = kept
             payload.append(row)
         # A number the database gives out (`run_input.seq`) cannot be set: the
         # rows get new ones, in the order of their old ones.
