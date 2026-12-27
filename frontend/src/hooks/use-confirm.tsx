@@ -35,7 +35,10 @@ export function useConfirm() {
   const [options, setOptions] = useState<ConfirmOptions | null>(null);
   const resolveRef = useRef<((value: boolean) => void) | null>(null);
 
+  const askedFrom = useRef<Element | null>(null);
+
   const confirm = useCallback((opts: ConfirmOptions) => {
+    askedFrom.current = document.activeElement;
     return new Promise<boolean>((resolve) => {
       resolveRef.current = resolve;
       setOptions(opts);
@@ -50,7 +53,15 @@ export function useConfirm() {
 
   const ConfirmDialog = (
     <AlertDialog open={options !== null} onOpenChange={(open) => !open && settle(false)}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        // It has no trigger of its own: without this the keyboard starts at the top of the
+        // page. What the answer has focused meanwhile keeps it.
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const from = askedFrom.current;
+          if (document.activeElement === document.body && from instanceof HTMLElement) from.focus();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{options?.title}</AlertDialogTitle>
           {options?.bodyDescribes ? (
