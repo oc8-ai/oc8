@@ -1,8 +1,8 @@
 """The only reader of members' own appointments and mails.
 
-It answers the member they are of, and anybody else as if there were none: the query asks
-for the member, and so does row-level security. Who may ask for that member at all (their
-Oscar, no other agent) is for the caller to say.
+It answers the member they are of, themselves or through their Oscar (`sight.themselves`),
+and anybody else as if there were none, another agent of theirs too. The query asks for the
+member, and so does row-level security.
 
 What an entry has to do with the shared map is found while reading, over the records the
 member may see and the fields that are open to them. That a hidden record has the address
@@ -95,12 +95,12 @@ async def entries(
     after: Place | None = None,
     limit: int = MOST_ENTRIES,
 ) -> OwnFound:
-    """The appointments and mails of `member_id`, who has to be the one that asks. `text`:
-    all its words are in the title, the place or the people. `ref_id`: with somebody of
-    this thing; a hidden one is answered as one that is not there. `since`, `until`: what
-    touches the time between, all-day ones by the days these are where they were said
-    (their offset). What was cancelled is left out."""
-    if sight.member_id is None or sight.member_id != member_id:
+    """The appointments and mails of `member_id`, who has to be the one that asks
+    (`sight.themselves`). `text`: all its words are in the title, the place or the people.
+    `ref_id`: with somebody of this thing; a hidden one is answered as one that is not
+    there. `since`, `until`: what touches the time between, all-day ones by the days these
+    are where they were said (their offset). What was cancelled is left out."""
+    if not sight.themselves or sight.member_id != member_id:
         return OwnFound([], None, everything(sight))
     sight.asking.steps = 1 if ref_id is None else 2 + STEPS
     entry = m.WorldOwnEntry

@@ -85,6 +85,29 @@ async def test_nobody_known_gets_nothing(chart: Chart) -> None:
     assert await _titles(chart, anna) == []
 
 
+async def test_no_agent_but_oscar_is_answered_for_the_member(chart: Chart) -> None:
+    from oc8.agent.assistant import get_or_create_assistant
+
+    anna = await chart.person("anna", "contacts")
+    ref = await chart.ref("Kunde")
+    await chart.key(ref, "mail", MAX)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        oscar = await get_or_create_assistant(db, tenant_id=chart.acme.tenant)
+    nora = await chart.acme.agent(await chart.acme.team("Agents"))
+    mine = await chart.acme.agent(await chart.acme.personal(anna))
+
+    async def told(agent: m.Agent) -> list[OwnFound]:
+        async with chart.asks(anna, agent) as (db, sight):
+            assert sight.member_id == anna
+            return [await entries(db, sight, member_id=anna, ref_id=of) for of in (None, ref)]
+
+    before = [await told(agent) for agent in (nora, mine)]
+    await _entry(chart, await _feed(chart, anna), MAX)
+    assert [await told(agent) for agent in (nora, mine)] == before
+    assert all(found.entries == [] for some in before for found in some)
+    assert [len(found.entries) for found in await told(oscar)] == [1, 1]
+
+
 @pytest.mark.parametrize("without", ["row-level security", "the query"])
 async def test_the_query_and_the_database_each_hold_alone(
     chart: Chart, monkeypatch: pytest.MonkeyPatch, without: str
