@@ -68,7 +68,8 @@ function show(lang: "en" | "de" = "en", connections: Partial<Connection>[] = [])
     </QueryClientProvider>,
   );
 }
-const settled = () => waitFor(() => expect(get).toHaveBeenCalledWith("/world/own/sources"));
+const settled = () =>
+  waitFor(() => expect(get.mock.calls.map(([path]) => path)).toContain("/world/own/sources"));
 
 describe("an account that was connected before", () => {
   it.each([
@@ -98,6 +99,20 @@ describe("an account that was connected before", () => {
     await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(2));
     expect(post.mock.calls).toEqual([["/world/own/sources/s1/on"], ["/world/own/sources/s2/on"]]);
     await waitFor(() => expect(toast.success).toHaveBeenCalled());
+  });
+
+  it("is switched on once, however often it is clicked", async () => {
+    sources = [source("s1", { state: "offered" })];
+    let done: (v: unknown) => void = () => undefined;
+    post.mockReturnValue(new Promise((resolve) => (done = resolve)));
+    show();
+    const on = await screen.findByRole("button", { name: /Switch on/ });
+    fireEvent.click(on);
+    fireEvent.click(on);
+    await waitFor(() => expect(on).toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(on);
+    await act(async () => done(undefined));
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the focus near when its button goes", async () => {
@@ -207,6 +222,17 @@ it("says when switching did not work, and keeps the row", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Switch on/ }));
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
   expect(screen.getByRole("button", { name: /Switch on/ })).toBeInTheDocument();
+});
+
+it("shows the next person nothing of the accounts of the one before", async () => {
+  sources = [source("s1")];
+  show();
+  await screen.findByText("anna@acme.de");
+  get.mockImplementation(async (path: string) =>
+    path === "/me" ? { subject: "ben", memberId: "m2" } : new Promise(() => undefined),
+  );
+  await act(() => client.refetchQueries({ queryKey: ["auth", "me"] }));
+  await waitFor(() => expect(screen.queryByText("anna@acme.de")).not.toBeInTheDocument());
 });
 
 it("shows nothing to who has no calendar or mailbox", async () => {

@@ -74,7 +74,7 @@ export function OwnSources({
   }
 
   const set = async (button: HTMLElement, row: OwnSource[], on: boolean) => {
-    if (change.isPending) return;
+    if (change.isOnItsWay()) return;
     if (!on) {
       const ok = await confirm({
         title: fill(t("Switch off {account}?", "{account} ausschalten?"), {

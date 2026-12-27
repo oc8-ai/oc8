@@ -1,8 +1,15 @@
 // A member's own appointments and mails (`/world/own`): of each only its headers, never
 // a text of it. Every answer is for the signed-in person alone. It is kept under their
-// id, only while it is on the screen, and never in the browser's storage.
+// id, only while it is on the screen, and neither in the browser's storage nor in its
+// cache on the disk.
 import { useEffect, useRef } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 import { api, retryUnlessRefused } from "@/lib/api";
 import { connectionKeys } from "@/lib/connections";
@@ -89,6 +96,8 @@ interface Asked {
   limit?: number;
 }
 
+const read = <T>(path: string) => api.get<T>(path, { cache: "no-store" });
+
 const AT_ONCE = 10;
 /** A week seldom has more. */
 const WEEK_AT_ONCE = 50;
@@ -97,14 +106,30 @@ const WEEK_AT_ONCE = 50;
 const sourcesKey = (person: string | null) => [...connectionKeys.all, "own", person] as const;
 const ownKey = (person: string | null) => [...WORLD_MAP, person, "own"] as const;
 
-const isRead = ({ state }: OwnSource) => state !== "offered" && state !== "off";
+/** Its entries are kept. */
+export const isRead = ({ state }: OwnSource) => state !== "offered" && state !== "off";
+
+/** The entries, also those at a thing, whose page has them under the thing. */
+function readAnew(qc: QueryClient, person: string | null) {
+  void qc.invalidateQueries({ queryKey: ownKey(person) });
+  void qc.invalidateQueries({
+    queryKey: [...WORLD_MAP, person, "thing"],
+    predicate: ({ queryKey }) => queryKey[thingKey(person, "").length] === "own",
+  });
+}
+
+export function useReadOwnAnew() {
+  const person = usePerson();
+  const qc = useQueryClient();
+  return () => readAnew(qc, person);
+}
 
 export function useOwnSources() {
   const person = usePerson();
   const qc = useQueryClient();
   const query = useQuery({
     queryKey: sourcesKey(person),
-    queryFn: () => api.get<OwnSource[]>("/world/own/sources"),
+    queryFn: () => read<OwnSource[]>("/world/own/sources"),
     enabled: person !== null,
     gcTime: 0,
     retry: retryUnlessRefused,
@@ -130,7 +155,7 @@ export function useOwnSources() {
     before.current = { person, now };
     if (!was || was.person !== person || was.now === now) return;
     void qc.invalidateQueries({ queryKey: [...WORLD_MAP, person, "state"] });
-    void qc.invalidateQueries({ queryKey: ownKey(person) });
+    readAnew(qc, person);
   }, [now, person, qc]);
   return query;
 }
@@ -139,7 +164,9 @@ export function useOwnSources() {
 export function useSwitchOwn() {
   const person = usePerson();
   const qc = useQueryClient();
-  return useMutation({
+  const mutationKey = [...ownKey(person), "switch"];
+  const change = useMutation({
+    mutationKey,
     mutationFn: async ({ ids, on }: { ids: string[]; on: boolean }) => {
       const done = await Promise.allSettled(
         ids.map((id) =>
@@ -153,10 +180,15 @@ export function useSwitchOwn() {
     networkMode: "always",
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: [...WORLD_MAP, person, "state"] });
-      void qc.invalidateQueries({ queryKey: ownKey(person) });
+      readAnew(qc, person);
       return qc.invalidateQueries({ queryKey: sourcesKey(person) });
     },
   });
+  return {
+    ...change,
+    /** At this moment: a second click may come before the button knows of the first. */
+    isOnItsWay: () => qc.isMutating({ mutationKey }) > 0,
+  };
 }
 
 /** A list page by page. A cursor counts only for the question it was given for, so what
@@ -168,7 +200,7 @@ function useOwnPages(queryKey: readonly unknown[], ask: () => Asked, enabled: bo
     queryKey,
     queryFn: async ({ pageParam }) => {
       const asked = pageParam?.asked ?? { limit: AT_ONCE, ...ask() };
-      const page = await api.get<OwnPage>(
+      const page = await read<OwnPage>(
         pathWith("/world/own/entries", { ...asked, cursor: pageParam?.cursor }),
       );
       return { ...page, asked };

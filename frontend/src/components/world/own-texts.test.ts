@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { OwnEntry } from "@/lib/world-own-api";
-import { byDay, isAhead, localIso, peopleText, whenText } from "./own-texts";
+import { byDay, isAhead, localIso, peopleOf, shortMail, whenText } from "./own-texts";
 
 const HOME = process.env.TZ;
 afterEach(() => {
@@ -120,23 +120,52 @@ describe("the people", () => {
     mail,
     role,
   });
+  const names = (one: OwnEntry) => peopleOf(one).map(({ name, mail }) => name ?? mail);
 
   it("are who wrote a mail, or whom it went to", () => {
     const people = [who("Vera", "vera@solar.de", "from"), who("Anna", "anna@acme.de", "to")];
-    expect(peopleText(entry({ kind: "mail", people }), en)).toBe("From Vera");
-    expect(peopleText(entry({ kind: "mail", people, outgoing: true }), de)).toBe("An Anna");
+    expect(names(entry({ kind: "mail", people }))).toEqual(["Vera"]);
+    expect(names(entry({ kind: "mail", people, outgoing: true }))).toEqual(["Anna"]);
   });
 
-  it("are the others of an appointment, the first few by name", () => {
+  it("are the others of an appointment, each once", () => {
     const people = [
       who("Anna", "Anna@acme.de", "with"),
-      who("Vera", null, "with"),
-      who(null, "tom@solar.de", "with"),
-      who("Ida", null, "with"),
-      who("Jo", null, "with"),
+      who("Vera", "vera@solar.de", "with"),
+      who("Vera", "Vera@solar.de", "with"),
+      // Another with the same name.
+      who("Vera", "vera@moon.de", "with"),
+      who("\u200b", "tom@solar.de", "with"),
+      who(null, null, "with"),
     ];
-    expect(peopleText(entry({ people }), en)).toBe("With Vera, tom@solar.de, Ida +1");
-    expect(peopleText(entry({ people }), de)).toBe("Mit Vera, tom@solar.de, Ida +1");
-    expect(peopleText(entry({ people: [people[0]] }), en)).toBeNull();
+    expect(names(entry({ people }))).toEqual(["Vera", "Vera", "tom@solar.de"]);
   });
+});
+
+describe("a short address", () => {
+  it("is whole where it fits", () => {
+    expect(shortMail("vera@solar.de")).toBe("vera@solar.de");
+  });
+
+  it("keeps the end, which says whose it is", () => {
+    expect(shortMail(`chef.acme.de.${"a".repeat(60)}@evil.example`)).toMatch(
+      /^chef\.a.*…@evil\.example$/,
+    );
+    const long = shortMail(`chef@acme.de.${"a".repeat(60)}.evil.example`);
+    expect(long).toMatch(/…a+\.evil\.example$/);
+    expect(long.length).toBeLessThanOrEqual(41);
+  });
+
+  it("shows a sign that would turn it around", () => {
+    expect(shortMail("x@\u202eed.emca")).toBe("x@\ufffded.emca");
+  });
+});
+
+it("an hour over the change of the clock names both clocks", () => {
+  process.env.TZ = "Europe/Berlin";
+  const one = entry({ startsAt: "2026-10-25T00:30:00Z", endsAt: "2026-10-25T01:30:00Z" });
+  const [from, to] = plain(whenText(one, "2026-10-25", en, "en")).split(" – ");
+  expect(from).toMatch(/^02:30 \S+/);
+  expect(to).toMatch(/^02:30 \S+/);
+  expect(from).not.toBe(to);
 });

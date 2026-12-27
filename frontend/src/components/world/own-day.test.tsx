@@ -11,10 +11,10 @@ import {
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
-  api: { get },
+  api: { get, post },
 }));
 
 import { ApiError } from "@/lib/api";
@@ -73,6 +73,7 @@ beforeEach(() => {
   appointments = () => page([]);
   mails = () => page([]);
   client = new QueryClient();
+  post.mockReset().mockResolvedValue(undefined);
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return me;
     if (path === "/governance") return { callerPermissions: permissions };
@@ -273,12 +274,12 @@ describe("a row", () => {
         things: [{ refId: "r1", name: "Solar21", kind: "company" }],
       }),
     );
-    expect(row).toHaveTextContent("From Vera");
+    expect(row).toHaveTextContent("From Vera (vera@solar.de)");
     expect(row).toHaveTextContent("27 Dec 2026, 10:00");
     const out = within(row).getByRole("link", { name: /Entry m.*new tab/ });
     expect(out).toHaveAttribute("href", "https://outlook.office.com/m");
     expect(out).toHaveAttribute("target", "_blank");
-    expect(out.getAttribute("rel")).toContain("noopener");
+    expect(out.getAttribute("rel")).toBe("noopener noreferrer");
     expect(within(row).getByRole("link", { name: "Solar21" })).toHaveAttribute(
       "href",
       "/overview/r1",
@@ -320,7 +321,8 @@ describe("one part and the other", () => {
     mails = () => page([mail("m")]);
     await show();
     expect(await screen.findByText("Entry m")).toBeInTheDocument();
-    const again = await screen.findByRole("button", { name: "Try again" });
+    const part = within(await section("Today"));
+    const again = await part.findByRole("button", { name: "Try again" });
     fails = false;
     fireEvent.click(again);
     expect(await screen.findByText("Entry a")).toBeInTheDocument();
@@ -333,6 +335,160 @@ describe("one part and the other", () => {
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Today" })).not.toBeInTheDocument(),
     );
+  });
+});
+
+describe("what is missing", () => {
+  const MISSING = "Something may still be missing here.";
+  const nothingSaid = () => {
+    for (const text of ["Nothing planned for today.", "Nothing planned yet.", "No mails yet."]) {
+      expect(screen.queryByText(text)).not.toBeInTheDocument();
+    }
+  };
+  const failing = () => {
+    throw new ApiError("no", 400, {});
+  };
+  const counted = () => get.mock.calls.filter(([path]) => path === "/world/own/sources").length;
+
+  it("is told when reading again failed, and asked for again", async () => {
+    let filling = true;
+    sources = () => [source({ state: filling ? "filling" : "live" })];
+    await show();
+    await screen.findByText(/still being read/);
+    nothingSaid();
+    filling = false;
+    appointments = failing;
+    await act(() => vi.advanceTimersByTimeAsync(5_100));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    nothingSaid();
+    appointments = () => page([entry("a")]);
+    fireEvent.click(again);
+    expect(await screen.findByText("Entry a")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("is told of the mails too, which stay and are read again, not the page after", async () => {
+    mails = () => page([mail("m")]);
+    await show();
+    await screen.findByText("Entry m");
+    mails = failing;
+    await act(() => client.invalidateQueries({ queryKey: ["world-map", "m1", "own", "mails"] }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByText("Entry m")).toBeInTheDocument();
+    mails = () => page([mail("n")]);
+    fireEvent.click(again);
+    expect(await screen.findByText("Entry n")).toBeInTheDocument();
+  });
+
+  it("is told when the mails could not be read at all", async () => {
+    mails = failing;
+    await show();
+    const part = within(await section("Latest mails"));
+    expect(await part.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(part.queryByText("No mails yet.")).not.toBeInTheDocument();
+  });
+
+  it("is not known while there are more mails", async () => {
+    mails = () => page([], "c1");
+    await show();
+    await screen.findByRole("button", { name: "Load more" });
+    expect(screen.queryByText("No mails yet.")).not.toBeInTheDocument();
+  });
+
+  it("is said when it is not known how the accounts stand, and asked again", async () => {
+    sources = failing;
+    await show();
+    expect(await screen.findByText(/could not check your accounts/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText(MISSING).length).toBeGreaterThan(0));
+    nothingSaid();
+    const before = counted();
+    sources = () => [source()];
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Nothing planned for today.")).toBeInTheDocument();
+    expect(counted()).toBe(before + 1);
+    expect(screen.queryByText(/could not check/)).not.toBeInTheDocument();
+  });
+
+  it("is not called nothing before the accounts have answered", async () => {
+    sources = () => new Promise(() => undefined);
+    await show();
+    await section("Today");
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    nothingSaid();
+  });
+
+  it.each([
+    ["live", "not_reachable"],
+    ["live", "failed"],
+    ["filling", "failed"],
+  ] as const)("is said of one that does not answer (%s, %s)", async (state, problem) => {
+    sources = () => [source({ state, problem })];
+    await show();
+    expect(await screen.findByText(/does not answer right now/)).toBeInTheDocument();
+    nothingSaid();
+    const before = [counted(), asked().length];
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(counted()).toBeGreaterThan(before[0]);
+      expect(asked().length).toBeGreaterThan(before[1]);
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("of a paused one that does not answer is asked for at the account itself", async () => {
+    sources = () => [source({ state: "paused", problem: "not_reachable" })];
+    await show();
+    await screen.findByText(/does not answer right now/);
+    nothingSaid();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/world/own/sources/s1/on"));
+  });
+
+  it("is nothing when an account is only off", async () => {
+    sources = () => [source(), source({ id: "s2", feed: "mail", state: "off" })];
+    await show();
+    expect(await screen.findByText("Nothing planned for today.")).toBeInTheDocument();
+  });
+});
+
+it("shows both parts while an account is of a kind it does not know", async () => {
+  sources = () => [source({ feed: "tasks" })];
+  await show();
+  await screen.findByText("Nothing planned for today.");
+  expect(await section("Latest mails")).toBeInTheDocument();
+});
+
+describe("a page that stays open", () => {
+  const about = (kind: string) => asked().filter((one) => one.includes(`kind=${kind}`)).length;
+  const hide = (hidden: boolean) =>
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(hidden ? "hidden" : "visible");
+  afterEach(() => vi.restoreAllMocks());
+
+  it("is read again every five minutes, but not while nobody sees it", async () => {
+    await show();
+    await screen.findByText("Nothing planned for today.");
+    expect([about("appointment"), about("mail")]).toEqual([1, 1]);
+    await act(() => vi.advanceTimersByTimeAsync(5 * 60_000 + 100));
+    expect([about("appointment"), about("mail")]).toEqual([2, 2]);
+    hide(true);
+    await act(() => vi.advanceTimersByTimeAsync(20 * 60_000));
+    expect([about("appointment"), about("mail")]).toEqual([2, 2]);
+  });
+
+  it("is read again when the person comes back to it, once", async () => {
+    await show();
+    await screen.findByText("Nothing planned for today.");
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    appointments = () => page([entry("a")]);
+    fireEvent.focus(window);
+    expect(await screen.findByText("Entry a")).toBeInTheDocument();
+    fireEvent(document, new Event("visibilitychange"));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect([about("appointment"), about("mail")]).toEqual([2, 2]);
+    // On a phone only the page tells of the return.
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect([about("appointment"), about("mail")]).toEqual([3, 3]));
   });
 });
 

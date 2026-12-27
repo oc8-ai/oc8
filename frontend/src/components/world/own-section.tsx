@@ -3,11 +3,19 @@
 import { useState } from "react";
 import { Lock } from "lucide-react";
 
-import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { LoadingLine } from "@/components/data-rights/states";
 import { useT } from "@/lib/i18n";
 import { useOwnAhead, useOwnBefore } from "@/lib/world-own-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { OwnRows } from "./own-rows";
+import {
+  Nothing,
+  ReadAgain,
+  StandingLine,
+  hasFailed,
+  isTold,
+  useOwnStanding,
+} from "./own-standing";
 import { bySoonest, isAhead, localIso, onlyYouText } from "./own-texts";
 import { BUTTON, Note, Section } from "./thing-parts";
 import { heldUpText } from "./world-texts";
@@ -20,23 +28,29 @@ export function OwnSection({ refId }: { refId: string }) {
   const [all, setAll] = useState(false);
   const next = useFocusAfterMore<HTMLUListElement>();
   const earlier = useFocusAfterMore<HTMLUListElement>();
+  const own = useOwnStanding();
   const ahead = useOwnAhead(refId, now);
   const before = useOwnBefore(refId, now);
 
   // One that runs right now is in both answers.
   const at = new Date();
   const coming = bySoonest(ahead.entries ?? []).filter((one) => isAhead(one, at));
-  const shown = new Set(ahead.entries?.map((one) => one.id));
-  const past = (before.entries ?? []).filter((one) => !shown.has(one.id) || !isAhead(one, at));
+  const isComing = new Set(coming.map((one) => one.id));
+  const earlierOnes = (before.entries ?? []).filter((one) => !isComing.has(one.id));
+  const isEarlier = new Set(earlierOnes.map((one) => one.id));
+  // What ended since the page was opened is in neither list of the server's.
+  const ended = bySoonest(ahead.entries ?? []).filter(
+    (one) => !isComing.has(one.id) && !isEarlier.has(one.id),
+  );
+  const past = [...ended.reverse(), ...earlierOnes];
 
   const queries = [ahead, before];
-  const failed = queries.filter((one) => one.isError && !one.isFetching);
   const loading = queries.some((one) => one.isFetching && one.data === undefined);
   const heldUp = heldUpText(ahead, t) ?? heldUpText(before, t);
   const nothing =
     coming.length + past.length === 0 &&
     !loading &&
-    failed.length === 0 &&
+    !queries.some(hasFailed) &&
     !queries.some((one) => one.hasNextPage);
   return (
     <Section
@@ -63,7 +77,7 @@ export function OwnSection({ refId }: { refId: string }) {
           )}
           {all && ahead.hasNextPage && !ahead.isFetchNextPageError && (
             <LoadMore
-              loading={ahead.isFetching}
+              loading={ahead.isFetchingNextPage}
               onClick={(button) => {
                 next.leaving(button);
                 void ahead.fetchNextPage();
@@ -81,7 +95,7 @@ export function OwnSection({ refId }: { refId: string }) {
           <OwnRows list={earlier.list} entries={past} />
           {before.hasNextPage && !before.isFetchNextPageError && (
             <LoadMore
-              loading={before.isFetching}
+              loading={before.isFetchingNextPage}
               onClick={(button) => {
                 earlier.leaving(button);
                 void before.fetchNextPage();
@@ -93,20 +107,14 @@ export function OwnSection({ refId }: { refId: string }) {
       )}
       {loading && <LoadingLine text={heldUp ?? undefined} />}
       {!loading && heldUp && <Note>{heldUp}</Note>}
-      {failed.length > 0 && (
-        <LoadFailed
-          onRetry={() =>
-            failed.forEach(
-              (one) => void (one.isFetchNextPageError ? one.fetchNextPage() : one.refetch()),
-            )
-          }
-        />
-      )}
-      {nothing && (
-        <Note>
+      <ReadAgain queries={queries} />
+      {/* One line is enough: that on the accounts, or that something may be missing. */}
+      {nothing && !isTold(own.standing, true) && (
+        <Nothing own={own} known={!queries.some((one) => one.isError)} again>
           {t("No appointments or mails of yours here.", "Hier hast du keine Termine oder Mails.")}
-        </Note>
+        </Nothing>
       )}
+      <StandingLine own={own} quiet />
     </Section>
   );
 }

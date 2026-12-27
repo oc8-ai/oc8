@@ -1,6 +1,6 @@
 // When and with whom: the wording of a person's own appointments and mails.
 import { fill } from "@/components/connections/texts";
-import type { OwnEntry, OwnSource } from "@/lib/world-own-api";
+import type { OwnEntry, OwnPerson, OwnSource } from "@/lib/world-own-api";
 import { OWN_FEEDS, helpFor } from "@/lib/world-own-api";
 import { formatDay, formatWhen, locale } from "./world-texts";
 
@@ -90,36 +90,61 @@ export function whenText(entry: OwnEntry, under: string | null, t: T, lang: stri
       ? formatDay(first, lang)
       : `${formatDay(first, lang)} – ${formatDay(last, lang)}`;
   }
-  const time = (at: Date) => at.toLocaleTimeString(locale(lang), { timeStyle: "short" });
+  // An hour that is there twice needs its clock named.
+  const turned = last === first && start.getTimezoneOffset() !== end.getTimezoneOffset();
+  const time = (at: Date) =>
+    at.toLocaleTimeString(locale(lang), {
+      hour: "2-digit",
+      minute: "2-digit",
+      ...(turned ? { timeZoneName: "short" } : {}),
+    });
   const full = (at: Date) => formatWhen(at.toISOString(), lang);
   const from = first === under ? time(start) : full(start);
   if (end <= start) return from;
   return `${from} – ${last === first ? time(end) : full(end)}`;
 }
 
-const FEW_PEOPLE = 3;
+/** Something of it can be seen: a text can be made of signs that show nothing. */
+export const isVisible = (text: string | null): text is string =>
+  !!text && /[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/u.test(text);
 
-/** Who wrote a mail or whom it went to; who else is at an appointment. */
-export function peopleText(entry: OwnEntry, t: T): string | null {
-  const { kind, outgoing, account } = entry;
-  const role = kind === "appointment" ? null : outgoing ? "to" : "from";
-  const names = entry.people
-    .filter((one) =>
-      role === null ? one.mail?.toLowerCase() !== account.toLowerCase() : one.role === role,
-    )
-    .map((one) => one.name || one.mail)
-    .filter((name): name is string => !!name);
-  const all = [...new Set(names)];
-  if (all.length === 0) return null;
-  const more = all.length - FEW_PEOPLE;
-  const people = all.slice(0, FEW_PEOPLE).join(", ") + (more > 0 ? ` +${more}` : "");
-  const text =
-    role === null
-      ? t("With {people}", "Mit {people}")
-      : role === "to"
-        ? t("To {people}", "An {people}")
-        : t("From {people}", "Von {people}");
-  return fill(text, { people });
+/** An address with the signs shown that would hide or turn a part of it. */
+export const wholeMail = (mail: string) =>
+  mail.replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu, "\ufffd");
+
+const LOCAL = 12;
+const DOMAIN = 28;
+
+/** The end of an address says whose it is, so that is what stays of a long one. */
+export function shortMail(mail: string): string {
+  const whole = wholeMail(mail);
+  if (whole.length <= LOCAL + DOMAIN) return whole;
+  const at = whole.lastIndexOf("@");
+  const [local, domain] = [whole.slice(0, Math.max(at, 0)), whole.slice(at + 1)];
+  const before = local.length > LOCAL ? `${local.slice(0, LOCAL - 2)}…` : local;
+  const after = domain.length > DOMAIN ? `…${domain.slice(1 - DOMAIN)}` : domain;
+  return `${before}@${after}`;
+}
+
+/** Whom the mail went to or came from; who else is at an appointment. */
+export function roleOf({ kind, outgoing }: OwnEntry): OwnPerson["role"] {
+  return kind === "appointment" ? "with" : outgoing ? "to" : "from";
+}
+
+/** Those of that role, each once. A name that cannot be seen is none. */
+export function peopleOf(entry: OwnEntry): OwnPerson[] {
+  const role = roleOf(entry);
+  const own = entry.account.toLowerCase();
+  const found = new Map<string, OwnPerson>();
+  for (const one of entry.people) {
+    const mail = isVisible(one.mail) ? one.mail : null;
+    const name = isVisible(one.name) ? one.name.trim() : null;
+    if (!name && !mail) continue;
+    if (role === "with" ? mail?.toLowerCase() === own : one.role !== role) continue;
+    const key = (mail ?? name ?? "").toLowerCase();
+    if (!found.has(key)) found.set(key, { name, mail, role: one.role });
+  }
+  return [...found.values()];
 }
 
 /** What is said wherever the person's own part is. */

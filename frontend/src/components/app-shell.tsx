@@ -669,9 +669,7 @@ export function AppShell() {
   const callerCapabilities = useCallerCapabilities();
   // While it is off, only who can switch it on is led there.
   const { data: world } = useWorldState();
-  // What is somebody's own needs no right.
-  const showsOverview =
-    world?.own === true || (may("world:view") && (world?.on === true || may("world:manage")));
+  const showsOverview = world?.on === true || world?.own === true || may("world:manage");
 
   const nav: NavEntry[] = [
     { to: "/", label: t("Office", "Büro"), icon: Building2, exact: true, needs: "department:view" },
@@ -700,6 +698,8 @@ export function AppShell() {
             to: "/overview",
             label: t("Company overview", "Firmenübersicht"),
             icon: Network,
+            // What is somebody's own needs no right.
+            ...(world?.own === true ? {} : { needs: "world:view", strict: true }),
           },
         ]
       : []),

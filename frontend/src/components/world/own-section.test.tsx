@@ -8,18 +8,18 @@ import {
   createRootRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
-  api: { get },
+  api: { get, post },
 }));
 
 import { ApiError } from "@/lib/api";
 import { LanguageProvider } from "@/lib/i18n";
-import type { OwnEntry } from "@/lib/world-own-api";
+import type { OwnEntry, OwnSource } from "@/lib/world-own-api";
 import { Route } from "@/routes/overview.$refId";
 
 const R1 = "00000000-0000-4000-8000-000000000001";
@@ -38,6 +38,16 @@ const entry = (id: string, starts: number, over: Partial<OwnEntry> = {}): OwnEnt
   account: "anna@acme.de",
   people: [],
   things: [],
+  ...over,
+});
+const source = (over: Partial<OwnSource> = {}): OwnSource => ({
+  id: "s1",
+  feed: "mail",
+  account: "anna@acme.de",
+  state: "live",
+  problem: null,
+  connectionId: "c1",
+  integration: "microsoft365",
   ...over,
 });
 const page = (entries: OwnEntry[], cursor: string | null = null) => ({ entries, cursor });
@@ -85,16 +95,19 @@ const thing = {
 
 let own: boolean;
 let permissions: string[];
+let sources: () => unknown;
 let ahead: (asked: URLSearchParams) => unknown;
 let before: (asked: URLSearchParams) => unknown;
 
 beforeEach(() => {
   own = true;
   permissions = ["world:view"];
+  sources = () => [source()];
   ahead = () => page([]);
   before = () => page([]);
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { subject: "anna", memberId: "m1" };
+    if (path === "/world/own/sources") return sources();
     if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/world/state") return { on: true, own, mayCorrect: false, kinds: ["company"] };
     if (path.startsWith("/world/own/entries?")) {
@@ -106,7 +119,7 @@ beforeEach(() => {
     throw new Error(path);
   });
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => vi.useRealTimers());
 
 const asked = () =>
   get.mock.calls
@@ -139,6 +152,113 @@ const section = async (name = "Only you see this") =>
   within(await screen.findByRole("region", { name }));
 const titles = (inside: Awaited<ReturnType<typeof section>>) =>
   inside.getAllByRole("listitem").map((one) => one.querySelector("p")?.textContent);
+
+const NOTHING = "No appointments or mails of yours here.";
+const failing = () => {
+  throw new ApiError("no", 400, {});
+};
+
+it("does not say there is nothing when it could not be read", async () => {
+  ahead = failing;
+  await show();
+  const inside = await section();
+  await inside.findByRole("button", { name: "Try again" });
+  expect(inside.queryByText(NOTHING)).not.toBeInTheDocument();
+});
+
+it("says nothing about the accounts while they are read", async () => {
+  await show();
+  const inside = await section();
+  await inside.findByText(NOTHING);
+  expect(inside.queryByRole("link", { name: "Go to Connections" })).not.toBeInTheDocument();
+  expect(inside.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["filling", null, /still being read/],
+  ["paused", "login_refused", /is not being read/],
+  ["paused", "not_reachable", /does not answer right now/],
+] as const)(
+  "says in one line that one is %s (%s), beside what is there",
+  async (state, problem, text) => {
+    sources = () => [source({ state, problem })];
+    before = () => page([entry("past", -day)]);
+    await show();
+    const inside = await section();
+    expect(await inside.findByText(text)).toBeInTheDocument();
+    expect(await inside.findByText("Entry past")).toBeInTheDocument();
+  },
+);
+
+it("does not call it nothing while one is paused, and says so once", async () => {
+  sources = () => [source({ state: "paused", problem: "login_refused" })];
+  await show();
+  const inside = await section();
+  await inside.findByText(/is not being read/);
+  expect(inside.queryByText(NOTHING)).not.toBeInTheDocument();
+  expect(inside.queryByText(/may still be missing/)).not.toBeInTheDocument();
+});
+
+it("is quiet about one that is only late, but does not call it nothing", async () => {
+  sources = () => [source({ problem: "not_reachable" })];
+  await show();
+  const inside = await section();
+  const line = await inside.findByText("Something may still be missing here.");
+  expect(inside.queryByText(/does not answer/)).not.toBeInTheDocument();
+  expect(line).toBeInTheDocument();
+  sources = () => [source()];
+  fireEvent.click(inside.getByRole("button", { name: "Try again" }));
+  expect(await inside.findByText(NOTHING)).toBeInTheDocument();
+});
+
+it("does not call it nothing when the accounts could not be asked", async () => {
+  sources = failing;
+  await show();
+  const inside = await section();
+  expect(await inside.findByText("Something may still be missing here.")).toBeInTheDocument();
+  expect(inside.queryByText(NOTHING)).not.toBeInTheDocument();
+});
+
+it("reads anew once an account was read for the first time", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  sources = () => [source({ state: "filling" })];
+  await show();
+  const inside = await section();
+  await inside.findByText(/still being read/);
+  sources = () => [source()];
+  before = () => page([entry("past", -day)]);
+  await act(() => vi.advanceTimersByTimeAsync(5_100));
+  expect(await inside.findByText("Entry past")).toBeInTheDocument();
+});
+
+it("keeps one that ended since the page was opened", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  ahead = () => page([entry("short", 60_000, { endsAt: from(120_000) })]);
+  before = (q) =>
+    q.has("cursor") ? page([entry("old", -9 * day)]) : page([entry("past", -day)], "c1");
+  await show();
+  const inside = await section();
+  await inside.findByText("Entry short");
+  await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+  fireEvent.click(inside.getByRole("button", { name: "Load more" }));
+  await inside.findByText("Entry old");
+  expect(titles(inside)).toEqual(["Entry short", "Entry past", "Entry old"]);
+  expect(inside.queryByText("Coming up")).not.toBeInTheDocument();
+});
+
+it("begins anew when a cursor is no longer taken", async () => {
+  let stale = true;
+  before = (q) => {
+    if (!q.has("cursor")) return page([entry(stale ? "past" : "fresh", -day)], stale ? "c1" : null);
+    stale = false;
+    throw new ApiError("no", 400, { detail: { code: "bad_cursor" } });
+  };
+  await show();
+  const inside = await section();
+  fireEvent.click(await inside.findByRole("button", { name: "Load more" }));
+  expect(await inside.findByText("Entry fresh")).toBeInTheDocument();
+  expect(inside.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+});
 
 it("has what is ahead first, the soonest on top, then mails and past ones", async () => {
   ahead = () => page([entry("soon", day), entry("later", 5 * day)]);
@@ -198,18 +318,25 @@ it("does not ask for the thing without the right to it", async () => {
 it("asks for the next page with the time of the first", async () => {
   before = (q) =>
     q.get("cursor") === "c1" ? page([entry("old", -9 * day)]) : page([entry("past", -day)], "c1");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   await show();
   const inside = await section();
-  fireEvent.click(await inside.findByRole("button", { name: "Load more" }));
+  const more = await inside.findByRole("button", { name: "Load more" });
+  // Else both would be asked for in the same second.
+  await act(() => vi.advanceTimersByTimeAsync(90_000));
+  fireEvent.click(more);
   expect(await inside.findByText("Entry old")).toBeInTheDocument();
   const [first, second] = asked().filter((one) => one.has("until"));
   expect(second.get("until")).toBe(first.get("until"));
+  expect(second.get("cursor")).toBe("c1");
 });
 
 it("does not hold up the page while it is slow", async () => {
   ahead = before = () => new Promise(() => undefined);
   await show();
-  expect((await section()).getByRole("status")).toHaveTextContent("Loading");
+  const inside = await section();
+  expect(inside.getByText("Loading…")).toBeInTheDocument();
+  expect(inside.queryByText(NOTHING)).not.toBeInTheDocument();
   expect(await screen.findByRole("textbox", { name: "New note" })).toBeInTheDocument();
 });
 
