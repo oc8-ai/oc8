@@ -23,6 +23,8 @@ GONE: Final = (
     "".join(map(chr, (*range(0x01, 0x09), *range(0x0E, 0x20), *range(0x7F, 0xA0))))
     + "\u200b\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 )
+#: White space that is left then. In what is told each run of it is one space.
+SPACES: Final = "".join(one for one in map(chr, range(0x3001)) if one.isspace() and one not in GONE)
 ADDRESS: Final = r"[^@\s]@[^@\s]"
 
 _SEEN = re.compile(f"[^{UNSEEN}\0]")
