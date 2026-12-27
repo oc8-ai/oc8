@@ -35,9 +35,12 @@ const ORDER: Field[] = ["name", "department", "jobTitle", "mail", "memberId"];
 export function EntryDialog({
   entry,
   onClose,
+  onClosed,
 }: {
   entry: DirectoryEntry | null;
   onClose: () => void;
+  /** Puts the focus back. */
+  onClosed: () => void;
 }) {
   const t = useT();
   const id = useId();
@@ -45,7 +48,10 @@ export function EntryDialog({
   const shown = useShown();
   const mayListMembers = useMay()("member:view");
   const members = useAssignees(mayListMembers);
-  const change = useChangeEntry();
+  const change = useChangeEntry(() => shown.current && onClose());
+  const saving = useRef(false);
+  // Not while it is being saved: if that fails, what was typed would be lost, and nobody told.
+  const close = () => !saving.current && onClose();
   const before = {
     name: entry?.name ?? "",
     department: entry?.department ?? "",
@@ -70,7 +76,7 @@ export function EntryDialog({
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    if (change.isOnItsWay()) return;
+    if (saving.current) return;
     setFailure(null);
     if (!typed.name.trim()) return tell({ name: nameMissingText(t) });
     const now: TypedEntry = {
@@ -83,6 +89,7 @@ export function EntryDialog({
     // Of one that is there, what is left out stays: its address is not known here.
     const changed = ORDER.filter((field) => typed[field] !== before[field]);
     if (entry && changed.length === 0) return onClose();
+    saving.current = true;
     try {
       await change.mutateAsync(
         entry
@@ -92,11 +99,12 @@ export function EntryDialog({
             }
           : { add: now },
       );
-      if (shown.current) onClose();
     } catch (error) {
       const wrong = fieldErrors(error, t);
       if (Object.keys(wrong).length > 0) tell(wrong);
       else setFailure(entryErrorText(error, t));
+    } finally {
+      saving.current = false;
     }
   };
 
@@ -134,8 +142,14 @@ export function EntryDialog({
   const cut = members.data && members.data.totalCount > members.data.items.length;
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto">
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent
+        className="max-h-[90dvh] max-w-lg overflow-y-auto"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          onClosed();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>
             {entry
@@ -224,7 +238,13 @@ export function EntryDialog({
             </p>
           )}
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
+            <Button
+              type="button"
+              variant="outline"
+              aria-disabled={change.isPending}
+              className="aria-disabled:opacity-50"
+              onClick={close}
+            >
               {t("Cancel", "Abbrechen")}
             </Button>
             {/* Not `disabled`: that would take the focus away. */}

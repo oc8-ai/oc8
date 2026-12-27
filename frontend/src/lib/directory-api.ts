@@ -2,7 +2,13 @@
 // see the company overview, and the switch, the entries and the reading from Microsoft for
 // who manages the members. Kept under the person's id, only while it is on the screen.
 import { useEffect } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { api, retryUnlessRefused } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
@@ -20,7 +26,7 @@ export interface Colleague {
 /** For who manages them. */
 export interface DirectoryEntry {
   id: string;
-  /** null: of a hidden person who was read once, nothing else is kept. */
+  /** null: a hidden person whose name is not kept, whatever the `source`. */
   name: string | null;
   department: string | null;
   jobTitle: string | null;
@@ -205,8 +211,9 @@ export type EntryChange =
   | { remove: string };
 
 /** Changes one entry. Hiding means the whole person, who may have others: so both lists are
- *  read anew, and it ends once they are. */
-export function useChangeEntry() {
+ *  read anew, and it ends once they are. One comes after the other, none is dropped.
+ *  `onDone`: once the server has it. */
+export function useChangeEntry(onDone?: () => void) {
   const qc = useQueryClient();
   const readAnew = useReadDirectoryAnew();
   const mutationKey = [...DIRECTORY, "change-entry"];
@@ -219,10 +226,14 @@ export function useChangeEntry() {
       else await api.patch<DirectoryEntry>(path(to.id), to.change);
     },
     networkMode: "always",
+    scope: { id: "directory-entries" },
+    onSuccess: onDone,
     onSettled: readAnew,
   });
   return {
     ...change,
+    /** Also one that was begun elsewhere on the page. */
+    isBusy: useIsMutating({ mutationKey }) > 0,
     /** At this moment: a second click may come before the button knows of the first. */
     isOnItsWay: () => qc.isMutating({ mutationKey }) > 0,
   };

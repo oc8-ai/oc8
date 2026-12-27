@@ -122,15 +122,18 @@ function State({
   const known = people > 0 && <p>{count(people)}</p>;
   switch (state) {
     case "waiting":
-      return (
-        known || (
-          <p>
-            {t(
-              "Not read yet. It begins by itself in a moment.",
-              "Noch nicht gelesen. Es beginnt gleich von selbst.",
-            )}
-          </p>
-        )
+      return known ? (
+        <>
+          {known}
+          <p>{t("It is about to be read again.", "Gleich wird neu gelesen.")}</p>
+        </>
+      ) : (
+        <p>
+          {t(
+            "Not read yet. It begins by itself in a moment.",
+            "Noch nicht gelesen. Es beginnt gleich von selbst.",
+          )}
+        </p>
       );
     case "reading":
       return <p>{t("Being read …", "Wird gelesen …")}</p>;

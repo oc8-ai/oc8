@@ -18,7 +18,7 @@ import {
   type EntryChange,
 } from "@/lib/directory-api";
 import { useT } from "@/lib/i18n";
-import { directoryName, entryErrorText, failedText } from "./directory-texts";
+import { directoryName, entryErrorText, failedText, namelessText } from "./directory-texts";
 import { EntryDialog } from "./entry-dialog";
 import { Microsoft } from "./microsoft";
 import { PagedList } from "./paged-list";
@@ -71,7 +71,7 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
           <p className="text-sm text-muted-foreground">
             {t(
               "Everybody who may see the company overview will then see the name, department and job title of all colleagues. Nobody sees email addresses, or who uses oc8.",
-              "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. E-Mail-Adressen sieht niemand, auch nicht, wer oc8 nutzt.",
+              "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. Weder E-Mail-Adressen noch, wer oc8 nutzt, sind dort zu sehen.",
             )}
           </p>
         )}
@@ -108,6 +108,12 @@ function Entries() {
   const add = useRef<HTMLButtonElement>(null);
   /** null: a new one. */
   const [open, setOpen] = useState<DirectoryEntry | null | undefined>(undefined);
+  const opener = useRef<HTMLElement | null>(null);
+
+  const edit = (button: HTMLElement, entry: DirectoryEntry | null) => {
+    opener.current = button;
+    setOpen(entry);
+  };
 
   const send = async (button: HTMLElement, to: EntryChange, goes = false) => {
     if (change.isOnItsWay()) return;
@@ -121,12 +127,19 @@ function Entries() {
     }
   };
   const remove = async (button: HTMLElement, entry: DirectoryEntry) => {
+    // Before it asks: a yes must not be for nothing.
+    if (change.isOnItsWay()) return;
     const ok = await confirm({
-      title: fill(t("Delete {name}?", "{name} löschen?"), { name: nameOf(entry, t) }),
-      description: t(
-        "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed.",
-        "Das löscht nur den eingetippten Eintrag. Wer in oc8 oder in Microsoft ist, steht weiter in der Liste.",
-      ),
+      title: fill(t("Delete {name}?", "{name} löschen?"), { name: entry.name ?? namelessText(t) }),
+      description: entry.hidden
+        ? t(
+            "The person stays hidden, oc8 remembers that internally. But afterwards nobody can see who this entry was. If you want them back in the list, show them again first.",
+            "Die Person bleibt ausgeblendet, das merkt sich oc8 intern. Danach kann aber niemand mehr sehen, wer dieser Eintrag war. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
+          )
+        : t(
+            "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed.",
+            "Das löscht nur den eingetippten Eintrag. Wer in oc8 oder in Microsoft ist, steht weiter in der Liste.",
+          ),
       confirmLabel: t("Delete", "Löschen"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });
@@ -136,14 +149,20 @@ function Entries() {
   return (
     <Section title={t("Entries", "Einträge")}>
       {ConfirmDialog}
-      {open !== undefined && <EntryDialog entry={open} onClose={() => setOpen(undefined)} />}
+      {open !== undefined && (
+        <EntryDialog
+          entry={open}
+          onClose={() => setOpen(undefined)}
+          onClosed={() => (opener.current?.isConnected ? opener : add).current?.focus()}
+        />
+      )}
       <Note>
         {t(
-          "Hiding takes out the whole person, with every entry of the same address. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it.",
-          "Ausblenden nimmt die ganze Person heraus, mit jedem Eintrag derselben Adresse. Wer in oc8 ist, steht auch ohne Eintrag in der Liste: Zum Ausblenden trag die Person mit ihrer E-Mail-Adresse ein und blende sie dann aus.",
+          "Hiding takes out the whole person, with every entry of the same address. If several people share an address, such as info@, it hides all of them. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it.",
+          "Ausblenden nimmt die ganze Person heraus, mit jedem Eintrag derselben Adresse. Teilen sich mehrere eine Adresse, etwa info@, blendet es alle aus. Wer in oc8 ist, steht auch ohne Eintrag in der Liste: Zum Ausblenden trag die Person mit ihrer E-Mail-Adresse ein und blende sie dann aus.",
         )}
       </Note>
-      <Button ref={add} size="sm" onClick={() => setOpen(null)}>
+      <Button ref={add} size="sm" onClick={(event) => edit(event.currentTarget, null)}>
         {t("Add somebody", "Person eintragen")}
       </Button>
       <PagedList
@@ -158,8 +177,8 @@ function Entries() {
           <Row
             key={entry.id}
             entry={entry}
-            busy={change.isPending}
-            onChange={() => setOpen(entry)}
+            busy={change.isBusy}
+            onChange={(button) => !change.isOnItsWay() && edit(button, entry)}
             onRemove={(button) => void remove(button, entry)}
             onHide={(button) =>
               void send(
@@ -176,9 +195,6 @@ function Entries() {
   );
 }
 
-const nameOf = ({ name }: DirectoryEntry, t: (en: string, de: string) => string) =>
-  name ?? t("No longer in Microsoft", "Nicht mehr in Microsoft");
-
 function Row({
   entry,
   busy,
@@ -188,14 +204,15 @@ function Row({
 }: {
   entry: DirectoryEntry;
   busy: boolean;
-  onChange: () => void;
+  onChange: (button: HTMLElement) => void;
   onRemove: (button: HTMLElement) => void;
   onHide: (button: HTMLElement) => void;
 }) {
   const t = useT();
   const { department, jobTitle, hidden, source } = entry;
-  const name = nameOf(entry, t);
-  const typed = source === "hand";
+  const nameless = entry.name === null;
+  const name = entry.name ?? namelessText(t);
+  const typed = source === "hand" && !nameless;
   const about = [department, jobTitle].filter((one) => one !== null);
   const standing = [
     typed ? t("Typed", "Eingetippt") : t("From Microsoft", "Aus Microsoft"),
@@ -214,15 +231,18 @@ function Row({
             <Outside>{about.join(" · ")}</Outside>
           </p>
         )}
-        <p className="text-xs text-muted-foreground">{standing.join(" · ")}</p>
+        {/* Of a nameless one it is not known, and the name says the rest. */}
+        {!nameless && <p className="text-xs text-muted-foreground">{standing.join(" · ")}</p>}
       </div>
       <div className="flex flex-wrap gap-2">
         {typed && (
           <Button
             size="sm"
             variant="outline"
+            aria-disabled={busy}
+            className={small}
             aria-label={named(t("Change {name}", "{name} ändern"))}
-            onClick={onChange}
+            onClick={(event) => onChange(event.currentTarget)}
           >
             {t("Change", "Ändern")}
           </Button>
@@ -234,9 +254,11 @@ function Row({
           aria-disabled={busy}
           className={small}
           aria-label={named(
-            hidden
-              ? t("Show {name} again", "{name} wieder zeigen")
-              : t("Hide {name}", "{name} ausblenden"),
+            nameless
+              ? t("Show the hidden person again", "Ausgeblendete Person wieder zeigen")
+              : hidden
+                ? t("Show {name} again", "{name} wieder zeigen")
+                : t("Hide {name}", "{name} ausblenden"),
           )}
           onClick={(event) => onHide(event.currentTarget)}
         >

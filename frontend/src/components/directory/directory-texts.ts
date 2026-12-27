@@ -7,6 +7,10 @@ type T = (en: string, de: string) => string;
 
 export const directoryName = (t: T) => t("Who's who", "Wer ist wer");
 
+/** Of a hidden person whose name is not kept. */
+export const namelessText = (t: T) =>
+  t("Hidden person, name not kept", "Ausgeblendete Person, Name nicht gespeichert");
+
 export const failedText = (t: T) =>
   t("That did not work. Please try again.", "Das hat nicht geklappt. Bitte versuch es erneut.");
 

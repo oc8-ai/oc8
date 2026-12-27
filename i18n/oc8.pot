@@ -4778,6 +4778,9 @@ msgstr ""
 msgid "Hidden"
 msgstr ""
 
+msgid "Hidden person, name not kept"
+msgstr ""
+
 msgid "hide"
 msgstr ""
 
@@ -4799,7 +4802,7 @@ msgstr ""
 msgid "Hide work panel"
 msgstr ""
 
-msgid "Hiding takes out the whole person, with every entry of the same address. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it."
+msgid "Hiding takes out the whole person, with every entry of the same address. If several people share an address, such as info@, it hides all of them. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it."
 msgstr ""
 
 msgid "Hire a new agent"
@@ -5109,6 +5112,9 @@ msgid "It could not be checked whether releases are lost by this."
 msgstr ""
 
 msgid "It has not worked yet."
+msgstr ""
+
+msgid "It is about to be read again."
 msgstr ""
 
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
@@ -6354,9 +6360,6 @@ msgid "No login set up yet"
 msgstr ""
 
 msgid "No login yet — connect one."
-msgstr ""
-
-msgid "No longer in Microsoft"
 msgstr ""
 
 msgid "No longer updated"
@@ -9158,6 +9161,9 @@ msgstr ""
 msgid "Show spend so far and what is left."
 msgstr ""
 
+msgid "Show the hidden person again"
+msgstr ""
+
 msgid "Show the preview again"
 msgstr ""
 
@@ -10482,6 +10488,9 @@ msgid "The permission model could not be loaded."
 msgstr ""
 
 msgid "The permissions were not granted. Please sign in again and allow access."
+msgstr ""
+
+msgid "The person stays hidden, oc8 remembers that internally. But afterwards nobody can see who this entry was. If you want them back in the list, show them again first."
 msgstr ""
 
 msgid "The preview tried to open another page and was stopped."

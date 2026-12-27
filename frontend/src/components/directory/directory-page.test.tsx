@@ -252,7 +252,7 @@ describe("the switch", () => {
     [
       "de",
       "Einschalten",
-      "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. E-Mail-Adressen sieht niemand, auch nicht, wer oc8 nutzt.",
+      "Alle, die die Firmenübersicht sehen dürfen, sehen dann Name, Abteilung und Position aller Kollegen. Weder E-Mail-Adressen noch, wer oc8 nutzt, sind dort zu sehen.",
     ],
   ] as const)("says before it what everybody will see (%s)", async (lang, name, text) => {
     permissions = MANAGER;
@@ -390,6 +390,21 @@ describe("Microsoft", () => {
     expect(await screen.findByText("Person n")).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", "120 people", "It is about to be read again."],
+    ["de", "120 Personen", "Gleich wird neu gelesen."],
+  ] as const)("says after a press that it is about to begin (%s)", async (lang, known, text) => {
+    const inside = await showSource(microsoft(), lang);
+    expect(inside.queryByText(text)).not.toBeInTheDocument();
+    api.post.mockImplementation(async () => {
+      source = microsoft({ state: "waiting" });
+      return settings();
+    });
+    fireEvent.click(inside.getByRole("button", { name: /Read now|Jetzt lesen/ }));
+    expect((await inside.findByText(text)).closest("[role=status]")).not.toBeNull();
+    expect(inside.getByText(known)).toBeInTheDocument();
+  });
+
   it("does not ask all the time once it is read", async () => {
     await showSource(microsoft());
     const count = () =>
@@ -473,14 +488,15 @@ describe("the entries", () => {
     expect(within(typed).getByRole("button", { name: "Delete Person typed" })).toBeInTheDocument();
     expect(read).toHaveTextContent("From Microsoft");
     expect(within(read).getAllByRole("button")).toHaveLength(1);
-    expect(gone).toHaveTextContent(/No longer in Microsoft.*Hidden/);
-    expect(within(gone).getAllByRole("button")).toHaveLength(1);
+    expect(gone).toHaveTextContent(/^Hidden person, name not keptShow again$/);
   });
 
   it("are hidden as a whole person: the lists are read anew", async () => {
     entries = () => page([entry("a"), entry("b", { source: "fetched" })]);
     await manage();
-    expect(screen.getByText(/the whole person/)).toBeInTheDocument();
+    expect(screen.getByText(/the whole person/)).toHaveTextContent(
+      "If several people share an address, such as info@, it hides all of them.",
+    );
     const hide = await button("Hide Person b");
     api.patch.mockImplementation(async () => {
       // Of one person: the server says so of both.
@@ -548,6 +564,168 @@ describe("the entries", () => {
         "This entry comes from Microsoft. Here it can only be hidden.",
       ),
     );
+  });
+});
+
+describe("somebody hidden", () => {
+  it.each([
+    ["hand", "en", /^Hidden person, name not keptShow again$/, "Show the hidden person again"],
+    ["fetched", "en", /^Hidden person, name not keptShow again$/, "Show the hidden person again"],
+    [
+      "hand",
+      "de",
+      /^Ausgeblendete Person, Name nicht gespeichertWieder zeigen$/,
+      "Ausgeblendete Person wieder zeigen",
+    ],
+  ] as const)("without a name can only be shown again (%s, %s)", async (from, lang, text, name) => {
+    permissions = MANAGER;
+    entries = () => page([entry("x", { source: from, hidden: true, name: null })]);
+    show(lang);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /Manage|Verwalten/ }));
+    const row = await screen.findByRole("listitem");
+    expect(row).toHaveTextContent(text);
+    expect(within(row).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(within(row).getByRole("button", { name }));
+    await waitFor(() =>
+      expect(api.patch.mock.calls).toEqual([["/directory/entries/x", { hidden: false }]]),
+    );
+  });
+
+  it.each([
+    [
+      true,
+      "en",
+      "The person stays hidden, oc8 remembers that internally. But afterwards nobody can see who this entry was. If you want them back in the list, show them again first.",
+    ],
+    [
+      true,
+      "de",
+      "Die Person bleibt ausgeblendet, das merkt sich oc8 intern. Danach kann aber niemand mehr sehen, wer dieser Eintrag war. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
+    ],
+    [
+      false,
+      "en",
+      "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed.",
+    ],
+  ] as const)("is told of before deleting (hidden: %s, %s)", async (hidden, lang, text) => {
+    permissions = MANAGER;
+    entries = () => page([entry("a", { hidden })]);
+    show(lang);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /Manage|Verwalten/ }));
+    fireEvent.click(await button(/^(Delete Person a|Person a löschen)$/));
+    expect(within(await screen.findByRole("alertdialog")).getByText(text)).toBeInTheDocument();
+  });
+
+  it("is not in a list from before, not even while the new one is on its way", async () => {
+    entries = () => page([entry("a")]);
+    permissions = MANAGER;
+    show();
+    // Seen in the list for everybody first.
+    await screen.findByText("Person a");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Manage" }));
+    fireEvent.click(await button("Hide Person a"));
+    await waitFor(() => expect(api.patch).toHaveBeenCalled());
+    await pass(100);
+    people = () => new Promise(() => {});
+    const before = asked("/directory").length;
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Colleagues" }));
+    await waitFor(() => expect(asked("/directory").length).toBeGreaterThan(before));
+    expect(screen.queryByText("Person a")).not.toBeInTheDocument();
+  });
+});
+
+describe("while a change is on its way", () => {
+  /** Hides Person a, which ends only with what is returned. */
+  const hiding = async () => {
+    entries = () => page([entry("a"), entry("b")]);
+    await manage();
+    let end = () => {};
+    api.patch.mockImplementation(() => new Promise<void>((done) => (end = done)));
+    fireEvent.click(await button("Hide Person a"));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
+    return () => act(async () => end());
+  };
+
+  it("no other can be begun on a row", async () => {
+    const end = await hiding();
+    for (const name of ["Change Person b", "Delete Person b", "Hide Person b"]) {
+      const one = await button(name);
+      expect(one).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(one);
+    }
+    await pass(100);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(api.patch).toHaveBeenCalledTimes(1);
+    await end();
+    await waitFor(async () =>
+      expect(await button("Delete Person b")).toHaveAttribute("aria-disabled", "false"),
+    );
+  });
+
+  it("a typed entry is saved after it, once, and not dropped", async () => {
+    const end = await hiding();
+    fireEvent.click(await button("Add somebody"));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Vera" } });
+    const save = await button("Save");
+    act(() => {
+      save.click();
+      save.click();
+    });
+    await pass(100);
+    expect(api.post).not.toHaveBeenCalled();
+    await end();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("the window stays, so that nothing typed is lost if it fails", async () => {
+    await manage();
+    let fail = (_: unknown) => {};
+    api.post.mockImplementation(() => new Promise((_, no) => (fail = no)));
+    fireEvent.click(await button("Add somebody"));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Vera" } });
+    fireEvent.click(await button("Save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    fireEvent.click(await button("Cancel"));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await pass(100);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await act(async () => fail(refused(500, "no")));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
+    expect(screen.getByLabelText("Name")).toHaveValue("Vera");
+    fireEvent.click(await button("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+});
+
+describe("the focus goes back to the button", () => {
+  it.each(["Add somebody", "Change Person a", "Delete Person a", "Switch off"])(
+    "%s, after Cancel",
+    async (name) => {
+      entries = () => page([entry("a")]);
+      await manage();
+      const pressed = await button(name);
+      pressed.focus();
+      fireEvent.click(pressed);
+      fireEvent.click(await button("Cancel"));
+      await waitFor(() => expect(screen.queryByText("Cancel")).not.toBeInTheDocument());
+      await pass(100);
+      expect(pressed).toHaveFocus();
+    },
+  );
+
+  it("that opened the window, after Save", async () => {
+    entries = () => page([entry("a")]);
+    await manage();
+    const pressed = await button("Change Person a");
+    pressed.focus();
+    fireEvent.click(pressed);
+    fireEvent.change(await screen.findByLabelText("Department"), { target: { value: "Sales" } });
+    fireEvent.click(await button("Save"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await pass(100);
+    expect(pressed).toHaveFocus();
   });
 });
 
