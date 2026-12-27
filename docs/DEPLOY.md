@@ -1172,10 +1172,10 @@ connections themselves.
   appointments and mails, and the company gets a list of who works there. The guides
   are [Teams chats](user/company-overview.md#teams-chats) and
   [Who's who](user/company-overview.md#whos-who). **Two migrations**, no new
-  environment variables.
+  environment variables, Helm chart 0.39.0.
   - **What they lock:** 0199 changes a check on `world_own_entry`, needs that table
-    for itself and reads all its rows once. 0200 creates new, empty tables, and holds
-    up changes to `org_member` for a moment. If one does not get its lock within
+    for itself and reads all its rows once. 0200 creates three new, empty tables, and
+    holds up changes to `org_member` for a moment. If one does not get its lock within
     five seconds, it gives up and changes nothing: run the upgrade again.
   - **Update the app and the capas tree together** (`microsoft365`).
   - **Nothing is read from Teams** until members sign in to Microsoft again with

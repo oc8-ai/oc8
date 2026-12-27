@@ -298,10 +298,10 @@ per-person logins where tools must respect each person's access.
 
 ## Who's who: the people of your company
 
-Under **Who's who** every member of oc8 sees the name, department and job
-title of their colleagues, and nothing else. An administrator switches it on.
-oc8 then reads the people from Microsoft, with this app registration, once a
-day.
+Under **Who's who** everybody who may see the company overview sees the name,
+department and job title of their colleagues, and nothing else. An
+administrator switches it on. oc8 then reads the people from Microsoft, with this
+app registration, once a day.
 
 It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
 
@@ -328,7 +328,8 @@ It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
 - **Who is hidden** may have to be hidden again: after the first reading, after
   switching off, after restoring a backup, and when somebody new appears in
   Microsoft or gets a new account there. oc8 matches nobody by name, so have a
-  look at the list then.
+  look at the list then
+  ([what helps](user/company-overview.md#for-administrators)).
 - **If a reading breaks off**, everything stays as it was, and oc8 tries again.
 - **If fewer than half of the people are left**, oc8 does not take that over and
   asks an administrator first.

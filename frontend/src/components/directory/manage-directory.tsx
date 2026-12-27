@@ -14,7 +14,7 @@ import {
   useDirectoryEntries,
   useSwitchDirectory,
   type DirectoryEntry,
-  type DirectorySettings,
+  type DirectoryNow,
   type EntryChange,
 } from "@/lib/directory-api";
 import { useMay } from "@/lib/governance-hooks";
@@ -23,6 +23,7 @@ import {
   directoryName,
   entryErrorText,
   failedText,
+  isRefused,
   mayShowAgainText,
   namelessText,
   withoutMicrosoftText,
@@ -31,17 +32,19 @@ import { EntryDialog } from "./entry-dialog";
 import { Microsoft } from "./microsoft";
 import { PagedList } from "./paged-list";
 
-export function ManageDirectory({ settings }: { settings: DirectorySettings }) {
+export function ManageDirectory({ settings }: { settings: DirectoryNow }) {
   return (
     <div className="space-y-4">
       <Switch settings={settings} />
-      {settings.enabled && <Microsoft source={settings.source ?? null} />}
+      {settings.enabled && (
+        <Microsoft source={settings.source ?? null} stopped={settings.stopped} />
+      )}
       <Entries />
     </div>
   );
 }
 
-function Switch({ settings: { enabled, source } }: { settings: DirectorySettings }) {
+function Switch({ settings: { enabled, source } }: { settings: DirectoryNow }) {
   const t = useT();
   const change = useSwitchDirectory();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -92,6 +95,10 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
               "oc8 then also reads your colleagues from Microsoft.",
               "oc8 liest die Kollegen dann auch aus Microsoft.",
             )}{" "}
+            {t(
+              "Until people were read from Microsoft, everybody with access to oc8 is listed by name.",
+              "Bis Personen aus Microsoft gelesen sind, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
+            )}{" "}
             {mayShowAgainText(t)}
           </p>
         )}
@@ -138,7 +145,15 @@ function Entries() {
       // The row goes, and the button that had the focus with it.
       if (goes) add.current?.focus();
     } catch (error) {
-      toast.error(entryErrorText(error, t));
+      if (isRefused(error)) toast.error(entryErrorText(error, t));
+      else {
+        toast.warning(
+          t(
+            "It is not known whether that worked. Please look in the list how the entry stands now.",
+            "Es ist nicht bekannt, ob das geklappt hat. Bitte sieh in der Liste nach, wie der Eintrag jetzt steht.",
+          ),
+        );
+      }
     }
   };
   const remove = async (button: HTMLElement, entry: DirectoryEntry) => {

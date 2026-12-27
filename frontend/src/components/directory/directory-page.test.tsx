@@ -423,15 +423,18 @@ describe("Microsoft", () => {
   it("reads on request, and shows the lists anew once that has ended", async () => {
     const inside = await showSource(microsoft());
     api.post.mockImplementation(async () => {
-      source = microsoft({ state: "reading" });
+      source = microsoft({ state: "waiting" });
       return settings();
     });
     const read = inside.getByRole("button", { name: "Read now" });
     read.focus();
     fireEvent.click(read);
-    expect(await inside.findByText("Being read …")).toBeInTheDocument();
+    expect(await inside.findByText("It is about to be read again.")).toBeInTheDocument();
     expect(api.post.mock.calls).toEqual([["/directory/read"]]);
     expect(read).toHaveFocus();
+    source = microsoft({ state: "reading" });
+    await pass(5_100);
+    expect(await inside.findByText("Being read …")).toBeInTheDocument();
     fireEvent.click(read);
     expect(api.post).toHaveBeenCalledTimes(1);
     entries = () => page([entry("n", { source: "fetched" })]);
@@ -456,10 +459,111 @@ describe("Microsoft", () => {
     expect(inside.getByText(known)).toBeInTheDocument();
   });
 
+  const count = () => api.get.mock.calls.filter(([path]) => path === "/directory/settings").length;
+
+  it("is followed from switching on until it is read, and shows the list anew then", async () => {
+    permissions = MANAGER;
+    enabled = false;
+    source = microsoft({ state: "waiting", readAt: null, people: 0 });
+    show();
+    fireEvent.click(await button("Switch on"));
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Manage" }));
+    expect(await screen.findByText(/^Not read yet/)).toBeInTheDocument();
+    // The scheduler may take a while to come by.
+    await pass(20_000);
+    entries = () => page([entry("n", { source: "fetched" })]);
+    source = microsoft({ readAt: "2026-12-27T08:00:20Z", people: 1 });
+    await pass(5_100);
+    expect(await screen.findByText("1 person")).toBeInTheDocument();
+    expect(await screen.findByText("Person n")).toBeInTheDocument();
+    const before = count();
+    await pass(50_000);
+    expect(count()).toBe(before);
+  });
+
+  describe("that nothing ever reads", () => {
+    const never = microsoft({ state: "waiting", readAt: null, people: 0 });
+    const STOPPED = "Nothing was read yet, and this page has stopped looking.";
+    const minutes = (n: number) => pass(n * 60_000);
+
+    it("is asked for less often after two minutes, and not at all after ten", async () => {
+      await showSource(never);
+      let before = count();
+      await minutes(1.9);
+      expect(count() - before).toBeGreaterThanOrEqual(20);
+      await minutes(0.5);
+      before = count();
+      await minutes(5);
+      expect(count() - before).toBeGreaterThanOrEqual(9);
+      expect(count() - before).toBeLessThanOrEqual(11);
+      expect(screen.queryByText(STOPPED)).not.toBeInTheDocument();
+      await minutes(4);
+      expect(screen.getByText(STOPPED).closest("[role=status]")).not.toBeNull();
+      expect(screen.queryByText(/begins by itself/)).not.toBeInTheDocument();
+      before = count();
+      await minutes(30);
+      expect(count()).toBe(before);
+    });
+
+    it("can be looked for again, and is followed from the start then", async () => {
+      const inside = await showSource(never);
+      await minutes(11);
+      const again = inside.getByRole("button", { name: "Look again" });
+      again.focus();
+      const before = count();
+      fireEvent.click(again);
+      expect(await inside.findByText(/^Not read yet/)).toBeInTheDocument();
+      expect(inside.queryByRole("button", { name: "Look again" })).not.toBeInTheDocument();
+      expect(document.body).not.toHaveFocus();
+      expect(api.post).not.toHaveBeenCalled();
+      await waitFor(() => expect(count()).toBe(before + 1));
+      source = microsoft();
+      await pass(5_100);
+      expect(await inside.findByText("120 people")).toBeInTheDocument();
+    });
+
+    it("is followed from the start after Read now too", async () => {
+      const inside = await showSource(never);
+      await minutes(11);
+      api.post.mockImplementation(async () => settings());
+      fireEvent.click(inside.getByRole("button", { name: "Read now" }));
+      await waitFor(() => expect(inside.queryByText(STOPPED)).not.toBeInTheDocument());
+      const before = count();
+      await pass(11_000);
+      expect(count() - before).toBeGreaterThanOrEqual(2);
+    });
+
+    it("is said in German too, and with people from before", async () => {
+      const inside = await showSource(microsoft({ state: "waiting" }), "de");
+      await minutes(11);
+      expect(
+        inside.getByText("Es wurde noch nicht neu gelesen, und diese Seite sieht nicht mehr nach."),
+      ).toBeInTheDocument();
+      expect(inside.getByText("120 Personen")).toBeInTheDocument();
+      expect(inside.getByRole("button", { name: "Noch einmal nachsehen" })).toBeInTheDocument();
+    });
+  });
+
+  it("is not asked for while the page is hidden", async () => {
+    await showSource(microsoft({ state: "waiting" }));
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      act(() => void window.dispatchEvent(new Event("visibilitychange")));
+      const before = count();
+      await pass(50_000);
+      expect(count()).toBe(before);
+      seen.mockReturnValue("visible");
+      act(() => void window.dispatchEvent(new Event("visibilitychange")));
+      await pass(5_100);
+      expect(count()).toBeGreaterThan(before);
+    } finally {
+      seen.mockRestore();
+      act(() => void window.dispatchEvent(new Event("visibilitychange")));
+    }
+  });
+
   it("does not ask all the time once it is read", async () => {
     await showSource(microsoft());
-    const count = () =>
-      api.get.mock.calls.filter(([path]) => path === "/directory/settings").length;
     const before = count();
     await pass(50_000);
     expect(count() - before).toBeLessThanOrEqual(1);
@@ -483,7 +587,7 @@ describe("Microsoft", () => {
     expect(inside.getByText(text)).toBeInTheDocument();
     expect(inside.getByText(does)).toBeInTheDocument();
     api.post.mockImplementation(async () => {
-      source = microsoft({ state: "reading" });
+      source = microsoft({ state: "waiting" });
       return settings();
     });
     fireEvent.click(inside.getByRole("button", { name }));
@@ -523,6 +627,24 @@ describe("Microsoft", () => {
     await button(/^(Switch on|Einschalten)$/);
     expect(screen.getByText(text)).toBeInTheDocument();
     expect(screen.queryByText(/also reads|liest die Kollegen/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "en",
+      "Until people were read from Microsoft, everybody with access to oc8 is listed by name.",
+    ],
+    [
+      "de",
+      "Bis Personen aus Microsoft gelesen sind, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
+    ],
+  ] as const)("is told of before switching on with a login (%s)", async (lang, text) => {
+    permissions = MANAGER;
+    enabled = false;
+    source = microsoft({ state: "waiting", readAt: null, people: 0 });
+    show(lang);
+    await button(/^(Switch on|Einschalten)$/);
+    expect(screen.getByText(/also reads|liest die Kollegen/)).toHaveTextContent(text);
   });
 
   it("is not there while the directory is off", async () => {
@@ -631,6 +753,69 @@ describe("the entries", () => {
         "This entry comes from Microsoft. Here it can only be hidden.",
       ),
     );
+  });
+});
+
+describe("a change whose outcome is not known", () => {
+  const LOST = [
+    ["a lost connection", new TypeError("Failed to fetch")],
+    ["a 500", refused(500, "no")],
+  ] as const;
+  const UNKNOWN =
+    "It is not known whether that worked. Please look in the list how the entry stands now.";
+
+  it.each(LOST)("says so of Hide and of Show again after %s", async (_, error) => {
+    entries = () => page([entry("a"), entry("b", { hidden: true })]);
+    await manage();
+    api.patch.mockRejectedValue(error);
+    for (const [at, name] of ["Hide Person a", "Show Person b again"].entries()) {
+      await waitFor(async () =>
+        expect(await button(name)).toHaveAttribute("aria-disabled", "false"),
+      );
+      const before = asked("/directory/entries").length;
+      fireEvent.click(await button(name));
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(at + 1));
+      expect(asked("/directory/entries").length).toBeGreaterThan(before);
+    }
+    expect(toast.warning.mock.calls).toEqual([[UNKNOWN], [UNKNOWN]]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each(LOST)("says so of Delete after %s", async (_, error) => {
+    entries = () => page([entry("a")]);
+    await manage();
+    fireEvent.click(await button("Delete Person a"));
+    api.delete.mockRejectedValue(error);
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete" }),
+    );
+    await waitFor(() => expect(toast.warning.mock.calls).toEqual([[UNKNOWN]]));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("is said in German too, and a refusal is one", async () => {
+    permissions = MANAGER;
+    entries = () => page([entry("a")]);
+    show("de");
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "Verwalten" }));
+    api.patch.mockRejectedValueOnce(refused(502, "no"));
+    fireEvent.click(await button("Person a ausblenden"));
+    await waitFor(() =>
+      expect(toast.warning.mock.calls).toEqual([
+        [
+          "Es ist nicht bekannt, ob das geklappt hat. Bitte sieh in der Liste nach, wie der Eintrag jetzt steht.",
+        ],
+      ]),
+    );
+    await waitFor(async () =>
+      expect(await button("Person a ausblenden")).toHaveAttribute("aria-disabled", "false"),
+    );
+    api.patch.mockRejectedValueOnce(refused(404, { code: "nothing_to_see" }));
+    fireEvent.click(await button("Person a ausblenden"));
+    await waitFor(() =>
+      expect(toast.error.mock.calls).toEqual([["Diesen Eintrag gibt es nicht mehr."]]),
+    );
+    expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -760,12 +945,18 @@ describe("while a change is on its way", () => {
     const unknown =
       "It is not known whether the entry was saved. Please look in the list whether it is there.";
 
-    it("keeps what was typed if it fails", async () => {
+    it("invites nobody to save a new entry twice, and leads to the list", async () => {
       const { fail } = await saving();
       await act(async () => fail(refused(500, "no")));
       expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
       expect(screen.getByLabelText("Name")).toHaveValue("Vera");
-      fireEvent.click(await button("Cancel"));
+      expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+      fireEvent.submit(screen.getByLabelText("Name"));
+      await pass(100);
+      expect(api.post).toHaveBeenCalledTimes(1);
+      const look = await button("Look in the list");
+      expect(look).toHaveFocus();
+      fireEvent.click(look);
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       expect(toast.warning).not.toHaveBeenCalled();
     });
@@ -815,6 +1006,27 @@ describe("while a change is on its way", () => {
       await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "false"));
       fireEvent.click(add);
       expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    });
+
+    it("keeps Save where a refusal says that nothing was saved", async () => {
+      const { fail } = await saving();
+      await act(async () => fail(refused(403, "no")));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
+      expect(await button("Save")).toHaveAttribute("aria-disabled", "false");
+    });
+
+    it("lets a change be saved again: that makes no second entry", async () => {
+      entries = () => page([entry("a")]);
+      await manage();
+      fireEvent.click(await button("Change Person a"));
+      fireEvent.change(await screen.findByLabelText("Department"), { target: { value: "Sales" } });
+      api.patch.mockRejectedValueOnce(refused(500, "no"));
+      fireEvent.click(await button("Save"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/not known whether the change/);
+      api.patch.mockResolvedValue(entry("a"));
+      fireEvent.click(await button("Save"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(api.patch).toHaveBeenCalledTimes(2);
     });
 
     it("has words of its own for a change", async () => {
