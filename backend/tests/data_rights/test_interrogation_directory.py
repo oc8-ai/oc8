@@ -6,7 +6,7 @@ import io
 import json
 import tarfile
 import uuid
-from typing import Any, Final
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -400,13 +400,6 @@ async def test_a_hidden_members_only_account_starts_hidden_if_it_is_new(world: O
     assert (await _list(world)).keys() == {"Max Zwei"}
 
 
-#: Until the server does as C43 says.
-_NOT_YET: Final = pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="a sign-in can hide somebody who is seen (C43)"
-)
-
-
-@_NOT_YET
 async def test_nobody_is_hidden_by_somebody_who_signs_out(world: Org) -> None:
     """Hid is hidden, and Ben is seen. Both sign in to a new account, and Hid signs out
     (C43): only an administrator hides."""
@@ -429,7 +422,6 @@ async def test_nobody_is_hidden_by_somebody_who_signs_out(world: Org) -> None:
     assert await _list(world) == shown
 
 
-@_NOT_YET
 async def test_nobody_hides_themselves_by_a_hidden_account(world: Org) -> None:
     """An administrator hid the reception, and Ben signs in to it as his only account."""
     there = await company(world, user("max", "Max Zwei"), user("desk", "Empfang"))
@@ -501,6 +493,22 @@ async def test_who_was_hidden_without_a_link_shows_again_as_somebody_new(world: 
     assert "Hedwig Drei" in await _list(world)
 
 
+async def test_who_is_a_member_anew_is_seen(world: Org) -> None:
+    """A hidden person who was removed and comes back is somebody new (C45). Till then
+    nothing shows them, and what was hidden of them stays so."""
+    await company(world)
+    member = await account(world, ACCOUNT)
+    await types(world, **HEDWIG, memberId=str(member))
+    await hides(world, "hedwig")
+    shown = await _list(world)
+    await world.call("adam", "DELETE", f"/members/{member}")
+    assert await _list(world) == shown
+    await account(world, ACCOUNT)
+    assert (await _list(world)).keys() == {*shown, ACCOUNT}
+    [kept] = (await manages(world, "GET", "/entries?hidden=true&q=hedwig"))["items"]
+    assert kept["name"] == HEDWIG["name"]
+
+
 async def test_what_was_told_before_stays_in_its_chat(world: Org) -> None:
     """After the hiding, and with the directory off (C38). A new question brings nothing."""
     await company(world)
@@ -545,6 +553,7 @@ async def test_who_manages_nothing_is_told_by_no_error(world: Org) -> None:
         ("POST", "/read", None),
         ("POST", "/accept", {"found": 1}),
         ("GET", "/entries", None),
+        ("GET", "/entries?hidden=true", None),
         ("POST", "/entries", {"name": "x"}),
         ("PATCH", f"/entries/{entry}", {"hidden": False}),
         ("DELETE", f"/entries/{entry}", None),

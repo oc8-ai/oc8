@@ -268,6 +268,11 @@ _OTHERS: Final = (
     "/directory/settings",
     "/directory/entries",
     "/directory/entries?q=hedwig",
+    "/directory/entries?hidden=true",
+    "/directory/entries?hidden=true&q=hedwig",
+    "/directory/entries?hidden=false",
+    # The list of a member has no such filter.
+    "/directory?hidden=true",
     "/world/state",
     "/world/search?q=hedwig",
     "/world/search?q=quintus",
@@ -357,8 +362,11 @@ async def _guesses(o: Org, who: Who) -> None:
             await alike(o, who, "PATCH", "/directory/entries/{}", id_, body)
         await alike(o, who, "DELETE", "/directory/entries/{}", id_)
     await alike(o, who, "POST", "/directory/entries", member, {"name": "x", "memberId": "{}"})
-    cursor = (await manages(o, "GET", "/entries?limit=1"))["cursor"]
-    await o.get(who, f"/directory?cursor={cursor}", status=422)
+    for only in ("", "&hidden=true", "&hidden=false"):
+        cursor = (await manages(o, "GET", f"/entries?limit=1{only}"))["cursor"]
+        assert cursor or "hidden" in directory_guards.GONE
+        if cursor:
+            await o.get(who, f"/directory?cursor={cursor}", status=422)
 
 
 async def _as_he_is(_o: Org) -> None:
