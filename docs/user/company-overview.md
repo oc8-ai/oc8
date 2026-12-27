@@ -220,8 +220,9 @@ oc8 reads your chats only if you allow it when you sign in to Microsoft:
    you connect an account for the first time, tick it yourself.
 2. Sign in. Your chats are then read by themselves.
 
-If your sign-in already allows it, for example because you ticked **Teams as
-me**, there is **Switch on** instead.
+Signing in with **Teams as me** ticked allows it too: your chats are then read by
+themselves, also without the tick at **Teams chats**. If your sign-in already allowed
+it before oc8 could list chats, there is **Switch on** instead.
 
 **If Microsoft refuses,** your company does not let people allow this by
 themselves. Ask your Microsoft administrator to

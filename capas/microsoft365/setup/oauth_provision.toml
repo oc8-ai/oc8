@@ -16,9 +16,9 @@ drive_ids_field = "drive_ids"
 # again" answer from those tools.
 [optional_scopes.teams_as_me]
 label = "Teams as me"
-help = "Also let your agent read your Teams chats and channels and, after your approval, write there as you. Your organisation's administrator must have consented to reading channel messages (ChannelMessage.Read.All)."
+help = "Also let your agent read your Teams chats and channels and, after your approval, write there as you. Shows you and Oscar, and nobody else, your chats in the company overview too, without their text. Your organisation's administrator must have consented to reading channel messages (ChannelMessage.Read.All)."
 label_translations = { de = "Teams als ich" }
-help_translations = { de = "Dein Agent darf dann auch deine Teams-Chats und -Kanäle lesen und nach deiner Freigabe dort in deinem Namen schreiben. Die Administration deiner Organisation muss dem Lesen von Kanalnachrichten zugestimmt haben (ChannelMessage.Read.All)." }
+help_translations = { de = "Dein Agent darf dann auch deine Teams-Chats und -Kanäle lesen und nach deiner Freigabe dort in deinem Namen schreiben. Zeigt auch dir und Oscar, sonst niemandem, deine Chats in der Firmenübersicht, ohne ihren Text. Die Administration deiner Organisation muss dem Lesen von Kanalnachrichten zugestimmt haben (ChannelMessage.Read.All)." }
 scopes = [
     "Chat.ReadWrite",
     "ChannelMessage.Send",
