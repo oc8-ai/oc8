@@ -851,6 +851,11 @@ async def test_a_chat_is_stored_with_its_people(own: Own) -> None:
         assert roles.tuples().all() == [("with", 2)]
 
 
+async def test_a_feed_knows_what_its_login_was_granted(own: Own) -> None:
+    await own.once()
+    assert own.feed.logins[0].scopes == (SCOPE,)
+
+
 async def test_the_largest_chat_there_is_has_all_its_people(own: Own) -> None:
     """Teams lets 250 into one."""
     many = [Participant(f"p{n}@kunde.example", f"P{n}", "with") for n in range(251)]

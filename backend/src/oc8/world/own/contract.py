@@ -75,6 +75,8 @@ class OwnLogin:
     credential_type: str | None = None
     #: Of an OAuth login `access_token`; of another one its values, passwords included.
     fields: Mapping[str, str] = field(default_factory=dict, repr=False)
+    #: What an OAuth login was granted, as its provider names it. Empty: not known.
+    scopes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

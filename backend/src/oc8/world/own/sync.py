@@ -446,7 +446,10 @@ class _Pass:
         if not token:
             raise _Later("unreachable")
         return OwnLogin(
-            self.source.account, provider=login.provider, fields={"access_token": token}
+            self.source.account,
+            provider=login.provider,
+            fields={"access_token": token},
+            scopes=tuple(login.scopes or ()),
         )
 
     async def _read(self, registered: RegisteredFeed, login: OwnLogin) -> None:
