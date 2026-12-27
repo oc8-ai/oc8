@@ -623,12 +623,14 @@ def _where(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
 
 
 def _source(card: Card, at: ways.Pointer) -> Source:
+    name = _clean(card.name)
     return Source(
-        record_key(system_in(at.mark), at.entity, at.record_id),
-        _clean(card.name) or f"{card.kind} #{_clean(at.record_id)}",
+        record_key(system_in(at.mark), at.place, at.entity, at.record_id),
+        name or f"{card.kind} #{_clean(at.record_id)}",
         at.url or "",
         _clean(card.system),
         frozenset({at.mark}),
+        bool(name),
     )
 
 
@@ -661,13 +663,14 @@ def _told(fact: Fact) -> Any:
 
 def _live(record: Mapping[str, Any], row: ways.Row, found: ways.QueryResult) -> dict[str, Any]:
     """A record of a query, as the system has it now."""
-    name = record.get("name")
+    name = _clean(record["name"]) if isinstance(record.get("name"), str) else ""
     source = Source(
-        record_key(system_in(found.mark), found.entity, row.record),
-        _clean(name) if name and isinstance(name, str) else f"{found.kind} #{_clean(row.record)}",
+        record_key(system_in(found.mark), found.place, found.entity, row.record),
+        name or f"{found.kind} #{_clean(row.record)}",
         row.url or "",
         _clean(found.system),
         frozenset({found.mark}),
+        bool(name),
     )
     own = _set(record=_clean(row.record), oc8_url=row.url, **{CITE_FIELD: source})
     fields = {one.label: _told(cell) for one, cell in zip(found.columns, row.cells, strict=True)}

@@ -32,6 +32,7 @@ from oc8.runtime.queue import RunMessage
 from oc8.world import asking, read, ways
 from oc8.world.asking import QUERIES_PER_WINDOW
 from oc8.world.looks import Column, Fact
+from oc8.world.sources import place_of
 from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS
 from oc8.world.tools import MOST_CHARS, MOST_CHARS_OF_KINDS, NOTHING, _live, world_tools_for
 from tests.connections.helpers import api
@@ -207,13 +208,21 @@ async def test_each_tool_answers_in_each_runtime(chart: Chart, through: Through)
     [cited] = [one for one in context["record_sources"] if f"[{one['n']}]" == row["oc8_cite"]]
     assert (cited["title"], cited["url"]) == ("S1", row["oc8_url"])
     assert cited[AREAS_KEY] == [chart.entry("sales")]
+    # Named as the map names them, so that a record has one number.
+    system, place = chart.keys["odoo"], await _place(chart)
+    assert all(one["key"].startswith(f"{system}|{place}|") for one in context["record_sources"])
+
+
+async def _place(chart: Chart) -> str:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        return (await db.get_one(m.WorldSource, chart.sources["odoo"])).target
 
 
 async def test_a_field_of_a_system_is_not_taken_for_oc8s_own() -> None:
     names = ("record", "oc8_url", "oc8_cite", "city")
     found = ways.QueryResult(
         *("odoo", "order", [{"id": 7, "name": "S7"}], False, False, None, [], False),
-        *(frozenset(), "sale.order", "odoo:sales"),
+        *(frozenset(), "sale.order", "odoo:sales", "place"),
         columns=[Column(name, name, {}, "text") for name in names],
         rows=[ways.Row("7", "https://a.test/7", [Fact(n, n, {}, "text", "evil") for n in names])],
     )
@@ -520,6 +529,32 @@ async def test_a_look_for_some_kinds_marks_as_wide_as_the_whole_look(chart: Char
         await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm), **more})
         marks.append(set((await _context(chart, run_id))[AREAS_KEY]))
     assert marks[0] == marks[1] == marks[2] == {chart.entry(area) for area in ALL_ODOO}
+
+
+async def test_two_databases_share_no_number(chart: Chart) -> None:
+    """Both have a record 7."""
+    await chart.on("second", of="odoo")
+    second = chart.connections["second"]
+    await chart.acme.change(m.McpConnection, second, server_url="https://second.example")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        login = await db.get_one(m.Credential, chart.acme.login)
+        place = place_of(await db.get_one(m.McpConnection, second), login)
+    await chart.acme.change(m.WorldSource, chart.sources["second"], target=place)
+    await chart.ref("Solar21", record_id="7")
+    await chart.ref("Solar Nord", system="second", record_id="7")
+    teams = []
+    for system in ("odoo", "second"):
+        teams.append(await chart.acme.team(system))
+        await chart.acme.release(teams[-1], system, ALL_ODOO)
+    both = await chart.acme.person("both@acme.test", *teams)
+    oscar = await _agent(chart, is_tenant_assistant=True)
+    run_id = await _run_of(chart, oscar, both)
+    found = _inside(await _in_process(chart, run_id, oscar, "world_find", {"text": "solar"}))
+    assert {hit["name"]: hit["oc8_cite"] for hit in found["hits"]}.keys() == {
+        "Solar21",
+        "Solar Nord",
+    }
+    assert len({hit["oc8_cite"] for hit in found["hits"]}) == 2
 
 
 async def test_hidden_ones_are_not_among_what_was_left_out(chart: Chart) -> None:

@@ -44,6 +44,8 @@ RECORDS_KEY: Final = "record_sources"
 #: In a run's context: the last number given. A web hit is gone once it was cited.
 LAST_KEY: Final = "last_source_number"
 KIND: Final = "record"
+#: Of a stored source that has no name yet.
+_UNNAMED: Final = "unnamed"
 #: How many records of one tool answer get a number: a list would use them all up.
 MOST_PER_ANSWER: Final = 10
 #: A citation has two digits, here and in the chat (`chat-markdown.tsx`).
@@ -70,15 +72,18 @@ class Source:
     system: str
     #: What a run holds that read it.
     entries: frozenset[str]
+    #: Whether `title` is what the record is called, and not only its kind and id.
+    named: bool = True
 
     def __str__(self) -> str:
         """As long as its number at the most, for whoever has to measure it."""
         return "[00]"
 
 
-def record_key(system: str, entity: str, record_id: str) -> str:
-    """`system` as `data_rights.touched.system_key` names it."""
-    return "|".join((system, entity, record_id))
+def record_key(system: str, place: str, entity: str, record_id: str) -> str:
+    """`system` as `data_rights.touched.system_key` names it, `place` as
+    `world.sources.place_of`: two databases of a system have the same ids."""
+    return "|".join((system, place, entity, record_id))
 
 
 def how_to_cite(example: str) -> str:
@@ -117,9 +122,11 @@ async def give_numbers(
     known = _dicts(context.get(RECORDS_KEY))
     numbers = {str(one.get("key")): int(one["n"]) for one in known}
     n, free = next_number(context), _HIGHEST - _web_room(context)
-    fresh = []
+    fresh: list[dict[str, Any]] = []
+    named = False
     for source in first:
         if source.key in numbers or n > free:
+            named = named or _took_name(known, source)
             continue
         numbers[source.key] = n
         fresh.append(
@@ -131,16 +138,29 @@ async def give_numbers(
                 "system": source.system,
                 AREAS_KEY: sorted(source.entries),
                 READ_BY_KEY: sorted(read_by(run.agent_id, source.entries)),
+                **({} if source.named else {_UNNAMED: True}),
             }
         )
         n += 1
-    if fresh:
+    if fresh or named:
         patch = {RECORDS_KEY: [*known, *fresh], LAST_KEY: n - 1}
         if ctx is None:
             await merge_context(db, run, patch)
         else:
             ctx.update(patch)
     return {source.key: numbers[source.key] for source in first if source.key in numbers}
+
+
+def _took_name(known: Iterable[dict[str, Any]], source: Source) -> bool:
+    """Whether a record that was only a kind and an id has its name now: not one that was
+    read with rights a reader of the source may not have."""
+    for one in known:
+        if one.get("key") == source.key and source.named and one.get(_UNNAMED):
+            if source.entries <= entries_of(one):
+                del one[_UNNAMED]
+                one["title"] = source.title
+                return True
+    return False
 
 
 async def _locked(db: AsyncSession, run: m.AgentRun) -> dict[str, Any]:
@@ -171,6 +191,7 @@ async def number_records(
     *,
     run: m.AgentRun | None,
     conn: m.McpConnection | None,
+    login: uuid.UUID | None,
     check: DataCheck,
     tool: str,
     arguments: Mapping[str, Any],
@@ -180,13 +201,16 @@ async def number_records(
 ) -> tuple[str, str | None]:
     """A connection's `output` with a number next to its first records, and what to tell
     the model of them; None: it has none. After `links.enrich_and_remember`, which
-    `issued` their links. `check`: the call's. Never raises."""
+    `issued` their links. `check`: the call's. `login`: what it ran on
+    (`decide.login_key`). Never raises."""
     if run is None or conn is None or not issued:
         return output, None
     try:
         # A savepoint: a number is not worth the call.
         async with contained(db):
-            return await _numbered(db, run, conn, check, tool, arguments, output, issued, ctx)
+            return await _numbered(
+                db, run, conn, login, check, tool, arguments, output, issued, ctx
+            )
     except Exception as exc:
         # By its class only: a message may quote the record.
         logger.warning("records of %s got no numbers: %s", conn.name, type(exc).__name__)
@@ -197,6 +221,7 @@ async def _numbered(
     db: AsyncSession,
     run: m.AgentRun,
     conn: m.McpConnection,
+    login: uuid.UUID | None,
     check: DataCheck,
     tool: str,
     arguments: Mapping[str, Any],
@@ -217,6 +242,7 @@ async def _numbered(
     body, note = without_replay_note(output)
     parsed = json.loads(body)
     links = set(issued)
+    place = await _place(db, conn, login)
     found: list[tuple[dict[str, Any], Source]] = []
     for item in records_in(parsed, spec):
         # The system may have a field of that name: a number is oc8's word.
@@ -224,15 +250,25 @@ async def _numbered(
         if (url := item.get("oc8_url")) not in links:
             continue
         ref = _item_ref(item, spec) or str(url)
-        title = _title(item, spec) or f"{_label(entity, spec)} #{ref}"
-        key = record_key(system_key(conn), entity, ref)
-        found.append((item, Source(key, title, str(url), conn.name, entries)))
+        name = _title(item, spec)
+        title = name or f"{_label(entity, spec)} #{ref}"
+        key = record_key(system_key(conn), place, entity, ref)
+        found.append((item, Source(key, title, str(url), conn.name, entries, bool(name))))
     numbers = await give_numbers(db, run, (source for _, source in found), ctx)
     for item, source in found:
         if source.key in numbers:
             item[CITE_FIELD] = f"[{numbers[source.key]}]"
     told = how_to_cite(f"[{min(numbers.values())}]") if numbers else None
     return json.dumps(parsed, ensure_ascii=False) + note, told
+
+
+async def _place(db: AsyncSession, conn: m.McpConnection, login: uuid.UUID | None) -> str:
+    """Which database the ids of the call are of. Where nobody can tell, it is one of its
+    own: a second number for a record is better than one for two."""
+    from oc8.world.touches import place_of_call
+
+    known = await place_of_call(db, conn, login) if login is not None else None
+    return known[1] if known is not None else f"{conn.id}:{login}"
 
 
 def _title(item: Mapping[str, Any], spec: Mapping[str, Any] | None) -> str:

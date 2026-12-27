@@ -24,7 +24,7 @@ from oc8.data_rights.asker import OUTSIDE, UNIDENTIFIED
 from oc8.data_rights.decide import DataCheck, entries_read
 from oc8.modelrouter import ToolCall
 from oc8.records import sources
-from oc8.records.sources import Source, give_numbers, in_words, run_sources
+from oc8.records.sources import Source, give_numbers, in_words, record_key, run_sources
 from oc8.runtime.run_context import merge_context
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers
@@ -161,6 +161,48 @@ async def test_the_map_and_the_system_name_a_record_alike(nora: Citing) -> None:
     assert "Cite" in seen.text
     await nora.goes_on()
     assert _cites(await nora.reads()) == [1]
+
+
+def test_a_key_names_the_system_its_database_the_kind_and_the_id() -> None:
+    parts = ("odoo", "first", "contact", "1")
+    keys = {record_key(*parts[:n], "x", *parts[n + 1 :]) for n in range(4)}
+    assert len(keys | {record_key(*parts)}) == 5
+
+
+async def test_one_id_in_two_kinds_or_two_databases_is_no_one_record(nora: Citing) -> None:
+    await nora.open()
+    assert _cites(await nora.reads()) == [1]
+    await nora.goes_on()
+    nora.bridge.answer = json.dumps({"record": {"id": 1, "name": "INV-1"}})
+    seen = await nora.call("get_record", {**READ, "record_id": 1})
+    assert _cites(seen.text) == [2]
+    await nora.goes_on()
+    async with nora.world.app_session(nora.world.tenant) as db:
+        login = await db.get_one(m.Credential, nora.org_login)
+        login.field_values = {**login.field_values, "database": "second"}
+    nora.bridge.answer = json.dumps({"record": {"id": 1, "name": "Solaris GmbH"}})
+    assert _cites(await nora.reads()) == [3]
+    named = {one["n"]: one["title"] for one in (await nora.run()).context["record_sources"]}
+    assert named == {1: "Solar21", 2: "INV-1", 3: "Solaris GmbH"}
+
+
+async def test_a_record_takes_its_name_once_it_is_known(desk: Citing) -> None:
+    await desk.open()
+
+    async def reads(name: str, *entries: str, named: bool = True) -> str:
+        source = Source("k", name, "", "odoo", frozenset(entries), named)
+        async with desk.world.app_session(desk.world.tenant) as db:
+            run = await db.get_one(m.AgentRun, desk.run_id)
+            assert await give_numbers(db, run, [source]) == {"k": 1}
+        [one] = (await desk.run()).context["record_sources"]
+        return str(one["title"])
+
+    assert await reads("Contact #1", "a", named=False) == "Contact #1"
+    # Read on other rights, as an own login: not for all who may see the source.
+    assert await reads("Private", "a", "b") == "Contact #1"
+    assert await reads("Solar21", "a") == "Solar21"
+    assert await reads("Contact #1", "a", named=False) == "Solar21"
+    assert await reads("Another", "a") == "Solar21"
 
 
 async def test_numbers_go_on_after_the_web_hits(nora: Citing) -> None:

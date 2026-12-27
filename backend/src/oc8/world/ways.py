@@ -124,6 +124,8 @@ class Pointer:
     url: str | None
     #: As `SeenRef` has it.
     mark: str
+    #: Which records of the system the id means (`sources.place_of`).
+    place: str
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,8 @@ class QueryResult:
     #: What the records are to their system, and the mark of what it said of them.
     entity: str
     mark: str
+    #: As of a `Pointer`.
+    place: str
     #: `records` as they are shown, in their order.
     columns: list[Column] = field(default_factory=list)
     rows: list[Row] = field(default_factory=list)
@@ -550,7 +554,7 @@ async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
         if (look := sight.looks.get(source.id)) is not None:
             url = look.url(sight, ref)
     system = sight.systems[source.id]
-    return Pointer(system, ref.entity, ref.record_id, tool, arguments, url, ref.mark)
+    return Pointer(system, ref.entity, ref.record_id, tool, arguments, url, ref.mark, source.target)
 
 
 async def pointers(
@@ -705,6 +709,7 @@ async def run_query(
         sight.own_marks | made_from | (_everything(sight) if not records else frozenset()),
         query.entity,
         mark,
+        asking.source.target,
         columns,
         rows,
     )
