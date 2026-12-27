@@ -32,8 +32,9 @@ def _without_statistics(conn: sa.Connection) -> set[tuple[str, str]]:
             "WHERE attstattarget = 0 AND attnum > 0 AND attrelid::regclass::text LIKE 'world_%'"
         )
     )
-    # That one came later (0196).
-    return {(table, column) for table, column in rows if table != "world_note"}
+    # These came later (0196, 0197).
+    later = ("world_note", "world_own_")
+    return {(table, column) for table, column in rows if not table.startswith(later)}
 
 
 def _indexes(conn: sa.Connection) -> list[str]:
