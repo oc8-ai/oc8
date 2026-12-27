@@ -54,6 +54,18 @@ ALLOWED: dict[str, str] = {
         "agent rows behind `authorize_agent_write` (_editable_agent; the inbox "
         "decoration only for agents `writable_agents` admits)"
     ),
+    "records/sources.py": (
+        "the run's own agent, to judge which of its sources the asker may be told of "
+        "(`seen_of_a_record`); nothing of the row is kept or shown"
+    ),
+    "chat/told.py": (
+        "the agents that wrote the answers of a chat the person has open already, to judge "
+        "which sources they may see; nothing of the row is kept or shown"
+    ),
+    "world/given.py": (
+        "the run's own agent, through whose login the thing it was given is read; nothing "
+        "of the row is kept or shown"
+    ),
     "world/touches.py": (
         "whether a run's agent is somebody's own, so that nothing of it is noted, and "
         "which login the agent would get; nothing of either row is kept or shown"
