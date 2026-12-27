@@ -204,6 +204,9 @@ export interface Approval {
   // What the card says is not for this reader: title, detail, options and the
   // rest are empty. Who asks, where and since when stay.
   contentHidden?: boolean;
+  // `contentHidden`, and the reader decides it all the same: it rests on a
+  // member's own mails or appointments, which are told to nobody else.
+  ownWithheld?: boolean;
   // "Immer erlauben" adds a visible rule to the agent (the caller may edit
   // it, and a plain hold raised the card); false: a personal approval only.
   alwaysAllowAsRule?: boolean;

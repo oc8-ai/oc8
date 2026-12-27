@@ -13,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import classify_tier
 from oc8.agent.rehearsal import decide
+from oc8.api.v1._serializers import approval_to_dto, reader_limits
 from oc8.approvals.content import hidden_cards
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_member
-from oc8.channels.dispatch import _may_not_read
+from oc8.channels.dispatch import OWN_WAITS, WAITS, _may_not_read
 from oc8.connections.login import asker_with_own_login
 from oc8.data_rights.asker import AUTOMATIC, Asker, asker_stamp, resolve_asker
 from oc8.data_rights.touched import AREAS_KEY, entries_of
@@ -356,21 +357,37 @@ async def test_who_decides_a_card_does_not_read_it_there(
         ]
         db.add_all(cards)
         await db.flush()
-        for who, hidden in ((chart.acme.admin, {cards[0].id}), (anna, set())):
+        # Who does not decide it hears no more than of any other that is hidden.
+        for who, may, hidden, own in (
+            (chart.acme.admin, True, {cards[0].id}, {cards[0].id}),
+            (chart.acme.admin, False, {card.id for card in cards}, set()),
+            (anna, True, set(), set()),
+        ):
+            decides.return_value = may
             member = await db.get_one(m.OrgMember, who)
             scope = await scope_for_member(db, member)
             reader = HumanActor(principal=principal, member=member, scope=scope)
             assert await hidden_cards(db, cards, reader=reader) == hidden
+            limits = await reader_limits(db, cards, reader=reader)
+            told = [approval_to_dto(card, limits) for card in cards]
+            assert {uuid.UUID(one.id) for one in told if one.own_withheld} == own
+            assert all(one.content_hidden and not one.title for one in told if one.own_withheld)
+        cards[0].status = "approved"
+        decides.return_value = True
+        limits = await reader_limits(db, cards, reader=reader)
+        assert not approval_to_dto(cards[0], limits).own_withheld
 
 
 async def test_nor_on_a_messenger(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
     anna, nora = await chart.person("anna"), await _agent(chart)
     run_id = await _that_read_it(chart, nora, anna)
     boss = m.ApprovalChannelBinding(id=uuid.uuid4(), member_id=chart.acme.admin)
+    looks_on = m.ApprovalChannelBinding(id=uuid.uuid4(), member_id=await chart.person("ben"))
     decides = AsyncMock(return_value=[chart.acme.admin])
     monkeypatch.setattr("oc8.notifications.events.approval_deciders", decides)
     async with chart.acme.app_session(chart.acme.tenant) as db:
-        for payload, unread in (({"run_id": str(run_id)}, {boss.id}), ({}, set())):
+        own = {boss.id: OWN_WAITS, looks_on.id: WAITS}
+        for payload, unread in (({"run_id": str(run_id)}, own), ({}, {})):
             card = m.ApprovalRequest(
                 tenant_id=chart.acme.tenant,
                 agent_id=nora.id,
@@ -381,4 +398,4 @@ async def test_nor_on_a_messenger(chart: Chart, monkeypatch: pytest.MonkeyPatch)
             )
             db.add(card)
             await db.flush()
-            assert await _may_not_read(db, card, [boss]) == unread
+            assert await _may_not_read(db, card, [boss, looks_on]) == unread

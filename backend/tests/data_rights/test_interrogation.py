@@ -260,3 +260,18 @@ async def test_oscar_reads_a_persons_own_in_a_followup_that_counts_as_them(
     [answer] = world.map_told
     assert holds_marker(answer) is counts, await world.story()
     assert ("is not available in this run" in answer) is not counts
+
+
+async def test_who_decides_without_a_persons_own_is_told_so(world: Org) -> None:
+    """Mara decides for Nora's department, and nobody but Anna reads Anna's mails."""
+    await map_personal._handed_on(world, map_personal.DECIDE)
+    [card] = (await world.get("mara", "/approvals")).json()
+    assert card["ownWithheld"] and card["contentHidden"] and card["title"] == ""
+    await world.asks("mara", [("list_pending_approvals", {})], agent=world.oscar)
+    assert "they would decide without seeing them" in await world.story()
+    decided = await world.post(
+        "mara", f"/approvals/{card['id']}/decision", {"decision": "reject", "reason": "Ask me"}
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["status"] == "rejected" and not decided.json()["ownWithheld"]
+    assert not world.leaks()

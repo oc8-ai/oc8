@@ -110,7 +110,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const [sentEdit, setSentEdit] = useState<Record<string, unknown> | null>(null);
   const withheld = !!approval.contentHidden;
   const mayDecide =
-    !withheld &&
+    (!withheld || !!approval.ownWithheld) &&
     mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
   const held = approval.toolArguments ?? {};
   const message = messageShape(held);
@@ -273,7 +273,7 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
         )
       )}
 
-      {withheld && <ContentWithheld className="mt-3" />}
+      {withheld && <ContentWithheld own={approval.ownWithheld} className="mt-3" />}
       <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (

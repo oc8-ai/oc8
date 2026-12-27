@@ -13,7 +13,7 @@ from sqlalchemy import not_, select
 from oc8 import models as m
 from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
-from oc8.approvals.content import hidden_cards
+from oc8.approvals.content import kept_from
 from oc8.approvals.repo import SYSTEM_CHANGED
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
@@ -280,6 +280,8 @@ class ApprovalNames:
     others_chats: frozenset[uuid.UUID] = frozenset()
     #: Cards whose content is not for the reader (`approvals.content`).
     hidden: frozenset[uuid.UUID] = frozenset()
+    #: Those of them the reader decides without what is a member's own.
+    own_withheld: frozenset[uuid.UUID] = frozenset()
 
 
 _NO_NAMES = ApprovalNames()
@@ -387,6 +389,7 @@ async def resolve_approval_names(
         turns=await _turns(),
         others_chats=limits.others_chats,
         hidden=limits.hidden,
+        own_withheld=limits.own_withheld,
     )
 
 
@@ -395,11 +398,13 @@ async def reader_limits(
 ) -> ApprovalNames:
     """No names, only what of these cards is not for the reader: enough for the
     answer to a decision, whose caller knows what it was about."""
+    kept = await kept_from(db, rows, reader=reader)
     return ApprovalNames(
         others_chats=await cards_of_others_chats(
             db, rows, reader.member.id if reader is not None else None
         ),
-        hidden=await hidden_cards(db, rows, reader=reader),
+        hidden=kept.hidden,
+        own_withheld=kept.own,
     )
 
 
@@ -503,6 +508,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             # A state of the card, like `status`: it quotes nothing.
             system_changed=payload.get(SYSTEM_CHANGED) is True,
             content_hidden=True,
+            own_withheld=a.id in resolved.own_withheld,
         )
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
     # `channel_handles` into it (which messenger accounts were notified), and the

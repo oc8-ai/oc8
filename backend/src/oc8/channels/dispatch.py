@@ -175,27 +175,39 @@ def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
 
 
 #: All a notice says to somebody who may not read the card.
-_WAITS: Final = "Eine Entscheidung wartet"
+WAITS: Final = "Eine Entscheidung wartet"
+#: For who decides it without what is somebody's own (`approvals.content.Kept`).
+OWN_WAITS: Final = (
+    "Eine Entscheidung wartet. Etwas aus den eigenen Mails oder Terminen einer Person wird "
+    "dir nicht gezeigt. Du entscheidest, ohne es zu sehen."
+)
 _WAS_ASKED: Final = "Eine Freigabe"
 
 
 async def _may_not_read(
     db: AsyncSession, approval: m.ApprovalRequest, people: list[m.ApprovalChannelBinding]
-) -> set[uuid.UUID]:
+) -> dict[uuid.UUID, str]:
     """The bindings of those who may not read what the card says
-    (`approvals.content`): a seat that only looks on is told of it too, and a
-    decided card is no longer its deciders'."""
+    (`approvals.content`), and what they are told in its place: a seat that only
+    looks on is told of it too, and a decided card is no longer its deciders'."""
     from oc8.approvals.content import rests_on_own, withheld_from
     from oc8.notifications.events import approval_deciders
 
     unread = {
-        person.id
+        person.id: WAITS
         for person in people
         if await withheld_from(db, [approval], member_id=person.member_id)
     }
-    if unread and approval.status == "pending" and not await rests_on_own(db, [approval]):
+    if unread and approval.status == "pending":
         deciders = set(await approval_deciders(db, approval))
-        unread -= {person.id for person in people if person.member_id in deciders}
+        own = bool(await rests_on_own(db, [approval]))
+        for person in people:
+            if person.id not in unread or person.member_id not in deciders:
+                continue
+            if own:
+                unread[person.id] = OWN_WAITS
+            else:
+                del unread[person.id]
     return unread
 
 
@@ -376,7 +388,7 @@ async def _announce_to(
                     continue
                 personal = outgoing
                 if person.id in unread:
-                    personal = notice.without_content(_WAITS)
+                    personal = notice.without_content(unread[person.id])
                 elif (
                     caps.renders_hint
                     and not outgoing.content_withheld

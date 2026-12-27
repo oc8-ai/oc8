@@ -161,15 +161,31 @@ async def rests_on_own(
     return frozenset(found)
 
 
+@dataclass(frozen=True)
+class Kept:
+    """Of some cards, what is not told to a reader."""
+
+    hidden: frozenset[uuid.UUID]
+    #: Those of `hidden` they are to decide all the same, without what is somebody's own.
+    #: They have to be told that this is missing.
+    own: frozenset[uuid.UUID] = frozenset()
+
+
 async def hidden_cards(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest], *, reader: DecisionActor | None
 ) -> frozenset[uuid.UUID]:
     """Those of `cards` whose content the reader does not get. None: somebody
     who is no member."""
+    return (await kept_from(db, cards, reader=reader)).hidden
+
+
+async def kept_from(
+    db: AsyncSession, cards: Sequence[m.ApprovalRequest], *, reader: DecisionActor | None
+) -> Kept:
     member_id = reader.member.id if reader is not None else None
     withheld = await withheld_from(db, cards, member_id=member_id)
     if reader is None or not withheld:
-        return withheld
+        return Kept(withheld)
     # Imported here: the funnel asks this module what a card's work read.
     from oc8.approvals.service import may_decide_approval
 
@@ -178,10 +194,11 @@ async def hidden_cards(
     decides: dict[tuple[object, ...], bool] = {}
     own = await rests_on_own(db, [c for c in cards if c.id in withheld and c.status == "pending"])
     hidden: set[uuid.UUID] = set()
+    undecided: set[uuid.UUID] = set()
     for card in cards:
         if card.id not in withheld:
             continue
-        if card.status == "pending" and card.id not in own:
+        if card.status == "pending":
             alike = (
                 card.department_id,
                 card.action_type,
@@ -191,10 +208,12 @@ async def hidden_cards(
             )
             if alike not in decides:
                 decides[alike] = await may_decide_approval(db, card, actor=reader)
-            if decides[alike]:
+            if decides[alike] and card.id not in own:
                 continue
+            if decides[alike]:
+                undecided.add(card.id)
         hidden.add(card.id)
-    return frozenset(hidden)
+    return Kept(frozenset(hidden), frozenset(undecided))
 
 
 async def hidden_of_told(

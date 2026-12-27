@@ -4102,6 +4102,11 @@ _LOCK_NOT_AVAILABLE = "55P03"
 
 #: Stands for the title of a card about data the person may not see.
 _NOT_SHARED = "(not shared with this person)"
+#: They decide it all the same (`approvals.content.Kept`).
+_OWN_KEPT = (
+    "(rests on a member's own mails or appointments, which are withheld: tell the person that "
+    "they would decide without seeing them)"
+)
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
 
@@ -5942,17 +5947,20 @@ async def execute_control_tool(
         # The titles go to a model, so deciding a card is not enough to have
         # them read here (`approvals.content`, R98), and this run holds what
         # the ones it is told are about.
-        from oc8.approvals.content import mark_behind, withheld_from
+        from oc8.approvals.content import kept_from, mark_behind, withheld_from
         from oc8.data_rights.touched import take_over
 
         withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
+        without_own = (await kept_from(db, rows, reader=agent_actor)).own
         told = await mark_behind(db, [r for r in rows if r.id not in withheld])
         listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
         if listing is not None and told.entries:
             await take_over(db, listing, told.entries, readers=told.readers)
+        said = {r.id: _NOT_SHARED for r in rows if r.id in withheld} | dict.fromkeys(
+            without_own, _OWN_KEPT
+        )
         lines = [
-            f"- {r.id} | {_NOT_SHARED if r.id in withheld else r.title} | {r.action_type}"
-            f" | department {r.department_id}"
+            f"- {r.id} | {said.get(r.id, r.title)} | {r.action_type} | department {r.department_id}"
             for r in rows
         ]
         return ControlOutcome(output="\n".join(lines))

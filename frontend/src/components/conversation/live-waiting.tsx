@@ -14,7 +14,7 @@ import { MessageCircleQuestion, ShieldQuestion } from "lucide-react";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { useMay } from "@/lib/governance-hooks";
 import { useApprovals, useClarifications } from "@/lib/hooks";
-import { useWithheldText } from "@/lib/content-withheld";
+import { useApprovalWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 
 import { waitingItems } from "./live-waiting-items";
@@ -34,7 +34,7 @@ export function LiveWaiting({
   // Live: `approval.*` events and a run parking on a question refresh both.
   const approvals = useApprovals("pending", { enabled: may("approval:view") });
   const clarifications = useClarifications();
-  const withheld = useWithheldText();
+  const withheld = useApprovalWithheldText();
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
 
@@ -64,7 +64,7 @@ export function LiveWaiting({
           </p>
           <ul className="space-y-1">
             {items.slice(0, MAX_ROWS).map((item) => {
-              const title = item.withheld ? withheld : item.title;
+              const title = item.withheld || item.ownWithheld ? withheld(item) : item.title;
               const Icon = item.kind === "approval" ? ShieldQuestion : MessageCircleQuestion;
               return (
                 <li

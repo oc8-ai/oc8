@@ -9245,6 +9245,9 @@ msgstr ""
 msgid "Something changed meanwhile. Please review again."
 msgstr ""
 
+msgid "Something from a member's own mails or appointments is withheld here. You decide without seeing it."
+msgstr ""
+
 msgid "Something is missing in the login. Complete it under Connections."
 msgstr ""
 
@@ -10017,6 +10020,9 @@ msgid "The chat was not renamed. Try again."
 msgstr ""
 
 msgid "The check failed. Please try again."
+msgstr ""
+
+msgid "The choice is between things you cannot see. You can only reject it, and say why."
 msgstr ""
 
 msgid "The choices could not be read from the connection. Type the value."
