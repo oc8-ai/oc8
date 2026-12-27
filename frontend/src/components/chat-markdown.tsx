@@ -31,6 +31,8 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { Check, Copy, ExternalLink, Image as ImageIcon } from "lucide-react";
 
+import { citations } from "@/components/citations";
+import { CitationMark, CitedSources } from "@/components/cited";
 import { ArtifactCard } from "@/components/conversation/artifacts/artifact-card";
 import { useArtifacts } from "@/components/conversation/artifacts/context";
 import { extractArtifacts, type Artifact } from "@/components/conversation/artifacts/extract";
@@ -51,10 +53,7 @@ import type { ChatSourceDTO } from "@/lib/hooks-chat";
 import { useT } from "@/lib/i18n";
 import { browserHost, useVerifiedLinks, type LinkVerdict } from "@/lib/record-links";
 import { cn } from "@/lib/utils";
-
-function isHttp(href: string | undefined): href is string {
-  return !!href && /^https?:\/\//i.test(href);
-}
+import { isWebAddress } from "@/lib/web-address";
 
 /** Whether an answer's http(s) href may be clickable. One the browser cannot
  *  parse never is. Otherwise it is recorded in `asked` and needs the server's
@@ -285,13 +284,9 @@ function ExternalImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-const CITATION = /\[(\d{1,2})\](?!\()/g;
-// Fenced blocks (closed or still streaming) and inline code spans: `[1]`
-// there is code (an index), never a citation; and a dollar there is no math.
+// Fenced blocks (closed or still streaming) and inline code spans: a dollar
+// there is no math.
 const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
-// The same, and `$$` math (after `mathInProse`, all math is): `[1]` there
-// is part of a formula.
-const CODE_OR_MATH = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$))/;
 const BLANK_LINE = /\n[ \t]*\n/;
 
 /** A formula's lines, each kept inside the list item or quote: a fenced
@@ -398,23 +393,22 @@ function withMath(text: string): string {
     .join("");
 }
 
-function withCitations(text: string, count: number): string {
-  if (count === 0) return text;
-  return text
-    .split(CODE_OR_MATH)
-    .map((part, i) =>
-      i % 2 === 1
-        ? part
-        : part.replace(CITATION, (whole, n: string) =>
-            Number(n) >= 1 && Number(n) <= count ? `[\\[${n}\\]](#cite-${n})` : whole,
-          ),
-    )
-    .join("");
+function withCitations(text: string, cited: ReadonlySet<number>): string {
+  if (cited.size === 0) return text;
+  let out = "";
+  let end = 0;
+  for (const { at, n } of citations(text)) {
+    if (!cited.has(n)) continue;
+    const mark = text.indexOf("]", at) + 1;
+    out += `${text.slice(end, at)}[\\[${n}\\]](#cite-${n})`;
+    end = mark;
+  }
+  return out + text.slice(end);
 }
 
 /** A block's markdown as it is parsed: math, then citations. */
-function prepare(block: string, count: number): string {
-  return withCitations(withMath(block), count);
+function prepare(block: string, cited: ReadonlySet<number>): string {
+  return withCitations(withMath(block), cited);
 }
 
 /** Holds a formula outside code (prepared markdown, where all math is `$$`). */
@@ -527,8 +521,8 @@ const READING = "chat-prose min-w-0 [overflow-wrap:anywhere]";
 export function ChatMarkdown({
   text,
   className,
-  sources = [],
-  onCitation,
+  sources: ownSources,
+  onCitation: ownCitation,
   onObjectClick,
   streaming = false,
   messageId,
@@ -561,6 +555,10 @@ export function ChatMarkdown({
   reading?: boolean;
 }) {
   const t = useT();
+  // A text in a component cites the sources of the answer around it.
+  const around = useContext(CitedSources);
+  const sources = ownSources ?? around.sources;
+  const onCitation = ownCitation ?? around.onCitation;
   const plainLinks = !memberAuthored && (streaming || !messageId);
   // The hrefs the `a` renderer met, collected while the blocks render --
   // exactly what the parser produced, after react-markdown's own URL
@@ -605,24 +603,10 @@ export function ChatMarkdown({
       },
       a: ({ href, children }) => {
         const cite = /^#cite-(\d+)$/.exec(href ?? "");
-        if (cite) {
-          const n = Number(cite[1]);
-          const title = latest.current.sources.find((s) => s.n === n)?.title ?? "";
-          return (
-            <sup>
-              <button
-                type="button"
-                onClick={() => latest.current.onCitation?.(n)}
-                aria-label={t(`Source ${n}: ${title}`, `Quelle ${n}: ${title}`)}
-                className={cn(
-                  "rounded-md px-0.5 font-mono text-xs text-primary hover:underline",
-                  FOCUS,
-                )}
-              >
-                [{n}]
-              </button>
-            </sup>
-          );
+        const { sources, onCitation } = latest.current;
+        // A model may write such a link itself.
+        if (cite && sources.some((s) => s.n === Number(cite[1]))) {
+          return <CitationMark n={Number(cite[1])} sources={sources} onCitation={onCitation} />;
         }
         const object = href ? parseObjectUrl(href) : null;
         if (object) {
@@ -646,7 +630,7 @@ export function ChatMarkdown({
             </a>
           );
         }
-        if (!isHttp(href)) return <span>{children}</span>;
+        if (!isWebAddress(href)) return <span>{children}</span>;
         const now = latest.current;
         if (!now.memberAuthored) {
           // Unchecked text: no link the member could follow before it is checked.
@@ -702,27 +686,29 @@ export function ChatMarkdown({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const artifacts = useMemo(() => artifactsNow, [artifactsKey]);
 
-  const count = sources.length;
+  const numbers = sources.map((s) => s.n).join();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `numbers` is what of them counts
+  const cited = useMemo(() => new Set(sources.map((s) => s.n)), [numbers]);
   const blocks = useMemo(() => splitBlocks(text), [text]);
   const last = blocks.length - 1;
   // Finished blocks are prepared once each, not again for every new word.
-  const prepared = useRef<{ count: number; byBlock: Map<string, string> }>({
-    count,
+  const prepared = useRef<{ cited: ReadonlySet<number>; byBlock: Map<string, string> }>({
+    cited,
     byBlock: new Map(),
   });
   const done = useMemo(() => {
-    const before = prepared.current.count === count ? prepared.current.byBlock : new Map();
+    const before = prepared.current.cited === cited ? prepared.current.byBlock : new Map();
     const byBlock = new Map<string, string>();
     const out = blocks.slice(0, -1).map((block) => {
-      const markdown = before.get(block) ?? prepare(block, count);
+      const markdown = before.get(block) ?? prepare(block, cited);
       byBlock.set(block, markdown);
       return markdown;
     });
-    prepared.current = { count, byBlock };
+    prepared.current = { cited, byBlock };
     return out;
-  }, [blocks, count]);
+  }, [blocks, cited]);
   const tail =
-    last >= 0 ? prepare(streaming ? stabilizeTail(blocks[last]) : blocks[last], count) : "";
+    last >= 0 ? prepare(streaming ? stabilizeTail(blocks[last]) : blocks[last], cited) : "";
   // A ```mermaid block still being written shows its source, not a diagram.
   const openFenceAt = streaming ? openCodeFenceAt(tail) : null;
   const math = useKatex(hasMath(tail) || done.some(hasMath));

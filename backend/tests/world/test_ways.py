@@ -26,14 +26,15 @@ from oc8.data_rights.touched import OUTSIDE_WORDS
 from oc8.db.engine import get_engine
 from oc8.secrets.service import SecretNotFound
 from oc8.world import ways
+from oc8.world.looks import NO_LOOK
 from oc8.world.read import visible_refs
 from oc8.world.sources import mapped, place_of
-from oc8.world.ways import Nothing, Offered, QueryResult, offered, pointer, run_query, system_map
+from oc8.world.ways import Nothing, Offered, QueryResult, offered, pointers, run_query, system_map
 from tests.connections.helpers import enable_plugin_row
 from tests.data_rights.rights import ALL_ODOO, in_days, odoo
 from tests.world.chart import ENTITIES, Chart
 from tests.world.source import MARKER
-from tests.world.test_read import _call
+from tests.world.test_read import _call, statements
 from tests.world.test_sight import REACH, _agent, _login_for, _rule, _rules, _team_of, _when
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
@@ -880,7 +881,7 @@ async def test_no_session_is_held_while_a_query_is_counted_or_a_login_checked(
 
         return validate
 
-    monkeypatch.setattr("oc8.api.v1.world.take_within", count)
+    monkeypatch.setattr("oc8.world.asking.take_within", count)
     monkeypatch.setattr("oc8.credentials.service._load_validator", validator)
     monkeypatch.setattr("oc8.credentials.service._guard_url_fields", lambda *_: look("address"))
     chart.bridge.fails = McpToolError(MARKER)
@@ -909,7 +910,7 @@ async def test_a_validator_that_does_not_load_is_no_refused_login(
 async def test_how_often_a_person_asks_is_limited(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("oc8.api.v1.world.QUERIES_PER_WINDOW", 2, raising=False)
+    monkeypatch.setattr("oc8.world.asking.QUERIES_PER_WINDOW", 2, raising=False)
     firm = await chart.ref("Solar21")
     await _holds(chart, firm)
     for name in ("anna", "ben"):
@@ -1160,7 +1161,8 @@ async def _yes(*_: Any) -> bool:
 
 async def _pointer(chart: Chart, who: uuid.UUID, ref: uuid.UUID) -> ways.Pointer:
     async with chart.asks(who) as (db, sight):
-        return await pointer(db, sight, (await visible_refs(db, sight, [ref]))[ref])
+        assert ref in await visible_refs(db, sight, [ref])
+        return (await pointers(db, sight, [ref]))[ref]
 
 
 async def test_a_pointer_says_how_to_reach_a_record(chart: Chart) -> None:
@@ -1184,6 +1186,19 @@ async def test_a_pointer_says_how_to_reach_a_record(chart: Chart) -> None:
     assert (await _pointer(chart, ben, bill)).url == found.url
     # And none by a guess where nobody can say the address.
     assert (await _pointer(chart, anna, bill)).url is None
+
+
+async def test_many_pointers_cost_what_one_does(chart: Chart) -> None:
+    refs = [await chart.ref(f"Firm {n}") for n in range(6)]
+    anna = await _person(chart, "anna", *ALL_ODOO)
+    async with chart.asks(anna) as (db, sight):
+        assert len(await pointers(db, sight, refs)) == 6
+        cost = []
+        for some in (refs[:1], refs):
+            with statements() as made:
+                assert len(await pointers(db, sight, some)) == len(some)
+            cost.append(len(made))
+    assert cost[0] == cost[1]
 
 
 async def test_a_pointer_takes_no_example_address(chart: Chart) -> None:
@@ -1248,7 +1263,7 @@ async def test_the_endpoints_send_no_word_of_what_an_answer_was_made_from(chart:
     answer = await _call(chart, "POST", f"/things/{firm}/queries/quotes_and_orders", who)
     assert answer.status_code == 200, answer.text
     body = answer.json()
-    assert [record["name"] for record in body.pop("records")] == ["S1"]
+    assert [row["record"] for row in body.pop("rows")] == ["1"] and body.pop("columns")
     assert body == {
         "system": "odoo",
         "kind": "order",
@@ -1256,6 +1271,74 @@ async def test_the_endpoints_send_no_word_of_what_an_answer_was_made_from(chart:
     }
     for one in (systems, queries, answer):
         assert "madeFrom" not in one.text and "made_from" not in one.text
+
+
+async def test_an_answer_reads_as_the_facts_of_a_record_do(chart: Chart) -> None:
+    login = {"credential_id": chart.acme.login}  # else there are no links
+    await chart.acme.change(m.WorldSource, chart.sources["odoo"], **login)
+    firm = await chart.ref("Solar21")
+    of = {"partner_id": await _number(chart, firm), "currency_id": [1, "EUR"]}
+    first = {"id": 7, "name": "S7", "state": "sale", "amount_total": 12.5, **of}
+    second = {"id": 8, "name": "S8", "state": "odd", "amount_total": 0, **of}
+    chart.bridge.records["sale.order"] = [
+        {**first, "date_order": "2026-01-02 10:00:00", "commitment_date": "2026-02-01 00:00:00"},
+        {**second, "date_order": "2026-01-01 10:00:00", "commitment_date": False},
+    ]
+    await _person(chart, "anna", *ALL_ODOO)
+    path = f"/things/{firm}/queries/quotes_and_orders"
+    body = (await _call(chart, "POST", path, "anna@acme.test")).json()
+    assert [(one["key"], one["label"], one["type"]) for one in body["columns"]] == [
+        ("name", "Number", "text"),
+        ("state", "Status", "text"),
+        ("date_order", "Order date", "date"),
+        ("commitment_date", "Delivery date", "date"),
+        ("amount_total", "Total", "money"),
+    ]
+    assert all(one["labelTranslations"]["de"] for one in body["columns"])
+    rows = {row["record"]: row for row in body["rows"]}
+    assert rows.keys() == {"7", "8"}
+    assert "id=7" in rows["7"]["url"] and "sale.order" in rows["7"]["url"]
+    plain = {"valueLabel": None, "valueLabelTranslations": {}, "currency": None}
+    assert rows["7"]["cells"] == [
+        {**plain, "value": "S7"},
+        {
+            **{"value": "sale", "valueLabel": "Sales order", "currency": None},
+            "valueLabelTranslations": {"de": "Auftrag"},
+        },
+        {**plain, "value": "2026-01-02T10:00:00+00:00"},
+        {**plain, "value": "2026-02-01T00:00:00+00:00"},
+        {**plain, "value": 12.5, "currency": "EUR"},
+    ]
+    # Nothing is said of what the capa has no word for, and an empty one keeps its place.
+    assert rows["8"]["cells"][1] == {**plain, "value": "odd"}
+    assert rows["8"]["cells"][3] == {**plain, "value": None}
+    assert rows["8"]["cells"][4]["value"] == 0
+
+
+async def test_a_column_without_a_word_of_the_capa_has_its_own_name(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm, amount_total="a lot")
+    anna = await _person(chart, "anna", *ALL_ODOO)
+    found = await _run(chart, anna, firm)
+    assert isinstance(found, QueryResult)
+    # What is no amount is not said to be one.
+    assert [one.type for one in found.columns if one.key == "amount_total"] == ["text"]
+    records = [{"id": 1, "state": "sale", "currency_id": [1, "EUR"]}]
+    columns, [cells] = NO_LOOK.table("sale.order", ["state", "currency_id"], records)
+    assert [(one.label, one.type) for one in columns] == [
+        ("state", "text"),
+        ("currency_id", "text"),
+    ]
+    assert [(one.value, one.value_label) for one in cells] == [("sale", None), ("EUR", None)]
+
+
+async def test_the_columns_are_there_without_a_row(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    chart.bridge.records["sale.order"] = []
+    anna = await _person(chart, "anna", *ALL_ODOO)
+    found = await _run(chart, anna, firm)
+    assert isinstance(found, QueryResult) and not found.rows
+    assert [one.label for one in found.columns][:2] == ["Number", "Status"]
 
 
 async def test_the_endpoints_refuse_all_alike(chart: Chart) -> None:

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { Cited, inWords } from "@/components/cited";
 import { objectHref } from "@/components/conversation/object-links";
 import { FanConnector, TONES, toneOf, type Tone } from "@/components/run-rich-components";
 import { downloadFileAttachment } from "@/lib/api";
@@ -64,8 +65,12 @@ function own<M extends object>(map: M, v: unknown, fallback: keyof M & string): 
     : fallback;
 }
 
-function Title({ children }: { children: ReactNode }) {
-  return <div className="mb-2 text-base font-semibold">{children}</div>;
+function Title({ children }: { children: string }) {
+  return (
+    <div className="mb-2 text-base font-semibold">
+      <Cited text={children} />
+    </div>
+  );
 }
 
 /** Markdown in a component, at the chat's reading scale. */
@@ -110,7 +115,7 @@ export function PlainFallback({
   const walk = (v: unknown, label: string, depth: number) => {
     if (lines.length >= 20 || depth > 3) return;
     if (typeof v === "string" || (typeof v === "number" && Number.isFinite(v))) {
-      const s = String(v).trim();
+      const s = inWords(String(v).trim());
       if (s) lines.push([label, s.length > 300 ? `${s.slice(0, 299)}…` : s]);
     } else if (Array.isArray(v)) {
       v.slice(0, 10).forEach((x) => walk(x, label, depth + 1));
@@ -128,7 +133,9 @@ export function PlainFallback({
           {lines.map(([k, v], i) => (
             <div key={i} className="flex gap-2">
               {k && <dt className="shrink-0 text-muted-foreground">{k}:</dt>}
-              <dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd>
+              <dd className="min-w-0 [overflow-wrap:anywhere]">
+                <Cited text={v} />
+              </dd>
             </div>
           ))}
         </dl>
@@ -164,7 +171,11 @@ export function Callout({ props }: Props) {
       role="note"
       className={cn("rounded-xl border-l-4 px-4 py-3 text-sm", TONES[tone].card, edge[tone])}
     >
-      {title && <div className="mb-1 font-semibold">{title}</div>}
+      {title && (
+        <div className="mb-1 font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <Md text={body} />
     </section>
   );
@@ -177,9 +188,11 @@ function Pairs({ items }: { items: Record<string, unknown>[] }) {
     <dl className="divide-y divide-border">
       {items.map((it, i) => (
         <div key={i} className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 py-2">
-          <dt className="text-muted-foreground">{text(it.label)}</dt>
+          <dt className="text-muted-foreground">
+            <Cited text={text(it.label)} />
+          </dt>
           <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">
-            {text(it.value)}
+            <Cited text={text(it.value)} />
           </dd>
         </div>
       ))}
@@ -205,7 +218,7 @@ export function KeyValue({ props }: Props) {
         <div key={i} className={cn((i > 0 || items.length > 0) && "mt-3")}>
           {g.title && (
             <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {g.title}
+              <Cited text={g.title} />
             </div>
           )}
           <Pairs items={g.items} />
@@ -262,9 +275,11 @@ export function StatTiles({ props }: Props) {
           const Arrow = DIRECTION[direction];
           return (
             <div key={i} className={cn(CARD, "px-4 py-3")}>
-              <div className="truncate text-xs text-muted-foreground">{text(tile.label)}</div>
+              <div className="truncate text-xs text-muted-foreground">
+                <Cited text={text(tile.label)} />
+              </div>
               <div className="mt-1 text-2xl font-semibold tabular-nums leading-tight [overflow-wrap:anywhere]">
-                {text(tile.value)}
+                <Cited text={text(tile.value)} />
               </div>
               {delta && (
                 <div
@@ -276,11 +291,13 @@ export function StatTiles({ props }: Props) {
                   )}
                 >
                   <Arrow className="size-3.5" aria-hidden />
-                  {delta}
+                  <Cited text={delta} />
                 </div>
               )}
               {optText(tile.hint) && (
-                <div className="mt-1 text-xs text-muted-foreground">{text(tile.hint)}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  <Cited text={text(tile.hint)} />
+                </div>
               )}
             </div>
           );
@@ -314,7 +331,13 @@ export function Checklist({ props }: Props) {
   return (
     <section data-component="checklist" className={cn(CARD, "px-4 py-3")}>
       <div className="mb-1 flex items-baseline justify-between gap-3">
-        {title ? <div className="text-base font-semibold">{title}</div> : <span />}
+        {title ? (
+          <div className="text-base font-semibold">
+            <Cited text={title} />
+          </div>
+        ) : (
+          <span />
+        )}
         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
           {done}/{items.length}
         </span>
@@ -337,10 +360,12 @@ export function Checklist({ props }: Props) {
               </span>
               <div className="min-w-0">
                 <div className={cn(state === "done" && "text-muted-foreground line-through")}>
-                  {text(it.text)}
+                  <Cited text={text(it.text)} />
                 </div>
                 {optText(it.note) && (
-                  <div className="text-xs text-muted-foreground">{text(it.note)}</div>
+                  <div className="text-xs text-muted-foreground">
+                    <Cited text={text(it.note)} />
+                  </div>
                 )}
               </div>
             </li>
@@ -381,9 +406,17 @@ export function Timeline({ props }: Props) {
                 )}
                 aria-hidden
               />
-              <div className="text-xs tabular-nums text-muted-foreground">{text(e.date)}</div>
-              <div className="font-medium">{text(e.title)}</div>
-              {optText(e.detail) && <div className="text-muted-foreground">{text(e.detail)}</div>}
+              <div className="text-xs tabular-nums text-muted-foreground">
+                <Cited text={text(e.date)} />
+              </div>
+              <div className="font-medium">
+                <Cited text={text(e.title)} />
+              </div>
+              {optText(e.detail) && (
+                <div className="text-muted-foreground">
+                  <Cited text={text(e.detail)} />
+                </div>
+              )}
             </li>
           );
         })}
@@ -424,7 +457,9 @@ export function Comparison({ props }: Props) {
               )}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="font-semibold">{text(o.name)}</div>
+                <div className="font-semibold">
+                  <Cited text={text(o.name)} />
+                </div>
                 {picked && (
                   <span className="shrink-0 rounded-full bg-[var(--tone-info-pill)] px-2 py-0.5 text-[0.75em] font-semibold text-[var(--tone-info-fg)]">
                     {t("Recommended", "Empfohlen")}
@@ -432,7 +467,9 @@ export function Comparison({ props }: Props) {
                 )}
               </div>
               {optText(o.summary) && (
-                <div className="mt-0.5 text-muted-foreground">{text(o.summary)}</div>
+                <div className="mt-0.5 text-muted-foreground">
+                  <Cited text={text(o.summary)} />
+                </div>
               )}
               <ul className="mt-2 space-y-1">
                 {texts(o.pros, 8).map((p, k) => (
@@ -441,7 +478,9 @@ export function Comparison({ props }: Props) {
                       className="mt-0.5 size-3.5 shrink-0 text-[var(--tone-ok-fg)]"
                       aria-label={t("Pro", "Pro")}
                     />
-                    <span>{p}</span>
+                    <span>
+                      <Cited text={p} />
+                    </span>
                   </li>
                 ))}
                 {texts(o.cons, 8).map((c, k) => (
@@ -450,7 +489,9 @@ export function Comparison({ props }: Props) {
                       className="mt-0.5 size-3.5 shrink-0 text-[var(--tone-error-fg)]"
                       aria-label={t("Con", "Contra")}
                     />
-                    <span>{c}</span>
+                    <span>
+                      <Cited text={c} />
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -484,9 +525,13 @@ export function CardsGrid({ props }: Props) {
           const body = optText(c.body);
           return (
             <div key={i} className={cn(CARD, "flex flex-col px-4 py-3")}>
-              <div className="font-semibold">{text(c.title)}</div>
+              <div className="font-semibold">
+                <Cited text={text(c.title)} />
+              </div>
               {optText(c.subtitle) && (
-                <div className="text-muted-foreground">{text(c.subtitle)}</div>
+                <div className="text-muted-foreground">
+                  <Cited text={text(c.subtitle)} />
+                </div>
               )}
               {texts(c.badges, 6).length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1">
@@ -495,7 +540,7 @@ export function CardsGrid({ props }: Props) {
                       key={k}
                       className="rounded-full bg-muted px-2 py-0.5 text-[0.75em] font-medium"
                     >
-                      {b.slice(0, 40)}
+                      {inWords(b).slice(0, 40)}
                     </span>
                   ))}
                 </div>
@@ -509,7 +554,7 @@ export function CardsGrid({ props }: Props) {
                     FOCUS,
                   )}
                 >
-                  {optText(link?.label) ?? text(c.title)}
+                  {inWords(optText(link?.label) ?? text(c.title))}
                 </a>
               )}
             </div>
@@ -546,7 +591,11 @@ export function Tabs({ props }: Props) {
   const current = Math.min(active, sections.length - 1);
   return (
     <section data-component="tabs" className={cn(CARD, "overflow-hidden")}>
-      {title && <div className="px-4 pt-3 text-base font-semibold">{title}</div>}
+      {title && (
+        <div className="px-4 pt-3 text-base font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-border px-2 pt-2">
         {sections.map((s, i) => (
           <button
@@ -567,7 +616,7 @@ export function Tabs({ props }: Props) {
               FOCUS,
             )}
           >
-            {text(s.title)}
+            {inWords(text(s.title))}
           </button>
         ))}
       </div>
@@ -584,7 +633,11 @@ export function Accordion({ props }: Props) {
   if (sections.length === 0) return null;
   return (
     <section data-component="accordion" className={cn(CARD, "overflow-hidden")}>
-      {title && <div className="px-4 pt-3 text-base font-semibold">{title}</div>}
+      {title && (
+        <div className="px-4 pt-3 text-base font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <div className="divide-y divide-border">
         {sections.map((s, i) => (
           <details key={i} className="group">
@@ -594,7 +647,7 @@ export function Accordion({ props }: Props) {
                 FOCUS,
               )}
             >
-              {text(s.title)}
+              {inWords(text(s.title))}
               <ChevronDown
                 className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
                 aria-hidden
@@ -783,7 +836,7 @@ export function PieChart({ props }: Props) {
           viewBox="0 0 120 120"
           className="size-32 shrink-0"
           role="img"
-          aria-label={title ?? undefined}
+          aria-label={title ? inWords(title) : undefined}
         >
           {arcs}
           {donut && (
@@ -809,7 +862,9 @@ export function PieChart({ props }: Props) {
                 className="size-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: PALETTE[i % PALETTE.length] }}
               />
-              <span className="min-w-0 flex-1 truncate">{s.label}</span>
+              <span className="min-w-0 flex-1 truncate">
+                <Cited text={s.label} />
+              </span>
               <span className="shrink-0 tabular-nums text-muted-foreground">
                 {fmt.format(s.value)} · {Math.round((s.value / total) * 100)} %
               </span>
@@ -828,10 +883,12 @@ export function Quote({ props }: Props) {
   if (!body) return null;
   return (
     <figure data-component="quote" className="border-l-4 border-primary/60 py-1 pl-4">
-      <blockquote className="text-[1.05em] italic leading-relaxed">{body}</blockquote>
+      <blockquote className="text-[1.05em] italic leading-relaxed">
+        <Cited text={body} />
+      </blockquote>
       {optText(props.source) && (
         <figcaption className="mt-1 text-sm text-muted-foreground">
-          — {text(props.source)}
+          — <Cited text={text(props.source)} />
         </figcaption>
       )}
     </figure>
@@ -844,7 +901,9 @@ export function Divider({ props }: Props) {
     <div data-component="divider" role="separator" className="flex items-center gap-3 py-1">
       <span className="h-px flex-1 bg-border" />
       {label && (
-        <span className="text-xs uppercase tracking-wide text-muted-foreground">{label}</span>
+        <span className="text-xs uppercase tracking-wide text-muted-foreground">
+          <Cited text={label} />
+        </span>
       )}
       {label && <span className="h-px flex-1 bg-border" />}
     </div>
@@ -927,7 +986,11 @@ export function ImageComponent({ props }: Props) {
   return (
     <figure data-component="image" className="space-y-1">
       {body}
-      {caption && <figcaption className="text-xs text-muted-foreground">{caption}</figcaption>}
+      {caption && (
+        <figcaption className="text-xs text-muted-foreground">
+          <Cited text={caption} />
+        </figcaption>
+      )}
     </figure>
   );
 }
@@ -963,13 +1026,17 @@ function NodeBox({ node, className }: { node: TreeNodeData; className?: string }
         className,
       )}
     >
-      <div className="font-semibold [overflow-wrap:anywhere]">{text(node.title)}</div>
+      <div className="font-semibold [overflow-wrap:anywhere]">
+        <Cited text={text(node.title)} />
+      </div>
       {optText(node.subtitle) && (
-        <div className="text-xs text-muted-foreground">{text(node.subtitle)}</div>
+        <div className="text-xs text-muted-foreground">
+          <Cited text={text(node.subtitle)} />
+        </div>
       )}
       {optText(node.badge) && (
         <span className="mt-1 inline-block rounded-full bg-foreground/10 px-2 py-0.5 text-[0.75em] font-semibold">
-          {text(node.badge)}
+          {inWords(text(node.badge))}
         </span>
       )}
     </div>
@@ -1024,7 +1091,11 @@ export function Tree({ props }: Props) {
   return (
     <section data-component="tree" className="@container">
       <div className={cn(CARD, "p-3")}>
-        {title && <div className="mb-2 px-1 text-base font-semibold">{title}</div>}
+        {title && (
+          <div className="mb-2 px-1 text-base font-semibold">
+            <Cited text={title} />
+          </div>
+        )}
         <div data-layout="wide" className="hidden @lg:block">
           <Branch node={root} depth={0} />
         </div>
@@ -1039,7 +1110,11 @@ export function Tree({ props }: Props) {
           </div>
         )}
       </div>
-      {caption && <p className="mt-1.5 text-xs text-muted-foreground">{caption}</p>}
+      {caption && (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          <Cited text={caption} />
+        </p>
+      )}
     </section>
   );
 }

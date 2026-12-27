@@ -743,6 +743,9 @@ class UpdateHttpToolsRequest(CamelModel):
 class RunAgentRequest(CamelModel):
     task: str
     mcp_connection_id: uuid.UUID | None = None
+    #: The thing of the company overview the run is started from: only which one. What the
+    #: agent is told of it the server looks up (`oc8.world.given`).
+    thing_ref_id: uuid.UUID | None = None
 
 
 class SetBudgetRequest(CamelModel):
@@ -1665,6 +1668,12 @@ class ChangeWorldSourceRequest(WorldLoginChoice):
         if sum(value is not None for value in asked) != 1:
             raise ValueError("name one login, or whether it is paused, or confirm what is gone")
         return self
+
+
+class WriteWorldNoteRequest(CamelModel):
+    """A note at a record of the map. What it may hold says `world.notes.cleaned`."""
+
+    text: str
 
 
 class CorrectWorldRequest(CamelModel):

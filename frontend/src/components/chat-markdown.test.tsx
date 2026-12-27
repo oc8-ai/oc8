@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { focusManager } from "@tanstack/react-query";
@@ -8,6 +11,10 @@ import { api } from "@/lib/api";
 
 vi.mock("@/lib/api", () => ({ api: { post: vi.fn() } }));
 
+// The server's rule reads the same cases (backend/tests/records/test_citations.py).
+const CITATIONS = JSON.parse(
+  readFileSync(resolve(process.cwd(), "../backend/tests/records/citations.json"), "utf8"),
+) as [string, number[]][];
 const CONNECTED = new Set(["odoo.example.com", "192.168.1.10"]);
 const DECIMAL_IP = "https://3232235786/odoo/sale.order/99";
 // Hosts the (mocked) server reads differently from the browser: a decimal IP
@@ -129,6 +136,22 @@ describe("ChatMarkdown safety and features", () => {
     fireEvent.click(screen.getByRole("button", { name: "Source 1: Q3 report" }));
     expect(onCitation).toHaveBeenCalledWith(1);
     expect(screen.getByText(/\[7\]/)).toBeInTheDocument();
+  });
+
+  // Else an answer lists a source without a mark.
+  it.each(CITATIONS)("marks in %j what the server lists: %j", (text, cited) => {
+    const sources = cited.map((n) => ({
+      n,
+      title: `T${n}`,
+      url: "https://r.test",
+      favicon: null,
+      snippet: "",
+      kind: "web" as const,
+    }));
+    render(<ChatMarkdown text={text} sources={sources} />);
+    const marks = screen.queryAllByRole("button", { name: /^Source / });
+    const numbers = marks.map((mark) => Number(/\d+/.exec(mark.getAttribute("aria-label")!)));
+    expect([...new Set(numbers)].sort()).toEqual(cited);
   });
 
   it("leaves [n] inside code alone", () => {

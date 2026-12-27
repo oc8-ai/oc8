@@ -264,6 +264,7 @@ from oc8.records.links import (
     related_links,
 )
 from oc8.records.registry import link_scope
+from oc8.records.sources import number_records
 from oc8.runtime.approval_resume import (
     Decisions,
     HeldCall,
@@ -301,6 +302,7 @@ from oc8.storage.attachments import (
 )
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 from oc8.world import touches
+from oc8.world.overview import overview_for, with_overview
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -1878,6 +1880,8 @@ async def _finish_elicitation(
     held_started_at = dt.datetime.now(dt.UTC)
     #: The files the held call's result kept (oc8.agent.run_files).
     held_kept: list[KeptFile] = []
+    overview: str | None = None
+    cite: str | None = None
     if changed is not None:
         output = f"ERROR: {changed}"
     elif conn is None or not tool:
@@ -1903,6 +1907,13 @@ async def _finish_elicitation(
         )
         notes = schema.get("annotations") if schema is not None else None
         held_idempotent = isinstance(notes, dict) and notes.get("idempotentHint") is True
+        held_reader = (
+            await stored_reader(db, held_check, run=run, agent=agent, conn=conn, tool=tool)
+            if held_writes
+            else Reader()
+        )
+        #: The login the call ran on, or would have if this is its earlier result.
+        held_login = held_reader.account
         replayed = await replay_for(
             db,
             tenant_id=run.tenant_id,
@@ -1911,11 +1922,7 @@ async def _finish_elicitation(
             connection_id=conn.id,
             # Without a login nothing was judged: no earlier answer either.
             writes=held_writes and held_check.may_answer,
-            reader=(
-                await stored_reader(db, held_check, run=run, agent=agent, conn=conn, tool=tool)
-                if held_writes
-                else Reader()
-            ),
+            reader=held_reader,
             idempotent=held_idempotent,
         )
         held_hold = (
@@ -1964,7 +1971,7 @@ async def _finish_elicitation(
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
             held_reached = False
-            held_login: uuid.UUID | None = None
+            held_login = None
             created_nothing = False
             try:
                 # `ctx` is written back whole below: the call to action goes in too.
@@ -2045,6 +2052,17 @@ async def _finish_elicitation(
                 result=output,
             )
         if not output.startswith("ERROR:"):
+            overview = await overview_for(
+                db,
+                run=run,
+                agent=agent,
+                conn=conn,
+                login=held_login,
+                tool=tool,
+                arguments=arguments,
+                result=output,
+                ctx=ctx,
+            )
             # Linked like any tool result (the replay record above stays raw),
             # so the answered call's records carry oc8_url too.
             output, issued = await enrich_and_remember(
@@ -2055,6 +2073,18 @@ async def _finish_elicitation(
                 tool_name=tool,
                 arguments=arguments,
                 output=output,
+            )
+            output, cite = await number_records(
+                db,
+                run=run,
+                conn=conn,
+                login=held_login,
+                check=held_check,
+                tool=tool,
+                arguments=arguments,
+                output=output,
+                issued=issued,
+                ctx=ctx,
             )
             if issued and held_writes:
                 await note_approved_result(
@@ -2085,7 +2115,10 @@ async def _finish_elicitation(
         _from_message(
             NeutralMessage(
                 role="user",
-                content=f"The same call {tool} finished with the operator's answer:\n{output}",
+                content=(
+                    f"The same call {tool} finished with the operator's answer:\n"
+                    f"{with_overview(output, cite, overview)}"
+                ),
             )
         )
     )
@@ -2579,6 +2612,7 @@ async def _step(
         ctx["has_knowledge"] = preamble.has_knowledge
         ctx["produces_board"] = preamble.produces_board
         ctx["has_web_search"] = preamble.has_web_search
+        ctx["world_tools"] = sorted(preamble.world_tools)
         ctx["has_instruction_files"] = preamble.has_instruction_files
         # Persisted like has_knowledge: the chat's base exists from the first
         # large upload, before the turn is sent.
@@ -2731,6 +2765,7 @@ async def _step(
         has_chat_files=bool(ctx.get("has_chat_files", False)),
         submit_result=submit_result_tool(result_request_of(ctx)),
         offer_web_search=bool(ctx.get("has_web_search", False)),
+        world_tools=frozenset(ctx.get("world_tools", [])),
         offer_write_output_file=offer_write_output_file,
         offer_run_shell=offer_run_shell,
         offer_run_program=caps.code_mode,
@@ -5313,6 +5348,8 @@ async def _dispatch_one_tool(
     #: near-zero duration for a call that never ran.
     dispatched = True
     tool_error: ToolError | None = None
+    overview: str | None = None
+    cite: str | None = None
     #: A frame denial's PDP reason, for the call record (tool_error carries
     #: the model's sentence instead).
     denial_record_reason: str | None = None
@@ -5625,6 +5662,7 @@ async def _dispatch_one_tool(
         if replay is not None:
             # The first result again, not a new call (and counted nothing).
             output = replay
+            called_on = reader.account
         else:
             # Whether the call reached the tool: only one that never did (its
             # environment or session could not be set up) gives its count back.
@@ -5720,6 +5758,7 @@ async def _dispatch_one_tool(
                 else:
                     # The access was refused or failed: all of it was access.
                     clock.mark("access")
+            called_on = ran_on if precomputed is None else precomputed.login
             # A call that reached the tool counts, even if it failed: the far
             # system may have acted first. One waiting for an answer has not
             # happened yet and counts when it runs.
@@ -5755,7 +5794,7 @@ async def _dispatch_one_tool(
                     db,
                     run=run,
                     conn=conn,
-                    login=ran_on if precomputed is None else precomputed.login,
+                    login=called_on,
                     tool=tc.name,
                     arguments=tc.arguments,
                     result=output,
@@ -5769,6 +5808,16 @@ async def _dispatch_one_tool(
             and tool_error is None
             and not output.startswith("ERROR:")
         ):
+            overview = await overview_for(
+                db,
+                run=run,
+                agent=agent,
+                conn=conn,
+                login=called_on,
+                tool=tc.name,
+                arguments=tc.arguments,
+                result=output,
+            )
             output, issued = await enrich_and_remember(
                 db,
                 tenant_id=run.tenant_id,
@@ -5777,6 +5826,17 @@ async def _dispatch_one_tool(
                 tool_name=tc.name,
                 arguments=tc.arguments,
                 output=output,
+            )
+            output, cite = await number_records(
+                db,
+                run=run,
+                conn=conn,
+                login=called_on,
+                check=data_check,
+                tool=tc.name,
+                arguments=tc.arguments,
+                output=output,
+                issued=issued,
             )
             if issued and writes:
                 await note_approved_result(
@@ -5907,8 +5967,9 @@ async def _dispatch_one_tool(
     # Append the tool result to the transcript. This must come directly after the
     # assistant message that requested the call -- anything inserted between the
     # two invalidates the request for a strict provider.
+    told = with_overview(output, cite, overview)
     transcript.append(
-        _from_message(NeutralMessage(role="tool", content=output, tool_call_id=tc.id, name=tc.name))
+        _from_message(NeutralMessage(role="tool", content=told, tool_call_id=tc.id, name=tc.name))
     )
     for reminder in shaped.reminders:
         transcript.append(_from_message(NeutralMessage(role="user", content=reminder)))
@@ -6016,7 +6077,7 @@ async def _dispatch_one_tool(
         # A core read that ran under the routine frame denial ran: "denied"
         # would make the code-mode SDK raise ToolDenied over its output.
         status=("denied" if decision.effect is Effect.DENY and not ran_despite_denial else "ok"),
-        output=output,
+        output=told,
         spill=spill_payload,
         simulated=simulated is not None,
         files=workspace_files,

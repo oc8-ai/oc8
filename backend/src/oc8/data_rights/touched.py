@@ -12,6 +12,10 @@ the same key, and a file in `data_rights` those its run had when it was kept:
   organisation wrote. That limits nobody inside; only another one outside, whom
   nothing is released to (`results.recallable`), never gets it.
 
+* `oc8/private:words` (`PRIVATE_WORDS`): it holds what somebody said in a private
+  conversation, or may (`data_rights.private_work`). That limits nobody at all;
+  only what others read is not written out of it (`world.notes`).
+
 `<system>` is the system itself (`system_key`), never its name, which another
 one may have later. Entries are only ever added: a database trigger (migration
 0186) keeps them through every write of a run's whole context. Who may see what
@@ -92,6 +96,12 @@ UNPLACED: Final = "?"
 #: The entry of work somebody outside started: their words are its task. Of no
 #: system, so no release is needed to see it.
 OUTSIDE_WORDS: Final = "oc8/outside:words"
+#: The entry of what may hold words out of a private conversation. Of no system,
+#: and it withholds nothing.
+PRIVATE_WORDS: Final = "oc8/private:words"
+_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS})
+#: In what `FLOW_AREAS_KEY` holds: it would say if it had `PRIVATE_WORDS`.
+_SAYS_PRIVATE_KEY: Final = "says_private_words"
 #: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
 _AGENTS_KEY: Final = "agents"
 #: The mark of a run that read nothing.
@@ -139,7 +149,7 @@ def entries_of(stored: Mapping[str, Any] | None) -> frozenset[str]:
 
 def of_systems(entries: Collection[str]) -> frozenset[str]:
     """Those that somebody of the organisation may not be allowed to see."""
-    return frozenset(entries) - {OUTSIDE_WORDS}
+    return frozenset(entries) - _OF_NO_SYSTEM
 
 
 def readers_of(stored: Mapping[str, Any] | None) -> frozenset[str]:
@@ -161,7 +171,7 @@ def reader_and_entry(said: str) -> tuple[uuid.UUID | None, str]:
 
 def of_a_release(entry: str) -> bool:
     """Whether a release decides who sees it: no member's own, and of a system."""
-    return entry != OUTSIDE_WORDS and member_of(entry) is None
+    return entry not in _OF_NO_SYSTEM and member_of(entry) is None
 
 
 def is_unasked(stored: Mapping[str, Any] | None) -> bool:
@@ -195,6 +205,20 @@ def area_of(entry: str) -> tuple[str, frozenset[str] | None]:
     return system, None if area == UNPLACED else frozenset({area})
 
 
+def entries_in(system: str, areas: Collection[str], owner: uuid.UUID | None) -> frozenset[str]:
+    """The entries of a read of `areas` (empty: nobody can tell which) of the system, or on
+    `owner`'s own login."""
+    if owner is not None:
+        return frozenset({f"{system}:member:{owner}"})
+    return frozenset(f"{system}:{area}" for area in areas or {UNPLACED})
+
+
+def system_in(entry: str) -> str:
+    """The system an entry is of (`system_key`)."""
+    own = member_of(entry)
+    return entry.removesuffix(f":member:{own}") if own is not None else area_of(entry)[0]
+
+
 async def note_areas(
     db: AsyncSession,
     run: m.AgentRun,
@@ -219,9 +243,9 @@ async def note_areas(
             owner = (await resolve_asker(db, run)).member_id
         if owner is None:
             raise ValueError("an own login of nobody")
-        entries = {f"{tool_key}:member:{owner}"}
     else:
-        entries = {f"{tool_key}:{area}" for area in areas or {UNPLACED}}
+        owner = None
+    entries = entries_in(tool_key, areas, owner)
     readers = read_by(None if members_login else run.agent_id, entries)
     await take_over(db, run, entries, readers=readers, unasked=unasked)
 
@@ -256,6 +280,22 @@ async def take_over(
         # `held` too: what the run says no reader of gets none of the new ones.
         said |= held
         await append_data_areas(db, run, sorted(entries), readers=sorted(said), unasked=unasked)
+
+
+async def take_over_private_words(db: AsyncSession, run: m.AgentRun) -> None:
+    """`run` is told words out of a private conversation."""
+    await take_over(db, run, TOLD_IN_PRIVATE.entries, readers=())
+
+
+def without_private_words(stored: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The mark of what tells no words of the run."""
+    entries = entries_of(stored) - {PRIVATE_WORDS}
+    return Mark(entries, is_unasked(stored), readers=readers_of(stored)).kept()
+
+
+def with_private_words(stored: object) -> dict[str, Any]:
+    """The mark of a flow run (`FLOW_AREAS_KEY`) that was told such words."""
+    return (mark_of(stored) | TOLD_IN_PRIVATE).stored()
 
 
 async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
@@ -339,7 +379,8 @@ def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
 
 async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> frozenset[str]:
     """The entries of these runs together, as stored now. One that is older than
-    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`)."""
+    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`), and
+    one older than `PRIVATE_WORDS`, or gone, as holding them."""
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
@@ -347,6 +388,10 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
     entries = await distinct_entries(db, run_mark(), run_is_marked(), these)
     if OUTSIDE_WORDS not in entries and ids - set(await db.scalars(started_inside(these))):
         entries |= {OUTSIDE_WORDS}
+    if PRIVATE_WORDS not in entries:
+        say = select(m.AgentRun.id).where(these, m.AgentRun.says_private_words.is_(True))
+        if ids - set(await db.scalars(say)):
+            entries |= {PRIVATE_WORDS}
     return entries
 
 
@@ -365,9 +410,13 @@ async def distinct_entries(
 
 
 def holds_only(stored: ColumnElement[Any], allowed: Collection[str]) -> ColumnElement[bool]:
-    """The queried row has no entry beside `allowed`."""
-    entries = func.coalesce(stored[AREAS_KEY], cast([], JSONB))
-    return entries.op("<@")(cast(sorted(allowed), JSONB)).is_(True)
+    """The queried row has no entry beside `allowed` that limits anybody."""
+    return _is_within(stored, {*allowed, PRIVATE_WORDS})
+
+
+def _is_within(stored: ColumnElement[Any], entries: Collection[str]) -> ColumnElement[bool]:
+    held = func.coalesce(stored[AREAS_KEY], cast([], JSONB))
+    return held.op("<@")(cast(sorted(entries), JSONB)).is_(True)
 
 
 def holds_no_more(
@@ -386,7 +435,7 @@ def holds_no_more(
         if (entry := reader_and_entry(reader)[1]) in by:
             by[entry].append(said.op("?", return_type=Boolean)(reader))
     return and_(
-        holds_only(stored, entries),
+        _is_within(stored, entries),
         said.op("<@")(cast(sorted(readers), JSONB)).is_(True),
         *(
             or_(not_(held.op("?", return_type=Boolean)(entry)), *known)
@@ -429,12 +478,14 @@ class Mark:
         return {
             AREAS_KEY: sorted(self.entries),
             _AGENTS_KEY: sorted(map(str, self.agents)),
+            _SAYS_PRIVATE_KEY: True,
             **({READ_BY_KEY: sorted(self.readers)} if self.readers else {}),
             **({UNASKED_KEY: True} if self.unasked else {}),
         }
 
 
 NO_MARK: Final = Mark()
+TOLD_IN_PRIVATE: Final = Mark(frozenset({PRIVATE_WORDS}), readers=frozenset())
 
 
 def mark_of(stored: object) -> Mark:
@@ -455,7 +506,8 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
     unasked = run_mark()[UNASKED_KEY].astext.is_not_distinct_from("true")
     rows = await db.execute(
         select(m.AgentRun.agent_id, func.bool_or(unasked))
-        .where(one_of(m.AgentRun.id, ids), run_is_marked())
+        # An agent that only heard private words read nothing.
+        .where(one_of(m.AgentRun.id, ids), run_is_marked(), not_(holds_only(run_mark(), ())))
         .group_by(m.AgentRun.agent_id)
     )
     by_agent = {agent_id: bool(some) for agent_id, some in rows}
@@ -493,6 +545,8 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
     by_event = flow_run.started_by_trigger_id is not None or TRIGGER_ID_KEY in ctx
     if by_event and (await flow_run_asker(db, flow_run)).kind == "unidentified":
         mark |= Mark(frozenset({OUTSIDE_WORDS}))
+    if by_event and not (ctx.get(FLOW_AREAS_KEY) or {}).get(_SAYS_PRIVATE_KEY):
+        mark |= TOLD_IN_PRIVATE
     # The named ones too: `flow_agent_runs` leaves out one that is gone.
     return mark | await runs_mark(db, await flow_agent_runs(db, flow_run) | named_runs(ctx))
 
@@ -501,10 +555,12 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     """Take over the mark of whatever `run` was told: the message from outside
     that started it, the runs it goes on from, the answers in its chat or
     messenger conversation, what is pinned to its turn, the stages of its flow
-    before it, the runs or the flow behind the handoff it works on. Called when
+    before it, the runs or the flow behind the handoff it works on, and whether
+    it is of a private conversation itself. Called when
     a run is made, as its task already quotes them, and when a leg starts."""
     from oc8.connections.causal import causal_ancestors
     from oc8.data_rights.pins import handed_on_in_chat, less_oscars_own, told_by_pins
+    from oc8.data_rights.private_work import begins_in_private
 
     ctx = run.context if isinstance(run.context, dict) else {}
     told_by: set[uuid.UUID | None] = set()
@@ -529,7 +585,7 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
         if flow_run is not None and flow_run.tenant_id == run.tenant_id:
             told |= await flow_mark(db, flow_run)
         else:  # gone, with whatever started it
-            told |= Mark(frozenset({OUTSIDE_WORDS}))
+            told |= Mark(frozenset({OUTSIDE_WORDS})) | TOLD_IN_PRIVATE
     if (session_id := uuid_or_none(ctx.get("chat_session_id"))) is not None:
         pinned = await told_by_pins(db, run)
         in_chat = await _runs_told_in_chat(db, run, session_id) | pinned.runs
@@ -540,6 +596,8 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
             readers=await run_readers(db, in_chat - {run.id}, entries) | pinned.readers,
         )
     told |= await _told_from_outside(db, run)
+    if await begins_in_private(db, run):
+        told |= TOLD_IN_PRIVATE
     if told.entries:
         await take_over(db, run, told.entries, readers=told.readers, unasked=told.unasked)
 
@@ -762,7 +820,7 @@ async def _look(
     entries: Collection[str],
     agent: m.Agent | None = None,
 ) -> _Look:
-    outside = frozenset(entries) & {OUTSIDE_WORDS}
+    outside = frozenset(entries) & _OF_NO_SYSTEM
     entries = of_systems(entries)
     member = await live_member(db, member_id) if member_id is not None and entries else None
     if member is None:

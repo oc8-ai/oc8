@@ -1,0 +1,96 @@
+// Who gets to see the company overview, and what everybody else reads instead.
+import type { ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
+
+import { Panel } from "@/components/app-shell";
+import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { useGovernance, useMay } from "@/lib/governance-hooks";
+import { useAuth } from "@/lib/hooks";
+import { useT } from "@/lib/i18n";
+import { useWorldSources } from "@/lib/world-api";
+import { useWorldState, type WorldState } from "@/lib/world-map-api";
+import { nothingText } from "./world-texts";
+
+/** Shows `children` to who has the overview, and to everybody else why not. */
+export function OverviewGate({ children }: { children: (state: WorldState) => ReactNode }) {
+  const governance = useGovernance();
+  const me = useAuth();
+  const may = useMay();
+  const state = useWorldState();
+
+  const failed = [governance, me, state].find((one) => one.isError && !one.data);
+  if (failed) {
+    return (
+      <Notice>
+        <LoadFailed onRetry={() => void failed.refetch()} />
+      </Notice>
+    );
+  }
+  if (governance.data && !may("world:view")) return <NothingVisible />;
+  if (!governance.data || !state.data) {
+    return (
+      <Notice>
+        <LoadingLine />
+      </Notice>
+    );
+  }
+  if (!state.data.on) return may("world:manage") ? <NotOn /> : <NothingVisible />;
+  return <>{children(state.data)}</>;
+}
+
+export function Notice({ children }: { children: ReactNode }) {
+  return <Panel className="space-y-2 p-6">{children}</Panel>;
+}
+
+/** Says the same whether there is a map or not. */
+function NothingVisible() {
+  const t = useT();
+  return (
+    <Notice>
+      <p className="text-sm">{nothingText(t)}</p>
+      <p className="text-sm text-muted-foreground">
+        {t(
+          "An administrator can release data to your department. If you have your own login to a system, add it under Connections.",
+          "Wer oc8 verwaltet, kann deiner Abteilung Daten freigeben. Hast du einen eigenen Zugang zu einem System, füge ihn unter Verbindungen hinzu.",
+        )}
+      </p>
+    </Notice>
+  );
+}
+
+/** For who may switch it on. It may be on and only show them nothing. */
+function NotOn() {
+  const t = useT();
+  const sources = useWorldSources();
+  if (sources.data?.length) return <NothingVisible />;
+  if (!sources.data) {
+    return (
+      <Notice>
+        {sources.isError ? <LoadFailed onRetry={() => void sources.refetch()} /> : <LoadingLine />}
+      </Notice>
+    );
+  }
+  return (
+    <Notice>
+      <p className="text-sm">
+        {t(
+          "The company overview is not switched on yet.",
+          "Die Firmenübersicht ist noch nicht eingeschaltet.",
+        )}
+      </p>
+      <p className="text-sm text-muted-foreground">
+        {t(
+          "It brings customers, projects and tickets from your systems together in one place. Choose under Connections which systems belong in it.",
+          "Sie bringt Kunden, Projekte und Tickets aus deinen Systemen an einem Ort zusammen. Wähle unter Verbindungen, welche Systeme dazugehören.",
+        )}
+      </p>
+      <Link
+        to="/connections"
+        search={{ tab: "organisation" }}
+        className="inline-flex rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground transition hover:opacity-90"
+      >
+        {t("Go to Connections", "Zu den Verbindungen")}
+      </Link>
+    </Notice>
+  );
+}

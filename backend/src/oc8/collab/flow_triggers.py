@@ -707,8 +707,7 @@ async def start_flow_from_trigger(
     context[FLOW_ASKER_KEY] = asker_stamp(asker)[ASKER_KEY]
     if asker.kind == "unidentified":
         mark |= Mark(frozenset({OUTSIDE_WORDS}))
-    if mark.entries:
-        context[FLOW_AREAS_KEY] = mark.stored()
+    context[FLOW_AREAS_KEY] = mark.stored()
     if len(json.dumps(context, default=str).encode()) > MAX_START_DATA_BYTES:
         return await _skip(db, trigger, START_DATA_TOO_LARGE)
     try:

@@ -5,11 +5,12 @@
 // "Pin to this chat", so nothing can be changed while a write is running.
 import { X } from "lucide-react";
 
-import type { ContextRefViewDTO, PinChange } from "@/lib/conversation-api";
+import { isGoneThing, type ContextRefViewDTO, type PinChange } from "@/lib/conversation-api";
+import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-import { kindIcon } from "./context-icons";
+import { kindIcon, kindLabel } from "./context-icons";
 
 export interface PinWriter {
   mutate: (change: PinChange) => void;
@@ -37,7 +38,19 @@ export function PinnedBar({
         {t("Pinned", "Angeheftet")}
       </li>
       {pins.map((p) => {
+        const remove = () => pinning.mutate({ remove: { kind: p.kind, id: p.id } });
+        if (isGoneThing(p)) {
+          return (
+            <GoneThing
+              key={`${p.kind}:${p.id}`}
+              onRemove={readOnly ? null : remove}
+              busy={pinning.isPending}
+            />
+          );
+        }
         const Icon = kindIcon(p.kind);
+        // The server gives no name of a thing it could not read.
+        const label = p.label || kindLabel(p.kind, t);
         return (
           <li
             key={`${p.kind}:${p.id}`}
@@ -48,18 +61,23 @@ export function PinnedBar({
             )}
           >
             <Icon className="size-3.5 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">{p.label}</span>
+            <span className="min-w-0 truncate">{label}</span>
             {!p.available && (
               <span className="shrink-0">
-                · <span>{t("Source not available", "Quelle nicht verfügbar")}</span>
+                ·{" "}
+                <span>
+                  {p.notRead
+                    ? t("cannot be read just now", "gerade nicht lesbar")
+                    : t("Source not available", "Quelle nicht verfügbar")}
+                </span>
               </span>
             )}
             {!readOnly && (
               <button
                 type="button"
-                aria-label={t(`Unpin ${p.label}`, `${p.label} lösen`)}
+                aria-label={t(`Unpin ${label}`, `${label} lösen`)}
                 disabled={pinning.isPending}
-                onClick={() => pinning.mutate({ remove: { kind: p.kind, id: p.id } })}
+                onClick={remove}
                 className="grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               >
                 <X className="size-3.5" aria-hidden />
@@ -69,5 +87,25 @@ export function PinnedBar({
         );
       })}
     </ul>
+  );
+}
+
+/** Such a pin still marks every further turn, so it is not passed over. */
+function GoneThing({ onRemove, busy }: { onRemove: (() => void) | null; busy: boolean }) {
+  const t = useT();
+  return (
+    <li className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 px-1 text-xs text-muted-foreground">
+      <span className="min-w-0">
+        {t(
+          "A pinned entry from the company overview is not available to you.",
+          "Ein angehefteter Eintrag aus der Firmenübersicht ist für dich nicht verfügbar.",
+        )}
+      </span>
+      {onRemove && (
+        <Button type="button" variant="ghost" className="h-9" disabled={busy} onClick={onRemove}>
+          {t("Remove", "Entfernen")}
+        </Button>
+      )}
+    </li>
   );
 }

@@ -34,6 +34,16 @@ ENTITIES = {
     "helpdesk.ticket": ("ticket", "support"),
     "project.task": ("task", "projects"),
 }
+#: What a system has where a record is open, and where it is not.
+_OPEN: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "sale.order": ({"state": "draft"}, {"state": "sale"}),
+    "account.move": (
+        {"state": "posted", "payment_state": "not_paid"},
+        {"state": "posted", "payment_state": "paid"},
+    ),
+    "helpdesk.ticket": ({"close_date": False}, {"close_date": "2026-01-01 00:00:00"}),
+    "project.task": ({"state": "01_in_progress"}, {"state": "1_done"}),
+}
 
 
 def ago(**time: float) -> dt.datetime:
@@ -249,11 +259,14 @@ class Chart:
                     "display_name": row.name,
                     **has.get(row.id, {}),
                     "write_date": row.changed_there.isoformat(),
+                    "is_company": row.kind == "company",
                     "partner_share": True,
                     "employee": False,
                     "type": "other" if row.kind == "address" else "contact",
                     "move_type": "out_invoice",
                     "project_id": 1,
+                    "active": True,
+                    **(_OPEN[row.entity][not row.is_open] if row.entity in _OPEN else {}),
                     "partner_id": named.get((row.id, "partner_id"), False),
                     "parent_id": named.get((row.id, "parent_id"), False),
                 }

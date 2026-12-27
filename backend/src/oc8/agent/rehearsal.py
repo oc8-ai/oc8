@@ -60,6 +60,10 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "suggest_replies",
         "todo_write",
         "view_images",
+        "world_ask",
+        "world_connect",
+        "world_find",
+        "world_look",
     }
 )
 
@@ -89,6 +93,7 @@ SIMULATED_CONTROL_TOOLS: frozenset[str] = frozenset(
         "run_shell",
         "schedule_followup",
         "web_search",
+        "world_note",
         "write_output_file",
     }
 )

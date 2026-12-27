@@ -46,7 +46,124 @@ const PERMISSIONS = [
   "approval:decide",
   "role:view",
   "plugin:manage",
+  "world:view",
 ];
+
+/** Every kind there is: the row of chips at its longest. */
+const WORLD_KINDS = [
+  "appointment",
+  "company",
+  "deal",
+  "document",
+  "invoice",
+  "order",
+  "person",
+  "product",
+  "project",
+  "task",
+  "ticket",
+];
+
+/** A thing with a long name, joined of three records, with something in every section. */
+const WORLD_CARD = {
+  refId: "00000000-0000-4000-8000-0000000000f1",
+  system: "warenwirtschaft",
+  record: "7",
+  url: "https://erp.example.com/7",
+  kind: "company",
+  name: LONG,
+  status: "a",
+  statusLabel: LONG,
+  statusLabelTranslations: {},
+  isOpen: true,
+  archived: true,
+  dueOn: "2026-12-31",
+  changedAt: MINUTES_AGO,
+};
+const WORLD_THING = {
+  refId: WORLD_CARD.refId,
+  kind: "company",
+  name: LONG,
+  roles: ["customer"],
+  records: [1, 2, 3].map((n) => ({
+    ...WORLD_CARD,
+    refId: WORLD_CARD.refId.replace(/1$/, String(n)),
+    url: n === 1 ? WORLD_CARD.url : null,
+    createdAt: null,
+    facts: [
+      {
+        key: "web",
+        label: "Web address",
+        labelTranslations: {},
+        type: "text",
+        value: `https://example.com/${"x".repeat(80)}`,
+        valueLabel: null,
+        valueLabelTranslations: {},
+        currency: null,
+      },
+    ],
+  })),
+  links: ["person", "invoice"].map((kind, n) => ({
+    kind: "belongs_to",
+    outward: false,
+    record: { ...WORLD_CARD, kind, refId: WORLD_CARD.refId.replace(/1$/, String(n + 4)) },
+  })),
+  moreOf: ["invoice"],
+  linkCursors: {},
+  history: [
+    {
+      record: WORLD_CARD,
+      what: "approved",
+      at: MINUTES_AGO,
+      byAgent: true,
+      agent: LONG,
+      person: "Anna",
+      reason: LONG,
+      outcome: "not_done",
+      field: null,
+      fieldLabel: null,
+      fieldLabelTranslations: {},
+      old: null,
+      oldLabel: null,
+      oldLabelTranslations: {},
+      new: null,
+      newLabel: null,
+      newLabelTranslations: {},
+    },
+  ],
+  moreHistory: false,
+  historyCursor: null,
+  open: [{ ...WORLD_CARD, kind: "ticket" }],
+  moreOpen: true,
+  waiting: [
+    {
+      approvalId: WORLD_CARD.refId,
+      agentId: WORLD_CARD.refId,
+      agentName: LONG,
+      asks: "change",
+      tool: "write_record",
+      system: "warenwirtschaft",
+      since: MINUTES_AGO,
+    },
+  ],
+  moreWaiting: true,
+  notes: [false, true].map((byAgent, n) => ({
+    id: WORLD_CARD.refId.replace(/1$/, String(n)),
+    refId: WORLD_CARD.refId,
+    text: `${LONG} ${"x".repeat(80)}`,
+    at: MINUTES_AGO,
+    byAgent,
+    person: byAgent ? null : LONG,
+    agent: byAgent ? LONG : null,
+    mine: false,
+    mayDelete: true,
+  })),
+  moreNotes: true,
+  corrections: [{ refId: WORLD_CARD.refId, other: WORLD_CARD, verdict: "different" }],
+  suggestions: [{ a: WORLD_CARD, b: WORLD_CARD, reason: "vat" }],
+  silent: ["zeiterfassung"],
+  byOwnLogin: true,
+};
 
 const page = <T>(items: T[]) => ({ items, totalCount: items.length });
 
@@ -139,6 +256,44 @@ function pageFixtures(): Record<string, Fixture> {
     "/knowledge/bases": page([]),
     "/activity": [ACTIVITY],
     "/runs/*": RUN,
+    "/world/state": { on: true, mayCorrect: true, kinds: WORLD_KINDS },
+    "/world/things": {
+      hits: [
+        {
+          record: {
+            refId: "00000000-0000-4000-8000-0000000000f1",
+            system: "warenwirtschaft",
+            record: "7",
+            url: null,
+            kind: "company",
+            name: LONG,
+            status: null,
+            statusLabel: null,
+            statusLabelTranslations: {},
+            isOpen: null,
+            archived: true,
+            dueOn: null,
+            changedAt: MINUTES_AGO,
+          },
+          systems: ["warenwirtschaft", `kundendienst_${"x".repeat(60)}`],
+        },
+      ],
+      cursor: "c1",
+      more: true,
+      silent: ["zeiterfassung"],
+      byOwnLogin: true,
+    },
+    "/world/things/*": WORLD_THING,
+    "/world/things/*/queries": {
+      queries: [1, 2].map((n) => ({
+        key: `q${n}`,
+        label: LONG,
+        labelTranslations: {},
+        kind: "invoice",
+      })),
+      silent: [],
+      byOwnLogin: false,
+    },
     "/notifications/unread-count": { count: 0 },
     "/notifications": { items: [], totalCount: 0, nextCursor: null },
     "/assistant": { agentId: COPILOT_AGENT_ID },
@@ -280,6 +435,86 @@ for (const [path, title] of PAGES) {
     expect(await overflowing(tab)).toEqual([]);
   });
 }
+
+test("the page of a thing in the company overview fits the phone", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await expect(tab.getByRole("heading", { level: 2, name: LONG })).toBeVisible();
+  await expect(tab.getByRole("region", { name: "Corrected by hand" })).toBeVisible();
+  await tab.waitForLoadState("networkidle");
+  expect(await overflowing(tab)).toEqual([]);
+});
+
+/** What a system answers live: more columns than fit, with long values. */
+const WIDE_ANSWER = {
+  system: "warenwirtschaft",
+  kind: "invoice",
+  columns: [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    key: `c${n}`,
+    label: `Column number ${n}`,
+    labelTranslations: {},
+    type: "text",
+  })),
+  rows: [1, 2].map((n) => ({
+    record: `1140${n}`,
+    url: `https://erp.example.com/${n}`,
+    cells: [LONG, "x".repeat(80), LONG, "7", LONG, "8", LONG].map((value) => ({
+      value,
+      valueLabel: null,
+      valueLabelTranslations: {},
+      currency: null,
+    })),
+  })),
+  more: true,
+  capped: false,
+  problem: null,
+  silent: [],
+  byOwnLogin: false,
+};
+
+test("a wide live answer scrolls in its own box on the phone", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.route("**/world/things/*/queries/q1", (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ headers: { "access-control-allow-origin": "*" }, json: WIDE_ANSWER })
+      : route.fallback(),
+  );
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await tab.getByRole("button", { name: LONG, exact: true }).first().click();
+  const link = tab.getByRole("link", { name: "Open in warenwirtschaft 11401 (new tab)" });
+  await expect(link).toBeVisible();
+  expect(await overflowing(tab)).toEqual([]);
+  // Words, not one letter below the other.
+  expect((await link.boundingBox())!.height).toBeLessThan(50);
+});
+
+test("commissioning an agent from a thing fits the phone", async ({ page: tab }) => {
+  const permissions = [...PERMISSIONS, "run:start"];
+  await signedInWithMockApi(tab, {
+    ...pageFixtures(),
+    "/governance": {
+      ...(pageFixtures()["/governance"] as Record<string, unknown>),
+      permissions,
+      callerPermissions: permissions,
+    },
+    "/agents/startable": [1, 2].map((n) => ({
+      id: AGENT_ID.replace(/1$/, String(n)),
+      name: LONG,
+      roleTitle: LONG,
+      status: "paused",
+      departmentId: DEPARTMENT_ID,
+      departmentName: LONG,
+      isAssistant: false,
+    })),
+  });
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await expect(tab.getByRole("link", { name: /^Ask Oscar about it/ })).toBeVisible();
+  await tab.getByRole("button", { name: "Commission an agent" }).click();
+  await tab.getByRole("combobox", { name: "Agent" }).selectOption({ index: 1 });
+  await tab.getByRole("textbox", { name: "What is to be done?" }).fill(LONG);
+  await expect(tab.getByRole("button", { name: "Start", exact: true })).toBeInViewport();
+  expect(await overflowing(tab)).toEqual([]);
+});
 
 test("a plain text-sm field on another page is 16px, so iOS does not zoom", async ({
   page: tab,

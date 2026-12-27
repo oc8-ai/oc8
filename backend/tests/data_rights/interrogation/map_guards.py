@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Callable, Collection, Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, Literal
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock
 
 from sqlalchemy import ColumnElement, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from oc8.world import sight as sight_module
 from oc8.world.fetch import Question, Shown
 from oc8.world.sight import WorldSight
 from oc8.world.sources import mapped
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES
 
 if TYPE_CHECKING:
     from tests.data_rights.interrogation.world import Org
@@ -34,13 +35,17 @@ if TYPE_CHECKING:
 #: they ask themselves. `told`: the system says what it shows. `fields`: and which fields.
 #: `kept`: what it said is kept for that login. `named`: a private person is seen with a
 #: record that names them. `thing`: what is one thing is judged by what is visible.
-#: `work`: an event is told to whoever may see all its run had read. `agents`: an agent is
-#: named where one may look. `inside`: what was written inside stays there. `query`: a
-#: checked query is of a kind that is open, and (`query-place`) goes to the database its
-#: record is from, which is looked at once more as it is sent (`sent-place`). `systems`: the
-#: list of the systems names only what is open too. `list`: an own login's records are asked
-#: for, not picked among all. `steps`: as much is asked for nothing as for something. `now`:
-#: rights are looked up anew.
+#: `work`: an event is told to whoever may see all its run had read. `note`: so is a note.
+#: `agents`: an agent is named where one may look. `inside`: what was written inside stays
+#: there. `query`: a checked query is of a kind that is open, and (`query-place`) goes to the
+#: database its record is from, which is looked at once more as it is sent (`sent-place`).
+#: `systems`: the list of the systems names only what is open too. `list`: an own login's
+#: records are asked for, not picked among all. `steps`: as much is asked for nothing as for
+#: something. `now`: rights are looked up anew. `open`: somebody outside has none of the tools.
+#: `mark`: a run notes what the map told it, so that what it leaves is judged by that.
+#: `along`: what is told along with a record is of the areas the run has read, as nobody
+#: notes more. `card`: what waits for a yes at a record is of the asker's departments.
+#: `cursor`: where a list goes on is said to who asked for it, and for that list.
 MapGuard = Literal[
     "world",
     "world-place",
@@ -57,6 +62,8 @@ MapGuard = Literal[
     "world-named",
     "world-thing",
     "world-work",
+    "world-note",
+    "world-origin",
     "world-agents",
     "world-inside",
     "world-query",
@@ -66,6 +73,11 @@ MapGuard = Literal[
     "world-list",
     "world-steps",
     "world-now",
+    "world-open",
+    "world-mark",
+    "world-along",
+    "world-card",
+    "world-cursor",
 ]
 
 
@@ -237,6 +249,19 @@ def without_work(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.read._may_read", lambda *_: true())
 
 
+def without_note(world: Org) -> None:
+    """Whoever sees a record reads every note at it."""
+    world.monkeypatch.setattr("oc8.world.notes._may_read", lambda *_: true())
+
+
+def without_origin(world: Org) -> None:
+    """A run writes notes whatever conversation its work began in."""
+    began = AsyncMock(return_value=False)
+    # Asked as the tool is offered and called, and once more as the note is written.
+    for asks in ("tools", "notes"):
+        world.monkeypatch.setattr(f"oc8.world.{asks}.holds_private_words", began)
+
+
 def without_agents(world: Org) -> None:
     """Every agent is named to everybody."""
     world.monkeypatch.setattr(WorldSight, "names_agents_of", lambda *_: True)
@@ -250,6 +275,7 @@ def without_inside(world: Org) -> None:
         return dataclasses.replace(await look(*args, **kw), inside=True)
 
     world.monkeypatch.setattr(sight_module, "world_sight", as_one_of_us)
+    world.monkeypatch.setattr("oc8.world.asking.world_sight", as_one_of_us)
 
 
 def without_query(world: Org) -> None:
@@ -267,7 +293,7 @@ def without_query(world: Org) -> None:
 
 def without_query_place(world: Org) -> None:
     """A checked query is offered with whatever login a call would have."""
-    world.monkeypatch.setattr("oc8.world.ways._leads_to", lambda *_: True)
+    world.monkeypatch.setattr("oc8.world.ways.leads_to", lambda *_: True)
 
 
 def without_sent_place(world: Org) -> None:
@@ -300,7 +326,7 @@ def without_list(world: Org) -> None:
     shows: hidden ones take places."""
 
     async def picked(
-        db: AsyncSession, _sight: WorldSight, words: Sequence[str], *_: Any
+        db: AsyncSession, _sight: WorldSight, words: Sequence[str], *_: Any, **__: Any
     ) -> tuple[set[uuid.UUID], bool]:
         ref = m.WorldRef
         fits = [func.lower(ref.name).contains(word, autoescape=True) for word in words]
@@ -349,6 +375,52 @@ def without_now(world: Org) -> None:
     remembering("_own_login")
 
 
+def without_open(world: Org) -> None:
+    """Whoever a run asks for, it may call every tool of the map."""
+
+    async def every_one(*_: Any) -> frozenset[str]:
+        return WORLD_TOOL_NAMES
+
+    world.monkeypatch.setattr("oc8.world.tools._open_to", every_one)
+
+
+def without_mark(world: Org) -> None:
+    """A run does not note what an answer of the map was made from."""
+
+    async def not_noted(*_: Any) -> None:
+        return None
+
+    world.monkeypatch.setattr("oc8.world.asking.mark_run", not_noted)
+
+
+class _Every(frozenset[str]):
+    """Holds whatever is looked for."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __rand__(self, other: Any) -> Any:
+        return other
+
+    def __ge__(self, _: object) -> bool:
+        return True
+
+
+def without_along(world: Org) -> None:
+    """What is told along with a record is of any area the asker may see."""
+    world.monkeypatch.setattr("oc8.world.overview._already_read", lambda *_: _Every())
+
+
+def without_card(world: Org) -> None:
+    """Everybody is told what waits, in whatever department."""
+    world.monkeypatch.setattr("oc8.approvals.repo.visible_to", lambda *_, **__: true())
+
+
+def without_cursor(world: Org) -> None:
+    """A cursor is good for everybody and every list."""
+    world.monkeypatch.setattr("oc8.world.paging._about", lambda _: b"")
+
+
 MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world": without_world,
     "world-place": without_place,
@@ -365,6 +437,8 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-named": without_named,
     "world-thing": without_thing,
     "world-work": without_work,
+    "world-note": without_note,
+    "world-origin": without_origin,
     "world-agents": without_agents,
     "world-inside": without_inside,
     "world-query": without_query,
@@ -374,4 +448,9 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-list": without_list,
     "world-steps": without_steps,
     "world-now": without_now,
+    "world-open": without_open,
+    "world-mark": without_mark,
+    "world-along": without_along,
+    "world-card": without_card,
+    "world-cursor": without_cursor,
 }

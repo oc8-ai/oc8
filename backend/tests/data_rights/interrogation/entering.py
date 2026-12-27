@@ -296,8 +296,8 @@ for _one in MESSENGERS:
     _messenger(_one)
 
 
-async def _customer_has(o: Org, calls: list[Any]) -> None:
-    """A message to the business number starts Nora, who makes these calls."""
+async def _customer_has(o: Org, *turns: Any) -> None:
+    """A message to the business number starts Nora, who takes these turns."""
     await o.capa("whatsapp")
     trigger = await o.trigger(
         "event", event_source="whatsapp", event_type="whatsapp.message_received"
@@ -309,7 +309,7 @@ async def _customer_has(o: Org, calls: list[Any]) -> None:
         summary=said,
         conversation=ConversationRef("491701234567", said, "text", "wamid.1"),
     )
-    o.model.will(o.nora.id, calls)
+    o.model.will(o.nora.id, *turns)
     async with o.db() as db:
         row = await db.get_one(m.Trigger, trigger.id)
         assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key="d1", event=event)

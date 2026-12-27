@@ -21,7 +21,9 @@ from tests.data_rights.interrogation.deciding import (
 )
 from tests.data_rights.interrogation.entering import READ, _hands_on
 from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG, holds_marker
+from tests.data_rights.interrogation.map_pages import noted
 from tests.data_rights.interrogation.map_reading import drawn, in_run
+from tests.data_rights.interrogation.map_tools import CHANGED, FIND, _look, _owed
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import DECIDE, quotes
 from tests.data_rights.interrogation.world import INVOICES, Org
@@ -294,6 +296,39 @@ async def map_of_an_agent_on_a_schedule(o: Org) -> None:
     await in_run(o, run_id, await chart.secret("INV1"))
 
 
+async def pages_released(o: Org) -> None:
+    """The same pages, for whoever has the area."""
+    chart = await drawn(o, "contacts", "accounting")
+    firm, invoice = await chart.ref("Solar21"), await chart.secret("INV1", is_open=True)
+    await chart.link(invoice, firm)
+    await chart.event(invoice, "paid")
+    note = await noted(chart, firm, f"They owe {MARKER}", chart.entry("accounting"))
+    thing = f"/world/things/{firm}"
+    for path in ("/world/things?kind=invoice&open=true", f"{thing}/links?kind=invoice"):
+        assert MARKER in (await o.get("ben", path)).text, path
+    seen = (await o.get("ben", thing)).json()
+    assert [len(seen[part]) for part in ("open", "notes")] == [1, 1], seen
+    assert len((await o.get("ben", f"{thing}/history")).json()["lines"]) == 1
+    assert "Sales" in (await o.get("mara", f"/world/things/{invoice}/readers")).text
+    await o.call("mara", "DELETE", f"/world/notes/{note}")
+
+
+async def given_and_cited_released(o: Org) -> None:
+    """A pin, a commission and the source of an answer."""
+    invoice = await (await drawn(o, "accounting")).secret("INV1")
+    chat = await o.chat("ben", o.nora)
+    pins = {"refs": [{"kind": "thing", "id": str(invoice)}]}
+    pinned = (await o.call("ben", "PUT", f"/chat/sessions/{chat}/pins", json=pins)).json()
+    assert MARKER in pinned["pinnedRefs"][0]["label"], pinned
+    body = {"task": "Write to them.", "thingRefId": str(invoice)}
+    run = (await o.post("ben", f"/agents/{o.nora.id}/run", body)).json()
+    await o.work()
+    assert (await o.get("ben", f"/runs/{run['id']}")).json()["thing"] == "given"
+    cites = await o.asks("ben", FIND, "It is paid [1].")
+    answer = (await o.get("ben", f"/chat/sessions/{cites}/messages")).json()[-1]
+    assert MARKER in str(answer["parts"]) and answer["content"] == "It is paid [1].", answer
+
+
 async def map_query_released(o: Org) -> None:
     chart = await drawn(o, "contacts", "accounting")
     firm, invoice = await chart.ref("Solar21"), await chart.secret("INV1")
@@ -301,12 +336,41 @@ async def map_query_released(o: Org) -> None:
     row = (await chart.shows(ORG, invoice)).records["account.move"][0]
     row |= {"state": "posted", "payment_state": "not_paid", "invoice_date_due": "2026-01-01"}
     r = await o.post("ben", f"/world/things/{firm}/queries/open_invoices")
-    assert len(r.json()["records"]) == 1 and r.json()["problem"] is None, r.text
+    assert len(r.json()["rows"]) == 1 and r.json()["problem"] is None, r.text
+
+
+async def tool_released(o: Org) -> None:
+    invoice = await (await drawn(o, "accounting")).secret("INV1")
+    await o.asks("ben", [*FIND, *_look(invoice)])
+
+
+async def tool_own(o: Org) -> None:
+    """Nora finds what the login shows of the one who asks."""
+    await o.seat_anna()
+    chart = await drawn(o)
+    await chart.shows(ANNA, await chart.secret("INV1"))
+    await o.asks("anna", [*FIND, *CHANGED])
+
+
+async def tool_query_released(o: Org) -> None:
+    _, owed = await _owed(o, await drawn(o, "contacts", "accounting"))
+    await o.asks("ben", [("world_ask", owed)])
+
+
+async def tool_by_delegation(o: Org) -> None:
+    await (await drawn(o, "accounting")).secret("INV1")
+    o.model.will(o.nora.id, FIND)
+    await o.asks("ben", _hands_on(o.nora), agent=o.oscar)
+    await o.every_run("ben")
 
 
 #: With the login every record must have come through; None: a page only.
 CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     direct_released: ORG,
+    tool_released: None,
+    tool_own: ANNA,
+    tool_query_released: ORG,
+    tool_by_delegation: None,
     direct_own: ANNA,
     direct_released_and_renamed_mid_run: ORG,
     _in_bulk("create", "create_records", {"records": [{"name": "x"}, {"name": "y"}]}): ORG,
@@ -340,4 +404,6 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     map_own: ANNA,
     map_of_an_agent_on_a_schedule: None,
     map_query_released: ORG,
+    pages_released: None,
+    given_and_cited_released: None,
 }

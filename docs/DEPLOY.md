@@ -1155,6 +1155,29 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.88.0:** the company overview gets its pages, notes, and
+  tools for Oscar and the agents. The guide is
+  [Company overview](user/company-overview.md). **One migration** (0196: one new
+  table, `world_note`, empty, and one empty column on `agent_run`), no new
+  environment variables, Helm chart 0.37.0.
+  - **Stop the workers before you upgrade.** The migration needs the table of
+    the runs for itself for a moment, and any open transaction that has read or
+    written a run holds it up. It gives up after five seconds
+    (`LockNotAvailable`); nothing is changed then, run it again. New queries on
+    runs wait as long.
+  - **Agents leave no notes in work that goes on from before the upgrade**, for
+    instance in a department chat that exists already: oc8 cannot tell whether
+    something private was part of it. A new chat is enough.
+  - **Update the app and the capas tree together** (`odoo_mcp` 1.17.0): the names
+    of fields and statuses on the pages come from the capa.
+  - **Where a system is switched on, Oscar and the agents use the overview at
+    once**, within the data rights of whoever they work for. For people from
+    outside they cannot use it.
+  - **Roles you built yourself** need `world:view` to open the pages.
+  - **Backups now contain the notes** people and agents write, with their text.
+  - **Going back to 0.87.0:** run `alembic downgrade 0195` first, with the new
+    version still in place, then roll back app **and** capas tree. **All notes are
+    lost.**
 - **Upgrading to 0.87.0:** the company overview, a map of the records in
   connected systems (Odoo for now). The guide is
   [Company overview](user/company-overview.md). **Six migrations** (0190 to

@@ -14,6 +14,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, Check, Copy, Maximize2, X } from "lucide-react";
 
 import { ChatMarkdown } from "@/components/chat-markdown";
+import { Cited, inWords } from "@/components/cited";
 import { useLang, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -158,14 +159,16 @@ export function DocumentBox({ props }: Props) {
   const box = (
     <section
       data-component="document"
-      aria-label={title || t("Document", "Dokument")}
+      aria-label={inWords(title) || t("Document", "Dokument")}
       className={cn(
         "overflow-hidden rounded-2xl border border-border bg-card",
         expanded && "flex max-h-full w-full max-w-3xl flex-col shadow-2xl",
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border py-1 pl-4 pr-1.5">
-        <span className="min-w-0 truncate text-[0.85em] text-muted-foreground">{title}</span>
+        <span className="min-w-0 truncate text-[0.85em] text-muted-foreground">
+          <Cited text={title} />
+        </span>
         {tools}
       </div>
       <div className={cn("px-4 py-3 sm:px-5", expanded && "min-h-0 overflow-y-auto")}>
@@ -181,7 +184,7 @@ export function DocumentBox({ props }: Props) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={title || t("Document", "Dokument")}
+        aria-label={inWords(title) || t("Document", "Dokument")}
         className="fixed inset-0 z-50 flex items-start justify-center bg-background/80 p-3 backdrop-blur-sm sm:p-8"
         onClick={(e) => {
           if (e.target === e.currentTarget) setExpanded(false);
@@ -204,7 +207,11 @@ export function StatusCards({ props }: Props) {
   if (cards.length === 0) return null;
   return (
     <section data-component="status_cards" className="space-y-2">
-      {title && <div className="text-sm font-semibold">{title}</div>}
+      {title && (
+        <div className="text-sm font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <div className={cn("grid gap-2.5", cards.length > 1 && "sm:grid-cols-2")}>
         {cards.map((card, i) => {
           const tone = toneOf(card.tone);
@@ -219,16 +226,26 @@ export function StatusCards({ props }: Props) {
             >
               {label && (
                 <div className="mb-1.5">
-                  <Pill tone={tone}>{label}</Pill>
+                  <Pill tone={tone}>{inWords(label)}</Pill>
                 </div>
               )}
-              <div className="font-semibold">{text(card.title)}</div>
-              {subtitle && <div className="mt-0.5 text-muted-foreground">{subtitle}</div>}
+              <div className="font-semibold">
+                <Cited text={text(card.title)} />
+              </div>
+              {subtitle && (
+                <div className="mt-0.5 text-muted-foreground">
+                  <Cited text={subtitle} />
+                </div>
+              )}
               {items.map((it, k) => (
                 <div key={k} className="mt-3 border-t border-foreground/10 pt-3">
-                  <div className="font-semibold">{text(it.title)}</div>
+                  <div className="font-semibold">
+                    <Cited text={text(it.title)} />
+                  </div>
                   {optText(it.subtitle) && (
-                    <div className="mt-0.5 text-muted-foreground">{text(it.subtitle)}</div>
+                    <div className="mt-0.5 text-muted-foreground">
+                      <Cited text={text(it.subtitle)} />
+                    </div>
                   )}
                 </div>
               ))}
@@ -267,21 +284,27 @@ export function ProgressBars({ props }: Props) {
       data-component="progress_bars"
       className="rounded-2xl border border-border bg-card px-4 py-3.5 text-sm sm:px-5"
     >
-      {title && <div className="mb-1 text-base font-semibold">{title}</div>}
+      {title && (
+        <div className="mb-1 text-base font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <ul className="space-y-2.5">
         {rows.map((r, i) => {
           const pct = scale > 0 ? Math.min(100, (r.value / scale) * 100) : 0;
           return (
             <li key={i}>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="min-w-0 truncate">{r.label}</span>
+                <span className="min-w-0 truncate">
+                  <Cited text={r.label} />
+                </span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {r.display ?? shown(r.value)}
+                  {r.display ? <Cited text={r.display} /> : shown(r.value)}
                 </span>
               </div>
               <div
                 role="progressbar"
-                aria-label={r.label}
+                aria-label={inWords(r.label)}
                 aria-valuemin={0}
                 aria-valuemax={scale}
                 aria-valuenow={r.value}
@@ -307,7 +330,11 @@ export function ProgressBars({ props }: Props) {
           </span>
         </div>
       )}
-      {caption && <p className="mt-2 text-xs text-muted-foreground">{caption}</p>}
+      {caption && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          <Cited text={caption} />
+        </p>
+      )}
     </section>
   );
 }
@@ -364,18 +391,26 @@ export function StepsFlow({ props }: Props) {
   return (
     <section
       data-component="steps_flow"
-      aria-label={title ?? t("Steps", "Ablauf")}
+      aria-label={title ? inWords(title) : t("Steps", "Ablauf")}
       className="rounded-2xl border border-border bg-card p-3 text-sm sm:p-4"
     >
-      {title && <div className="mb-2 text-base font-semibold">{title}</div>}
+      {title && (
+        <div className="mb-2 text-base font-semibold">
+          <Cited text={title} />
+        </div>
+      )}
       <ol className="list-none p-0">
         {steps.map((s, i) => (
           <li key={i}>
             {i > 0 && <FlowArrow />}
             <div className="rounded-xl border border-border bg-background/50 px-4 py-2.5 text-center">
-              <div className="font-semibold">{text(s.title)}</div>
+              <div className="font-semibold">
+                <Cited text={text(s.title)} />
+              </div>
               {optText(s.detail) && (
-                <div className="mt-0.5 text-muted-foreground">{text(s.detail)}</div>
+                <div className="mt-0.5 text-muted-foreground">
+                  <Cited text={text(s.detail)} />
+                </div>
               )}
             </div>
           </li>
@@ -405,12 +440,16 @@ export function StepsFlow({ props }: Props) {
                 >
                   {optText(b.label) && (
                     <div className="mb-1.5">
-                      <Pill tone={tone}>{text(b.label)}</Pill>
+                      <Pill tone={tone}>{inWords(text(b.label))}</Pill>
                     </div>
                   )}
-                  <div className="font-semibold">{text(b.title)}</div>
+                  <div className="font-semibold">
+                    <Cited text={text(b.title)} />
+                  </div>
                   {optText(b.detail) && (
-                    <div className="mt-0.5 text-muted-foreground">{text(b.detail)}</div>
+                    <div className="mt-0.5 text-muted-foreground">
+                      <Cited text={text(b.detail)} />
+                    </div>
                   )}
                 </div>
               );

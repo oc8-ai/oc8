@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.audience import session_audience
-from oc8.chat.told import hidden_messages
+from oc8.chat.told import hidden_messages, shown_parts
 from oc8.copilot.privacy import oscar_agent_ids
 
 Access = Literal["owner", "reader"]
@@ -118,6 +118,7 @@ async def get_messages(
         )
     )
     hidden = await hidden_messages(db, rows, member_id=member.id)
+    parts = await shown_parts(db, rows, member_id=member.id)
     return [
         MessageInfo(
             id=r.id,
@@ -125,7 +126,7 @@ async def get_messages(
             content="" if r.id in hidden else r.content,
             created_at=r.created_at,
             run_id=r.run_id,
-            parts=[] if r.id in hidden else list(r.parts or []),
+            parts=[] if r.id in hidden else list(parts[r.id] or []),
             content_hidden=r.id in hidden,
         )
         for r in rows

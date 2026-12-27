@@ -390,6 +390,22 @@ REFUSED: dict[str, tuple[Change, str]] = {
         _entity(BILL, events=[{"what": "paid", "field": "title"}]),
         "neither the status nor a fact",
     ),
+    "a word for a field that is not kept": (
+        _entity(BILL, shown_as={"born": {"label": "Born"}}),
+        "no status or fact, and that no query reads",
+    ),
+    "a currency that is not kept": (
+        _entity(BILL, shown_as={"sum": {"label": "Sum", "type": "money", "currency": "unit"}}),
+        "currencies that are no facts",
+    ),
+    "a currency of a text": (
+        _entity(BILL, shown_as={"sum": {"label": "Sum", "currency": "sum"}}),
+        "only a field of the type 'money'",
+    ),
+    "a type nobody can show": (
+        _entity(BILL, shown_as={"sum": {"label": "Sum", "type": "picture"}}),
+        "'text', 'date', 'money' or 'number'",
+    ),
     "a change without a field": (_entity(BILL, events=[{"what": "paid"}]), "names the field"),
     "a link compared with a text": (
         _entity(PARTY, only_when_linked=[["above", "=", "Acme"]]),
@@ -586,6 +602,17 @@ def test_a_link_within_one_thing_does_not_bring_the_other_record_in() -> None:
         "belongs_to": True,
         "concerns": True,
     }
+
+
+def test_the_filters_for_a_kind_hold_for_all_of_it() -> None:
+    entities = _parsed().world.entities
+    party, bill = entities[PARTY], entities[BILL]
+    # Not those that would be one if they were no address.
+    none = [["sort", "!=", "address"]], [["above", "=", False]]
+    assert party.filters_for("person") == [[["sort", "=", "human"], *one] for one in none]
+    assert party.filters_for("company") == [[["sort", "!=", "human"], *one] for one in none]
+    assert party.filters_for("address") == [[["sort", "=", "address"], ["above", "!=", False]]]
+    assert (bill.filters_for("invoice"), bill.filters_for("deal")) == ([[]], [])
 
 
 def test_a_name_is_found_by_every_word_in_any_of_its_fields() -> None:

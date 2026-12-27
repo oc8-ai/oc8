@@ -1117,6 +1117,10 @@ async def decide_approval(
         # Kept on the card: what was actually approved, for the trail and
         # for everybody who reads the card afterwards.
         approval.payload = {**(approval.payload or {}), "edited_arguments": edited}
+    if isinstance(actor, AgentActor) and (reason or "").strip():
+        from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
+
+        approval.payload = {**(approval.payload or {}), PRIVATE_WORDS_KEY: True}
     await db.flush()
     # The person behind the run is told, in this transaction: a decision whose
     # effect raises below rolls back and tells nobody anything.

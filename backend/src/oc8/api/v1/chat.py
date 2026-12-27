@@ -60,10 +60,11 @@ from oc8.chat.service import (
     rename_session,
     send_message,
 )
-from oc8.chat.told import hidden_messages
+from oc8.chat.told import Parts, hidden_messages, parts_without_records, shown_parts
 from oc8.chat.tree import MessageGone, switch_leaf, visible_path
 from oc8.data_rights.results import may_see_content
 from oc8.learning.outcomes import record_feedback
+from oc8.records.sources import part_items
 from oc8.runtime.clarification import AnswerRefused
 from oc8.runtime.intake import publish_run
 from oc8.runtime.run_inputs import InputRefused, add_run_input, may_steer_run
@@ -123,11 +124,14 @@ async def _message_dto(
     *,
     reader: Viewer | None = None,
     hidden: bool = False,
+    parts: Parts = None,
 ) -> ChatMessageDTO:
     """`reader` is the viewer of a read-only share: the owner's stored context
     labels are re-resolved for them (blank when they cannot see the object), and
     attachments show neither a file name nor a size (downloads stay owner-only).
-    `hidden`: they may not see what the answer was made from (`chat.told`)."""
+    `hidden`: they may not see what the answer was made from (`chat.told`).
+    `parts`: as `shown_parts` has them for the reader; else no record is shown."""
+    shown = [] if hidden else parts or parts_without_records(msg) or []
     result = await db.execute(
         select(m.FileAttachment).where(
             m.FileAttachment.tenant_id == tenant_id,
@@ -182,10 +186,10 @@ async def _message_dto(
         author_name=author_name,
         reply_to_id=str(msg.reply_to_id) if msg.reply_to_id else None,
         parent_id=str(msg.parent_id) if msg.parent_id else None,
-        parts=None if hidden else msg.parts,
+        parts=shown or None,
         suggestions=[
             str(o)
-            for part in ([] if hidden else msg.parts or [])
+            for part in shown
             if isinstance(part, dict) and part.get("type") == "suggestions"
             for o in (part.get("options") or [])
         ],
@@ -350,9 +354,15 @@ async def get_messages(
     messages = await list_messages(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
     viewer = await actor_viewer(db, actor) if read_only else None
     hidden = await hidden_messages(db, messages, member_id=actor.member.id)
+    parts = await shown_parts(db, messages, member_id=actor.member.id)
     return [
         await _message_dto(
-            msg, db, actor.principal.tenant_id, reader=viewer, hidden=msg.id in hidden
+            msg,
+            db,
+            actor.principal.tenant_id,
+            reader=viewer,
+            hidden=msg.id in hidden,
+            parts=parts[msg.id],
         )
         for msg in messages
     ]
@@ -381,6 +391,8 @@ async def export_chat(
     if read_only:
         names = {mid: [_READER_ATTACHMENT_NAME] * len(files) for mid, files in names.items()}
     hidden = await hidden_messages(db, messages, member_id=actor.member.id)
+    parts = await shown_parts(db, messages, member_id=actor.member.id)
+    sources = {message_id: part_items(some) for message_id, some in parts.items()}
     stem = export_filename_stem(session.title)
     if format == "md":
         # Through the scoped repository: the name is shown only to a caller
@@ -402,10 +414,12 @@ async def export_chat(
             agent_name = OSCAR_NAME
         else:
             agent_name = ""
-        body = export_markdown(session, messages, names, agent_name=agent_name, hidden=hidden)
+        body = export_markdown(
+            session, messages, names, agent_name=agent_name, hidden=hidden, sources=sources
+        )
         media_type = "text/markdown; charset=utf-8"
     else:
-        exported = export_json(session, messages, names, hidden=hidden)
+        exported = export_json(session, messages, names, hidden=hidden, sources=sources)
         body = json.dumps(exported, ensure_ascii=False, indent=2)
         media_type = "application/json"
     return Response(

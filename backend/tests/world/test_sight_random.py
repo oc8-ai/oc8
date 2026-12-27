@@ -32,7 +32,17 @@ from oc8.world import fetch, joins, read
 from oc8.world import sight as sight_module
 from oc8.world import things as things_module
 from oc8.world.contract import WITHIN_A_THING
-from oc8.world.read import changes, path, search, suggestions, view, visible_refs
+from oc8.world.read import (
+    changes,
+    history,
+    links,
+    path,
+    search,
+    suggestions,
+    things,
+    view,
+    visible_refs,
+)
 from oc8.world.sight import world_sight
 from oc8.world.sources import mapped
 from oc8.world.things import maybe_alike
@@ -49,9 +59,13 @@ NARROW = range(6, 9)
 LOW: dict[Any, dict[str, Any]] = {
     read: {
         "MOST_FOUND": 3,
+        "MOST_LISTED": 2,
         "MOST_LINKED": 2,
+        "MOST_OF_A_KIND": 3,
+        "MOST_OPEN": 2,
         "MOST_EVENTS": 2,
         "MOST_CHANGES": 3,
+        "MOST_NOTES": 2,
         "MOST_SUGGESTED": 3,
         "MOST_ASKED": 3,
         "_MOST_NEXT": 3,
@@ -343,6 +357,35 @@ class World:
             params = {"field": "stage_id", "to": "y"}
             await chart.event(id_, "status_changed", at + dt.timedelta(minutes=1), params=params)
 
+    async def write_notes(self, agents: list[m.Agent]) -> None:
+        """At every record, hidden or not: of people, and of runs that had read something."""
+        # Dice of their own: the maps stay those they were.
+        dice = random.Random(len(self.rows))
+        # Two connections read one record, whose notes are the same.
+        for record in sorted({row.record for row in self.rows.values()}):
+            id_ = next(id_ for id_, row in self.rows.items() if row.record == record)
+            async with self.chart.acme.app_session(self.chart.acme.tenant) as db:
+                ref = await db.get_one(m.WorldRef, id_)
+                source = await db.get_one(m.WorldSource, ref.source_id)
+                for _ in range(dice.randrange(6)):
+                    mark = dice.choice(self.marks) if dice.random() < 0.6 else None
+                    of_run = {"agent_id": dice.choice(agents).id}
+                    of_run["data_rights"] = {AREAS_KEY: [mark]} if mark else None
+                    by_agent = mark is not None or dice.random() < 0.3
+                    db.add(
+                        m.WorldNote(
+                            tenant_id=ref.tenant_id,
+                            system_key=source.system_key,
+                            target=source.target,
+                            entity=ref.entity,
+                            record_id=ref.record_id,
+                            text=f"needs <{mark}>" if mark else "for all",
+                            created_at=NOW - dt.timedelta(minutes=dice.randrange(600)),
+                            by_agent=by_agent,
+                            **(of_run if by_agent else {}),
+                        )
+                    )
+
     async def delete_hidden(self, db: AsyncSession, eyes: Eyes, seen: dict[uuid.UUID, str]) -> None:
         """What the asker does not see is not there and never was."""
         sources = {row.id: row for row in await db.scalars(select(m.WorldSource))}
@@ -358,6 +401,12 @@ class World:
             ]
             if not there.issuperset(sides):
                 await db.delete(said)
+        await db.flush()
+        for note in await db.scalars(select(m.WorldNote)):
+            marks = (note.data_rights or {}).get(AREAS_KEY, ())
+            at = tuple(getattr(note, part) for part in _PARTS)
+            if at not in there or not {*marks} <= eyes.marks:
+                await db.delete(note)
         await db.flush()
         bare = [id_ for id_, level in seen.items() if level == "bare"]
         partly = [id_ for id_, level in seen.items() if level == "required"]
@@ -419,6 +468,20 @@ async def _everything(
         said[name] = await question(db, await sight(), *of, **how)
         calls[name] = len(chart.bridge.calls)
 
+    async def pages(
+        name: str, question: Callable[..., Awaitable[Any]], *of: Any, **how: Any
+    ) -> None:
+        """From the first page to the last, or the third."""
+        after = None
+        for n in range(3):
+            await ask(f"{name}, page {n}", question, *of, after=after, **how)
+            answer = said[f"{name}, page {n}"]
+            if answer is None:
+                return
+            after = answer.next_links.get("order") if question is links else answer.next
+            if after is None:
+                return
+
     for text in ("solar", "klein", "solar21.de", "e.klein@solar21.de", "DE811907980"):
         await ask(f"search {text}", search, text)
     await ask("search 2", search, "a", limit=2)
@@ -426,8 +489,16 @@ async def _everything(
     for limit in (1, 3, 200):
         await ask(f"changes {limit}", changes, NOW - dt.timedelta(days=9), limit=limit)
     await ask("suggestions", suggestions)
+    for kind, is_open in (("company", None), ("company", True), ("person", None), ("order", None)):
+        await pages(f"{kind} {is_open}", things, kind, is_open=is_open, limit=2)
     for id_ in ids:
         await ask(f"view {id_}", view, id_)
+    # What `view` begins with.
+    for id_ in ids[:2]:
+        await pages(f"links {id_}", links, id_, ["order"], most=read.MOST_LINKED)
+        some = {"kinds": ["order", "invoice", "person"], "most": read.MOST_OF_A_KIND}
+        await ask(f"links {id_} of some kinds", links, id_, **some)
+        await pages(f"history {id_}", history, id_)
     for a, b in pairs:
         await ask(f"path {a} {b}", path, a, b)
     return said, calls
@@ -519,7 +590,7 @@ def test_every_limit_is_among_the_low_ones() -> None:
 async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
     chart: Chart, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200)):
+    for limit, low in (("MOST_LINKED", 2), ("MOST_CHANGES", 200), ("MOST_NOTES", 2)):
         monkeypatch.setattr(read, limit, low)
     if seed % 2:
         # As with thousands of records: back over the events step by step.
@@ -550,8 +621,9 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
         ):
             monkeypatch.setattr(of, limit, low)
         await world.crowd(25)
+    await world.write_notes(agents)
     in_one_transaction(monkeypatch)
-    ids, told = list(world.rows), 0
+    ids, told, noted = list(world.rows), 0, 0
     start = seed * EACH % len(askers)
     playing = (askers * 2)[start : start + EACH]
     # Who asks with their own login through an agent, always.
@@ -588,6 +660,14 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
             assert shown.keys() == seen.keys(), eyes.called
             await chart.forget()
             before, calls = await _everything(chart, db, eyes, asked_for, pairs)
+            # Looking for what may be the same makes nothing the same.
+            for id_ in asked_for[:5]:
+                if (thing := before[f"view {id_}"]) is not None:
+                    sight = await world_sight(
+                        db, asker=eyes.asker, agent=eyes.agent, own_login=eyes.has_login
+                    )
+                    alone = await read._records_of(db, sight, id_, read._what_they_name)
+                    assert [one.id for one in alone] == [one.ref_id for one in thing.records]
             for asked, answer in before.items():
                 said = repr(answer)
                 assert not [id_ for id_ in hidden if id_ in said], (eyes.called, asked)
@@ -610,9 +690,10 @@ async def test_the_answers_are_those_of_a_map_without_what_is_hidden(
                 assert answer == unlinked[asked], (eyes.called, asked)
             assert calls == calls_after == calls_unlinked, eyes.called
             told += len(before["changes 200"].lines) + len(before["suggestions"].pairs)
+            noted += sum(len(before[f"view {id_}"].notes) for id_ in asked_for if id_ in seen)
             await db.rollback()
     # Something was there to tell.
-    assert told
+    assert told and noted
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -695,3 +776,12 @@ async def test_what_is_left_out_unjudged_is_no_suggestion(
         # Of all of them the first, however few are shown.
         assert [len(some) for some in told[:4]] == [1, 2, 3, 4]
         assert all(some == told[-1][: len(some)] for some in told)
+        # Each thing has those of them that it is a side of. What was read twice has one id.
+        every_pair = {frozenset((pair.a.record, pair.b.record)) for pair in told[-1]}
+        for ref_id in {ref for pair in told[-1][:40] for ref in (pair.a.ref_id, pair.b.ref_id)}:
+            thing = await view(db, sight, ref_id)
+            assert thing
+            its = {one.record for one in thing.records}
+            found = {frozenset((pair.a.record, pair.b.record)) for pair in thing.suggestions}
+            assert found == {pair for pair in every_pair if pair & its}
+            assert all(pair.a.record in its for pair in thing.suggestions)

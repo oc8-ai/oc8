@@ -87,7 +87,8 @@ def holds_run_row(db: AsyncSession) -> bool:
     """Whether the current transaction wrote a run's context here, and so holds
     that run's row until it ends."""
     written_in = db.info.get(_WRITTEN_IN)
-    return written_in is not None and written_in() is db.sync_session.get_transaction()
+    transaction = written_in() if written_in is not None else None
+    return transaction is not None and transaction is db.sync_session.get_transaction()
 
 
 #: Only onto the same event of the same login: the trigger may have been changed
@@ -266,6 +267,24 @@ async def append_consumed_approval(
     be lost, nor this mark."""
     stored = (await db.execute(_APPEND_CONSUMED, {"entry": [entry], "id": run.id})).scalar_one()
     return _adopt(run, stored)
+
+
+_APPEND_ONCE = text(
+    "UPDATE agent_run SET context = jsonb_set("
+    "  context, ARRAY[CAST(:key AS text)], coalesce(context->:key, '[]'::jsonb) || :entry"
+    ") WHERE id = :id AND NOT coalesce(context->:key, '[]'::jsonb) @> :entry RETURNING context"
+).bindparams(bindparam("entry", type_=JSONB), bindparam("key", type_=Text))
+
+
+async def append_once(db: AsyncSession, run: AgentRun, key: str, entry: str) -> bool:
+    """Append `entry` to the list under `key`; False if it is in there. An append, like
+    the writers above: of two calls at once one finds the other's."""
+    params = {"entry": [entry], "key": key, "id": run.id}
+    stored = (await db.execute(_APPEND_ONCE, params)).scalar_one_or_none()
+    if stored is None:
+        return False
+    _adopt(run, stored)
+    return True
 
 
 _RESOLVE_DIRECT_ACCESS = text(

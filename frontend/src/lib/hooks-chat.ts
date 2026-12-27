@@ -75,16 +75,27 @@ export interface ChatMessageDTO {
 export interface ChatSourceDTO {
   n: number;
   title: string;
-  url: string;
-  favicon: string | null;
-  snippet: string;
-  kind: "web" | "knowledge";
+  /** null for a record its system gives no address of. */
+  url?: string | null;
+  favicon?: string | null;
+  snippet?: string;
+  /** "web", "knowledge", "record" (of a connected system), or one that this
+   *  build does not know yet. */
+  kind: string;
+  /** Of a record: the system it is from. */
+  system?: string;
 }
 
-/** The items of a message's `sources` part, if an edition tool added one. */
+const isSource = (item: unknown): item is ChatSourceDTO => {
+  const one = item as Partial<ChatSourceDTO> | null;
+  return typeof one === "object" && Number.isInteger(one?.n) && typeof one?.title === "string";
+};
+
+/** The items of a message's `sources` part. They are stored as they came, so
+ *  one without a number or a title is left out. */
 export function sourcesOf(message: ChatMessageDTO | null | undefined): ChatSourceDTO[] {
   const part = (message?.parts ?? []).find((p) => p.type === "sources");
-  return Array.isArray(part?.items) ? (part.items as ChatSourceDTO[]) : [];
+  return Array.isArray(part?.items) ? part.items.filter(isSource) : [];
 }
 
 /** The `answers` part of a user turn that answered an agent's questions

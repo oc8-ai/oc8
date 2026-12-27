@@ -21,6 +21,10 @@ import {
   useKnowledgeBases,
   useActivity,
 } from "@/lib/hooks";
+import { useDebouncedValue } from "@/lib/use-debounced-value";
+import { useWorldSearch, useWorldState } from "@/lib/world-map-api";
+import { TYPING_MS, wordOf } from "@/components/world/overview-search";
+import { heldUpText, kindName, nothingText, silentText } from "@/components/world/world-texts";
 import type { Agent, Department, Integration, KnowledgeBase, ActivityItem } from "@/lib/mock-data";
 
 export function GlobalSearch() {
@@ -46,8 +50,8 @@ export function GlobalSearch() {
     query: string,
     limit = 5,
   ): T[] => {
-    if (!query) return items.slice(0, limit);
-    const q = query.toLowerCase();
+    const q = query.trim().toLowerCase();
+    if (!q) return items.slice(0, limit);
     return items.filter((item) => item.name.toLowerCase().includes(q)).slice(0, limit);
   };
 
@@ -58,14 +62,25 @@ export function GlobalSearch() {
 
   // For activities/runs, filter by message or detail
   const filteredActivities = (() => {
-    if (!search) return activities.slice(0, 5);
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return activities.slice(0, 5);
     return activities
       .filter(
         (item) => item.message.toLowerCase().includes(q) || item.detail?.toLowerCase().includes(q),
       )
       .slice(0, 5);
   })();
+
+  // The things in the connected systems are asked of the server, and only while
+  // the box is open.
+  const { data: world } = useWorldState();
+  const typed = wordOf(search) ?? "";
+  const settled = useDebouncedValue(typed, TYPING_MS);
+  const asksThings = open && world?.on === true && typed !== "";
+  const things = useWorldSearch(asksThings ? settled : "", { limit: 5 });
+  const isCurrent = asksThings && settled === typed;
+  const hits = (isCurrent && things.data?.hits) || [];
+  const searching = asksThings && (!isCurrent || (!things.data && !things.isError));
 
   // Set up global keyboard shortcut
   useEffect(() => {
@@ -86,7 +101,20 @@ export function GlobalSearch() {
     filteredDepartments.length > 0 ||
     filteredIntegrations.length > 0 ||
     filteredBases.length > 0 ||
-    filteredActivities.length > 0;
+    filteredActivities.length > 0 ||
+    hits.length > 0;
+
+  let thingsNote: string | null = null;
+  if (searching) {
+    thingsNote = heldUpText(things, t) ?? t("Searching…", "Suche läuft…");
+  } else if (isCurrent && things.isError) {
+    thingsNote = t(
+      "The company overview could not be searched.",
+      "Die Firmenübersicht ließ sich nicht durchsuchen.",
+    );
+  } else if (isCurrent && things.data && things.data.silent.length > 0) {
+    thingsNote = silentText(things.data.silent, t);
+  }
 
   return (
     <>
@@ -102,17 +130,56 @@ export function GlobalSearch() {
         <CommandShortcut className="ml-auto">⌘K</CommandShortcut>
       </button>
 
-      <CommandDialog open={open} onOpenChange={setOpen}>
+      {/* Every group is filtered here or by the server, in its own order. */}
+      <CommandDialog open={open} onOpenChange={setOpen} shouldFilter={false}>
         <CommandInput
-          placeholder={t(
-            "Search agents, departments, runs…",
-            "Nach Agenten, Abteilungen, Läufen suchen…",
-          )}
+          placeholder={
+            world?.on
+              ? t("Search customers, agents, runs…", "Nach Kunden, Agenten, Läufen suchen…")
+              : t("Search agents, departments, runs…", "Nach Agenten, Abteilungen, Läufen suchen…")
+          }
           value={search}
           onValueChange={setSearch}
         />
         <CommandList>
-          {!hasResults && <CommandEmpty>{t("No results", "Keine Ergebnisse")}</CommandEmpty>}
+          {!hasResults && !searching && (
+            <CommandEmpty>
+              {isCurrent && things.data ? nothingText(t) : t("No results", "Keine Ergebnisse")}
+            </CommandEmpty>
+          )}
+
+          {hits.length > 0 && (
+            <CommandGroup title={t("Company overview", "Firmenübersicht")}>
+              {hits.map(({ record, systems }) => (
+                <CommandItem
+                  key={record.refId}
+                  value={record.refId}
+                  onSelect={() => {
+                    navigate({ to: "/overview/$refId", params: { refId: record.refId } });
+                    setOpen(false);
+                  }}
+                >
+                  <span className="min-w-0 truncate">{record.name}</span>
+                  <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                    {[kindName(record.kind, t), ...systems].join(" · ")}
+                  </span>
+                </CommandItem>
+              ))}
+              {things.data?.more && (
+                <CommandItem
+                  value="world-more"
+                  onSelect={() => {
+                    navigate({ to: "/overview", search: { q: settled } });
+                    setOpen(false);
+                  }}
+                >
+                  <span className="text-muted-foreground">
+                    {t("Search on in the company overview", "In der Firmenübersicht weitersuchen")}
+                  </span>
+                </CommandItem>
+              )}
+            </CommandGroup>
+          )}
 
           {filteredAgents.length > 0 && (
             <CommandGroup title={t("Agents", "Agenten")}>
@@ -193,6 +260,11 @@ export function GlobalSearch() {
               ))}
             </CommandGroup>
           )}
+
+          {/* Always there: only then a screen reader tells of what changes in it. */}
+          <p role="status" className="px-3 py-2 text-xs text-muted-foreground empty:p-0">
+            {thingsNote}
+          </p>
         </CommandList>
       </CommandDialog>
     </>

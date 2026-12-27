@@ -122,6 +122,11 @@ async def enqueue_run(
         context = {
             k: v for k, v in context.items() if k not in (RESULT_REQUEST_KEY, FLOW_STAGE_KEY)
         }
+    if source != "manual":
+        from oc8.world.given import THING_KEY
+
+        # Which thing of the map a run is about, only a person's own start says.
+        context = {k: v for k, v in context.items() if k != THING_KEY}
     # Nobody has written into a run that does not exist yet.
     context = {k: v for k, v in context.items() if k != TEXT_AUTHORS_KEY}
     if source not in STAMPED_SOURCES:

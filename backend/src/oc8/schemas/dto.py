@@ -1815,10 +1815,26 @@ class TodoDTO(CamelModel):
     status: str
 
 
+class AgentToStartDTO(CamelModel):
+    """An agent the caller may start (`POST /agents/{id}/run`)."""
+
+    id: uuid.UUID
+    name: str
+    role_title: str
+    status: str
+    department_id: uuid.UUID
+    department_name: str
+
+
 class RunDTO(CamelModel):
     id: str
     agent_id: str
     state: str
+    #: Of a run started from a thing of the company overview, what the agent got of it when
+    #: it last began to work: `nothing` where it is hidden from the person or the agent, or
+    #: gone, which is not told apart; `not_read` where a system did not answer. None before
+    #: that, and for every other run.
+    thing: Literal["given", "nothing", "not_read"] | None = None
     phase: str | None = None
     output: str | None = None
     #: Why a `failed` run failed, in words an operator can act on (see
@@ -1956,12 +1972,15 @@ class ActiveRunDTO(CamelModel):
 
 class ContextRefViewDTO(CamelModel):
     """A pinned ref as the caller sees it now. `available` is False when the
-    caller can no longer see it; the label is then the one stored at pin time."""
+    caller can no longer see it; the label is then the one stored at pin time.
+    Of a `thing` none is stored, so it is empty then; `not_read` says that it
+    could not be looked up just now, and may be there all the same."""
 
     kind: str
     id: str
     label: str
     available: bool
+    not_read: bool = False
 
 
 class ChatSessionDTO(CamelModel):
@@ -3144,6 +3163,8 @@ class LiveRunDTO(CamelModel):
     id: str
     state: str
     source: str
+    #: As on `RunDTO`.
+    thing: Literal["given", "nothing", "not_read"] | None = None
     created_at: str
     trigger: LiveTriggerDTO
     output: str | None = None
@@ -3970,17 +3991,42 @@ class WorldCardDTO(CamelModel):
 
     ref_id: uuid.UUID
     system: str
+    #: Its id in the system, and the link to it there.
+    record: str
+    url: str | None
     kind: str
     name: str
     status: str | None
+    #: The status in words, English as the capa writes it; the status itself where the
+    #: capa has none for it.
+    status_label: str | None
+    status_label_translations: dict[str, str]
     is_open: bool | None
     archived: bool
     due_on: date | None
     changed_at: datetime
 
 
+class WorldFactDTO(CamelModel):
+    """A field of a record. The labels are English, as the capa writes them; without one
+    `label` is the `key`."""
+
+    key: str
+    label: str
+    label_translations: dict[str, str]
+    #: `date`: `value` is a day, or a time in UTC, in ISO 8601.
+    type: Literal["text", "date", "money", "number"]
+    value: Any
+    #: Of a choice, what this value is called. None: show `value`.
+    value_label: str | None
+    value_label_translations: dict[str, str]
+    #: Of `money`, as the system calls it. None: not known.
+    currency: str | None
+
+
 class WorldRecordDTO(WorldCardDTO):
-    facts: dict[str, Any]
+    #: Without the empty ones.
+    facts: list[WorldFactDTO]
     created_at: datetime | None
 
 
@@ -4004,9 +4050,37 @@ class WorldLineDTO(CamelModel):
     reason: str | None
     #: Of a decision. None: what came of it is not known, and is to be left out.
     outcome: str | None
+    #: What changed, by the system's own names. The labels are English, as the capa writes
+    #: them. Without a word of it `field_label` is the `field`, and that of a value None:
+    #: show the value.
     field: str | None
+    field_label: str | None
+    field_label_translations: dict[str, str]
     old: Any
+    old_label: str | None
+    old_label_translations: dict[str, str]
     new: Any
+    new_label: str | None
+    new_label_translations: dict[str, str]
+
+
+class WorldNoteDTO(CamelModel):
+    """What a person or an agent wrote at a record of the thing: their word, never a fact
+    of the system."""
+
+    id: uuid.UUID
+    #: The record it is at.
+    ref_id: uuid.UUID
+    text: str
+    at: datetime
+    by_agent: bool
+    #: Who wrote it, where that is still known and the person may know the name.
+    person: str | None
+    agent: str | None
+    mine: bool
+    #: `DELETE /world/notes/{id}`: whoever wrote it, whom the run that wrote it was for, or
+    #: who may correct the map.
+    may_delete: bool = False
 
 
 class WorldCorrectionDTO(CamelModel):
@@ -4017,6 +4091,27 @@ class WorldCorrectionDTO(CamelModel):
     verdict: Literal["same", "different"]
 
 
+class WorldSuggestionDTO(CamelModel):
+    a: WorldCardDTO
+    b: WorldCardDTO
+    #: What they have in common, not its value.
+    reason: Literal["vat", "mail", "domain", "person"]
+
+
+class WorldWaitingDTO(CamelModel):
+    """Only that something waits: what is to be done is on the approval's own page, as it
+    may be about records the person does not see here."""
+
+    approval_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    asks: Literal["read", "change"]
+    #: The tool by its own name, as `GET /mcp/connections/{name}/tool-labels` has it.
+    tool: str
+    system: str
+    since: datetime
+
+
 class WorldThingDTO(CamelModel):
     ref_id: uuid.UUID
     kind: str
@@ -4024,11 +4119,31 @@ class WorldThingDTO(CamelModel):
     roles: list[str]
     records: list[WorldRecordDTO]
     links: list[WorldLinkDTO]
-    #: The kinds of which there are more records than `links` has.
+    #: The kinds of which there are more records than `links` has, or may be, and the
+    #: cursors that `GET /world/things/{refId}/links` goes on with. A kind without one has
+    #: more only in its system (`WorldLinksDTO.more`).
     more_of: list[str]
+    link_cursors: dict[str, str] = {}
     history: list[WorldLineDTO]
     more_history: bool
+    #: What `GET /world/things/{refId}/history` goes on with.
+    history_cursor: str | None = None
+    #: The open ones of all that is linked, the soonest due first: at most twenty.
+    open: list[WorldCardDTO]
+    #: There may be more open ones: more than twenty, more than the person's own login was
+    #: asked for, or it may not read what is open.
+    more_open: bool
+    #: What waits for a yes at the thing, the longest first: at most twenty, of those that
+    #: `GET /approvals` shows the person.
+    waiting: list[WorldWaitingDTO] = []
+    #: There may be more that waits.
+    more_waiting: bool = False
+    #: The newest twenty, the newest first, and whether the person may see more.
+    notes: list[WorldNoteDTO]
+    more_notes: bool
     corrections: list[WorldCorrectionDTO]
+    #: What may be the same thing: `a` is a record of this one, `b` the other.
+    suggestions: list[WorldSuggestionDTO]
     #: Systems the person has a login to that did not answer: something may be
     #: missing. It says so whether anything is.
     silent: list[str]
@@ -4045,6 +4160,35 @@ class WorldHitDTO(CamelModel):
 class WorldFoundDTO(CamelModel):
     hits: list[WorldHitDTO]
     more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldListedDTO(CamelModel):
+    """A page of the things of a kind. It may have fewer than were asked for: the end is
+    where there is no `cursor`."""
+
+    hits: list[WorldHitDTO]
+    cursor: str | None = None
+    #: There may be more. Also at the end: an own login is asked for the records that
+    #: changed last (of open ones for the open ones), and no further.
+    more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldLinksDTO(CamelModel):
+    links: list[WorldLinkDTO]
+    cursor: str | None = None
+    #: As in `WorldListedDTO`. The open ones are asked for apart, so that these are here.
+    more: bool
+    silent: list[str]
+    by_own_login: bool
+
+
+class WorldHistoryDTO(CamelModel):
+    lines: list[WorldLineDTO]
+    cursor: str | None = None
     silent: list[str]
     by_own_login: bool
 
@@ -4068,17 +4212,46 @@ class WorldWayDTO(CamelModel):
     by_own_login: bool
 
 
-class WorldSuggestionDTO(CamelModel):
-    a: WorldCardDTO
-    b: WorldCardDTO
-    #: What they have in common, not its value.
-    reason: Literal["vat", "mail", "domain", "person"]
-
-
 class WorldSuggestedDTO(CamelModel):
     pairs: list[WorldSuggestionDTO]
     silent: list[str]
     by_own_login: bool
+
+
+class WorldStateDTO(CamelModel):
+    """What the menu and the empty page need. No system is asked for it."""
+
+    #: The map shows the person something, if there is anything. Off also where it has only
+    #: what they may not see: that there is a map is not said then.
+    on: bool
+    #: Whether they may say that two records are the same, of those they see.
+    may_correct: bool
+    #: The kinds they may see records of, not those there are any of.
+    kinds: list[str]
+
+
+class WorldReadingAgentDTO(CamelModel):
+    id: uuid.UUID
+    name: str
+    #: To whom it may tell of the record: people of these departments, and outside people.
+    departments: list[NamedDTO]
+    outside: bool
+
+
+class WorldRecordReadersDTO(CamelModel):
+    record: WorldCardDTO
+    departments: list[NamedDTO]
+    agents: list[WorldReadingAgentDTO]
+
+
+class WorldReadersDTO(CamelModel):
+    """To whom releases show the records of a thing, as far as the asker sees these. A private
+    person they see only where another record they see names them."""
+
+    records: list[WorldRecordReadersDTO]
+    #: Whoever has a login of their own to the system may see them too. Said always, and
+    #: never of whom.
+    also: Literal["own_logins"] = "own_logins"
 
 
 class WorldSystemDTO(CamelModel):
@@ -4116,16 +4289,42 @@ class WorldQueriesDTO(CamelModel):
     by_own_login: bool
 
 
+class WorldColumnDTO(CamelModel):
+    """A field of what a query finds, as `WorldFactDTO` has one."""
+
+    key: str
+    label: str
+    label_translations: dict[str, str]
+    type: Literal["text", "date", "money", "number"]
+
+
+class WorldCellDTO(CamelModel):
+    """As in `WorldFactDTO`; an empty one has the value None."""
+
+    value: Any
+    value_label: str | None
+    value_label_translations: dict[str, str]
+    currency: str | None
+
+
+class WorldRowDTO(CamelModel):
+    #: Its id in the system.
+    record: str
+    url: str | None
+    #: One for each column, in their order.
+    cells: list[WorldCellDTO]
+
+
 class WorldAnswerDTO(CamelModel):
     system: str
     kind: str
-    #: Each with its `id` and the fields of the query, by the system's own names.
-    records: list[dict[str, Any]]
+    columns: list[WorldColumnDTO]
+    rows: list[WorldRowDTO]
     #: There are more than these.
     more: bool
     #: The record has more addresses and people than were asked about.
     capped: bool
-    #: Why there is no answer: then `records` says nothing.
+    #: Why there is no answer: then `rows` says nothing.
     problem: Problem | None
     silent: list[str]
     by_own_login: bool

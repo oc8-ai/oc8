@@ -14,7 +14,7 @@ from oc8.chat.context.base import viewer_for_member
 from oc8.chat.context.objects import RunResolver
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.data_rights.results import flow_start_hidden
-from oc8.data_rights.touched import OUTSIDE_WORDS
+from oc8.data_rights.touched import OUTSIDE_WORDS, PRIVATE_WORDS
 from oc8.runtime.repository import RunRepository
 from tests.api.test_flow_department_views import SECRET as FLOW_SECRET
 from tests.api.test_flow_department_views import _assert_hidden, _stage, _world
@@ -93,7 +93,9 @@ async def test_a_flow_shows_no_stage_that_read_hidden_data(app_session: AppSessi
         )
         assert later.id not in run_ids
         # Nothing here says who started the flow: maybe somebody outside.
-    assert set(later.context["data_areas"]) == {OUTSIDE_WORDS, *ACCOUNTING["data_areas"]}
+    # Nor whether these runs, which no repository made, heard something private.
+    held = {OUTSIDE_WORDS, PRIVATE_WORDS, *ACCOUNTING["data_areas"]}
+    assert set(later.context["data_areas"]) == held
 
 
 @pytest.mark.parametrize("days", [3, -1], ids=["in-review", "over"])

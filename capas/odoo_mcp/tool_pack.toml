@@ -1003,6 +1003,15 @@ entity = "res.partner"
 # An address often has no name of its own.
 name = "display_name"
 
+[connections.world.entities."res.partner".shown_as.function]
+label = "Job position"
+
+[connections.world.entities."res.partner".shown_as.city]
+label = "City"
+
+[connections.world.entities."res.partner".shown_as.country_id]
+label = "Country"
+
 [connections.world.entities."crm.lead"]
 kind = "deal"
 name = "name"
@@ -1016,6 +1025,9 @@ due = "date_deadline"
 shows = { stage_id = "crm.stage" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
+
+[connections.world.entities."crm.lead".shown_as.stage_id]
+label = "Stage"
 
 [connections.world.entities."sale.order"]
 kind = "order"
@@ -1037,6 +1049,42 @@ events = [
     { what = "confirmed", field = "state", to = ["sale", "done"] },
     { what = "cancelled", field = "state", to = ["cancel"] },
 ]
+
+[connections.world.entities."sale.order".shown_as.name]
+label = "Number"
+
+[connections.world.entities."sale.order".shown_as.state]
+label = "Status"
+[connections.world.entities."sale.order".shown_as.state.values]
+draft = "Quotation"
+sent = "Quotation sent"
+sale = "Sales order"
+done = "Locked"
+cancel = "Cancelled"
+
+[connections.world.entities."sale.order".shown_as.amount_untaxed]
+label = "Untaxed amount"
+type = "money"
+currency = "currency_id"
+
+[connections.world.entities."sale.order".shown_as.amount_total]
+label = "Total"
+type = "money"
+currency = "currency_id"
+
+[connections.world.entities."sale.order".shown_as.currency_id]
+label = "Currency"
+
+[connections.world.entities."sale.order".shown_as.date_order]
+label = "Order date"
+type = "date"
+
+[connections.world.entities."sale.order".shown_as.commitment_date]
+label = "Delivery date"
+type = "date"
+
+[connections.world.entities."sale.order".shown_as.client_order_ref]
+label = "Customer reference"
 
 [connections.world.entities."account.move"]
 kind = "invoice"
@@ -1072,6 +1120,64 @@ events = [
     { what = "paid", field = "payment_state", to = ["paid"] },
 ]
 
+[connections.world.entities."account.move".shown_as.display_name]
+label = "Number"
+
+[connections.world.entities."account.move".shown_as.state]
+label = "Status"
+[connections.world.entities."account.move".shown_as.state.values]
+draft = "Draft"
+posted = "Posted"
+cancel = "Cancelled"
+
+[connections.world.entities."account.move".shown_as.move_type]
+label = "Type"
+[connections.world.entities."account.move".shown_as.move_type.values]
+out_invoice = "Customer invoice"
+out_refund = "Customer credit note"
+in_invoice = "Vendor bill"
+in_refund = "Vendor credit note"
+
+[connections.world.entities."account.move".shown_as.payment_state]
+label = "Payment status"
+[connections.world.entities."account.move".shown_as.payment_state.values]
+not_paid = "Not paid"
+in_payment = "In payment"
+partial = "Partially paid"
+paid = "Paid"
+reversed = "Reversed"
+blocked = "Blocked"
+invoicing_legacy = "From the old accounting"
+
+[connections.world.entities."account.move".shown_as.amount_untaxed]
+label = "Untaxed amount"
+type = "money"
+currency = "currency_id"
+
+[connections.world.entities."account.move".shown_as.amount_total]
+label = "Total"
+type = "money"
+currency = "currency_id"
+
+[connections.world.entities."account.move".shown_as.amount_residual]
+label = "Amount due"
+type = "money"
+currency = "currency_id"
+
+[connections.world.entities."account.move".shown_as.currency_id]
+label = "Currency"
+
+[connections.world.entities."account.move".shown_as.invoice_date]
+label = "Invoice date"
+type = "date"
+
+[connections.world.entities."account.move".shown_as.invoice_date_due]
+label = "Due date"
+type = "date"
+
+[connections.world.entities."account.move".shown_as.ref]
+label = "Reference"
+
 [connections.world.entities."helpdesk.ticket"]
 kind = "ticket"
 name = "name"
@@ -1085,6 +1191,31 @@ shows = { stage_id = "helpdesk.stage" }
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 events = [{ what = "created" }, { what = "status_changed", field = "stage_id" }]
 
+[connections.world.entities."helpdesk.ticket".shown_as.name]
+label = "Subject"
+
+[connections.world.entities."helpdesk.ticket".shown_as.stage_id]
+label = "Stage"
+
+[connections.world.entities."helpdesk.ticket".shown_as.ticket_ref]
+label = "Ticket number"
+
+[connections.world.entities."helpdesk.ticket".shown_as.priority]
+label = "Priority"
+[connections.world.entities."helpdesk.ticket".shown_as.priority.values]
+0 = "Low"
+1 = "Medium"
+2 = "High"
+3 = "Urgent"
+
+[connections.world.entities."helpdesk.ticket".shown_as.create_date]
+label = "Created on"
+type = "date"
+
+[connections.world.entities."helpdesk.ticket".shown_as.close_date]
+label = "Closed on"
+type = "date"
+
 [connections.world.entities."project.project"]
 kind = "project"
 name = "name"
@@ -1096,6 +1227,10 @@ due = "date"
 facts = ["date_start"]
 links = [{ field = "partner_id", kind = "belongs_to", entity = "res.partner" }]
 events = [{ what = "created" }]
+
+[connections.world.entities."project.project".shown_as.date_start]
+label = "Start date"
+type = "date"
 
 [connections.world.entities."project.task"]
 kind = "task"
@@ -1123,6 +1258,25 @@ events = [
     { what = "done", field = "state", to = ["1_done"] },
     { what = "cancelled", field = "state", to = ["1_canceled"] },
 ]
+
+[connections.world.entities."project.task".shown_as.stage_id]
+label = "Stage"
+
+[connections.world.entities."project.task".shown_as.priority]
+label = "Priority"
+[connections.world.entities."project.task".shown_as.priority.values]
+0 = "Normal"
+1 = "High"
+
+[connections.world.entities."project.task".shown_as.state]
+label = "Progress"
+[connections.world.entities."project.task".shown_as.state.values]
+01_in_progress = "In progress"
+02_changes_requested = "Changes requested"
+03_approved = "Approved"
+1_done = "Done"
+1_canceled = "Cancelled"
+04_waiting_normal = "Waiting"
 
 [[connections.world.queries]]
 key = "open_invoices"

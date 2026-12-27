@@ -1,5 +1,7 @@
 import { Component, type ReactElement, type ReactNode } from "react";
 import type { RunComponentDTO } from "@/lib/hooks";
+import { isWebAddress } from "@/lib/web-address";
+import { Cited } from "@/components/cited";
 import { DataTable } from "@/components/run-data-table";
 import { BarChart, LineChart } from "@/components/run-chart";
 import { FollowupCard, ResponsibilityCard } from "@/components/copilot-cards";
@@ -50,35 +52,34 @@ function asFields(v: unknown): RecordCardField[] {
   );
 }
 
-// Validate that a URL only uses safe schemes (http/https).
-// Reject javascript:, data:, vbscript:, and other potentially dangerous schemes.
-function safeLinkUrl(v: unknown): string | null {
-  if (typeof v !== "string") return null;
-  try {
-    const u = new URL(v, window.location.origin);
-    return u.protocol === "http:" || u.protocol === "https:" ? v : null;
-  } catch {
-    return null;
-  }
-}
-
 export function RecordCard({ props }: { props: Record<string, unknown> }) {
   const title = typeof props.title === "string" ? props.title : "";
   const subtitle = typeof props.subtitle === "string" ? props.subtitle : null;
   const fields = asFields(props.fields);
   const linkLabel = typeof props.link_label === "string" ? props.link_label : null;
-  const linkUrl = safeLinkUrl(props.link_url);
+  const link = props.link_url;
+  const linkUrl = isWebAddress(link, window.location.origin) ? link : null;
 
   return (
     <section className="rounded-lg border border-border bg-background/40 p-3 text-sm">
-      <div className="font-medium">{title}</div>
-      {subtitle && <div className="text-xs text-muted-foreground">{subtitle}</div>}
+      <div className="font-medium">
+        <Cited text={title} />
+      </div>
+      {subtitle && (
+        <div className="text-xs text-muted-foreground">
+          <Cited text={subtitle} />
+        </div>
+      )}
       {fields.length > 0 && (
         <dl className="mt-2 space-y-1">
           {fields.map((f, i) => (
             <div key={i} className="flex justify-between gap-3 text-xs">
-              <dt className="text-muted-foreground">{f.label}</dt>
-              <dd>{f.value}</dd>
+              <dt className="text-muted-foreground">
+                <Cited text={f.label} />
+              </dt>
+              <dd>
+                <Cited text={f.value} />
+              </dd>
             </div>
           ))}
         </dl>

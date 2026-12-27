@@ -303,6 +303,32 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Principal]]:
     return _dep
 
 
+async def holds_or_heads(
+    request: Request, db: AsyncSession, principal: Principal, permission: str
+) -> bool:
+    """What `require_permission_or_heading` asks. Raises `PermissionError` for who is no
+    person."""
+    if permission in (await _authority(request, db, principal)).tenant_wide:
+        return True
+    _, scope = await scope_for_principal(db, principal)
+    return scope.heads_a_department
+
+
+async def actor_with(
+    request: Request, db: AsyncSession, principal: Principal, permission: str
+) -> HumanActor | None:
+    """The caller as the person `require_departmental(permission)` would admit, for a route
+    that is open to others too and shows them less. None: they would be refused."""
+    try:
+        member, scope = await scope_for_principal(db, principal)
+    except PermissionError:
+        return None
+    held = permission in (await _authority(request, db, principal)).tenant_wide
+    if member is None or not (held or scope.holds_anywhere(permission)):
+        return None
+    return HumanActor(principal=principal, member=member, scope=scope)
+
+
 def require_permission_or_heading(permission: str) -> Callable[..., Awaitable[Principal]]:
     """Admit a caller who holds `permission` tenant-wide, or who by a seat heads a
     department (`DepartmentScope.heads_a_department`).
@@ -315,14 +341,11 @@ def require_permission_or_heading(permission: str) -> Callable[..., Awaitable[Pr
         raise ValueError(f"unknown permission {permission!r}; add it to oc8.authz.permissions")
 
     async def _dep(request: Request, principal: CurrentPrincipal, db: DbSession) -> Principal:
-        authority = await _authority(request, db, principal)
-        if permission in authority.tenant_wide:
-            return principal
         try:
-            _, scope = await scope_for_principal(db, principal)
+            admitted = await holds_or_heads(request, db, principal, permission)
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-        if not scope.heads_a_department:
+        if not admitted:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"requires permission: {permission}",

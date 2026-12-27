@@ -24,7 +24,7 @@ import typing
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -61,10 +61,17 @@ from oc8.data_rights.touched import OUTSIDE_WORDS, UNPLACED, system_key, systems
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
-from oc8.world.contract import WITHIN_A_THING
+from oc8.world.contract import WITHIN_A_THING, all_of
 from oc8.world.fetch import NO_RECORD, NOTHING, Level, Question, Shown, look, open_sessions
 from oc8.world.keys import RULES
-from oc8.world.sources import Login, SourceRefused, mapped, organisation_login, place_of
+from oc8.world.sources import (
+    Login,
+    SourceRefused,
+    leads_to,
+    mapped,
+    organisation_login,
+    place_of,
+)
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
@@ -73,6 +80,7 @@ if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
     from oc8.guardrails.runtime import GuardrailContext
     from oc8.world.contract import WorldDecl
+    from oc8.world.looks import Look
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +124,9 @@ class _Asking:
     #: None: `WITHIN_S`.
     within_s: float | None = None
     ends: float | None = None
+    #: By when the systems have to be done with the whole question, the opening of their
+    #: sessions included, whatever the other limits say; by the clock of `monotonic`.
+    until: float | None = None
     #: How many more steps it has at most, unless what it finds leads further.
     steps: int = 1
     said: dict[_Name, _Told] = field(default_factory=dict)
@@ -200,6 +211,8 @@ class WorldSight:
     member_id: uuid.UUID | None = None
     #: What a run may have read whose work the asker may hear of.
     marks: frozenset[str] = frozenset()
+    #: What the records it opens can be to oc8, whether or not there are any.
+    shows: frozenset[str] = frozenset()
     #: Of every source, the system and place an id is of, and the system's name.
     places: Mapping[uuid.UUID, tuple[str, str]] = field(default_factory=dict)
     systems: Mapping[uuid.UUID, str] = field(default_factory=dict)
@@ -210,6 +223,8 @@ class WorldSight:
     scope: DepartmentScope | None = None
     department_id: uuid.UUID | None = None
     asking: _Asking = field(default_factory=_Asking)
+    #: By source, the words and links its records are shown with (`world.looks.looked`).
+    looks: dict[uuid.UUID, Look] = field(default_factory=dict)
 
     def names_agents_of(self, department_id: uuid.UUID | None) -> bool:
         if self.scope is not None:
@@ -331,18 +346,20 @@ async def world_sight(
     entries: dict[uuid.UUID, frozenset[str]] = {}
     shown: dict[uuid.UUID, frozenset[str]] = {}
     own: dict[uuid.UUID, Own] = {}
+    shows: set[str] = set()
     for system in live:
         key = system.source.id
         shown[key] = frozenset(entity for of, entity in granted.opened.kinds if of == key)
         entries[key] = frozenset(system.entry(entity) for entity in shown[key])
-        if member is None or not own_login:
-            continue
-        may = frozenset(system.world.entities)
-        if granted.own is not None:
-            may &= granted.own.get(system.conn.name, frozenset())
-        kinds = tuple(sorted(may - shown[key]))
-        if kinds and (login := await _own_login(db, system, member.id)) is not None:
-            own[key] = Own(system.source, login, system.world, kinds)
+        if member is not None and own_login:
+            may = frozenset(system.world.entities)
+            if granted.own is not None:
+                may &= granted.own.get(system.conn.name, frozenset())
+            kinds = tuple(sorted(may - shown[key]))
+            if kinds and (login := await _own_login(db, system, member.id)) is not None:
+                own[key] = Own(system.source, login, system.world, kinds)
+        opened = (*shown[key], *(own[key].kinds if key in own else ()))
+        shows |= {kind for entity in opened for kind in system.world.entities[entity].kinds}
     inside = member is not None or asker.kind == "automatic"
     marks = set(granted.opened.marks)
     if inside:
@@ -356,6 +373,7 @@ async def world_sight(
         own=own,
         member_id=member.id if member is not None else None,
         marks=frozenset(marks),
+        shows=frozenset(shows),
         places=places,
         systems=names,
         inside=inside,
@@ -753,6 +771,71 @@ async def departments_shown(
     return found
 
 
+@dataclass(frozen=True)
+class Readers:
+    """Who sees records of a kind without a login of their own."""
+
+    departments: list[m.Department]
+    #: An agent, whom it may tell: these departments, and whether outside people.
+    agents: list[tuple[m.Agent, list[m.Department], bool]]
+
+
+async def released_to(
+    db: AsyncSession, kinds: Collection[tuple[uuid.UUID, str]]
+) -> dict[tuple[uuid.UUID, str], Readers]:
+    """To whom a release shows each of these: of a source a kind of record. Worked out as for
+    the person who asks (`world_sight`), so that a release that leads elsewhere, or that the
+    agent itself could not read, is none."""
+    from oc8.data_rights.review import release_holders
+
+    tenant_id = await _tenant(db)
+    rows = await db.execute(
+        select(m.WorldSource, m.McpConnection)
+        .join(m.McpConnection, m.McpConnection.id == m.WorldSource.connection_id)
+        .where(one_of(m.WorldSource.id, {source_id for source_id, _ in kinds}))
+    )
+    live = [s for row in rows.tuples().all() if (s := await _live(db, *row)) is not None]
+    systems = await systems_in_use(db, tenant_id)
+    releases = _Releases(db, tenant_id, systems, live)
+    keys = {system.source.system_key for system in live}
+    names = sorted({conn.name for key in keys for conn in systems.get(key, ())})
+    departments: dict[m.Department, frozenset[tuple[uuid.UUID, str]]] = {}
+    agents: dict[m.Agent, tuple[dict[m.Department, None], bool]] = {}
+    for name in names:
+        holders = await release_holders(db, tenant_id, name)
+        for department, _ in holders.departments:
+            if department.kind == DEPARTMENT_KIND_STANDARD and department not in departments:
+                departments[department] = (await releases.to(frozenset({department.id}))).kinds
+        for agent, _, teams, outside in holders.agents:
+            before, beside = agents.get(agent, ({}, False))
+            # None is released to a personal department; a row of old may still say so.
+            shared = [team for team in teams if team.kind == DEPARTMENT_KIND_STANDARD]
+            agents[agent] = (before | dict.fromkeys(shared), beside or outside)
+    #: By agent, whom it may tell of which kinds; None: outside people.
+    told: dict[m.Agent, dict[m.Department | None, frozenset[tuple[uuid.UUID, str]]]] = {}
+    for agent, (teams_of, outside) in agents.items():
+        if (found := await _agent(db, agent.id)) is None:
+            continue
+        reach, told[agent] = await releases.reach(*found), {}
+        for team in [*teams_of, *([None] if outside else [])]:
+            whom = frozenset({team.id}) if team is not None else None
+            told[agent][team] = (await releases.through(agent, reach, whom)).kinds
+    shown: dict[tuple[uuid.UUID, str], Readers] = {}
+    for kind in kinds:
+        by_agent = []
+        for agent in sorted(told, key=_by_name):
+            if to := [team for team, opened in told[agent].items() if kind in opened]:
+                teams_told = sorted((team for team in to if team is not None), key=_by_name)
+                by_agent.append((agent, teams_told, None in to))
+        of_teams = [team for team, opened in departments.items() if kind in opened]
+        shown[kind] = Readers(sorted(of_teams, key=_by_name), by_agent)
+    return shown
+
+
+def _by_name(row: m.Department | m.Agent) -> tuple[str, uuid.UUID]:
+    return row.name.lower(), row.id
+
+
 async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) -> Login | None:
     """The person's own login, if it leads to where the source's records are from:
     the same id means another record in another database."""
@@ -760,10 +843,7 @@ async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) ->
 
     choice = await own_login(db, system.integration, member_id)
     login = choice and (choice.credential or choice.oauth_connection)
-    source, conn = system.source, system.conn
-    if not login or (system_key(conn), place_of(conn, login)) != (source.system_key, source.target):
-        return None
-    return login
+    return login if login and leads_to(system.conn, login, system.source) else None
 
 
 # ------------------------------------------------------------ which records are
@@ -964,13 +1044,51 @@ async def naming(
     """The newest records that name one of `refs`, a page of each kind or `most`, as the
     systems show them to the person's own login. Like all below only such as are on the
     map, and one step as `confirmed`: every system is asked about every kind."""
+    return (await _theirs(db, sight, _naming(sight, refs, most)))[0]
+
+
+@dataclass(frozen=True)
+class AllNaming:
+    """What the systems name that names a thing."""
+
+    ids: set[uuid.UUID]
+    #: The kinds of which there may be more, and whether there may be more open ones.
+    more: frozenset[str]
+    more_open: bool
+
+
+async def all_naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef]) -> AllNaming:
+    """As `naming`, and of a kind of which there are more than a page the newest open ones
+    too: these may be older. Only that takes one more step."""
+    questions = _naming(sight, refs)
+    answers = await _told_by(db, sight, questions)
+    ids, _ = await _listed(db, sight, zip(questions, answers, strict=True))
+    full = [one for one, shown in zip(questions, answers, strict=True) if shown and shown.more]
+    more: set[str] = set()
+    of_open: list[Question] = []
+    for one in full:
+        decl = sight.own[one.source.id].world.entities[one.entity]
+        more |= decl.kinds
+        if decl.open_when is not None:
+            is_open = [[list(test)] for test in decl.open_when]
+            tests = [all_of([pointing, *is_open]) for pointing in one.any_of]
+            of_open.append(replace(one, any_of=tests, exact=True))
+    if not of_open:
+        return AllNaming(ids, frozenset(more), False)
+    opened, more_open = await _theirs(db, sight, of_open)
+    return AllNaming(ids | opened, frozenset(more), more_open)
+
+
+def _naming(
+    sight: WorldSight, refs: Collection[SeenRef], most: int | None = None
+) -> list[Question]:
     questions = []
     for own in sight.own.values():
         for entity in own.kinds:
             pointing = _pointing_at(sight, own, entity, refs)
             if pointing and (own.source.id, entity) not in sight.asking.closed:
                 questions.append(_newest_of(own, entity, pointing, most))
-    return (await _theirs(db, sight, questions))[0]
+    return questions
 
 
 async def parts_shown(
@@ -993,10 +1111,13 @@ async def searched(
     words: Sequence[str],
     keys: Sequence[tuple[str, Sequence[str]]],
     kinds: Collection[str],
+    *,
+    open_only: bool = False,
 ) -> tuple[set[uuid.UUID], bool]:
     """The newest records of the person's own whose name holds all `words`, or that have
     one of `keys` (a rule, and how it may be written), and whether there are more. A
-    login that may not read a key still finds the names (`Question.where`)."""
+    login that may not read a key still finds the names (`Question.where`). `open_only`:
+    as for `newest`."""
     questions = []
     for own in sight.own.values():
         contains = own.world.page.contains
@@ -1008,15 +1129,34 @@ async def searched(
             for rule, written in keys:
                 if (name := decl.keys.get(typing.cast(Any, rule))) is not None:
                     tests += [[[name, contains, one]] for one in written]
-            questions.append(_newest_of(own, entity, tests or [NOTHING]))
+            if open_only:
+                if decl.open_when is None:
+                    continue
+                is_open = [[list(test)] for test in decl.open_when]
+                tests = [all_of([one, *is_open]) for one in tests]
+            questions.append(replace(_newest_of(own, entity, tests or [NOTHING]), exact=open_only))
     return await _theirs(db, sight, questions)
 
 
+def tells_open(sight: WorldSight, ref: SeenRef) -> bool:
+    """Whether the asker may know if it is open, wherever that can be said of its kind."""
+    own = sight.own.get(ref.source_id)
+    if own is None or ref.entity not in own.world.entities:
+        return True
+    fields = own.world.entities[ref.entity].open_fields
+    return not fields or not (ref.bare or fields & ref.lacks)
+
+
 async def newest(
-    db: AsyncSession, sight: WorldSight, since: dt.datetime, kinds: Collection[str]
+    db: AsyncSession,
+    sight: WorldSight,
+    since: dt.datetime,
+    kinds: Collection[str],
+    *,
+    open_only: bool = False,
 ) -> tuple[set[uuid.UUID], bool]:
     """The records of the person's own changed last, none before `since`, and whether
-    there are more."""
+    there are more. `open_only`: where a login may not read what says so, there may be."""
     questions = []
     since = max(since, dt.datetime(1970, 1, 1, tzinfo=dt.UTC)).astimezone(dt.UTC)
     for own in sight.own.values():
@@ -1024,8 +1164,14 @@ async def newest(
             decl = own.world.entities[entity]
             if kinds and decl.kinds.isdisjoint(kinds):
                 continue
-            after = [[decl.changed, ">=", since.strftime(own.world.page.time_format)]]
-            questions.append(_newest_of(own, entity, [after]))
+            if open_only and decl.open_when is None:
+                continue
+            after = [decl.changed, ">=", since.strftime(own.world.page.time_format)]
+            always = [after, *(map(list, decl.open_when or ()) if open_only else ())]
+            # Else the records of another kind would take the places on the page.
+            of_kinds = [one for kind in sorted(set(kinds)) for one in decl.filters_for(kind)]
+            tests = [all_of([[test] for test in (*always, *one)]) for one in of_kinds or [[]]]
+            questions.append(replace(_newest_of(own, entity, tests), exact=open_only))
     return await _theirs(db, sight, questions)
 
 
@@ -1054,7 +1200,7 @@ class Near:
 async def near(
     db: AsyncSession,
     sight: WorldSight,
-    keys: Collection[Key],
+    keys: Sequence[Key],
     parents: Collection[SeenRef],
     others: Collection[m.WorldRef],
     doubtful: Collection[Key] | None,
@@ -1063,7 +1209,8 @@ async def near(
     one of `parents`, and of `others` those that are theirs. One step and one question for
     each kind that has keys or parts, also for nothing. `doubtful`: the keys of private
     persons of whom nobody knows yet whether anything names them. They are asked apart, as
-    they may take no place from the others; None: this question has no such persons."""
+    they may take no place from the others; None: this question has no such persons. Of
+    `keys` the first count, where there are too many (`_MOST_KEYS`)."""
     questions, apart = [], []
     asked: dict[tuple[uuid.UUID, str], list[str]] = {}
     for own in sight.own.values():
@@ -1079,7 +1226,7 @@ async def near(
                 any_of += _pointing_at(sight, own, entity, parents, parts_only=True)
             questions.append(_newest_of(own, entity, any_of, MOST_ASKED))
             if doubtful is not None:
-                any_of = _with(own, entity, doubtful) or [NOTHING]
+                any_of = _with(own, entity, sorted(doubtful)) or [NOTHING]
                 apart.append(_newest_of(own, entity, any_of, MOST_ASKED))
     answers = await _answers(db, sight, [*questions, *apart])
     theirs, _ = await _listed(db, sight, zip(questions, answers, strict=False), asked=asked)
@@ -1090,12 +1237,12 @@ async def near(
     return Near(theirs, beside, more or many or any(shown is None for _, shown in some))
 
 
-def _with(own: Own, entity: str, keys: Collection[Key]) -> list[Sequence[Any]]:
+def _with(own: Own, entity: str, keys: Sequence[Key]) -> list[Sequence[Any]]:
     """The filters for the records of a kind that have one of `keys`."""
     contains = own.world.page.contains
     tests: list[Sequence[Any]] = []
     for rule, name in own.world.entities[entity].keys.items() if contains else ():
-        values = sorted(value for of, value in keys if of == rule)[:_MOST_KEYS]
+        values = [value for of, value in keys if of == rule][:_MOST_KEYS]
         tests += [[[name, contains, value]] for value in values]
     return tests
 
@@ -1192,9 +1339,16 @@ async def _theirs(
     also those of which the login shows no more than which they are."""
     if not sight.own:
         return set(), False
+    answers = await _told_by(db, sight, questions)
+    return await _listed(db, sight, zip(questions, answers, strict=True), bare_too=bare_too)
+
+
+async def _told_by(
+    db: AsyncSession, sight: WorldSight, questions: Sequence[Question]
+) -> list[Shown | None]:
     answers = await _answers(db, sight, questions)
     sight.asking.waiting |= {key for shown in answers if shown for key in shown.waiting}
-    return await _listed(db, sight, zip(questions, answers, strict=True), bare_too=bare_too)
+    return answers
 
 
 async def _listed(
@@ -1353,7 +1507,7 @@ async def _answers(
     asking = sight.asking
     if asking.ends is None:
         await _open(db, sight)
-        asking.ends = time.monotonic() + (asking.within_s or WITHIN_S)
+        asking.ends = _no_later(time.monotonic() + (asking.within_s or WITHIN_S), asking)
     now = time.monotonic()
     left = max(asking.ends - now, 0)
     # One more than planned: what is found may lead further.
@@ -1374,11 +1528,15 @@ async def _answers(
     return answers
 
 
+def _no_later(at: float, asking: _Asking) -> float:
+    return at if asking.until is None else min(at, asking.until)
+
+
 async def _open(db: AsyncSession, sight: WorldSight) -> None:
     """Once in a question, for all systems, whatever is asked: starting a bridge and
     signing in may take longer than the answers."""
     logins = {id_: (own.source, own.login, own.kinds[0]) for id_, own in sight.own.items()}
-    until = time.monotonic() + OPENS_WITHIN_S
+    until = _no_later(time.monotonic() + OPENS_WITHIN_S, sight.asking)
     for source_id in await open_sessions(db, logins, deadline=until):
         sight.asking.silent.add(source_id)
         sight.asking.closed |= {(source_id, kind) for kind in sight.own[source_id].kinds}
@@ -1446,8 +1604,11 @@ async def _keep(sight: WorldSight, said: Mapping[_Name, _Told]) -> None:
 
 __all__ = [
     "MOST_ASKED",
+    "AllNaming",
+    "Readers",
     "SeenRef",
     "WorldSight",
+    "all_naming",
     "as_told",
     "askable",
     "confirmed",
@@ -1458,6 +1619,7 @@ __all__ = [
     "newest",
     "persons_named",
     "released",
+    "released_to",
     "searched",
     "visible",
     "with_keys",

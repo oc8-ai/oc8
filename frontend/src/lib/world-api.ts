@@ -2,12 +2,13 @@
 // system in would read and who sees it, and the systems that are in it. No
 // answer carries a record. Every route needs `world:manage`; without it
 // nothing here is asked for.
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
 import { connectionKeys } from "@/lib/connections";
 import type { Named } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
+import { WORLD_MAP } from "@/lib/world-map-api";
 
 /** Every code of `oc8.world.problems`; `problemText` has a text for each. */
 export const WORLD_PROBLEMS = [
@@ -85,6 +86,12 @@ export interface WorldSource {
 // Under the connections: a login that is changed or removed changes these too.
 const SOURCES = [...connectionKeys.all, "world"] as const;
 
+/** Whether there is an overview at all may have changed too, and with it the menu. */
+const sourcesChanged = (qc: QueryClient) =>
+  Promise.all(
+    [SOURCES, WORLD_MAP].map((queryKey) => qc.invalidateQueries({ queryKey: [...queryKey] })),
+  );
+
 /** How soon to ask again: a running one may have met a problem meanwhile. */
 export function refreshEvery(sources: WorldSource[] | undefined): number | false {
   if (!Array.isArray(sources)) return false;
@@ -126,7 +133,7 @@ export function useSwitchOnSource() {
   return useMutation({
     mutationFn: (body: { connectionId: string } & LoginChoice) =>
       api.post<WorldSource>("/world/sources", body),
-    onSettled: () => qc.invalidateQueries({ queryKey: SOURCES }),
+    onSettled: () => sourcesChanged(qc),
   });
 }
 
@@ -139,7 +146,7 @@ export function useChangeSource(id: string) {
   return useMutation({
     mutationFn: (change: SourceChange) =>
       api.patch<WorldSource>(`/world/sources/${encodeURIComponent(id)}`, change),
-    onSettled: () => qc.invalidateQueries({ queryKey: SOURCES }),
+    onSettled: () => sourcesChanged(qc),
   });
 }
 
@@ -147,6 +154,6 @@ export function useSwitchOffSource(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api.delete<void>(`/world/sources/${encodeURIComponent(id)}`),
-    onSettled: () => qc.invalidateQueries({ queryKey: SOURCES }),
+    onSettled: () => sourcesChanged(qc),
   });
 }

@@ -17,6 +17,7 @@ screen-by-screen detail.
 | Trigger | Where |
 |---------|--------|
 | Manual run / chat | [Agent](ui/agents.md) detail |
+| From a customer, order or ticket | [Company overview](company-overview.md#commission-an-agent) |
 | See the floor | [Office](ui/office.md) |
 | Department board | [Departments](ui/departments.md) Overview |
 | Multi-stage process | [Flows](ui/flows.md) |

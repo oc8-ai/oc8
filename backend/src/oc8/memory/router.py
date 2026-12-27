@@ -25,6 +25,7 @@ from oc8.data_rights.results import from_inside, recallable
 from oc8.data_rights.touched import (
     AREAS_KEY,
     OUTSIDE_WORDS,
+    PRIVATE_WORDS,
     READ_BY_KEY,
     entries_of,
     may_be_outside,
@@ -207,8 +208,10 @@ async def _may_be_from_outside(db: AsyncSession, notes: Collection[m.MemoryRecor
 async def _pass_on_areas(
     db: AsyncSession, run: m.AgentRun | None, notes: list[m.MemoryRecord], *, asker: Asker
 ) -> None:
-    """What a run makes of the notes holds what they hold."""
+    """What a run makes of the notes holds what they hold. Not `PRIVATE_WORDS`: a
+    memory is shared already, and one would mark every run that recalls it."""
     entries = {entry for note in notes for entry in entries_of(note.record_metadata)}
+    entries.discard(PRIVATE_WORDS)
     if run is not None and await _may_be_from_outside(db, notes):
         entries.add(OUTSIDE_WORDS)
     if run is not None and entries:
@@ -532,6 +535,7 @@ async def write_memory(
         readers |= readers_of(replaces.record_metadata)
         if await _may_be_from_outside(db, [replaces]):
             entries |= {OUTSIDE_WORDS}
+    entries -= {PRIVATE_WORDS}  # As in `_pass_on_areas`.
     if entries:
         metadata[AREAS_KEY] = sorted(entries)
     if readers:

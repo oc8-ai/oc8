@@ -509,7 +509,13 @@ async def test_unpinning_keeps_a_stored_pin_that_became_unavailable(
             )
     assert removed.status_code == 200
     assert removed.json()["pinnedRefs"] == [
-        {"kind": "knowledge_base", "id": gone, "label": "Board minutes", "available": False}
+        {
+            "kind": "knowledge_base",
+            "id": gone,
+            "label": "Board minutes",
+            "available": False,
+            "notRead": False,
+        }
     ]
     assert added.status_code == 422
     assert added.json()["detail"]["refused"] == [{"kind": "knowledge_base", "id": never}]

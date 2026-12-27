@@ -194,6 +194,20 @@ def _time(value: Any) -> dt.datetime | None:
         return None
 
 
+def as_date(value: Any) -> str | None:
+    """A kept day or time as ISO 8601 writes it; None: it is neither."""
+    found = _time(value)
+    if found is None:
+        return None
+    is_day = isinstance(value, str) and len(value.strip()) == len("2026-01-31")
+    return found.date().isoformat() if is_day else found.isoformat()
+
+
+def as_written(value: Any) -> str:
+    """A value as JSON writes it, which is how a declaration names it."""
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 def _day(value: Any) -> dt.date | None:
     found = _time(value)
     return found.date() if found is not None else None
@@ -256,7 +270,7 @@ def _put(
 def _kind(decl: EntityDecl, record: Mapping[str, Any]) -> str:
     for field, kinds in decl.kind_when.items():
         value = record.get(field)
-        written = str(value).lower() if isinstance(value, bool) else str(value)
+        written = as_written(value)
         if written in kinds:
             return kinds[written]
     return decl.kind

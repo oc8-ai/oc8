@@ -32,7 +32,7 @@ from sqlalchemy import func, not_, select
 from oc8 import models as m
 from oc8.agent.usage_limits import current_usage
 from oc8.agent_tests.suites import suites_of_versions
-from oc8.agents.repo import visible_agent, visible_agents
+from oc8.agents.repo import resolve_start_reach, startable_agents, visible_agent, visible_agents
 from oc8.agents.versioning import (
     diff_payloads,
     draft_diff,
@@ -50,7 +50,15 @@ from oc8.api.v1._serializers import (
 from oc8.api.v1.files import _attachment_dto
 from oc8.authz.authority import authority_for_principal, tenant_wide_read
 from oc8.authz.pdp import ToolPolicy, tool_policy_source
-from oc8.authz.permissions import AGENT, AGENT_VERSION, DEPARTMENT, MANAGE, VIEW, perm
+from oc8.authz.permissions import (
+    AGENT,
+    AGENT_VERSION,
+    DEPARTMENT,
+    MANAGE,
+    RUN_START,
+    VIEW,
+    perm,
+)
 from oc8.authz.scope import DepartmentScope, HumanActor
 from oc8.copilot.privacy import others_oscar_run
 from oc8.departments.repo import department_kind, personal_content_hidden
@@ -63,6 +71,7 @@ from oc8.schemas.dto import (
     AgentDTO,
     AgentInstructionHistoryDTO,
     AgentInstructionRevisionDTO,
+    AgentToStartDTO,
     AgentVersionDiffDTO,
     AgentVersionDTO,
     AgentVersionFieldDiffDTO,
@@ -113,6 +122,29 @@ async def list_agents(
         include_archived=include_archived,
     )
     return Page(items=[agent_to_dto(a) for a in rows], total_count=total)
+
+
+@router.get("/agents/startable", response_model=list[AgentToStartDTO])
+async def list_startable_agents(
+    request: Request,
+    db: DbSession,
+    actor: Annotated[HumanActor, Depends(require_departmental(RUN_START))],
+) -> list[AgentToStartDTO]:
+    """The agents `POST /agents/{agent_id}/run` admits for the caller, by the same door and
+    reach, but for Oscar. `GET /agents` lists those they may look at, which are others."""
+    reach = await resolve_start_reach(request, db, actor)
+    found = await startable_agents(db, reach=reach, tenant_id=actor.principal.tenant_id)
+    return [
+        AgentToStartDTO(
+            id=agent.id,
+            name=agent.name,
+            role_title=agent.role_title,
+            status=agent.status,
+            department_id=agent.department_id,
+            department_name=department,
+        )
+        for agent, department in found
+    ]
 
 
 @router.get(

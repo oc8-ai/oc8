@@ -859,3 +859,162 @@ msgstr "Offene Tickets"
 
 msgid "Quotes and orders"
 msgstr "Angebote und Aufträge"
+
+msgid "Amount due"
+msgstr "Offener Betrag"
+
+msgid "Approved"
+msgstr "Freigegeben"
+
+msgid "Blocked"
+msgstr "Gesperrt"
+
+msgid "Cancelled"
+msgstr "Abgebrochen"
+
+msgid "Changes requested"
+msgstr "Änderungen angefordert"
+
+msgid "City"
+msgstr "Ort"
+
+msgid "Closed on"
+msgstr "Geschlossen am"
+
+msgid "Country"
+msgstr "Land"
+
+msgid "Created on"
+msgstr "Erstellt am"
+
+msgid "Currency"
+msgstr "Währung"
+
+msgid "Customer credit note"
+msgstr "Kundengutschrift"
+
+msgid "Customer invoice"
+msgstr "Kundenrechnung"
+
+msgid "Customer reference"
+msgstr "Kundenreferenz"
+
+msgid "Delivery date"
+msgstr "Lieferdatum"
+
+msgid "Done"
+msgstr "Erledigt"
+
+msgid "Draft"
+msgstr "Entwurf"
+
+msgid "Due date"
+msgstr "Fällig am"
+
+msgid "From the old accounting"
+msgstr "Aus der alten Buchhaltung"
+
+msgid "High"
+msgstr "Hoch"
+
+msgid "In payment"
+msgstr "In Zahlung"
+
+msgid "In progress"
+msgstr "In Bearbeitung"
+
+msgid "Invoice date"
+msgstr "Rechnungsdatum"
+
+msgid "Job position"
+msgstr "Position"
+
+msgid "Locked"
+msgstr "Gesperrt"
+
+msgid "Low"
+msgstr "Niedrig"
+
+msgid "Medium"
+msgstr "Mittel"
+
+msgid "Normal"
+msgstr "Normal"
+
+msgid "Not paid"
+msgstr "Nicht bezahlt"
+
+msgid "Number"
+msgstr "Nummer"
+
+msgid "Order date"
+msgstr "Auftragsdatum"
+
+msgid "Paid"
+msgstr "Bezahlt"
+
+msgid "Partially paid"
+msgstr "Teilweise bezahlt"
+
+msgid "Payment status"
+msgstr "Zahlungsstatus"
+
+msgid "Posted"
+msgstr "Gebucht"
+
+msgid "Priority"
+msgstr "Priorität"
+
+msgid "Progress"
+msgstr "Bearbeitungsstand"
+
+msgid "Quotation"
+msgstr "Angebot"
+
+msgid "Quotation sent"
+msgstr "Angebot gesendet"
+
+msgid "Reference"
+msgstr "Referenz"
+
+msgid "Reversed"
+msgstr "Storniert"
+
+msgid "Sales order"
+msgstr "Auftrag"
+
+msgid "Stage"
+msgstr "Phase"
+
+msgid "Start date"
+msgstr "Startdatum"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "Subject"
+msgstr "Betreff"
+
+msgid "Ticket number"
+msgstr "Ticketnummer"
+
+msgid "Total"
+msgstr "Gesamtbetrag"
+
+msgid "Type"
+msgstr "Art"
+
+msgid "Untaxed amount"
+msgstr "Nettobetrag"
+
+msgid "Urgent"
+msgstr "Dringend"
+
+msgid "Vendor bill"
+msgstr "Lieferantenrechnung"
+
+msgid "Vendor credit note"
+msgstr "Lieferantengutschrift"
+
+msgid "Waiting"
+msgstr "Wartend"

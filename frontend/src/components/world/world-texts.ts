@@ -1,8 +1,18 @@
 // The company overview's wording: what a problem means and what to do, the
 // kinds of record, and how far the first reading is.
 import { fill } from "@/components/connections/texts";
+import { ApiError } from "@/lib/api";
 import { refusalCode } from "@/lib/data-rights-api";
+import { resolveTranslation } from "@/lib/i18n";
 import type { WorldProblem, WorldSource } from "@/lib/world-api";
+import {
+  isOffline,
+  isWaiting,
+  type WorldCard,
+  type WorldFact,
+  type WorldSuggestion,
+  type WorldWaiting,
+} from "@/lib/world-map-api";
 
 type T = (en: string, de: string) => string;
 
@@ -150,7 +160,7 @@ export const worldErrorText = (error: unknown, t: T) => problemText(refusalCode(
 export function kindLabel(kind: string, t: T): string {
   switch (kind) {
     case "company":
-      return t("Companies", "Firmen");
+      return t("Companies", "Unternehmen");
     // A system keeps people and companies in one list.
     case "person":
       return t("People and companies", "Personen und Firmen");
@@ -177,6 +187,106 @@ export function kindLabel(kind: string, t: T): string {
   }
 }
 
+/** What the overview starts with, and the order of its kinds. */
+const KINDS = [
+  "company",
+  "person",
+  "project",
+  "ticket",
+  "deal",
+  "order",
+  "invoice",
+  "task",
+  "appointment",
+  "document",
+  "product",
+];
+
+export function inOrder(kinds: string[]): string[] {
+  const place = (kind: string) => (KINDS.includes(kind) ? KINDS.indexOf(kind) : KINDS.length);
+  return [...kinds].sort((a, b) => place(a) - place(b) || a.localeCompare(b));
+}
+
+/** Whether records of the kind are open or closed at all. */
+export const canBeOpen = (kind: string) => !["company", "person", "product"].includes(kind);
+
+/** Of the records themselves, where a person is one and a company another. */
+export const kindsLabel = (kind: string, t: T) =>
+  kind === "person" ? t("People", "Personen") : kindLabel(kind, t);
+
+/** One of them. */
+export function kindName(kind: string, t: T): string {
+  switch (kind) {
+    case "company":
+      return t("Company", "Unternehmen");
+    case "person":
+      return t("Person", "Person");
+    case "deal":
+      return t("Sales opportunity", "Verkaufschance");
+    case "order":
+      return t("Order", "Auftrag");
+    case "invoice":
+      return t("Invoice", "Rechnung");
+    case "ticket":
+      return t("Support ticket", "Support-Ticket");
+    case "project":
+      return t("Project", "Projekt");
+    case "task":
+      return t("Task", "Aufgabe");
+    case "appointment":
+      return t("Appointment", "Termin");
+    case "document":
+      return t("Document", "Dokument");
+    case "product":
+      return t("Product", "Produkt");
+    default:
+      return t("Other record", "Weiterer Datensatz");
+  }
+}
+
+/** The one sentence for what is hidden and for what is not there: which of the
+ *  two it is, is never said. */
+export const nothingText = (t: T) =>
+  t(
+    "I can't find anything about this that you may see.",
+    "Dazu finde ich nichts, das du sehen darfst.",
+  );
+
+/** The systems a refusal names as silent. */
+export function silentIn(error: unknown): string[] {
+  const body = error instanceof ApiError ? (error.body as { detail?: { silent?: unknown } }) : null;
+  const silent = body?.detail?.silent;
+  return Array.isArray(silent) ? silent.filter((one) => typeof one === "string") : [];
+}
+
+export const silentText = (systems: string[], t: T) =>
+  fill(
+    t(
+      "No answer from {systems}. Something may be missing here.",
+      "Keine Antwort von {systems}. Hier kann etwas fehlen.",
+    ),
+    { systems: systems.join(", ") },
+  );
+
+export const ownLoginText = (t: T) =>
+  t(
+    "This comes from your own login. There may be more than is shown.",
+    "Das kommt über deinen eigenen Zugang. Es kann mehr geben, als hier steht.",
+  );
+
+export const waitingText = (t: T) =>
+  t(
+    "Many requests are running right now. This goes on by itself.",
+    "Gerade laufen viele Anfragen. Es geht von selbst weiter.",
+  );
+
+/** Something was refused for that; it does not go on by itself. */
+export const busyText = (t: T) =>
+  t(
+    "Many requests are running right now. Try again shortly.",
+    "Gerade laufen viele Anfragen. Versuch es gleich noch einmal.",
+  );
+
 const locale = (lang: string) => (lang === "en" ? "en-GB" : lang);
 
 export const formatCount = (count: number, lang: string) =>
@@ -184,6 +294,160 @@ export const formatCount = (count: number, lang: string) =>
 
 export const formatWhen = (iso: string, lang: string) =>
   new Date(iso).toLocaleString(locale(lang), { dateStyle: "medium", timeStyle: "short" });
+
+/** The day, also of a time. One without a time is that day everywhere. */
+export const formatDay = (iso: string, lang: string) =>
+  new Date(iso).toLocaleDateString(locale(lang), {
+    dateStyle: "medium",
+    ...(iso.length === 10 ? { timeZone: "UTC" } : {}),
+  });
+
+export const formatTime = (at: number, lang: string) =>
+  new Date(at).toLocaleTimeString(locale(lang), { timeStyle: "short" });
+
+/** Why an answer does not come yet, where there is a reason to name. */
+export function heldUpText(
+  query: { isFetching: boolean; failureReason: unknown; fetchStatus: string },
+  t: T,
+): string | null {
+  // Both read every time, as in `isWaiting`.
+  const [offline, waiting] = [isOffline(query), isWaiting(query)];
+  if (offline) {
+    return t(
+      "No connection. This goes on by itself.",
+      "Keine Verbindung. Es geht von selbst weiter.",
+    );
+  }
+  return waiting ? waitingText(t) : null;
+}
+
+/** What an agent asks a yes for. */
+export function waitsText({ asks, system }: WorldWaiting, t: T): string {
+  const text =
+    asks === "change"
+      ? t("Wants to change something in {connection}", "Will etwas in {connection} ändern")
+      : t("Wants to read something in {connection}", "Will etwas in {connection} lesen");
+  return fill(text, { connection: system });
+}
+
+/** What a customer or supplier is called. */
+export const roleName = (role: string, t: T) =>
+  role === "customer"
+    ? t("Customer", "Kunde")
+    : role === "supplier"
+      ? t("Supplier", "Lieferant")
+      : null;
+
+/** Which record is meant, where names alone may be the same. */
+export const recordName = (card: WorldCard) => `${card.name} (${card.system} ${card.record})`;
+
+/** What happened. A code this app does not know says just that something did. */
+export function eventText(what: string, t: T): string {
+  switch (what) {
+    case "created":
+      return t("Created", "Angelegt");
+    case "status_changed":
+      return t("Status changed", "Status geändert");
+    case "confirmed":
+      return t("Confirmed", "Bestätigt");
+    case "won":
+      return t("Won", "Gewonnen");
+    case "paid":
+      return t("Paid", "Bezahlt");
+    case "done":
+      return t("Completed", "Abgeschlossen");
+    case "cancelled":
+      return t("Was cancelled", "Storniert");
+    case "closed":
+      return t("Closed", "Geschlossen");
+    case "agent_created":
+      return t("Created by an agent", "Von einem Agenten angelegt");
+    case "agent_changed":
+      return t("Changed by an agent", "Von einem Agenten geändert");
+    case "task_done":
+      return t("Task finished by an agent", "Aufgabe von einem Agenten erledigt");
+    case "task_failed":
+      return t("Task not finished by an agent", "Aufgabe von einem Agenten nicht zu Ende gebracht");
+    case "handed_over":
+      return t("Handed over", "Übergeben");
+    case "approved":
+      return t("Approval given", "Freigegeben");
+    case "rejected":
+      return t("Rejected", "Abgelehnt");
+    default:
+      return t("Something changed", "Etwas wurde geändert");
+  }
+}
+
+export function reasonText(reason: WorldSuggestion["reason"], t: T): string {
+  switch (reason) {
+    case "vat":
+      return t("Same VAT number", "Gleiche USt-IdNr.");
+    case "mail":
+      return t("Same email address", "Gleiche E-Mail-Adresse");
+    case "domain":
+      return t("Same web address", "Gleiche Internetadresse");
+    default:
+      return t("Same person in both", "Gleiche Person in beiden");
+  }
+}
+
+/** A value of a system as people read it; null where there is none. */
+export function valueText(value: unknown, t: T, lang: string): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "boolean") return value ? t("Yes", "Ja") : t("No", "Nein");
+  if (typeof value === "number") return formatCount(value, lang);
+  if (typeof value === "string") {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDay(value, lang);
+    // Only with its zone: without one it is not known which hour is meant.
+    return /^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:\d{2})$/.test(value)
+      ? formatWhen(value, lang)
+      : value;
+  }
+  // A record that is pointed to: its id and its name.
+  if (Array.isArray(value)) {
+    const isPointer =
+      value.length === 2 && typeof value[0] === "number" && typeof value[1] === "string";
+    const shown = isPointer ? [value[1]] : value;
+    return (
+      shown
+        .map((one) => valueText(one, t, lang))
+        .filter(Boolean)
+        .join(", ") || null
+    );
+  }
+  return JSON.stringify(value);
+}
+
+export function factText(
+  fact: Pick<WorldFact, "type" | "value" | "valueLabel" | "valueLabelTranslations" | "currency">,
+  t: T,
+  lang: string,
+): string | null {
+  if (fact.valueLabel !== null) {
+    return resolveTranslation(fact.valueLabel, fact.valueLabelTranslations, lang);
+  }
+  // A text stays as it is, also one that looks like a date.
+  if (fact.type === "text" && typeof fact.value === "string") return fact.value || null;
+  // Nor is a number an amount there: it may be a year.
+  if (fact.type === "text" && typeof fact.value === "number") {
+    const digits = { useGrouping: false, maximumFractionDigits: 20 } as const;
+    return new Intl.NumberFormat(locale(lang), digits).format(fact.value);
+  }
+  if (fact.type !== "money" || typeof fact.value !== "number") {
+    return valueText(fact.value, t, lang);
+  }
+  const { currency } = fact;
+  if (currency) {
+    try {
+      const style = { style: "currency", currency } as const;
+      return new Intl.NumberFormat(locale(lang), style).format(fact.value);
+    } catch {
+      // The system's own name for it is no code.
+    }
+  }
+  return [formatCount(fact.value, lang), currency].filter(Boolean).join(" ");
+}
 
 /** How far the first reading is, in words. */
 export function progressText(source: WorldSource, t: T, lang: string): string {

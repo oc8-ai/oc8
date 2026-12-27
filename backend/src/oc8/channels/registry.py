@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.channels.base import ApprovalChannel
+from oc8.db.savepoints import contained
 
 logger = logging.getLogger(__name__)
 
@@ -175,3 +176,15 @@ async def _resolved_config(
         # quietly not delivered is worse than one that visibly has no channel.
         logger.warning("secret %r for an approval channel did not resolve", ref, exc_info=True)
     return config
+
+
+async def reaches_one_person(db: AsyncSession, tenant_id: uuid.UUID, channel: str) -> bool:
+    """Whether nobody but the linked member reads what the channel says (`one_to_one`,
+    `channels.base`). Where that is not known, others may."""
+    try:
+        async with contained(db):
+            impl = (await channels_for_tenant(db, tenant_id=tenant_id)).get(channel)
+    except Exception:
+        logger.warning("could not load %s channel to ask who reads it", channel, exc_info=True)
+        return False
+    return getattr(impl, "one_to_one", False) is True

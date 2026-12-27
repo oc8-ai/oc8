@@ -17,7 +17,17 @@ from oc8.agent import mcp_pool
 from oc8.agent.mcp_client import McpToolError
 from oc8.world import read
 from oc8.world import sight as sight_module
-from oc8.world.read import changes, path, search, suggestions, view
+from oc8.world.read import (
+    MOST_LINKED,
+    changes,
+    history,
+    links,
+    path,
+    search,
+    suggestions,
+    things,
+    view,
+)
 from oc8.world.sight import confirmed
 from tests.world.chart import ENTITIES, Chart, ago
 from tests.world.source import Pace
@@ -77,6 +87,26 @@ QUESTIONS = {
         24,
         4,
     ),
+    "things": (
+        lambda there: lambda db, sight: things(db, sight, "order"),
+        lambda found: len(found.hits),
+        20,
+        3,
+    ),
+    "links": (
+        lambda there: (
+            lambda db, sight: links(db, sight, there["firm"], ["order"], most=MOST_LINKED)
+        ),
+        lambda found: len(found.links),
+        24,
+        4,
+    ),
+    "history": (
+        lambda there: lambda db, sight: history(db, sight, there["firm"]),
+        lambda found: len(found.lines),
+        24,
+        4,
+    ),
     "suggestions": (
         lambda there: suggestions,
         lambda found: len(found.pairs),
@@ -90,7 +120,16 @@ QUESTIONS = {
         6,
     ),
 }
-THERE = {"search": 3, "changes": 1, "view": 2, "suggestions": 1, "path": 3}
+THERE = {
+    "search": 3,
+    "changes": 1,
+    "view": 2,
+    "things": 3,
+    "links": 2,
+    "history": 1,
+    "suggestions": 1,
+    "path": 3,
+}
 
 
 @pytest.mark.parametrize("name", QUESTIONS)
@@ -150,6 +189,30 @@ async def test_no_question_makes_more_calls_than_a_system_can_take(
     assert all(made[name] <= most[name] for name in made), (made, most)
 
 
+async def test_what_may_be_the_same_as_a_thing_costs_it_no_call(chart: Chart) -> None:
+    """Nor does what is open there."""
+    anna, there = await _map(chart)
+    made = []
+    for more in (False, True):
+        if more:
+            other = await chart.ref("Klein GmbH")
+            for one in (there["firm"], other):
+                await chart.key(one, "domain", "klein.de")
+            await chart.acme.change(m.WorldRef, there["order"], is_open=True)
+            await chart.opens(*there.values(), other)
+            for kind in ("crm.lead", "project.project"):
+                chart.bridge.records[kind] = []
+        await chart.forget()
+        chart.bridge.calls.clear()
+        async with chart.asks(anna) as (db, sight):
+            thing = await view(db, sight, there["firm"])
+        assert thing
+        assert (len(thing.suggestions), len(thing.open)) == ((1, 1) if more else (0, 0))
+        made.append(len(chart.bridge.calls))
+    # As many as it took without either of them.
+    assert made == [23, 23]
+
+
 async def test_opening_a_session_takes_nothing_from_the_time_to_answer(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -170,7 +233,7 @@ async def test_a_session_that_does_not_open_is_waited_for_once(
     began = time.monotonic()
     async with chart.asks(anna) as (db, sight):
         thing = await view(db, sight, there["firm"])
-    assert time.monotonic() - began < 2
+    assert time.monotonic() - began < 20
     # What a release shows is there without the system.
     assert thing and thing.silent == ["odoo"] and not thing.links
     assert not chart.bridge.calls

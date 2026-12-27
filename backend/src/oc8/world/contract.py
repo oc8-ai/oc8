@@ -77,6 +77,9 @@ Test = tuple[Name, Literal["=", "!=", "<", "<=", ">", ">=", "in", "not in"], Sca
 #: Holds when every test does.
 Condition = Annotated[list[Test], Field(min_length=1)]
 
+#: What holds just where the other does not, also for an empty field.
+_OPPOSITE: Final = {"=": "!=", "!=": "=", "in": "not in", "not in": "in"}
+
 #: The one variable of a checked query, always a whole value: the ids of the
 #: record asked about and, for a company, of its addresses and people the asker
 #: may see. An invoice often goes to one of those.
@@ -233,12 +236,36 @@ class EventDecl(_Declared):
         return self
 
 
+#: `date`: a day or a time.
+FactType = Literal["text", "date", "money", "number"]
+
+
+class FieldDecl(_Declared):
+    """How a status or a fact reads to people."""
+
+    label: LocalizedText
+    type: FactType = "text"
+    #: Of an amount: the fact that holds its currency. It is shown with it, and no more
+    #: by itself.
+    currency: str = ""
+    #: What the values of a choice are called; a value as JSON writes it, as in
+    #: `EntityDecl.kind_when`. One that is missing is shown as it is.
+    values: dict[Name, LocalizedText] = {}
+
+    @model_validator(mode="after")
+    def _only_an_amount_has_a_currency(self) -> FieldDecl:
+        if self.currency and self.type != "money":
+            raise ValueError("only a field of the type 'money' has a currency")
+        return self
+
+
 class EntityDecl(_Declared):
     """One kind of record of the system. All names are fields of the record."""
 
     kind: Kind
     #: Field -> value -> kind, the first that fits; the value as JSON writes it
-    #: ("true").
+    #: ("true"). Texts, true and false only: the source is asked for a number as a text
+    #: (`filters_for`).
     kind_when: dict[str, dict[str, Kind]] = {}
     name: Name
     changed: Name
@@ -256,6 +283,9 @@ class EntityDecl(_Declared):
     #: stage): its text is kept with this record, so it may be no record of the
     #: map and of no other data area.
     shows: dict[Name, Name] = {}
+    #: What people read for the status, the facts and what queries read. One without a
+    #: word is shown by its own name.
+    shown_as: dict[Name, FieldDecl] = {}
     keys: dict[KeyRule, Name] = {}
     links: list[LinkDecl] = []
     roles: list[RoleDecl] = []
@@ -312,6 +342,29 @@ class EntityDecl(_Declared):
         some = {self.kind, *(kind for by in self.kind_when.values() for kind in by.values())}
         return frozenset(some | ({self.part_of.kind} if self.part_of else set()))
 
+    def filters_for(self, kind: str) -> list[list[Any]]:
+        """Conditions of which one holds for every record of the kind. It may hold for
+        others too."""
+        by = [
+            (name, True if value == "true" else False if value == "false" else value, to)
+            for name, kinds in self.kind_when.items()
+            for value, to in kinds.items()
+        ]
+        found: list[list[Any]] = [[[name, "=", value]] for name, value, to in by if to == kind]
+        parted: list[list[Any]] = []
+        if kind == self.kind:
+            found.append([[name, "!=", value] for name, value, to in by if to != kind])
+        # A part is none, whatever else it says: there may be many more of these.
+        for name, operator, value in self.part_of.when if self.part_of is not None else ():
+            if (opposite := _OPPOSITE.get(operator)) is None:
+                parted = []
+                break
+            parted += [[*one, [name, opposite, value]] for one in found]
+        found = parted or found
+        if self.part_of is not None and kind == self.part_of.kind:
+            found.append([list(test) for test in self.part_of.when])
+        return found
+
     def named(self, words: Sequence[str], contains: str) -> list[Any]:
         """The filter for the records whose name holds every one of `words`, by the
         operator `contains`. An address's other name is not looked at: the system puts it
@@ -322,6 +375,11 @@ class EntityDecl(_Declared):
     def optional_keys(self) -> frozenset[str]:
         """The rules whose value is in an optional field."""
         return frozenset(rule for rule, name in self.keys.items() if name in self.optional)
+
+    @property
+    def open_fields(self) -> frozenset[str]:
+        """What says whether a record is open."""
+        return frozenset(_fields_of(self.open_when))
 
     def without_optional(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """The status, facts, due date and so on of a stored `record` as somebody has
@@ -369,6 +427,9 @@ class EntityDecl(_Declared):
         kept = {self.status, *self.facts}
         if lost := sorted(e.field for e in self.events if e.field and e.field not in kept):
             raise ValueError(f"events of fields that are neither the status nor a fact: {lost}")
+        currencies = {one.currency for one in self.shown_as.values() if one.currency}
+        if stray := sorted(currencies - set(self.facts)):
+            raise ValueError(f"currencies that are no facts: {stray}")
         return self
 
 
@@ -480,8 +541,23 @@ class WorldDecl(_Declared):
         keys = [query.key for query in self.queries]
         if len(keys) != len(set(keys)):
             raise ValueError(f"{where}: two queries have one key")
+        self._check_words(where)
         for query in self.queries:
             self._check_query(f"{where} query '{query.key}'", query, connection)
+
+    def _check_words(self, where: str) -> None:
+        """A word for a field nobody is shown is a mistake."""
+        for name, entity in self.entities.items():
+            shown = {entity.status, *entity.facts}
+            for query in self.queries:
+                fields = query.arguments.get(self.page.fields)
+                if query.entity == name and isinstance(fields, list):
+                    shown |= set(fields)
+            if stray := sorted(set(entity.shown_as) - shown):
+                raise ValueError(
+                    f"{where} entity '{name}': shown_as names fields that are no status or fact, "
+                    f"and that no query reads: {stray}"
+                )
 
     def _check_fixed(self, where: str, connection: ToolPackConnection) -> None:
         """The pages below are judged without the fixed arguments, so none may

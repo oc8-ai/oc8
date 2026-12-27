@@ -170,6 +170,7 @@ from oc8.realtime.emit import (
 from oc8.records.approvals import note_approved_result
 from oc8.records.links import enrich_and_remember, link_context, link_for, related_links
 from oc8.records.registry import link_scope
+from oc8.records.sources import number_records
 from oc8.runtime.approval_resume import (
     call_target,
     claim_approval,
@@ -190,6 +191,9 @@ from oc8.skills.runtime import (
     skill_tool_schemas,
 )
 from oc8.world import touches
+from oc8.world.overview import overview_for, with_overview
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES, offered_of
+from oc8.world.tools import world_tools_for
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -780,6 +784,9 @@ async def _list_tools(
     # (offered_tools' has_chat_files); who may use them is decided per call.
     if await chat_has_files(db, run.context):
         core.extend(CHAT_FILE_TOOLS)
+    # What the map has for whoever this run asks for (offered_tools' world_tools).
+    of_map = await world_tools_for(db, run=run, agent=agent)
+    core.extend(offered_of(of_map))
     # Withheld from the tenant Assistant specifically, mirroring
     # control_tools.offered_tools' own reasoning: a park only WORKS if
     # something can answer it, and Telegram free text -- one of the
@@ -1331,6 +1338,7 @@ async def _call_tool(
         READ_CONTEXT.name,
         SEARCH_CHAT_FILES.name,
         READ_CHAT_FILE.name,
+        *WORLD_TOOL_NAMES,
     ):
         task = await _run_task(
             db,
@@ -1941,7 +1949,17 @@ async def _call_tool(
                     logger.warning(
                         "record link env for %s could not be resolved", conn.name, exc_info=True
                     )
-            replay, _issued = await enrich_and_remember(
+            overview = await overview_for(
+                db,
+                run=run,
+                agent=agent,
+                conn=conn,
+                login=reader.account,
+                tool=tc.name,
+                arguments=tc.arguments,
+                result=replay,
+            )
+            replay, issued = await enrich_and_remember(
                 db,
                 tenant_id=run.tenant_id,
                 scope=await link_scope(db, run=run),
@@ -1949,6 +1967,17 @@ async def _call_tool(
                 tool_name=tc.name,
                 arguments=tc.arguments,
                 output=replay,
+            )
+            replay, cite = await number_records(
+                db,
+                run=run,
+                conn=conn,
+                login=reader.account,
+                check=data_check,
+                tool=tc.name,
+                arguments=tc.arguments,
+                output=replay,
+                issued=issued,
             )
             await _audit_result(
                 db,
@@ -1959,7 +1988,7 @@ async def _call_tool(
                 ok=not replay.startswith("ERROR:"),
             )
             await db.commit()
-            return _tool_result(replay)
+            return _tool_result(with_overview(replay, cite, overview))
 
     # Before the call, never after: the point is that the recipient is not
     # reached a second time, and a check that ran afterwards would only be able
@@ -2182,6 +2211,16 @@ async def _call_tool(
         arguments=tc.arguments,
         result=output,
     )
+    overview = await overview_for(
+        db,
+        run=run,
+        agent=agent,
+        conn=conn,
+        login=login_key(conn, launch.identity.login),
+        tool=tc.name,
+        arguments=tc.arguments,
+        result=output,
+    )
     # After the replay record (it stays raw), before the fence (which wraps the
     # links too), and before the commit, so the issued links are kept with it.
     output, issued = await enrich_and_remember(
@@ -2192,6 +2231,17 @@ async def _call_tool(
         tool_name=tc.name,
         arguments=tc.arguments,
         output=output,
+    )
+    output, cite = await number_records(
+        db,
+        run=run,
+        conn=conn,
+        login=login_key(conn, launch.identity.login),
+        check=data_check,
+        tool=tc.name,
+        arguments=tc.arguments,
+        output=output,
+        issued=issued,
     )
     if issued and writes:
         await note_approved_result(
@@ -2214,7 +2264,8 @@ async def _call_tool(
     fenced = fence(shorten_long_strings(output), source=f"{conn.name}:{tc.name}")
     # oc8's own lines, after the fence: how the agent gets each fetched file
     # into its own workspace.
-    return _tool_result("\n".join([fenced, *_fetch_lines(run.id, kept)]))
+    told = "\n".join([fenced, *_fetch_lines(run.id, kept)])
+    return _tool_result(with_overview(told, cite, overview))
 
 
 def _fetch_lines(run_id: uuid.UUID, kept: list[KeptFile]) -> list[str]:

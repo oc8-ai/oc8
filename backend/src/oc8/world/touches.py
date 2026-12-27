@@ -66,15 +66,22 @@ from sqlalchemy.util import await_only
 from oc8 import models as m
 from oc8.agent.bulk_calls import created_in, record_identities, stands_for
 from oc8.agent.rehearsal import is_rehearsal
-from oc8.agent.tool_idempotency import kept_under
+from oc8.agent.tool_idempotency import ALREADY_DONE, REPLAY_NOTE, kept_under
 from oc8.agent.tool_routing import qualified
 from oc8.agent.tool_semantics import record_ids
-from oc8.approvals.repo import decided_tool_cards, is_member_owned, tool_cards_decided_after
+from oc8.approvals.repo import (
+    decided_tool_cards,
+    is_member_owned,
+    pending_tool_cards,
+    tool_cards_decided_after,
+)
 from oc8.authz.pdp import classifies, required_right
+from oc8.authz.scope import DecisionActor
 from oc8.capas.manifest import BULK_TOOLS
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.data_rights.decide import login_key
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.data_rights.touched import (
     AREAS_KEY,
     READ_BY_KEY,
@@ -90,6 +97,8 @@ from oc8.data_rights.touched import (
     readers_of,
     run_mark,
     stored_mark,
+    system_key,
+    without_private_words,
 )
 from oc8.db.lists import one_of
 from oc8.db.savepoints import contained, rolled_back_by, staged_inside
@@ -101,6 +110,10 @@ from oc8.world.retention import KEPT_FOR
 from oc8.world.sources import mapped, place_of
 
 logger = logging.getLogger(__name__)
+
+#: How many held calls at a thing are looked at: where those of a run go costs a few
+#: statements for each run.
+MOST_WAITING: Final = 20
 
 #: `WorldEvent.what` of what agents and people did, beside the codes a source
 #: declares (`contract.EventCode`).
@@ -212,7 +225,7 @@ async def note_touch(
             if not await _shared(db, run):
                 return
             place = await _place(db, conn, login)
-            mark = await _mark_now(db, run.id)
+            mark = await mark_now(db, run.id)
         if place is not None:
             now = dt.datetime.now(dt.UTC)
             touches = [_touch(run, conn, login, place, *record, now) for record in records]
@@ -481,6 +494,28 @@ class _System:
         return [(entity, ref, "created") for entity, ref in created]
 
 
+def one_record(
+    conn: m.McpConnection, tool: str, arguments: Mapping[str, Any], result: str
+) -> Record | None:
+    """The one record that a call which worked read, changed or made, also one whose
+    earlier result came again. None: an error, a list, several, or of no map."""
+    if result.startswith((_ERROR, ALREADY_DONE)):
+        return None
+    system = _System.of(conn)
+    answer = result.partition(f"\n\n{REPLAY_NOTE}")[0]
+    touched = system.touched(tool, arguments, answer) if system is not None else []
+    return touched[0][:2] if len(touched) == 1 else None
+
+
+async def place_of_call(
+    db: AsyncSession, conn: m.McpConnection, login: uuid.UUID
+) -> tuple[str, str] | None:
+    """The system and place an id of a call means that ran on `login`
+    (`decide.login_key`). None: not known."""
+    place = await _place(db, conn, login)
+    return (system_key(conn), place) if place is not None else None
+
+
 def _touch(
     run: m.AgentRun,
     conn: m.McpConnection,
@@ -635,7 +670,8 @@ async def _place(
 # ----------------------------------------------------------- events of touches
 
 
-async def _mark_now(db: AsyncSession, run_id: uuid.UUID) -> dict[str, Any] | None:
+async def mark_now(db: AsyncSession, run_id: uuid.UUID) -> dict[str, Any] | None:
+    """What the run has read up to now, for what it leaves behind to carry."""
     mark = run_mark()
     read = select(*(mark[key].label(key) for key in _MARK_KEYS)).where(m.AgentRun.id == run_id)
     return _mark_in((await db.execute(read)).one())
@@ -829,7 +865,8 @@ def _event(
         "what": what,
         "happened_at": at,
         "params": {"agent_id": str(run.agent_id), **params},
-        "data_rights": mark,
+        # Codes and names of agents, none of the words the run was told.
+        "data_rights": without_private_words(mark),
         "run_id": run.run_id,
         "approval_id": None,
         "member_id": None,
@@ -1000,18 +1037,118 @@ async def _held(db: AsyncSession, cards: Iterable[m.ApprovalRequest]) -> list[_H
 
 async def _place_of_held(db: AsyncSession, card: m.ApprovalRequest) -> str | None:
     """Where the held call goes, or would have gone, as things are now."""
+    held = next(iter(await _held(db, [card])), None)
+    if held is None:
+        return None
+    return await _place_now(db, held.run, held.conn, held.tool)
+
+
+async def _place_now(
+    db: AsyncSession, run: m.AgentRun, conn: m.McpConnection, tool: str
+) -> str | None:
+    """Where a call of the run would go now. None: nobody can tell."""
     from oc8.connections.access import ConnectionRequired
     from oc8.connections.runtime_env import login_now
 
-    held = next(iter(await _held(db, [card])), None)
-    agent = await db.get(m.Agent, held.run.agent_id) if held is not None else None
-    if held is None or agent is None:
+    agent = await db.get(m.Agent, run.agent_id)
+    if agent is None:
         return None
     try:
-        login = await login_now(db, run=held.run, agent=agent, conn=held.conn, tool=held.tool)
-    except ConnectionRequired:
+        login = await login_now(db, run=run, agent=agent, conn=conn, tool=tool)
+    except (ConnectionRequired, PermissionError):
         return None
-    return await _place(db, held.conn, login_key(held.conn, login))
+    return await _place(db, conn, login_key(conn, login))
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """A held call at a record, without anything of what it was called with: that may name
+    records whoever sees this one does not see."""
+
+    approval_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    asks: Literal["read", "change"]
+    #: By its name in the manifest of the capa, not as the model wrote it.
+    tool: str
+    system: str
+    since: dt.datetime
+
+
+async def waiting_at(
+    db: AsyncSession, refs: Collection[uuid.UUID], *, actor: DecisionActor
+) -> tuple[list[Waiting], bool]:
+    """The held calls that name one of `refs`, all of them visible to the actor, the one that
+    waits longest first, and whether there may be more than the `MOST_WAITING` that are looked
+    at. Only what the actor may see today and read, and only where the call goes to the place
+    the record is from: elsewhere the same id is another one."""
+    from oc8.approvals.content import hidden_cards
+    from oc8.runtime.approval_resume import runs_of_approvals
+
+    rows = await db.execute(
+        select(m.McpConnection, m.WorldSource.target, m.WorldRef.entity, m.WorldRef.record_id)
+        .join(m.WorldSource, m.WorldSource.connection_id == m.McpConnection.id)
+        .join(m.WorldRef, m.WorldRef.source_id == m.WorldSource.id)
+        .where(one_of(m.WorldRef.id, refs))
+    )
+    there: dict[m.McpConnection, dict[Record, set[str]]] = {}
+    for conn, place, *record in rows.tuples():
+        there.setdefault(conn, {}).setdefault((record[0], record[1]), set()).add(place)
+    named: list[tuple[m.ApprovalRequest, m.McpConnection, _System, str, set[str]]] = []
+    for conn, records in there.items():
+        if (system := _System.of(conn)) is None:
+            continue
+        cards = await pending_tool_cards(
+            db,
+            actor=actor,
+            connection_id=conn.id,
+            naming=(system.id_fields, {record_id for _, record_id in records}),
+            tools=system.bulk_names,
+        )
+        for card in cards:
+            arguments = card.payload.get("arguments")
+            if not isinstance(arguments, Mapping):
+                continue
+            tool = system.real(str(card.payload.get("tool") or ""))
+            of = [records[one] for one in system.named(tool, arguments) if one in records]
+            if of:
+                named.append((card, conn, system, tool, set().union(*of)))
+    hidden = await hidden_cards(db, [card for card, *_ in named], reader=actor)
+    named = [one for one in named if one[0].id not in hidden]
+    named.sort(key=lambda one: (one[0].created_at, one[0].id))
+    first = named[:MOST_WAITING]
+    run_ids = await runs_of_approvals(db, [card for card, *_ in first])
+    raised = await db.scalars(
+        select(m.AgentRun)
+        .where(one_of(m.AgentRun.id, set(run_ids.values())))
+        .options(defer(m.AgentRun.messages))
+    )
+    runs = {run.id: run for run in raised}
+    names = await db.execute(
+        select(m.Agent.id, m.Agent.name).where(one_of(m.Agent.id, {c.agent_id for c, *_ in first}))
+    )
+    agents = dict(names.tuples().all())
+    goes_to: dict[tuple[uuid.UUID, uuid.UUID, str], str | None] = {}
+    waiting: list[Waiting] = []
+    for card, conn, system, tool, places in first:
+        run = runs.get(run_ids[card.id]) if card.id in run_ids else None
+        if run is None or card.agent_id is None or card.agent_id not in agents:
+            continue
+        if (call := (run.id, conn.id, tool)) not in goes_to:
+            goes_to[call] = await _place_now(db, run, conn, tool)
+        if goes_to[call] in places:
+            waiting.append(
+                Waiting(
+                    approval_id=card.id,
+                    agent_id=card.agent_id,
+                    agent_name=agents[card.agent_id],
+                    asks="read" if system.reads(tool) else "change",
+                    tool=tool,
+                    system=conn.name,
+                    since=card.created_at,
+                )
+            )
+    return waiting, len(named) > MOST_WAITING
 
 
 async def _decisions(
@@ -1196,8 +1333,10 @@ def _decision(
     people: Collection[uuid.UUID],
 ) -> Event:
     assert card.decided_at is not None
+    # An agent's words are out of a private conversation, and more people see the record.
+    private = PRIVATE_WORDS_KEY in (card.payload or {})
     said = {
-        **({"reason": card.reason} if card.reason else {}),
+        **({"reason": card.reason} if card.reason and not private else {}),
         **({"outcome": came.outcome} if came is not None else {}),
     }
     event = _event(

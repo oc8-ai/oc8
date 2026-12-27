@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8.approvals.repo import HELD_ON_NAME, department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
+from oc8.data_rights.touched import take_over_private_words
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
@@ -261,6 +263,14 @@ async def runs_of_decided_approvals(
             )
         )
     )
+    return await runs_of_approvals(db, cards)
+
+
+async def runs_of_approvals(
+    db: AsyncSession, cards: Collection[ApprovalRequest]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """`run_of_approval` for many cards: by card, the id of its run. One whose run nobody
+    can tell is left out. Whether anybody may read the cards is the caller's to ask."""
     named = {c.id: run_id for c in cards if (run_id := uuid_or_none(_run_named(c))) is not None}
     rows = await db.execute(
         select(AgentRun.id, AgentRun.task_id).where(one_of(AgentRun.id, named.values()))
@@ -321,6 +331,8 @@ async def resolve_tool_approval(
     as_it_was_asked = bool(ended) and not is_withheld(run.context)
     if ended:
         await merge_context(db, run, ended)
+    if PRIVATE_WORDS_KEY in approval.payload:
+        await take_over_private_words(db, run)
 
     tool = str(approval.payload.get("tool", ""))
     arguments = approval.payload.get("arguments") or {}

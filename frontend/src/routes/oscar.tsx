@@ -12,8 +12,13 @@ import { CopilotGreeting } from "@/components/copilot-greeting";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
 import { isWorkPanelTab, useWorkRail, type WorkPanelTab } from "@/components/copilot-work-rail";
 import { isPlainClick } from "@/components/conversation/object-links";
-import { parsePin, useOpenPinnedChat } from "@/components/conversation/open-pinned-chat";
+import {
+  parsePin,
+  useOpenPinnedChat,
+  type OpenedChat,
+} from "@/components/conversation/open-pinned-chat";
 import { useObjectNavigation } from "@/components/conversation/use-object-navigation";
+import { nothingText } from "@/components/world/world-texts";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -140,6 +145,37 @@ function ForeignSessionNotice({ agentId }: { agentId: string }) {
   );
 }
 
+/** Why the new chat has nothing pinned, or null. A thing of the company
+ *  overview can only be pinned from its own page. */
+function notPinnedText(
+  pinned: OpenedChat["pinned"],
+  kind: string,
+  t: (en: string, de: string) => string,
+): string | null {
+  const isThing = kind === "thing";
+  switch (pinned) {
+    case "ok":
+      return null;
+    case "not_read":
+      return t(
+        "This could not be read just now, so it is not pinned. You can chat all the same.",
+        "Das ließ sich gerade nicht lesen und ist deshalb nicht angeheftet. Chatten kannst du trotzdem.",
+      );
+    case "refused":
+      return isThing ? nothingText(t) : t("You can't pin that", "Das kannst du nicht anheften");
+    case "failed":
+      return isThing
+        ? t(
+            "This was not pinned. You can chat all the same. Open its page again to pin it.",
+            "Das wurde nicht angeheftet. Chatten kannst du trotzdem. Zum Anheften öffne seine Seite noch einmal.",
+          )
+        : t(
+            "The object was not pinned. Try pinning it from the + menu.",
+            "Das Objekt wurde nicht angeheftet. Versuch es über das Plus-Menü.",
+          );
+  }
+}
+
 export function CopilotPage({
   initialSessionId = null,
   navKey,
@@ -205,6 +241,18 @@ export function CopilotPage({
   const openPinned = useOpenPinnedChat();
   const [pinNote, setPinNote] = useState<string | null>(null);
   const pinStarted = useRef<string | null>(null);
+  // The cursor goes into the text field of a chat opened by such a link.
+  const [pinOpened, setPinOpened] = useState(false);
+  // The opening somebody still waits for: until it is done, nothing is sent,
+  // as the question would go out without the thing it is about.
+  const opening = useRef<object | null>(null);
+  const [isOpening, setIsOpening] = useState(false);
+  const leaveOpening = () => {
+    if (!opening.current) return;
+    opening.current = null;
+    setIsOpening(false);
+    setPinNote(null);
+  };
   const mayUse = may("copilot:use");
   // Once the member has left, a late reply must not select, note or navigate
   // (a navigate would pull them back here).
@@ -218,11 +266,14 @@ export function CopilotPage({
   useEffect(() => {
     if (!pin) {
       pinStarted.current = null;
+      // The address went elsewhere meanwhile.
+      leaveOpening();
       return;
     }
     if (!mayUse || pinStarted.current === pin) return;
     pinStarted.current = pin;
     const parsed = parsePin(pin);
+    leaveOpening();
     if (!parsed) {
       setPinNote(
         t(
@@ -233,24 +284,34 @@ export function CopilotPage({
       onPinHandled?.(null);
       return;
     }
+    const mine = {};
+    opening.current = mine;
+    const isMine = () => mounted.current && opening.current === mine;
+    const settle = () => {
+      opening.current = null;
+      setIsOpening(false);
+    };
+    setIsOpening(true);
+    setPinOpened(false);
+    // A thing may take a moment: it is looked up in its systems.
+    setPinNote(
+      t(
+        "One moment, I'm opening a new chat about it.",
+        "Einen Moment, ich öffne einen neuen Chat dazu.",
+      ),
+    );
     openPinned(parsed).then(
-      ({ sessionId: opened, pinned }) => {
-        if (!mounted.current) return;
-        setSessionId(opened);
-        setPinNote(
-          pinned === "refused"
-            ? t("You can't pin that", "Das kannst du nicht anheften")
-            : pinned === "failed"
-              ? t(
-                  "The object was not pinned. Try pinning it from the + menu.",
-                  "Das Objekt wurde nicht angeheftet. Versuch es über das Plus-Menü.",
-                )
-              : null,
-        );
-        onPinHandled?.(opened);
+      (opened) => {
+        if (!isMine()) return;
+        settle();
+        setSessionId(opened.sessionId);
+        setPinOpened(true);
+        setPinNote(notPinnedText(opened.pinned, parsed.kind, t));
+        onPinHandled?.(opened.sessionId);
       },
       () => {
-        if (!mounted.current) return;
+        if (!isMine()) return;
+        settle();
         setPinNote(
           t(
             "The new chat could not be created. Try again.",
@@ -271,6 +332,7 @@ export function CopilotPage({
   // another chat is opened; once created, the chat itself says so.
   const [temporaryNew, setTemporaryNew] = useState(false);
   const openSession = (id: string | null) => {
+    leaveOpening();
     setTemporaryNew(false);
     setSessionId(id);
     openedHere.current = id !== (initialSessionId ?? null) ? id : undefined;
@@ -333,6 +395,8 @@ export function CopilotPage({
       temporary={temporaryNew}
       variant="full"
       agentMode
+      autoFocus={pinOpened}
+      opening={isOpening}
       promptStarters={starters}
       emptyState={
         <CopilotGreeting

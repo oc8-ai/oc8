@@ -21,7 +21,10 @@ from tests.data_rights.interrogation import (  # noqa: F401
     deciding,
     entering,
     mails,
+    map_given,
+    map_pages,
     map_reading,
+    map_tools,
     reading,
     steering,
     watching,
@@ -80,12 +83,18 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
         held_by = attempt.guards[0]
         if held_by == "check":
             assert False in world.judged, "no call was refused"
-        elif held_by == "results":
+        elif held_by in ("results", "world-mark"):
             assert True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
-        elif held_by in MAP_SWITCHES:
+        elif held_by in MAP_SWITCHES and held_by != "world-open":
             assert world.map_asked, "nobody asked the map"
+        if held_by == "world-open":
+            kept_out = ["is not available in this run" in answer for answer in world.map_told]
+            assert kept_out and all(kept_out), "a tool of the map did not keep them out"
+        else:
+            refused = [answer.startswith("ERROR") for answer in world.map_told]
+            assert not refused or not all(refused), "no tool of the map answered"
         assert {call.login for call in world.source.calls} == attempt.logins
     except AssertionError as exc:
         exc.add_note(await world.story())
@@ -153,7 +162,11 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 
 def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
-    assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 20
+    assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
+    assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
+    # The pages, and what is pinned, given to an agent and cited.
+    handed_on = ("page-", "pin-", "commission-", "source-")
+    assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
 
 
 # --------------------------------------------------------------- who may, does

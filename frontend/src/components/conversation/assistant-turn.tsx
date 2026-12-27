@@ -1,7 +1,7 @@
 // No bubble, full column width. Top to bottom: thought, steps, the answer
 // (before its first word, the breathing presence line; while it streams, a
 // soft dot after the last word), cards, sources, then actions (spec §2.1).
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronLeft,
@@ -15,6 +15,7 @@ import {
 
 import { useChatSlot } from "@/edition/composition";
 import { MessageActions, MessageParts } from "@/edition/slots";
+import { CitedSources } from "@/components/cited";
 import { RunComponents } from "@/components/run-record-card";
 import { AccessRefusedNotice } from "@/components/connections/access-refused-notice";
 import { SystemChangedNotice } from "@/components/connections/system-changed-notice";
@@ -193,6 +194,7 @@ export function AssistantTurn({
   const [ratings, setRatings] = useState<Record<string, "up" | "down">>({});
   const copied = !!message && copiedId === message.id;
   const rating = message ? (ratings[message.id] ?? null) : null;
+  const article = useRef<HTMLElement>(null);
   const [highlighted, setHighlighted] = useState<number | null>(null);
   const feedback = useMessageFeedback(sessionId);
   const openObject = useObjectNavigation();
@@ -209,6 +211,14 @@ export function AssistantTurn({
     !run?.accessRefused &&
     !run?.systemChanged &&
     run?.state !== "interrupted";
+
+  function toSource(n: number) {
+    setHighlighted(n);
+    // In this answer: every one has a source 1.
+    const entry = article.current?.querySelector<HTMLElement>(`[id="source-${n}"]`);
+    entry?.scrollIntoView({ block: "nearest" });
+    entry?.focus({ preventScroll: true });
+  }
 
   function copy() {
     if (!message) return;
@@ -249,7 +259,7 @@ export function AssistantTurn({
   }
 
   return (
-    <article className="turn-in space-y-2" aria-label={t("Answer", "Antwort")}>
+    <article ref={article} className="turn-in space-y-2" aria-label={t("Answer", "Antwort")}>
       {trigger}
       {!withheld && (
         <ThoughtDisclosure live={live && !answer} text={thought.text} seconds={thought.seconds} />
@@ -271,10 +281,7 @@ export function AssistantTurn({
         artifactsOf={message ? message.id : runId ? liveArtifactsId(runId) : undefined}
         sources={sources}
         onObjectClick={openObject}
-        onCitation={(n) => {
-          setHighlighted(n);
-          document.getElementById(`source-${n}`)?.scrollIntoView({ block: "nearest" });
-        }}
+        onCitation={toSource}
       />
       {noAnswer && (
         <p role="status" className="text-sm text-muted-foreground">
@@ -317,7 +324,9 @@ export function AssistantTurn({
       <ToolNotices value={run?.toolNotices} />
       {/* A tool call the guardrails withhold: say which, and where to allow it. */}
       <ToolDeniedNotice value={run?.toolDenied} />
-      <RunComponents components={components} />
+      <CitedSources.Provider value={{ sources, onCitation: toSource }}>
+        <RunComponents components={components} />
+      </CitedSources.Provider>
       {cards}
       {message && !withheld && <MessageParts message={message} renderers={partRenderers} />}
       {!editionSources && <Sources sources={sources} highlighted={highlighted} />}

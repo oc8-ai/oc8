@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.context.base import Viewer
 from oc8.chat.context.registry import resolve_ref
+from oc8.chat.context.things import THING, Things, look_up
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class PinView:
     id: str
     label: str
     available: bool
+    #: A thing that could not be looked up just now, and may be there all the same.
+    not_read: bool = False
 
 
 class PinRefused(Exception):
@@ -41,9 +44,11 @@ class PinRefused(Exception):
     and id the client sent -- never a label -- and a ref that does not exist
     reads exactly like one the member may not see."""
 
-    def __init__(self, refused: list[dict[str, str]]) -> None:
+    def __init__(self, refused: list[dict[str, str]], *, not_read: bool = False) -> None:
         super().__init__("some references are not available to you")
         self.refused = refused
+        #: A system did not answer: a thing may be theirs to pin all the same.
+        self.not_read = not_read
 
 
 def _kind_and_id(ref: Mapping[str, Any]) -> tuple[str, str]:
@@ -51,11 +56,25 @@ def _kind_and_id(ref: Mapping[str, Any]) -> tuple[str, str]:
 
 
 async def pinned_refs_for_viewer(
-    db: AsyncSession, *, viewer: Viewer, refs: Sequence[Mapping[str, Any]]
+    db: AsyncSession,
+    *,
+    viewer: Viewer,
+    refs: Sequence[Mapping[str, Any]],
+    things: Things | None = None,
 ) -> list[PinView]:
+    """`things`: those among `refs`, when the caller looked them up with others."""
     out: list[PinView] = []
+    # All in one question, as systems may be asked for it.
+    if things is None:
+        things = await look_up(db, viewer, [_kind_and_id(ref) for ref in refs])
     for ref in refs:
         kind, ref_id = _kind_and_id(ref)
+        if kind == THING:
+            name = things.name(ref_id)
+            there = name is not None
+            not_read = not there and things.not_read
+            out.append(PinView(kind, ref_id, name or "", available=there, not_read=not_read))
+            continue
         resolved = await resolve_ref(db, viewer=viewer, kind=kind, ref_id=ref_id)
         out.append(
             PinView(
@@ -91,6 +110,9 @@ async def authorise_pins(
     stored: list[dict[str, str]] = []
     kept: set[tuple[str, str]] = set()
     refused: list[dict[str, str]] = []
+    new = [named for ref in refs if (named := _kind_and_id(ref)) not in previous]
+    things = await look_up(db, viewer, new)
+    not_read = False
     for ref in refs:
         kind, ref_id = _kind_and_id(ref)
         known = previous.get((kind, ref_id))
@@ -99,17 +121,25 @@ async def authorise_pins(
                 kept.add((kind, ref_id))
                 stored.append(dict(known))
             continue
-        resolved = await resolve_ref(db, viewer=viewer, kind=kind, ref_id=ref_id)
-        if resolved is None:
-            refused.append({"kind": kind, "id": ref_id})
+        if kind == THING:
+            if things.name(ref_id) is None:
+                refused.append({"kind": kind, "id": ref_id})
+                not_read = not_read or things.not_read
+                continue
+            # Without its name: that is looked up whenever somebody looks at the pin.
+            id_, label = str(uuid.UUID(ref_id)), ""
+        else:
+            resolved = await resolve_ref(db, viewer=viewer, kind=kind, ref_id=ref_id)
+            if resolved is None:
+                refused.append({"kind": kind, "id": ref_id})
+                continue
+            id_, label = resolved[0].id, resolved[0].label
+        if (kind, id_) in kept:
             continue
-        canonical = resolved[0]
-        if (kind, canonical.id) in kept:
-            continue
-        kept.add((kind, canonical.id))
-        stored.append({"kind": kind, "id": canonical.id, "label": canonical.label})
+        kept.add((kind, id_))
+        stored.append({"kind": kind, "id": id_, "label": label})
     if refused:
-        raise PinRefused(refused)
+        raise PinRefused(refused, not_read=not_read)
     return stored
 
 

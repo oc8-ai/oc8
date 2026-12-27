@@ -14,6 +14,7 @@ from oc8 import models as m
 from oc8.api.v1._serializers import question_dtos
 from oc8.authz.scope import HumanActor
 from oc8.chat.context.base import Viewer, viewer_for_member
+from oc8.chat.context.things import Things
 from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
 from oc8.data_rights.results import may_see_content
@@ -95,14 +96,20 @@ async def actor_viewer(db: AsyncSession, actor: HumanActor) -> Viewer:
 
 
 async def ref_views(
-    db: AsyncSession, viewer: Viewer, refs: Sequence[Mapping[str, Any]]
+    db: AsyncSession,
+    viewer: Viewer,
+    refs: Sequence[Mapping[str, Any]],
+    things: Things | None = None,
 ) -> list[ContextRefViewDTO]:
     """Stored pins as `viewer` sees them now."""
     views = await pinned_refs_for_viewer(
-        db, viewer=viewer, refs=[r for r in refs if isinstance(r, Mapping)]
+        db, viewer=viewer, refs=[r for r in refs if isinstance(r, Mapping)], things=things
     )
     return [
-        ContextRefViewDTO(kind=v.kind, id=v.id, label=v.label, available=v.available) for v in views
+        ContextRefViewDTO(
+            kind=v.kind, id=v.id, label=v.label, available=v.available, not_read=v.not_read
+        )
+        for v in views
     ]
 
 

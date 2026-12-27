@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.main import create_app
+from oc8.world.given import GIVEN_KEY
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -222,6 +223,7 @@ def _leaky_context(chat_ctx: dict[str, Any]) -> dict[str, Any]:
         "pending_question": f"{_MARK} question",
         "rendered_components": [{"component_key": "table", "props": {"title": f"{_MARK} card"}}],
         "transcript": [{"role": "user", "content": f"{_MARK} transcript"}],
+        GIVEN_KEY: "nothing",
     }
 
 
@@ -288,6 +290,7 @@ async def test_a_colleagues_runs_carry_only_step_labels_and_the_result(
         assert run["stepTimings"] == [{"step": 1, "stepWallMs": 40}]
         assert run["redacted"] is True
         assert run["renderedComponents"] == []
+        assert run["thing"] is None
 
 
 async def test_an_autonomous_run_keeps_its_full_steps(app_session: AppSessionFactory) -> None:

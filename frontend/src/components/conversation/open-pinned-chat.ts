@@ -21,6 +21,7 @@ const PIN_KINDS = new Set([
   "approval",
   "responsibility",
   "chat_session",
+  "thing",
 ]);
 const MAX_FILE_PART = 2048;
 // eslint-disable-next-line no-control-regex -- rejecting control characters is the point
@@ -62,12 +63,20 @@ export function discussHref(kind: string, id: string): string {
 export interface OpenedChat {
   sessionId: string;
   /** The chat exists but the object is not pinned: "refused" when the
-   *  server says this member may not pin it (422), "failed" otherwise. */
-  pinned: "ok" | "refused" | "failed";
+   *  server says this member may not pin it (422), "not_read" when it could
+   *  not look it up just now, "failed" otherwise. */
+  pinned: "ok" | "refused" | "not_read" | "failed";
+}
+
+function whyNotPinned(error: unknown): OpenedChat["pinned"] {
+  if (!(error instanceof ApiError) || error.status !== 422) return "failed";
+  const body = error.body as { detail?: { notRead?: unknown } | null } | null | undefined;
+  return body?.detail?.notRead === true ? "not_read" : "refused";
 }
 
 /** Create a Copilot chat and pin `pin` to it. Throws only when the chat could
- *  not be created; a refused or failed pin leaves the new chat in place. */
+ *  not be created; a refused or failed pin leaves the new chat in place. It is
+ *  never deleted again: it is in the list at once and may have been used. */
 export function useOpenPinnedChat(): (pin: ParsedPin) => Promise<OpenedChat> {
   const qc = useQueryClient();
   return useCallback(
@@ -88,11 +97,7 @@ export function useOpenPinnedChat(): (pin: ParsedPin) => Promise<OpenedChat> {
         });
         return { sessionId: session.id, pinned: "ok" as const };
       } catch (error) {
-        const refused = error instanceof ApiError && error.status === 422;
-        return {
-          sessionId: session.id,
-          pinned: refused ? ("refused" as const) : ("failed" as const),
-        };
+        return { sessionId: session.id, pinned: whyNotPinned(error) };
       }
     },
     [qc],

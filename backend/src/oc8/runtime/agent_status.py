@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+import weakref
 from types import TracebackType
 
 from sqlalchemy import func, select, text, update
@@ -55,6 +56,8 @@ MARK_LOCK_TIMEOUT = "2s"
 #: `session.info` key: agent id -> the status this run may overwrite, or None
 #: once somebody else has taken the status over (the run then never writes it).
 _EXPECTED_KEY = "oc8_agent_status_expected"
+#: `session.info` key: the transaction that holds a run slot.
+_SLOT_KEY = "oc8_run_slot_held_in"
 
 
 def slot_key(agent_id: uuid.UUID) -> str:
@@ -69,6 +72,16 @@ async def take_run_slot(db: AsyncSession, agent_id: uuid.UUID) -> None:
     await db.execute(
         select(func.pg_advisory_xact_lock(func.hashtextextended(slot_key(agent_id), 0)))
     )
+    if (transaction := db.sync_session.get_transaction()) is not None:
+        db.info[_SLOT_KEY] = weakref.ref(transaction)
+
+
+def holds_run_slot(db: AsyncSession) -> bool:
+    """Whether the current transaction took a run slot: committing it would let a second
+    run of the agent start. An executor's does, until it hands over to a container."""
+    held_in = db.info.get(_SLOT_KEY)
+    transaction = held_in() if held_in is not None else None
+    return transaction is not None and transaction is db.sync_session.get_transaction()
 
 
 def _expectations(db: AsyncSession) -> dict[uuid.UUID, str | None]:

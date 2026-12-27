@@ -11,35 +11,57 @@ What is hidden, what is not there and what may not be asked get one answer (`Not
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Final
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from sqlalchemy import select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    Text,
+    Uuid,
+    any_,
+    exists,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.mcp_pool import never_reached_the_tool
 from oc8.audit import append_event
-from oc8.data_rights.touched import system_key
+from oc8.data_rights.touched import entries_of, holds_only, system_key
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.world.contract import WITHIN_A_THING
 from oc8.world.fetch import DeclaredCall, answer_to, prepared, query_arguments
+from oc8.world.looks import NO_LOOK, Column, Fact, looked
 from oc8.world.problems import Problem, WorldProblem
 from oc8.world.read import Marks, visible_refs
+from oc8.world.read import everything as _everything
 from oc8.world.sight import (
     MOST_ASKED,
     SeenRef,
     WorldSight,
+    as_told,
+    askable,
     confirmed,
+    known,
     parts_shown,
     visible,
     world_sight,
 )
-from oc8.world.sources import Login, login_of, mapped, organisation_login, place_of
+from oc8.world.sources import Login, leads_to, mapped, organisation_login, place_of
+from oc8.world.things import judged
 from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
@@ -52,8 +74,17 @@ if TYPE_CHECKING:
     from oc8.guardrails.runtime import GuardrailContext
     from oc8.world.contract import QueryDecl, WorldDecl
 
+#: Set while a run asks the map something that was not counted as a query
+#: (`world.asking.ask_map`).
+UNCOUNTED: ContextVar[bool] = ContextVar("world_uncounted", default=False)
+
 #: The most records one query is asked about.
 MOST_IDS: Final = MOST_ASKED
+#: Of a `glance`: how many records it names, how many that name the thing are counted,
+#: and of how many of these it looks at the events.
+_MOST_NAMED: Final = 3
+_MOST_NAMING: Final = 10_000
+_MOST_NEWEST: Final = 20
 
 
 @dataclass(frozen=True)
@@ -91,6 +122,10 @@ class Pointer:
     tool: str | None
     arguments: dict[str, Any]
     url: str | None
+    #: As `SeenRef` has it.
+    mark: str
+    #: Which records of the system the id means (`sources.place_of`).
+    place: str
 
 
 @dataclass(frozen=True)
@@ -111,6 +146,16 @@ class Offered:
 
 
 @dataclass(frozen=True)
+class Row:
+    """A record a query found, and the link to it."""
+
+    record: str
+    url: str | None
+    #: One for each column, in their order; an empty one has the value None.
+    cells: list[Fact]
+
+
+@dataclass(frozen=True)
 class QueryResult:
     system: str
     kind: str
@@ -126,6 +171,14 @@ class QueryResult:
     silent: list[str]
     by_own_login: bool
     made_from: Marks
+    #: What the records are to their system, and the mark of what it said of them.
+    entity: str
+    mark: str
+    #: As of a `Pointer`.
+    place: str
+    #: `records` as they are shown, in their order.
+    columns: list[Column] = field(default_factory=list)
+    rows: list[Row] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -284,27 +337,246 @@ def _reached(sight: WorldSight, source_id: uuid.UUID) -> frozenset[str]:
     return sight.kinds.get(source_id, frozenset()) | theirs
 
 
-def _everything(sight: WorldSight) -> Marks:
-    """What an answer rests on that says what there is not."""
-    return sight.own_marks.union(*sight.entries.values())
+def declared_kinds() -> frozenset[str]:
+    """The kinds the capas on this installation declare. It reads their files."""
+    from oc8.capas.discovery import discover_plugins, resolve_tool_pack_connection
+
+    kinds: set[str] = set()
+    for capa in discover_plugins():
+        pack = (capa.manifest or {}).get("tool_pack") or {}
+        for one in pack.get("connections", ()):
+            if "world" not in one:
+                continue
+            declared = resolve_tool_pack_connection(capa.plugin_id, one.get("key", "default"))
+            if declared is None or declared.world is None:
+                continue
+            for entity in declared.world.entities.values():
+                kinds.add(entity.kind)
+                kinds.update(kind for of in entity.kind_when.values() for kind in of.values())
+                if entity.part_of is not None:
+                    kinds.add(entity.part_of.kind)
+    return frozenset(kinds)
+
+
+async def has_systems(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Whether the organisation has a system on the map at all."""
+    of_it = exists().where(m.WorldSource.tenant_id == tenant_id)
+    return bool(await db.scalar(select(of_it)))
+
+
+# ------------------------------------------------------------------- a short look
+
+
+@dataclass(frozen=True)
+class Glance:
+    """The little there is to say of a thing in passing."""
+
+    ref_id: uuid.UUID
+    #: What it names, by kind and name.
+    belongs_to: list[tuple[str, str]]
+    #: By kind, how many open records name it, and whether there may be more.
+    open: dict[str, int]
+    more_open: bool
+    #: The newest event of it, or of the newest records that name it.
+    last: Last | None
+    made_from: Marks
+
+
+@dataclass(frozen=True)
+class Last:
+    kind: str
+    name: str
+    what: str
+    at: dt.datetime
+    by_agent: bool
+    field: str | None
+    new: Any
+
+
+async def on_the_map(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    system: str,
+    record: tuple[str, str],
+    entries: Collection[str],
+) -> bool:
+    """Whether there is such a record (its kind there and its id) under one of these
+    entries, whatever place the system is at. For whoever may know that: it asks nobody's
+    rights."""
+    ref, source = m.WorldRef, m.WorldSource
+    found = await db.scalar(
+        select(ref.id)
+        .join(source, source.id == ref.source_id)
+        .where(source.tenant_id == tenant_id, source.system_key == system)
+        .where(tuple_(ref.entity, ref.record_id) == record, one_of(ref.entry, entries))
+        .limit(1)
+    )
+    return found is not None
+
+
+async def glance(
+    db: AsyncSession, sight: WorldSight, record: tuple[str, str, str, str]
+) -> Glance | None:
+    """Of a record as a call names it (its system and place, kind and id), whichever
+    connection read it. From releases alone (`sight` without own logins), and in a few
+    statements, whatever there is: `read.view` takes three times as long for a big
+    customer. None: it is not there, or hidden."""
+    if sight.own:
+        raise ValueError("a glance asks no system")
+    ref, source, link = m.WorldRef, m.WorldSource, m.WorldLink
+    of_it = tuple_(source.system_key, source.target, ref.entity, ref.record_id)
+    joined = select(ref).join(source, source.id == ref.source_id)
+    found = await db.scalars(
+        joined.where(of_it == record, visible(sight)).order_by(ref.id).limit(1)
+    )
+    here = next((seen for one in found if (seen := as_told(sight, one)) is not None), None)
+    if here is None:
+        return None
+    records = (await judged(db, sight, [here])).thing(here.id)
+    ids = {here.id, *(one.id for one in records)}
+    rows = await db.scalars(
+        select(ref)
+        .where(
+            _any_of(ref.id, select(link.to_ref_id).where(one_of(link.from_ref_id, ids))),
+            not_(one_of(ref.id, ids)),
+            visible(sight),
+        )
+        .order_by(ref.name, ref.id)
+        .limit(_MOST_NAMED)
+    )
+    named = [seen for one in rows if (seen := as_told(sight, one)) is not None]
+    count, more, newest = await _naming(db, sight, ids)
+    last, read = await _last(db, sight, ids | newest)
+    return Glance(
+        here.id,
+        belongs_to=[(one.kind, one.name) for one in named],
+        open={kind: sum(of.values()) for kind, of in sorted(count.items())},
+        more_open=more,
+        last=last,
+        made_from=frozenset(one.mark for one in (here, *records, *named))
+        | {entry for of in count.values() for entry in of}
+        | read,
+    )
+
+
+def _any_of(id_: Any, ids: Select[Any]) -> ColumnElement[bool]:
+    """`id_ IN (ids)`, always by the index: while the database has no statistics, as
+    right after a fill, it reads all records for the other."""
+    return cast(ColumnElement[bool], id_ == any_(func.array(ids.scalar_subquery())))
+
+
+async def _naming(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> tuple[dict[str, dict[str, int]], bool, set[uuid.UUID]]:
+    """Of the visible records that name these: how many are open, by kind and area, each
+    once whichever connection read it; whether not all were counted, which is said of
+    visible ones only; and those that changed last."""
+    ref, source, link = m.WorldRef, m.WorldSource, m.WorldLink
+    names_it = _any_of(ref.id, select(link.from_ref_id).where(one_of(link.to_ref_id, ids)))
+    some = (
+        select(
+            *(ref.id, ref.kind, ref.entry, ref.is_open, ref.changed_there),
+            *(source.system_key, source.target, ref.entity, ref.record_id),
+        )
+        .join(source, source.id == ref.source_id)
+        .where(names_it, not_(one_of(ref.id, ids)), visible(sight))
+        .limit(_MOST_NAMING + 1)
+        .cte("naming")
+    )
+    one = some.c
+    record = tuple_(one.system_key, one.target, one.entity, one.record_id)
+    nobody, no_text = literal(None, Uuid), literal(None, Text)
+    opened = (
+        select(one.kind, one.entry, func.count(record.distinct()), nobody)
+        .where(one.is_open)
+        .group_by(one.kind, one.entry)
+    )
+    newest = (
+        select(no_text, no_text, literal(0), one.id)
+        .order_by(one.changed_there.desc(), one.id)
+        .limit(_MOST_NEWEST)
+        .subquery()
+    )
+    every = select(no_text, no_text, func.count(), nobody).select_from(some)
+    count: dict[str, dict[str, int]] = {}
+    last: set[uuid.UUID] = set()
+    more = False
+    for kind, entry, many, id_ in await db.execute(union_all(opened, select(newest), every)):
+        if kind is not None:
+            count.setdefault(kind, {})[entry] = many
+        elif id_ is not None:
+            last.add(id_)
+        else:
+            more = many > _MOST_NAMING
+    # Which of so many are looked at is chance: then the thing's own events are all.
+    return count, more, set() if more else last
+
+
+async def _last(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> tuple[Last | None, Marks]:
+    """The newest event of these visible records that holds nothing the asker may not
+    see, and what it is made from. Who did it is not said."""
+    event = m.WorldEvent
+    marks = event.data_rights.expression
+    newest = await db.execute(
+        select(event, m.WorldRef)
+        .join(m.WorldRef, m.WorldRef.id == event.ref_id)
+        .where(event.tenant_id == sight.tenant_id, one_of(event.ref_id, ids), visible(sight))
+        .where(or_(marks.is_(None), holds_only(marks, sight.marks)))
+        .order_by(event.happened_at.desc(), event.id.desc())
+        .limit(1)
+    )
+    for happened, ref in newest.tuples():
+        if (one := as_told(sight, ref)) is not None:
+            said = happened.params
+            by_agent = not happened.origin.startswith("source:")
+            last = Last(
+                *(one.kind, one.name, happened.what, happened.happened_at, by_agent),
+                *(said.get("field"), said.get("to")),
+            )
+            return last, frozenset({one.mark, *entries_of(happened.data_rights)})
+    return None, frozenset()
 
 
 # --------------------------------------------------------------------- the pointer
 
 
-async def pointer(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Pointer:
-    """Where a record the asker sees is, and how to reach it. Asks no system."""
-    source = await db.get_one(m.WorldSource, ref.source_id)
-    conn = await db.get_one(m.McpConnection, source.connection_id)
+async def pointers(
+    db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, Pointer]:
+    """Where records are and how to reach them, for those of `ref_ids` that are known to
+    be seen: of an answer that was given in this sight, all of them. Asks no system."""
+    rows = await db.scalars(
+        select(m.WorldRef).where(one_of(m.WorldRef.id, ref_ids), askable(sight))
+    )
+    seen, _ = await known(db, sight, list(rows))
+    if not seen:
+        return {}
+    await looked(db, sight)
+    source = m.WorldSource
+    found = await db.execute(
+        select(source, m.McpConnection)
+        .join(m.McpConnection, m.McpConnection.id == source.connection_id)
+        .where(one_of(source.id, {ref.source_id for ref in seen}))
+    )
+    at = {one.id: (one.target, mapped(conn)) for one, conn in found.tuples()}
+    return {ref.id: _pointer(sight, ref, *at[ref.source_id]) for ref in seen}
+
+
+def _pointer(
+    sight: WorldSight,
+    ref: SeenRef,
+    target: str,
+    found: tuple[ToolPackConnection, WorldDecl] | None,
+) -> Pointer:
     tool, arguments, url = None, dict[str, Any](), None
-    if (found := mapped(conn)) is not None:
-        declared, world = found
-        tool, arguments = _reading(declared, world, ref)
-        own = sight.own.get(source.id)
-        released = ref.entity in sight.kinds.get(source.id, ())
-        login = own.login if own and not released else await login_of(db, source)
-        url = _url(source, conn, declared, login, ref)
-    return Pointer(sight.systems[source.id], ref.entity, ref.record_id, tool, arguments, url)
+    if found is not None:
+        tool, arguments = _reading(*found, ref)
+        if (look := sight.looks.get(ref.source_id)) is not None:
+            url = look.url(sight, ref)
+    system = sight.systems[ref.source_id]
+    return Pointer(system, ref.entity, ref.record_id, tool, arguments, url, ref.mark, target)
 
 
 def _reading(
@@ -325,35 +597,6 @@ def _reading(
     if areas != frozenset({declared.data_areas[ref.entity]}):
         return None, {}
     return spec.read_tool, arguments
-
-
-def _url(
-    source: m.WorldSource,
-    conn: m.McpConnection,
-    declared: ToolPackConnection,
-    login: Login | None,
-    ref: SeenRef,
-) -> str | None:
-    from oc8.connections.integrations import integration_of_row
-    from oc8.records.links import link_context, link_for
-
-    integration = integration_of_row(conn)
-    if login is None or integration is None or not _leads_to(conn, login, source):
-        return None
-    env: dict[str, str] = {}
-    if isinstance(login, m.Credential):
-        # The plain fields only: a secret is not in them.
-        values = login.field_values or {}
-        fields = integration.credential_env_fields
-        env = {name: str(values[of]) for name, of in fields.items() if values.get(of)}
-        base = declared.record_url.base_url_path if declared.record_url else []
-        if base[:1] == ["env"] and base[-1] in fields and base[-1] not in env:
-            return None  # else the capa's example address would be taken
-    return link_for(link_context(conn, env), entity=ref.entity, ref=ref.record_id)
-
-
-def _leads_to(conn: m.McpConnection, login: Login, source: m.WorldSource) -> bool:
-    return (system_key(conn), place_of(conn, login)) == (source.system_key, source.target)
 
 
 # --------------------------------------------------------------------- the queries
@@ -401,11 +644,15 @@ async def run_query(
     ref_id: uuid.UUID,
     key: str,
 ) -> QueryResult | Nothing:
-    """What a query on offer (`offered`) finds for the record now, and for a company its
+    """Raises where `ask_map` did not count it (`UNCOUNTED`).
+
+    What a query on offer (`offered`) finds for the record now, and for a company its
     addresses and people as far as the asker sees them. On sessions of its own: none is
     open while the system answers, and that it was asked stays in the audit."""
     from oc8.db.session import tenant_session
 
+    if UNCOUNTED.get():
+        raise RuntimeError("a query that was not counted: `ask_map` needs `query=True`")
     call: DeclaredCall | None = None
     problem: Problem | None = None
     async with tenant_session(tenant_id) as db:
@@ -446,10 +693,20 @@ async def run_query(
     finally:
         async with tenant_session(tenant_id) as db:
             await _note(db, sight.member_id, asking, query, run, outcome)
+    columns, rows = list[Column](), list[Row]()
+    if problem is None and call is not None:
+        async with tenant_session(tenant_id) as db:
+            await looked(db, sight)
+        look = sight.looks.get(ref.source_id, NO_LOOK)
+        columns, cells = look.table(query.entity, call.arguments[call.page.fields], records)
+        for record, of_it in zip(records, cells, strict=True):
+            there = replace(ref, entity=query.entity, record_id=str(record["id"]))
+            rows.append(Row(there.record_id, look.url(sight, there), of_it))
     own = asking.login.owner_member_id is not None
     area = asking.declared.data_areas[query.entity]
     owner = f"member:{sight.member_id}" if own else area
-    made_from = {f"{asking.source.system_key}:{owner}", *(one.mark for one in about)}
+    mark = f"{asking.source.system_key}:{owner}"
+    made_from = {mark, *(one.mark for one in about)}
     return QueryResult(
         sight.systems[ref.source_id],
         asking.kind_of(query),
@@ -460,6 +717,11 @@ async def run_query(
         sorted(sight.silent),
         sight.by_own_login or own,
         sight.own_marks | made_from | (_everything(sight) if not records else frozenset()),
+        query.entity,
+        mark,
+        asking.source.target,
+        columns,
+        rows,
     )
 
 
@@ -799,7 +1061,7 @@ async def _login(
     if sight.member_id is not None and own_login:
         choice = await logins.own_login(db, integration, sight.member_id)
         own = choice and (choice.credential or choice.oauth_connection)
-        if own and (source is None or _leads_to(conn, own, source)):
+        if own and (source is None or leads_to(conn, own, source)):
             return own
     try:
         if caller.rules is None or caller.agent is None:
@@ -826,7 +1088,7 @@ async def _login(
         return None
     if login.owner_member_id is not None:
         return None
-    return login if source is None or _leads_to(conn, login, source) else None
+    return login if source is None or leads_to(conn, login, source) else None
 
 
 def _view(caller: _Caller) -> Any:
@@ -902,7 +1164,7 @@ __all__ = [
     "SystemEntry",
     "SystemMap",
     "offered",
-    "pointer",
+    "pointers",
     "run_query",
     "system_map",
 ]

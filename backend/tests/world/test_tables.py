@@ -39,7 +39,9 @@ _OF_THE_CONNECTION = (
     "world_event",
     "world_touch",
 )
-_ALL = (*_OF_THE_CONNECTION, "world_correction")
+#: What people and agents said, which is the organisation's own.
+_KEPT = ("world_correction", "world_note")
+_ALL = (*_OF_THE_CONNECTION, *_KEPT)
 
 
 def _stored(table: Table, row: Row[Any]) -> dict[str, Any]:
@@ -146,6 +148,17 @@ async def _fill(db: AsyncSession, tenant: uuid.UUID) -> Filled:
                 verdict="different",
                 member_id=member.id,
             ),
+            m.WorldNote(
+                tenant_id=tenant,
+                system_key="x",
+                target="0" * 64,
+                entity="partner",
+                record_id="7",
+                text="They pay late",
+                by_agent=True,
+                run_id=run.id,
+                data_rights=_MARK,
+            ),
         ]
     )
     await db.flush()
@@ -188,12 +201,12 @@ async def test_a_row_of_another_organisation_is_not_seen(
             await db.execute(insert(table).values({**row, "id": uuid.uuid4()}))
 
 
-async def test_only_corrections_are_in_the_backup() -> None:
-    assert {name for name in exported_tables() if name.startswith("world_")} == {"world_correction"}
+async def test_only_what_was_said_is_in_the_backup() -> None:
+    assert {name for name in exported_tables() if name.startswith("world_")} == set(_KEPT)
     assert set(_OF_THE_CONNECTION) <= EXCLUDED_TABLES
 
 
-async def test_a_restore_brings_the_corrections_and_no_map(
+async def test_a_restore_brings_what_was_said_and_no_map(
     app_session: AppSessionFactory,
     acme_tenant: uuid.UUID,  # noqa: F811
     actor: uuid.UUID,  # noqa: F811
@@ -211,7 +224,9 @@ async def test_a_restore_brings_the_corrections_and_no_map(
             actor_id=actor,
         )
     async with app_session(acme_tenant) as db:
-        assert await _counts(db) == {**dict.fromkeys(_ALL, 0), "world_correction": 1}
+        assert await _counts(db) == {**dict.fromkeys(_ALL, 0), **dict.fromkeys(_KEPT, 1)}
+        note = (await db.scalars(select(m.WorldNote))).one()
+        assert (note.text, note.by_agent, note.data_rights) == ("They pay late", True, _MARK)
         restored = (await db.scalars(select(m.WorldCorrection))).one()
         assert (restored.verdict, restored.member_id) == ("different", filled.member)
         assert (restored.a_target, restored.b_target) == ("0" * 64, "1" * 64)
@@ -230,7 +245,7 @@ async def test_the_connection_takes_its_map_with_it(app_session: AppSessionFacto
             **dict.fromkeys(_ALL, 0),
             "world_source": 1,
             "world_ref": 1,
-            "world_correction": 1,
+            **dict.fromkeys(_KEPT, 1),
         }
 
 
@@ -278,6 +293,8 @@ async def test_a_run_a_member_and_an_approval_leave_the_history(
         assert event.data_rights == _MARK
         assert (await db.scalars(select(m.WorldTouch.run_id))).one() is None
         assert (await db.scalars(select(m.WorldCorrection.member_id))).one() is None
+        note = (await db.scalars(select(m.WorldNote))).one()
+        assert (note.run_id, note.data_rights) == (None, _MARK)
         assert (await db.scalars(select(m.WorldSource.switched_on_by))).one() is None
 
 
@@ -396,6 +413,8 @@ async def test_one_id_at_two_targets_can_be_corrected_in_one_order(
         ("world_correction", "b_target"),
         # Nothing would say who may see it, and it would outlive the connection.
         ("world_event", "ref_id"),
+        ("world_note", "target"),
+        ("world_note", "by_agent"),
     ],
 )
 async def test_what_has_to_be_said(app_session: AppSessionFactory, table: str, column: str) -> None:

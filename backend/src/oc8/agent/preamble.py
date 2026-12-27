@@ -219,6 +219,8 @@ class RunPreamble:
     #: Assistant's turn asked for the web, or the agent's own switch is on,
     #: and the tenant has a provider.
     has_web_search: bool = False
+    #: The tools of the map that are offered (`oc8.world.tools.world_tools_for`).
+    world_tools: frozenset[str] = frozenset()
     #: The tenant's resolved timezone label (resolve_timezone's first return
     #: value) -- read back by engine.py/internal_agent.py after this call so
     #: C3's step stamp (format_step_stamp) uses the SAME resolved zone as A2's
@@ -551,7 +553,10 @@ async def run_context(
     `build_run_preamble` (`_resolve_agent_actor`, then `_member_to_name`):
     nobody for a scheduled or delegated run, nobody when someone other than
     the session's own member posted the turn, and nobody when the run's usage
-    goes to nobody."""
+    goes to nobody. With the things of the company overview the run was given
+    (`world.given`), as `build_run_preamble` has them."""
+    from oc8.world.given import given_text
+
     org = await db.get(m.Organization, tenant_id)
     tz_label, tz = resolve_timezone(org.timezone if org is not None else "UTC")
     actor = (
@@ -560,11 +565,13 @@ async def run_context(
         else None
     )
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
-    return cli_run_context_block(
+    block = cli_run_context_block(
         now=(now or dt.datetime.now(dt.UTC)).astimezone(tz),
         tz_label=tz_label,
         member=await _member_to_name(db, actor=actor, run=run),
     )
+    given = await given_text(db, run)
+    return block if given is None else f"{block}\n\n{given}"
 
 
 async def _gated_copilot_permissions(
@@ -913,6 +920,7 @@ async def build_run_preamble(
             _per_turn(block)
 
     from oc8.websearch.service import offered as web_search_offered
+    from oc8.world.tools import world_tools_for
 
     has_web_search = run is not None and await web_search_offered(
         db,
@@ -964,6 +972,11 @@ async def build_run_preamble(
         task_attachment_count=len(task_images) if task_images else 0,
         connection_details=connection_details or None,
     )
+    from oc8.world.given import given_text
+
+    # Never part of what is searched for with the task's words, and not in the stable prefix.
+    if (given := await given_text(db, run)) is not None:
+        task_text = f"{given}\n\n{task_text}"
     if history:
         # The conversation so far right above the task it led to.
         task_text = f"{history}\n\n{task_text}"
@@ -1016,5 +1029,6 @@ async def build_run_preamble(
         copilot_has_member=copilot_member is not None,
         produces_board=boards_text is not None,
         has_web_search=has_web_search,
+        world_tools=await world_tools_for(db, run=run, agent=agent, asker=asker),
         tz=tz_label,
     )
