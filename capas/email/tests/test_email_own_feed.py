@@ -355,7 +355,7 @@ async def test_any_address(imap: FakeImap, reader: Reader) -> None:
     assert Participant("in@group.example", "In", "to") in people
     assert Participant("j@x.example", "Jürgen", "to") in people
     assert Participant("undisclosed", None, "to") not in people
-    assert len(reader.entries["INBOX:7:6"].people) == 5001
+    assert len(reader.entries["INBOX:7:6"].people) == 200
 
 
 @pytest.mark.parametrize(
@@ -415,23 +415,21 @@ async def test_odd_mails_are_left_out_and_counted(
         u5=Mail(envelope=b'(("%s") NIL (' % SECRET.encode()),
         u6=Mail(received="01-Jan-9999 00:00:00 +0000"),
         u7=good,
+        u8=Mail(
+            envelope=b"(NIL %s%s NIL NIL NIL NIL NIL NIL NIL NIL)" % (b"(" * 40000, b")" * 40000)
+        ),
     )
     with caplog.at_level(logging.DEBUG):
         await reader.read()
     # That one is far away is for core to say.
     assert sorted(reader.entries) == ["INBOX:7:1", "INBOX:7:6", "INBOX:7:7"]
-    assert "4 mails" in caplog.text
+    assert "5 mails" in caplog.text
     for quoted in (SECRET, "kunde.example", "acme.example", "geheim-pw", "localhost"):
         assert quoted not in caplog.text
 
 
-def _too_long(uids: str) -> list[bytes]:
-    long = b"* 1 FETCH (UID 1 ENVELOPE (" + b"x" * 1_100_000 + b"))"
-    return [long, b"OK done"]
-
-
 @pytest.mark.parametrize(
-    "how", [lambda _: DROP, lambda _: [b"NO not this one"], lambda _: [b"BAD what"], _too_long]
+    "how", [lambda _: DROP, lambda _: [b"NO not this one"], lambda _: [b"BAD what"]]
 )
 async def test_a_mail_the_server_does_not_hand_over_stops_no_other(
     imap: FakeImap, reader: Reader, caplog: pytest.LogCaptureFixture, how: Any
@@ -456,6 +454,62 @@ async def test_a_mail_the_server_does_not_hand_over_stops_no_other(
 def _names(wanted: str, uid: int) -> bool:
     ends = [part.partition(":") for part in wanted.split(",")]
     return any(int(first) <= uid <= int(last or first) for first, _, last in ends)
+
+
+LONG = "=?utf-8?q?=C3=BC?= " * 100
+MANY = {
+    "recipients": Mail(to=[ADA] * 100_000),
+    # Written so that the server has to send each on its own.
+    "recipients in literals": Mail(to=[('A"da', "ada", "acme.example")] * 100_000),
+    "a subject": Mail("=?utf-8?q?=C3=BC?= " * 250_000),
+    "a subject in a literal": Mail('"' + "=?utf-8?q?=C3=BC?= " * 250_000),
+    "names": Mail(to=[(LONG, "ada", "acme.example")] * 5000),
+    "names in one": Mail(sender=[('"' + "=?a?q?xx" * 600_000, "ada", "acme.example")]),
+    "lists": Mail(envelope=b"(" * 3_000_000),
+}
+
+
+@pytest.mark.parametrize("which", MANY)
+async def test_a_mail_made_to_take_long_does_not(
+    imap: FakeImap, reader: Reader, which: str
+) -> None:
+    """Whoever has the address can send one, or some."""
+    imap.put(**{f"u{n}": Mail() for n in range(1, 501)})
+    imap.put(**{f"u{n}": MANY[which] for n in (7, 120, 260, 400)})
+    began = time.monotonic()
+    await reader.read()
+    assert time.monotonic() - began < 5
+    assert len(reader.entries) == 500 and imap.logins == 1
+    odd = reader.entries.get("INBOX:7:7")
+    if which in ("recipients", "recipients in literals", "names"):
+        assert odd is not None and odd.title == "Hello"
+        assert (10 if which == "names" else 199) < len(odd.people) <= 200
+        assert {who.mail for who in odd.people[1:]} == {"ada@acme.example"}
+    if which == "a subject":
+        # All in one line, whose end is not read.
+        assert odd is not None and odd.title.startswith("üüü") and odd.people == ()
+    if which in ("a subject in a literal", "names in one"):
+        assert odd is not None and Participant("ada@acme.example", "Ada", "to") in odd.people
+
+
+async def test_a_long_page_ends_when_nobody_waits_for_it(
+    imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imap.put(**{f"u{n}": Mail() for n in range(1, 101)})
+    made, real = 0, feed._entry
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        nonlocal made
+        made += 1
+        time.sleep(0.05)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(feed, "_entry", slow)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.5):
+            await reader.read()
+    await _until(lambda: imap.open == 0)
+    assert made < 30
 
 
 @pytest.mark.parametrize("answer", [DROP, [b"NO [LIMIT] slower"], [b"BAD what"]])

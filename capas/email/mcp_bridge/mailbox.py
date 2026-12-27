@@ -943,10 +943,14 @@ def _decoded_words(value: str) -> str:
         return value
 
 
-def _sexp(data: bytes, start: int) -> Any:
+_LITERAL = re.compile(rb"\{(\d+)\+?\}\r\n")
+
+
+def _sexp(data: bytes, start: int, *, cut: bool = False) -> Any:
     """The parenthesised list that starts at `data[start]` ("("), as nested
     Python lists of strings and None (NIL). Literals ({n}) are read whole.
-    Iterative, so deep nesting cannot exhaust the stack."""
+    Iterative, so deep nesting cannot exhaust the stack. `cut`: the data may end
+    in the middle, and what there is of the list is returned."""
     root: list[Any] = []
     stack: list[list[Any]] = [root]
     pos = start
@@ -975,10 +979,10 @@ def _sexp(data: bytes, start: int) -> Any:
             stack[-1].append(out.decode("utf-8", "replace"))
             pos += 1
         elif char == b"{":
-            match = re.match(rb"\{(\d+)\+?\}\r\n", data[pos:])
+            match = _LITERAL.match(data, pos)
             if not match:
                 raise ValueError("bad literal")
-            begin = pos + match.end()
+            begin = match.end()
             length = int(match.group(1))
             stack[-1].append(data[begin : begin + length].decode("utf-8", "replace"))
             pos = begin + length
@@ -989,6 +993,8 @@ def _sexp(data: bytes, start: int) -> Any:
             atom = data[pos:end].decode("ascii", "replace")
             stack[-1].append(None if atom.upper() == "NIL" else atom)
             pos = end
+    if cut:
+        return root[0]
     raise ValueError("unbalanced BODYSTRUCTURE")
 
 

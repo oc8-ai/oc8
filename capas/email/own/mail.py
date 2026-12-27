@@ -19,11 +19,14 @@ from collections.abc import AsyncIterator, Generator, Iterable, Iterator, Mappin
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
 
 from oc8.world.own.contract import (
+    MOST_PEOPLE,
     LoginRefused,
     NoMailbox,
     OwnChange,
@@ -60,9 +63,15 @@ SEARCHED_AT_ONCE = 50_000
 #: Of one reading, to get round mails that a server does not hand over.
 _RECONNECTS: Final = 20
 _GOODBYE_S: Final = 1.0
-#: A sender chooses how long a subject is, and decoding takes the square of it. Core keeps
-#: 500 characters, which encoded are fewer than these.
+#: A sender chooses how much a mail says of itself, and some such mails must neither fill
+#: the memory nor stop the feed. So of each only so many bytes are looked at, and of one
+#: text in it.
+_MOST_RECORD: Final = 100_000
+_MOST_TEXT: Final = 8000
+#: Decoding a name or a subject takes the square of its length. Core keeps 500 characters,
+#: which encoded are fewer than these. And of the names of one mail together.
 _MOST_ENCODED: Final = 4000
+_MOST_NAMES: Final = 20_000
 _ABOUT: Final = "(UID INTERNALDATE ENVELOPE)"
 
 Item = OwnChange | OwnGone | OwnToken
@@ -223,6 +232,8 @@ class _Reading:
         entries: list[OwnChange] = []
         records, odd = self._fetched(uids, uidvalidity) if uids else ([], 0)
         for record in records:
+            if self._is_cut:
+                raise TimeoutError
             try:
                 said = _said(record)
                 if "ENVELOPE" not in said:
@@ -266,19 +277,53 @@ class _Reading:
             raise ResyncRequired
 
     def _fetch(self, uids: Sequence[int], what: str) -> list[bytes]:
-        """An answer for each mail. `imaplib` cuts it up at its literals, and what comes
-        after the last one is no pair."""
-        typ, data = self._conn.uid("FETCH", _ranges(uids), what)
+        """An answer for each mail, up to a little more than `_MOST_RECORD`. `imaplib` cuts
+        it up at its literals, and what comes after the last one is no pair."""
+        conn = self._conn
+        conn.read, conn.readline = partial(_text, conn.file), partial(_line, conn.file)
+        try:
+            typ, data = conn.uid("FETCH", _ranges(uids), what)
+        finally:
+            del conn.read, conn.readline
         if typ != "OK":
             raise _Refused
-        records, parts = [], []
+        records, record = [], bytearray()
         for item in data:
             if isinstance(item, tuple):
-                parts += [item[0], b"\r\n", item[1]]
+                if len(record) <= _MOST_RECORD:
+                    line, text = item
+                    # Its length may be another now.
+                    record += b"%s{%d}\r\n%s" % (line[: line.rindex(b"{")], len(text), text)
             elif item is not None:
-                records.append(b"".join([*parts, item]))
-                parts = []
+                if len(record) <= _MOST_RECORD:
+                    record += item
+                records.append(bytes(record))
+                record = bytearray()
         return records
+
+
+def _text(file: Any, size: int) -> bytes:
+    """In place of `IMAP4.read`: no more than is wanted of it, and the rest is dropped."""
+    kept: bytes = file.read(min(size, _MOST_TEXT))
+    left = size - len(kept)
+    while left > 0:
+        dropped = len(file.read(min(left, 65536)))
+        if not dropped:
+            raise imaplib.IMAP4.abort
+        left -= dropped
+    return kept
+
+
+def _line(file: Any) -> bytes:
+    """In place of `IMAP4.readline`, which gives up over a long one. The end stays: it says
+    whether a literal follows."""
+    line: bytes = file.readline(_MOST_RECORD + 1)
+    end = line
+    while end and not end.endswith(b"\n"):
+        end = end[-32:] + file.readline(65536)
+        if len(end) <= 32:
+            raise imaplib.IMAP4.abort
+    return line if end is line else line + end[-32:]
 
 
 def _ranges(uids: Sequence[int]) -> str:
@@ -297,8 +342,15 @@ def _ranges(uids: Sequence[int]) -> str:
 
 def _said(record: bytes) -> dict[str, Any]:
     """`5 (UID 7 ENVELOPE (...))` by name. Read whole: a sender may write such words too."""
-    said = mailbox._sexp(record, record.index(b"("))
-    return {str(name).upper(): value for name, value in zip(said[::2], said[1::2], strict=True)}
+    is_cut = len(record) > _MOST_RECORD
+    said = mailbox._sexp(record[:_MOST_RECORD], record.index(b"("), cut=is_cut)
+    named = {str(name).upper(): value for name, value in zip(said[::2], said[1::2], strict=True)}
+    if is_cut and isinstance(envelope := named.get("ENVELOPE"), list):
+        if envelope and isinstance(envelope[-1], list):
+            # Half an address is that of somebody else.
+            envelope[-1][-1:] = []
+        envelope += [None] * (10 - len(envelope))
+    return named
 
 
 def _entry(there: str, said: Mapping[str, Any], *, outgoing: bool) -> OwnChange:
@@ -316,17 +368,24 @@ def _entry(there: str, said: Mapping[str, Any], *, outgoing: bool) -> OwnChange:
         starts_at=came if came.tzinfo is not None else came.replace(tzinfo=dt.UTC),
         outgoing=outgoing,
         thread=thread.group() if thread is not None else None,
-        people=(*_people(sender, "from"), *_people(to, "to"), *_people(cc, "to")),
+        people=tuple(islice(_people((sender, "from"), (to, "to"), (cc, "to")), MOST_PEOPLE)),
     )
 
 
-def _people(listed: Iterable[Sequence[str | None]] | None, role: Role) -> Iterator[Participant]:
-    for name, _, box, host in listed or ():
-        # Without a host it is the name of a group, or its end.
-        mail = f"{box}@{host}" if box and host else None
-        if mail or name:
-            yield Participant(mail, _decoded(name) or None, role)
+def _people(*lists: tuple[Iterable[Sequence[str | None]] | None, Role]) -> Iterator[Participant]:
+    left = _MOST_NAMES
+    for listed, role in lists:
+        for name, _, box, host in listed or ():
+            # Without a host it is the name of a group, or its end.
+            mail = f"{box}@{host}" if box and host else None
+            if name and "=?" in name:
+                left -= len(name)
+                name = name if left >= 0 else None
+            if mail or name:
+                yield Participant(mail, _decoded(name) or None, role)
 
 
 def _decoded(value: str | None) -> str:
+    if not isinstance(value, str | None):
+        raise TypeError("no text")
     return str(mailbox._decoded_words((value or "")[:_MOST_ENCODED]))
