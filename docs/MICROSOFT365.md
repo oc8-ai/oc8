@@ -325,11 +325,15 @@ It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
   members is hidden, an account that is new in the list is hidden too. You see it
   among the hidden and can show it. An account everybody sees already stays
   visible.
-- **Only an administrator hides or shows somebody.** Nobody disappears or shows
+- **Only an administrator hides or shows somebody.** Nobody is hidden or shown
   again because somebody connects or disconnects an account. So oc8 joins an
-  account with a member only while both are hidden or both are visible. If you
-  hide an entry from Microsoft that is not joined with a member, hide what you
-  typed for that person too.
+  account with a member only while both are hidden or both are visible. Two
+  visible entries that are joined become one, under the name from Microsoft: if
+  Max connects only the reception's account, the list shows "Reception" and no
+  longer "Max". If you hide an entry from Microsoft that is not joined with a
+  member, hide what you typed for that person too, or
+  [add an entry for them](user/company-overview.md#for-administrators) and hide
+  that.
 - **Who is hidden** may have to be hidden again: after the first reading, after
   switching off, after restoring a backup, and when somebody new appears in
   Microsoft or gets a new account there. oc8 matches nobody by name, so have a
