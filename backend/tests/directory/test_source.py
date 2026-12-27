@@ -239,6 +239,73 @@ async def test_an_account_of_two_members_is_neithers(shared: Shared) -> None:
     assert await shared.linked() == {"Mallory": shared.mallory, "Reception": ben}
 
 
+async def test_one_account_that_is_all_two_members_have(shared: Shared) -> None:
+    await shared.signs_in("r", await shared.fetching.acme.member("Ben"))
+    await shared.signs_in("r")
+    await shared.reads()
+    assert await shared.linked() == {}
+
+
+async def _hidden_member(shared: Shared) -> None:
+    """Hidden before anybody was fetched, by their account in oc8."""
+    await shared.fetching.acme.entry("Mal", member_id=shared.mallory)
+    await shared.set_hidden("Mal", True)
+
+
+@pytest.mark.parametrize("accounts", ["m", "mr"])
+async def test_a_new_entry_of_a_hidden_member_is_hidden(shared: Shared, accounts: str) -> None:
+    """In doubt also a reception's: an administrator sees it and can show it."""
+    for one in accounts:
+        await shared.signs_in(one)
+    await _hidden_member(shared)
+    assert await shared.reads() == [one for one in BOTH if one[0].lower() not in accounts]
+    for name in BOTH:
+        await shared.set_hidden(name, False)
+        assert name in await shared.fetching.names()
+    # Shown is shown, whatever the next readings find.
+    for _ in range(2):
+        assert set(BOTH) <= set(await shared.reads())
+
+
+async def test_who_was_shown_stays_so_when_they_get_a_link(shared: Shared) -> None:
+    """With two accounts it had none, and hidden is still the member."""
+    await shared.signs_in("m")
+    reception = await shared.signs_in("r")
+    await _hidden_member(shared)
+    assert await shared.reads() == []
+    await shared.set_hidden("Mallory", False)
+    await shared.signs_out(reception)
+    assert await shared.reads() == ["Mallory"]
+    # What was typed of them is hidden as before.
+    assert await shared.linked() == {"Mal": shared.mallory}
+
+
+@pytest.mark.parametrize("first", ["hidden", "signed in"])
+@pytest.mark.parametrize("accounts", ["r", "mr"])
+async def test_who_is_in_the_list_stays_in_it(shared: Shared, accounts: str, first: str) -> None:
+    """Whoever signs in there, hidden before or after it."""
+    assert await shared.reads() == BOTH
+    if first == "hidden":
+        await _hidden_member(shared)
+    for one in accounts:
+        await shared.signs_in(one)
+    if first == "signed in":
+        await _hidden_member(shared)
+    assert await shared.reads() == BOTH
+    assert await shared.reads() == BOTH
+
+
+async def test_hidden_by_their_link_they_stay_so_without_it(shared: Shared) -> None:
+    await shared.signs_in("m")
+    await shared.reads()
+    await _hidden_member(shared)
+    assert await shared.fetching.names() == ["Reception"]
+    await shared.signs_in("r")
+    assert await shared.reads() == ["Reception"]
+    async with shared.fetching.acme.app_session(shared.fetching.acme.tenant) as db:
+        assert f"microsoft:{TID}:m" in set(await db.scalars(select(m.DirectoryHidden.key)))
+
+
 async def test_the_same_account_twice_is_one(shared: Shared) -> None:
     for _ in range(2):
         await shared.signs_in("m")

@@ -250,7 +250,10 @@ async def replace_fetched(
 
     An entry is a member's only if the two belong to each other alone. An account that
     several have, or one of several that a member has, may be a reception's: it would take
-    somebody's place in the list, and hiding the one would hide the other."""
+    somebody's place in the list, and hiding the one would hide the other.
+
+    A hidden member signed in to it: an entry that is new is hidden, link or not. One that
+    everybody sees already stays as it is, and gets no link, which would hide it."""
     row = m.DirectoryPerson
     mine = (row.tenant_id == tenant_id, row.source == source)
     await one_at_a_time(db, tenant_id)
@@ -270,11 +273,18 @@ async def replace_fetched(
     }
     signed_in = {one.there: one.members for one in persons if one.there in read}
     accounts = Counter(member for members in signed_in.values() for member in members)
+    before = dict((await db.execute(select(row.there, row.id).where(*mine))).tuples().all())
+    hidden = set(await db.scalars(hidden_keys(tenant_id)))
+    to_hide: list[str] = []
     for there, members in signed_in.items():
+        key = entry_key(source, there)
+        if key not in hidden and any(entry_key("member", str(one)) in hidden for one in members):
+            if there in before:
+                continue
+            to_hide.append(key)
         if len(members) == 1 and accounts[only := min(members)] == 1:
             read[there]["member_id"] = only
-    before = (await db.execute(select(row.id, row.there).where(*mine))).tuples()
-    gone = [id_ for id_, there in before if there not in read]
+    gone = [id_ for there, id_ in before.items() if there not in read]
     await db.execute(delete(row).where(*mine, one_of(row.id, gone)))
     # First of all, as a link may go from one entry to another.
     await db.execute(
@@ -291,7 +301,7 @@ async def replace_fetched(
             set_={name: new.excluded[name] for name in said},
         )
         await db.execute(known, list(read.values()))
-        await settle(db, tenant_id)
+        await hide(db, tenant_id, *to_hide)
     return len(persons) - len(read)
 
 

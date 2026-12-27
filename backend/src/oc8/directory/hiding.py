@@ -117,9 +117,10 @@ async def settle(db: AsyncSession, tenant_id: uuid.UUID) -> None:
         )
 
 
-async def hide(db: AsyncSession, tenant_id: uuid.UUID, key: str) -> None:
-    new = insert(m.DirectoryHidden).values(id=uuid7(), tenant_id=tenant_id, key=key)
-    await db.execute(new.on_conflict_do_nothing(constraint=_UNIQUE))
+async def hide(db: AsyncSession, tenant_id: uuid.UUID, *keys: str) -> None:
+    if keys:
+        new = insert(m.DirectoryHidden).on_conflict_do_nothing(constraint=_UNIQUE)
+        await db.execute(new, [{"id": uuid7(), "tenant_id": tenant_id, "key": key} for key in keys])
     await settle(db, tenant_id)
 
 

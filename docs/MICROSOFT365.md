@@ -321,7 +321,10 @@ It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
 - **Shared accounts**, such as a reception's: if several members have connected
   the same account, or one member has connected several accounts of your
   organisation, oc8 joins none of these with a member. Each account is then
-  listed by itself, and so is what you typed for that member.
+  listed by itself, and so is what you typed for that member. If one of these
+  members is hidden, an account that is new in the list is hidden too. You see it
+  among the hidden and can show it. An account everybody sees already stays
+  visible.
 - **Who is hidden** may have to be hidden again: after the first reading, after
   switching off, after restoring a backup, and when somebody new appears in
   Microsoft or gets a new account there. oc8 matches nobody by name, so have a
