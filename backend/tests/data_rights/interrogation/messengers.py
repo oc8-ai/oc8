@@ -105,7 +105,8 @@ class Messenger:
     def _update(self, text: str) -> dict[str, Any]:
         if self.name == "telegram":
             who = {"id": int(self.account)}
-            return {"update_id": 1, "message": {"from": who, "chat": who, "text": text}}
+            chat = {**who, "type": "private"}
+            return {"update_id": 1, "message": {"from": who, "chat": chat, "text": text}}
         if self.name == "whatsapp":
             message = {"from": self.account, "id": "wamid.1", "text": {"body": text}}
             value = {"metadata": {"phone_number_id": "42"}, "messages": [message]}
@@ -115,7 +116,9 @@ class Messenger:
     def _pressed(self, button: str) -> dict[str, Any]:
         if self.name == "telegram":
             who = {"id": int(self.account)}
-            return {"update_id": 2, "callback_query": {"id": "1", "from": who, "data": button}}
+            shown = {"message_id": 1, "chat": {**who, "type": "private"}}
+            pressed = {"id": "1", "from": who, "message": shown, "data": button}
+            return {"update_id": 2, "callback_query": pressed}
         if self.name == "whatsapp":
             reply = {"type": "button_reply", "button_reply": {"id": button}}
             message = {"from": self.account, "id": "wamid.2", "interactive": reply}
@@ -150,14 +153,14 @@ ACTIVITY: Final[dict[str, Any]] = {
     "type": "message",
     "serviceUrl": SERVICE,
     "channelId": "msteams",
-    "conversation": {"id": "c1"},
+    "conversation": {"id": "a:c1", "conversationType": "personal"},
     "recipient": {"id": "b1"},
     "from": {"id": "u1"},
 }
 TEAMS_ACCOUNT = {
     "serviceUrl": SERVICE,
     "channelId": "msteams",
-    "conversationId": "c1",
+    "conversationId": "a:c1",
     "botId": "b1",
     "userId": "u1",
 }

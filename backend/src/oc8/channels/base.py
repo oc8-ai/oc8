@@ -86,6 +86,11 @@ class ApprovalChannel(Protocol):
         receipt, an edited-message event, a platform's own housekeeping.
         Returning None is normal and must never be an error.
 
+        Each says with `direct` whether it was sent in a chat with the bot
+        alone. Set it from what the platform says of that chat, never from what
+        it does not say. Everything else is refused before it is looked at: a
+        group that was linked would read what is meant for one person.
+
         A voice message is a `ChannelFreeText` with an `audio_ref` (a platform
         file reference, no bytes) and its `external_message_id`. Parsing stays
         synchronous and downloads nothing.
@@ -99,6 +104,25 @@ class ApprovalChannel(Protocol):
     #
     # What `say` sends reaches the linked member alone, never a group or a
     # channel. Without it core leaves out what only that member may read.
+    #
+    #     def is_direct(self, external_id: str) -> bool
+    #
+    # Whether a linked account is a chat with one person alone. Core sends
+    # nothing to one that is not, and the app says that it has to be linked
+    # again. Needed only where links may exist from before a channel said
+    # `direct`; without it core sends to every account that is linked.
+    #
+    #     async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None
+    #
+    # Say where a message came from that was not direct that one writes to the bot
+    # in a direct chat: a fixed sentence, whoever wrote and whatever the message
+    # said. Core calls it only with the next one:
+    #
+    #     def asked_in(self, update: Mapping[str, Any]) -> str | None
+    #
+    # The group, if somebody there turned to the bot itself, else None: a bot may
+    # be given all that people say to each other. Core has each answered at most
+    # once an hour.
     #
     #     async def fetch_audio(self, ref: ChannelAudioRef, *, config: Mapping[str, str]) -> bytes
     #

@@ -4490,6 +4490,8 @@ export interface ChannelBindingDTO {
   channel: string;
   userId: string;
   bound: boolean;
+  /** Not known to be a direct chat: nothing is sent there any more. */
+  needsRelink?: boolean;
   createdAt: string;
 }
 

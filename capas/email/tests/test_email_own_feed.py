@@ -21,6 +21,7 @@ import pytest
 from oc8.capas.contributions import PluginContributions
 from oc8.capas.loader import import_entry_point
 from oc8.world.own.contract import (
+    Busy,
     LoginRefused,
     NoMailbox,
     OwnChange,
@@ -64,6 +65,8 @@ class Reader:
         self.token: dict[str, Any] | None = None
         self.entries: dict[str, OwnChange] = {}
         self.pages: list[int] = []
+        #: Of each token, whether it says that it got further.
+        self.further: list[bool] = []
 
     async def read(self, pages: int | None = None) -> None:
         """Up to date, or until so many tokens came."""
@@ -75,6 +78,7 @@ class Reader:
                 if isinstance(item, OwnToken):
                     self.token = json.loads(json.dumps(item.value))
                     self.pages.append(came)
+                    self.further.append(item.is_progress)
                     came = 0
                     if len(self.pages) == pages:
                         return
@@ -137,8 +141,11 @@ async def test_a_real_mailbox(mailbox_there: Any, make_mail: Any) -> None:
             b"Subject: Hello", b"Subject: " + subject.encode()
         )
         mailbox_there.append(raw)
+    came = (dt.datetime.now(dt.UTC) - dt.timedelta(days=1)).replace(hour=9, microsecond=0)
     mailbox_there.append(
-        make_mail(sender="agent@example.com", to="Max <max@kunde.example>"), folder="Gone-out"
+        make_mail(sender="agent@example.com", to="Max <max@kunde.example>"),
+        folder="Gone-out",
+        came=came,
     )
     reader = Reader(mailbox_there.fields(sent_folder="Gone-out"), dt.datetime.now(dt.UTC))
     await reader.read()
@@ -148,7 +155,7 @@ async def test_a_real_mailbox(mailbox_there: Any, make_mail: Any) -> None:
         Participant("agent@example.com", None, "from"),
         Participant("max@kunde.example", "Max", "to"),
     )
-    assert abs((sent.starts_at - dt.datetime.now(dt.UTC)).total_seconds()) < 600
+    assert sent.starts_at == came
     assert SECRET not in repr(reader.entries)
     # Nobody has read them.
     conn = mailbox_there.imap()
@@ -900,8 +907,9 @@ async def test_mails_that_end_the_connection_never_stop_the_others(
         try:
             await reader.read()
             break
-        except feed.MailboxFailed:
-            # So many for each pass, and each gets further.
+        except Busy as pause:
+            # So many logins for each pass, then a pause. And each gets further.
+            assert pause.retry_after_s == 600
             assert imap.logins - logins <= 21 and reader.token is not None
             logins = imap.logins
             assert reader.token["INBOX"]["last_uid"] > last
@@ -1044,12 +1052,15 @@ async def test_a_refusal_that_may_pass_is_one_only_the_second_time(
     with pytest.raises(LoginRefused):
         await reader.read()
     assert len(imap.asked("LOGIN")) == 4
+    # And none of that is a step: else it went on for ever.
+    assert reader.further == [False] * 4
     # Whoever switches it on again has both again.
     with pytest.raises(feed.MailboxFailed):
         await reader.read()
     breaks = ""
     await reader.read()
     assert list(reader.entries) == ["INBOX:7:5"] and set(reader.token or {}) == {"INBOX", "Sent"}
+    assert reader.further[-2:] == [True, True]
 
 
 async def test_a_refusal_in_the_midst_of_a_pass_is_not_of_the_password(

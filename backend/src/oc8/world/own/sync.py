@@ -418,10 +418,16 @@ class _Pass:
                 if isinstance(item, OwnToken):
                     if len(json.dumps(item.value)) > MOST_TOKEN:
                         raise ValueError("a token of any length")
+                    # The same token again leads nowhere new. Without news a feed is up
+                    # to date only once it has ended.
+                    is_step = item.is_progress and not _same(item.value, self.progress.at)
                     # The first pages of one more new reading are no progress yet.
-                    got = self.progress.with_ if self.is_anew else self.progress.further
+                    is_further = is_step and not self.is_anew
+                    got = self.progress.further if is_further else self.progress.with_
                     await self._store(waiting, got(at=item.value))
                     waiting, said = {}, 0
+                    if not is_step:
+                        continue
                     self.result.pages += 1
                     if self.result.pages >= PASS_PAGES:
                         return False
@@ -454,6 +460,11 @@ class _Pass:
                 await self._set(db, state="live")
             await self._set(db, token=progress.__dict__)
         self.progress = progress
+
+
+def _same(token: dict[str, Any], stored: dict[str, Any] | None) -> bool:
+    """As JSON, which is how it was stored."""
+    return json.dumps(token, sort_keys=True) == json.dumps(stored, sort_keys=True)
 
 
 async def _next(

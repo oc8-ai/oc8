@@ -150,6 +150,7 @@ def test_a_sentence_is_free_text_for_the_assistant() -> None:
     parsed = _channel().parse_inbound(_fixture("text_webhook.json"))
     assert parsed == ChannelFreeText(
         text="Wie viele offene Tickets haben wir?",
+        direct=True,
         external_id="4915112345678",
         external_message_id="wamid.HBgNNDkxNTExMjM0NTY3OBUCABIYFjNFQjBDMEE2RjQ5QkRBQjVGNjk2AA==",
     )
@@ -159,6 +160,7 @@ def test_a_voice_note_is_free_text_with_its_audio_reference() -> None:
     parsed = _channel().parse_inbound(_fixture("audio_webhook.json"))
     assert parsed == ChannelFreeText(
         text="",
+        direct=True,
         external_id="4915112345678",
         external_message_id="wamid.HBgNNDkxNTExMjM0NTY3OBUCABIYFjNFQjBDMEE2RjQ5QkRBQjVGNjk3AA==",
         audio_ref=ChannelAudioRef(file_id=MEDIA_ID, mime="audio/ogg; codecs=opus"),
@@ -180,7 +182,7 @@ def test_the_sender_is_the_same_id_a_link_code_binds() -> None:
 def test_link_codes_and_button_replies_parse_as_before() -> None:
     channel = _channel()
     assert channel.parse_inbound(_message(text={"body": " abc123 "})) == ChannelLink(
-        code="abc123", external_id="4915100"
+        code="abc123", external_id="4915100", direct=True
     )
     approval = uuid.uuid4()
     pressed = channel.parse_inbound(
@@ -193,7 +195,11 @@ def test_link_codes_and_button_replies_parse_as_before() -> None:
         )
     )
     assert pressed == ChannelDecision(
-        approval_id=approval, verdict="approve", option_key="full", external_id="4915100"
+        approval_id=approval,
+        verdict="approve",
+        option_key="full",
+        external_id="4915100",
+        direct=True,
     )
 
 

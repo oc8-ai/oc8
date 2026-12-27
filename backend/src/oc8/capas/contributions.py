@@ -385,6 +385,11 @@ def channels_for(plugin_id: str) -> dict[str, ChannelFactory]:
     return dict(entry.channels) if entry is not None else {}
 
 
+def contributors_of_channel(channel_id: str) -> list[str]:
+    """The plugins that offer it, to name them in a log line."""
+    return sorted(name for name, entry in _catalogue.items() if channel_id in entry.channels)
+
+
 def hooks_for(plugin_id: str) -> dict[str, Callable[..., object]]:
     """Hook handlers OFFERED by one plugin. The caller still has to check the
     manifest declared the point."""

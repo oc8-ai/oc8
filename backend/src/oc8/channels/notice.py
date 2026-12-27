@@ -109,6 +109,9 @@ class ChannelDecision:
     reason: str | None = None
     #: The far platform's account id, resolved to an oc8 user by the binding.
     external_id: str = ""
+    #: Whether the message came from a chat of its sender with the bot alone. Core takes
+    #: no other. None: the channel does not say, which is a fault of the capa.
+    direct: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,7 @@ class ChannelLink:
 
     code: str
     external_id: str
+    direct: bool | None = None  # as `ChannelDecision.direct`
 
 
 @dataclass(frozen=True)
@@ -137,6 +141,7 @@ class ChannelFreeText:
     external_id: str
     external_message_id: str | None = None
     audio_ref: ChannelAudioRef | None = None
+    direct: bool | None = None  # as `ChannelDecision.direct`
 
 
 @dataclass(frozen=True)

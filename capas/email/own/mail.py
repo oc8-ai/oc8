@@ -27,6 +27,7 @@ from typing import Any, Final
 
 from oc8.world.own.contract import (
     MOST_PEOPLE,
+    Busy,
     LoginRefused,
     NoMailbox,
     OwnChange,
@@ -68,6 +69,8 @@ _HIGHEST_UID: Final = 2**32 - 1
 #: Of one pass, to get round mails over which a server ends the connection. More than it
 #: takes to find one among `PAGE_SIZE`, so each pass gets further.
 _RECONNECTS: Final = 20
+#: And then: so many logins again a minute later look like an attack to a server.
+_PAUSE_S: Final = 600.0
 _GOODBYE_S: Final = 1.0
 #: A sender chooses how much a mail says of itself, and some such mails must neither fill
 #: the memory nor stop the feed. So of each only so many bytes are looked at, and of one
@@ -147,7 +150,7 @@ class _Reading:
         """What comes next, with the token after it; None at the end."""
         try:
             return next(self._pages, None)
-        except (LoginRefused, NoMailbox, ResyncRequired):
+        except (Busy, LoginRefused, NoMailbox, ResyncRequired):
             raise
         except Exception as exc:
             raise MailboxFailed(type(exc).__name__) from None
@@ -170,12 +173,12 @@ class _Reading:
                 self._open()
             except _LoginInDoubt:
                 if self._at.pop("", None) is not None:
-                    yield [OwnToken({**self._at})]
+                    yield [OwnToken({**self._at}, is_progress=False)]
                     raise LoginRefused from None
-                yield [OwnToken({**self._at, "": {"refused": 1}})]
+                yield [OwnToken({**self._at, "": {"refused": 1}}, is_progress=False)]
                 raise MailboxFailed from None
             if self._at.pop("", None) is not None:
-                yield [OwnToken({**self._at})]
+                yield [OwnToken({**self._at}, is_progress=False)]
             folders = self._folders()
             self._at = {name: self._at[name] for name in folders if name in self._at}
             for folder in folders:
@@ -376,7 +379,7 @@ class _Reading:
         self._close()
         self._reconnects += 1
         if self._reconnects > _RECONNECTS:
-            raise MailboxFailed
+            raise Busy(_PAUSE_S)
         if self._is_cut:
             raise TimeoutError
         self._open()
