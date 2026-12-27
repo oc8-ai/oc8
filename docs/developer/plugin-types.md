@@ -104,13 +104,13 @@ none without this method); and `is_direct(external_id)` says whether an account
 that was linked earlier is such a chat. oc8 sends nothing to one that is not,
 and shows on the profile page that it has to be linked again.
 
-### A feed of a member's own appointments or mails
+### A feed of a member's own appointments, mails or chats
 
 `contrib.add_own_feed(key, feed, provider=... or credential_type=...)` lets oc8
-read the appointments (key `calendar`) or mails (key `mail`) of a member's
-**own** login. Name the one kind of login your tools sign in with. oc8 stores
-what the feed says, decides when to ask, and shows it to that member and their
-Oscar alone. With `needs_scopes`, any one of the scopes opens the feed;
+read the appointments (key `calendar`), mails (key `mail`) or chats (key `teams`)
+of a member's **own** login. Name the one kind of login your tools sign in with.
+oc8 stores what the feed says, decides when to ask, and shows it to that member and
+their Oscar alone. With `needs_scopes`, any one of the scopes opens the feed;
 `reads(values)` says whether a login of that type has such a feed at all. The
 contract is `backend/src/oc8/world/own/contract.py`; `capas/email/own` and
 `capas/microsoft365/own` are examples.
@@ -123,7 +123,11 @@ contract is `backend/src/oc8/world/own/contract.py`; `capas/email/own` and
 | `OwnGone` | The id of one that is no longer there |
 | `OwnToken` | Where to go on from. Stored together with everything before it |
 
-**Never hand over** the text of a mail or an appointment, a preview or an
+**A chat** has the kind `chat`. `starts_at` is the time of the last message, the
+title is the topic or empty, and the people have the role `with`, without the
+member.
+
+**Never hand over** the text of a mail, an appointment or a chat, a preview or an
 attachment. Drop them while you read the answer. Put none of them, no subject
 and no address into a log line or an error.
 
@@ -143,9 +147,20 @@ over `days(first, after)`, and never turn its midnight into UTC.
   gets no further for 24 hours is paused. That time does not run while your
   capa is switched off.
 
+**Two switches of `add_own_feed`,** both off by default:
+
+- `when_looked_at=True` is for a system that may not be asked all the time. oc8 asks
+  once a night and when the member looks, each time for everything: a token leads on
+  within one reading and is dropped at its end. While entries are stored, a reading
+  that brings none, and `ScopeMissing`, count as an error that passes.
+- `optional=True` is for a feed that a login need not open. Without the scope it is
+  no fault: the feed is offered to the member, and read once they sign in with the
+  scope.
+
 **Errors:** `ResyncRequired` (begin without a token), `LoginRefused`,
-`ScopeMissing` and `NoMailbox` (the member has to do something), `Busy` (with
-the pause asked for). Anything else is tried again later.
+`ScopeMissing` and `NoMailbox` (the member has to do something), `NoSuchService`
+(the account has no such service; nobody is notified), `Busy` (with the pause
+asked for). Anything else is tried again later.
 
 A call is cancelled after a minute: let `CancelledError` pass. Never block the
 event loop; put slow work into a thread (`asyncio.to_thread`).
