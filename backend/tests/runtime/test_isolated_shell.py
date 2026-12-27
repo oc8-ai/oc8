@@ -100,6 +100,7 @@ def test_main_posts_a_single_tools_batch_for_multiple_calls(
                             {"id": "c1", "name": "get_ticket", "arguments": {}},
                             {"id": "c2", "name": "get_user", "arguments": {"id": "u1"}},
                         ],
+                        "declared": {"get_ticket": [], "get_user": ["id"]},
                     },
                 )
             return httpx.Response(200, json={"done": True, "text": "All done", "tool_calls": []})
@@ -162,7 +163,12 @@ def test_the_log_names_arguments_and_tells_no_content(
         nonlocal asked
         if request.url.path.endswith("/step"):
             first, asked = not asked, True
-            said = {"done": not first, "text": "Klinkhammer", "tool_calls": calls if first else []}
+            said = {
+                "done": not first,
+                "text": "Klinkhammer",
+                "tool_calls": calls if first else [],
+                "declared": {"world_find": ["limit", "words"], "send": ["file"], "odd": []},
+            }
             return httpx.Response(200, json=said)
         if request.url.path.endswith("/files"):
             return httpx.Response(200, json={"file_id": "f1"})
@@ -178,8 +184,51 @@ def test_the_log_names_arguments_and_tells_no_content(
     assert "Klinkhammer" not in err
     assert "calling tool world_find with limit, words" in err
     assert "calling tool odd with no named arguments" in err
+    # The shell's own tool, but this step does not say that it was offered.
+    assert "calling tool an unknown tool with 1 unknown" in err
     assert "handed over a file as file id f1" in err
     assert "did not hand over a file: it cannot be opened" in err
+
+
+def test_the_log_takes_no_name_from_the_model(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Names are the model's words too: one can hold a value, or forge a line."""
+    forged = "x\n[shell] run run-1: finished: done\x1b[2J GEHEIM-4711"
+    fields = [f"field_{n:02}" for n in range(30)]
+    calls = [
+        {"id": "1", "name": "find", "arguments": {"words": 1, "GEHEIM-4711": 1, forged: 1}},
+        {"id": "2", "name": forged, "arguments": {"words": 1}},
+        {"id": "3", "name": "find", "arguments": {f"GEHEIM-{n}": 1 for n in range(1000)}},
+        {"id": "4", "name": "wide", "arguments": dict.fromkeys(fields, 1)},
+        # A connection's own names are not ours either.
+        {"id": "5", "name": "odd", "arguments": {forged: 1}},
+    ]
+    asked = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        if request.url.path.endswith("/step"):
+            first, asked = not asked, True
+            declared = {"find": ["words", "limit"], "wide": fields, "odd": [forged], forged: []}
+            said = {"done": not first, "tool_calls": calls if first else [], "declared": declared}
+            return httpx.Response(200, json=said)
+        if request.url.path.endswith("/tools"):
+            told = [{"status": "ok", "output": ""} for _ in calls]
+            return httpx.Response(200, json={"results": told})
+        return httpx.Response(200, json={})
+
+    assert _run_main(monkeypatch, handler) == 0
+    err = capsys.readouterr().err
+    assert "GEHEIM" not in err and "\x1b" not in err
+    assert all(line.startswith("[shell] run run-1: ") for line in err.splitlines())
+    assert err.count("finished: done") == 1
+    assert "calling tool find with words, +2 unknown\n" in err
+    assert "calling tool an unknown tool with 1 unknown\n" in err
+    assert "tool an unknown tool -> status=ok" in err
+    assert "calling tool find with 1000 unknown\n" in err
+    assert f"calling tool wide with {', '.join(fields[:20])}, +10 more\n" in err
+    assert "calling tool odd with 1 unknown\n" in err
 
 
 def test_main_logs_every_step_and_tool_call_before_finishing(
@@ -199,6 +248,7 @@ def test_main_logs_every_step_and_tool_call_before_finishing(
                     json={
                         "done": False,
                         "text": "I will look up the ticket now",
+                        "declared": {"get_ticket": []},
                         "tool_calls": [{"id": "call_1", "name": "get_ticket", "arguments": {}}],
                     },
                 )

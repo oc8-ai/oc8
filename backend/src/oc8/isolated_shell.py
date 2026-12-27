@@ -17,6 +17,7 @@ import binascii
 import errno
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -58,12 +59,36 @@ def program_timeout_s(raw: str | None) -> float:
     return max(1.0, min(600.0, value))
 
 
-def _argument_names(arguments: object) -> str:
-    """What the log tells of a call's arguments. Never their values: the log leaves the
-    container, and they are the customer's data."""
+#: A name the log may hold: on one line, and nothing a terminal acts on.
+_LOGGABLE = re.compile(r"[\w.-]{1,128}")
+MAX_LOGGED_NAMES = 20
+
+
+def _tool_for_log(name: object, declared: dict[str, Any]) -> str:
+    """The name of a tool the run was offered (`declared` of /step). Any other is the
+    model's own words, and may hold a customer's data or a line break."""
+    known = isinstance(name, str) and name in declared and _LOGGABLE.fullmatch(name)
+    return str(name) if known else "an unknown tool"
+
+
+def _arguments_for_log(name: object, arguments: object, declared: dict[str, Any]) -> str:
+    """The names of a call's arguments that its tool declares, and how many others there
+    are. Never a value: the log leaves the container."""
     if not isinstance(arguments, dict) or not arguments:
         return "no named arguments"
-    return ", ".join(sorted(map(str, arguments)))
+    fields = declared.get(name) if isinstance(name, str) else None
+    known = sorted(
+        key
+        for key in (fields if isinstance(fields, list) else ())
+        if isinstance(key, str) and key in arguments and _LOGGABLE.fullmatch(key)
+    )
+    said = ", ".join(known[:MAX_LOGGED_NAMES])
+    if len(known) > MAX_LOGGED_NAMES:
+        said += f", +{len(known) - MAX_LOGGED_NAMES} more"
+    unknown = len(arguments) - len(known)
+    if not unknown:
+        return said
+    return f"{said}, +{unknown} unknown" if said else f"{unknown} unknown"
 
 
 def _why(exc: Exception, path: str) -> str:
@@ -551,6 +576,9 @@ def main() -> int:
                 _write_input_files(step.get("files"), root=workspace, log=log)
                 output = step.get("text") or output
                 calls = step.get("tool_calls") or []
+                # Absent (an older backend): the log names no tool.
+                declared = step.get("declared")
+                declared = declared if isinstance(declared, dict) else {}
                 # The control plane's go-ahead for running a local tool at all.
                 # A command runs here BEFORE /tools decides on it, so /tools'
                 # DENY would come too late. Absent (an older backend) means
@@ -634,9 +662,10 @@ def main() -> int:
                     check_response(tr)
                     results = list(tr.json().get("results") or [])
                     for i, result in enumerate(results):
-                        name = batch[i]["name"] if i < len(batch) else "?"  # noqa: B023
+                        name = batch[i]["name"] if i < len(batch) else None  # noqa: B023
+                        told = _tool_for_log(name, declared)  # noqa: B023
                         log(
-                            f"step {step_no}: tool {name} -> status={result.get('status')}, "  # noqa: B023
+                            f"step {step_no}: tool {told} -> status={result.get('status')}, "  # noqa: B023
                             f"{len(str(result.get('output', '')))} characters"
                         )
                         _mirror_spill(result.get("spill"), root=workspace)
@@ -649,8 +678,9 @@ def main() -> int:
                     return False
 
                 for tc in calls:
-                    given = _argument_names(tc.get("arguments"))
-                    log(f"step {step_no}: calling tool {tc['name']} with {given}")
+                    called = _tool_for_log(tc["name"], declared)
+                    given = _arguments_for_log(tc["name"], tc.get("arguments"), declared)
+                    log(f"step {step_no}: calling tool {called} with {given}")
                     name = tc["name"]
                     if name in ("run_shell", "run_program", "view_images"):
                         if _flush_batch():

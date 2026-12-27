@@ -2232,6 +2232,10 @@ class StepResult(BaseModel):
     #: two identical calls and one approval lets exactly one of them run,
     #: where the name list above can only allow both or neither.
     local_allowed_calls: list[str] = []
+    #: The called tools this run was offered, each with the arguments its schema
+    #: declares: the names the shell may write into its log. Any other name is the
+    #: model's own words.
+    declared: dict[str, list[str]] = {}
     #: The files a held call this /step finished fetched, for the shell to
     #: write into /workspace/input before it runs anything else.
     files: list[WorkspaceFile] = []
@@ -3584,6 +3588,13 @@ async def _step(
         sdk_py=str(ctx.get("oc8_tools_py") or ""),
         local_allowed=local_names,
         local_allowed_calls=local_ids,
+        declared={
+            tool.name: sorted(properties)
+            if isinstance(properties := tool.parameters.get("properties"), dict)
+            else []
+            for tool in tools
+            if tool.name in {t.name for t in result.tool_calls}
+        },
     )
 
 

@@ -370,6 +370,10 @@ async def test_step_names_the_file_arguments_of_each_call(
     first, second = body["tool_calls"]
     assert first["file_arguments"] == [["file"]]
     assert "file_arguments" not in second
+    # For the shell's log: what was offered, and the arguments it declares.
+    assert set(body["declared"]) == {"files_update_content", "search_records"}
+    assert "file" in body["declared"]["files_update_content"]
+    assert body["declared"]["search_records"] == []
 
 
 # --- an approval pins the bytes by id --------------------------------------------------
