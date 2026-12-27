@@ -270,6 +270,18 @@ async def test_a_call_that_cannot_be_answered_says_why(
     assert "GEHEIM" not in answer + caplog.text and "RuntimeError" in caplog.text
 
 
+async def test_a_search_that_is_too_broad_asks_for_less(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anna, oscar = await chart.person("anna"), await _oscar(chart)
+    await _entry(chart, await _feed(chart, anna))
+    run_id = await _run_of(chart, oscar, anna)
+    monkeypatch.setattr(own_read, "entries", AsyncMock(side_effect=own_read.TooBroad))
+    answer = await _in_process(chart, run_id, oscar, "own_find", {"text": "e"})
+    assert answer.startswith("ERROR: the search took too long") and "narrow" in answer
+    assert "says nothing of what is there" in answer
+
+
 async def test_it_takes_a_place_of_the_member(chart: Chart) -> None:
     anna, oscar = await chart.person("anna"), await _oscar(chart)
     await _entry(chart, await _feed(chart, anna))

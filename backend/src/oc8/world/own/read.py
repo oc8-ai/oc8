@@ -11,6 +11,7 @@ of somebody they met is not said: not by a word, nor by what was asked."""
 from __future__ import annotations
 
 import datetime as dt
+import math
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Sequence
@@ -31,10 +32,12 @@ from sqlalchemy import (
     true,
     tuple_,
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.lists import one_of
+from oc8.db.savepoints import contained
 from oc8.db.session import bind_member
 from oc8.world.own import OWN_MARK
 from oc8.world.own.store import in_window
@@ -50,8 +53,18 @@ MOST_THINGS: Final = 10
 #: Of the records with an address, and of those with a domain, of a page that the member's
 #: own login is asked about, all in one question.
 _MOST_LOOKED_AT: Final = 5000
+#: Of what is searched for the first that differ: each is a condition of its own.
+MOST_WORDS: Final = 8
+#: How long the search may take in the database, which holds a connection meanwhile.
+MOST_S: Final[float] = 4
+#: What Postgres calls a statement that ran into its limit.
+_CANCELLED: Final = "57014"
 #: What a participant and a record can have in common. The nearer first.
 _RULES: Final = ("mail", "domain")
+
+
+class TooBroad(Exception):
+    """The search took longer than `MOST_S`. It says nothing of what is there."""
 
 
 @dataclass(frozen=True)
@@ -112,11 +125,12 @@ async def entries(
     with_map: bool = True,
 ) -> OwnFound:
     """The appointments and mails of `member_id`, who has to be the one that asks
-    (`sight.themselves`). `text`: all its words are in the title, the place or the people.
+    (`sight.themselves`). `text`: all its words are in the title, the place or the people;
+    the first `MOST_WORDS` count.
     `ref_id`: with somebody of this thing; a hidden one is answered as one that is not
     there. `since`, `until`: what touches the time between, all-day ones by the days these
     are where they were said (their offset). `order`: by when they begin. `with_map`: off,
-    they are told as if the map had nothing. What was cancelled is left out."""
+    they are told as if the map had nothing. What was cancelled is left out. Raises `TooBroad`."""
     if not sight.themselves or sight.member_id != member_id:
         return OwnFound([], None, everything(sight))
     sight.asking.steps = 1 if ref_id is None else 2 + STEPS
@@ -126,7 +140,7 @@ async def entries(
     if ref_id is not None:
         thing = await _thing(db, sight, ref_id) if with_map else []
         fits.append(_names_one(sight, member_id, await _keys(db, thing)))
-    fits += [_says(sight, member_id, word) for word in (text or "").split()]
+    fits += [_says(sight, member_id, word) for word in _words(text or "")]
     if kinds:
         fits.append(one_of(entry.kind, kinds))
     if since is not None:
@@ -197,8 +211,29 @@ async def _rows(
         .order_by(*(by if order == "asc" else [one.desc() for one in by]))
         .limit(most)
     )
-    await bind_member(db, member_id)
-    return list((await db.execute(query)).tuples())
+    # Its class alone is told on: the error of the database quotes what was looked for.
+    try:
+        # What fails in it leaves the caller's transaction, and its limit, as they were.
+        async with contained(db):
+            before = await db.scalar(select(func.current_setting("statement_timeout")))
+            await _limit(db, f"{math.ceil(MOST_S * 1000)}ms")
+            await bind_member(db, member_id)
+            rows = list((await db.execute(query)).tuples())
+            await _limit(db, before or "0")
+        return rows
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _CANCELLED:
+            raise
+    raise TooBroad
+
+
+async def _limit(db: AsyncSession, most: str) -> None:
+    await db.execute(select(func.set_config("statement_timeout", most, True)))
+
+
+def _words(text: str) -> list[str]:
+    """Without regard to case, as they are looked for."""
+    return list({word.lower(): word for word in text.split()}.values())[:MOST_WORDS]
 
 
 async def _people(
@@ -393,9 +428,11 @@ def _of(
 __all__ = [
     "MOST_ENTRIES",
     "MOST_THINGS",
+    "MOST_WORDS",
     "OwnEntry",
     "OwnFound",
     "OwnPerson",
     "ThingName",
+    "TooBroad",
     "entries",
 ]

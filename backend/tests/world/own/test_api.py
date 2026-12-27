@@ -6,6 +6,7 @@ import asyncio
 import datetime as dt
 import uuid
 from typing import Any, get_args
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -491,3 +492,14 @@ async def test_no_answer_stays_in_a_cache(chart: Chart) -> None:
         assert got.status_code in (401, 403) and got.headers["Cache-Control"] == "no-store"
         # The rest of the app is as it was.
         assert "Cache-Control" not in (await client.get("/health")).headers
+
+
+async def test_a_search_that_is_too_broad_is_refused(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anna = await chart.person("anna")
+    await _entry(chart, await _source(chart, anna))
+    monkeypatch.setattr(own_read, "entries", AsyncMock(side_effect=own_read.TooBroad))
+    got = await _call(chart, "GET", "/own/entries", params={"q": "e"})
+    assert (got.status_code, got.json()) == (422, {"detail": {"code": "too_broad"}})
+    assert got.headers["cache-control"] == "no-store"

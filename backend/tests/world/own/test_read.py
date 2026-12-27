@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -432,6 +433,42 @@ async def test_words_and_pages(chart: Chart) -> None:
         if (after := page.next) is None:
             break
     assert every == await _titles(chart, anna) and len(every) == 3
+
+
+async def test_the_first_eight_different_words_count(chart: Chart) -> None:
+    anna = await chart.person("anna")
+    feed = await _feed(chart, anna)
+    words = "a1 b2 c3 d4 e5 f6 g7 h8"
+    await _entry(chart, feed, title=words)
+    assert await _titles(chart, anna, text=f"{words} missing") == [words]
+    assert await _titles(chart, anna, text="a1 A1 " * 20 + "missing") == []
+    # The eighth still does.
+    assert await _titles(chart, anna, text=words.replace("h8", "missing")) == []
+
+
+@pytest.mark.parametrize("there", [True, False])
+async def test_a_search_that_takes_too_long_ends_and_says_nothing_of_it(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, there: bool
+) -> None:
+    anna = await chart.person("anna")
+    feed = await _feed(chart, anna)
+    if there:
+        await _entry(chart, feed, title="Lunch")
+    monkeypatch.setattr(own_read, "_says", lambda *_: text("pg_sleep(5) IS NULL"))
+    monkeypatch.setattr(own_read, "MOST_S", 0.2)
+    async with chart.asks(anna) as (db, sight):
+        await db.execute(text("SET LOCAL statement_timeout = '7s'"))
+        began = time.monotonic()
+        if there:
+            with pytest.raises(own_read.TooBroad) as raised:
+                await entries(db, sight, member_id=anna, text="lunch")
+            assert str(raised.value) == "" and raised.value.__cause__ is None
+        else:
+            assert (await entries(db, sight, member_id=anna, text="lunch")).entries == []
+        assert time.monotonic() - began < 3
+        # The caller's transaction is as it was: usable, bound to nobody, its own limit.
+        assert await db.scalar(text("SHOW statement_timeout")) == "7s"
+        assert list(await db.scalars(select(m.WorldOwnEntry))) == []
 
 
 # ------------------------------------------------------------------------ the mark

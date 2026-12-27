@@ -68,7 +68,13 @@ async def find(
             else [],
         )
 
-    return await ask_map(db, run, agent, own, own=True)
+    try:
+        return await ask_map(db, run, agent, own, own=True)
+    except own_read.TooBroad:
+        raise Refused(
+            "the search took too long, which says nothing of what is there. Please narrow it "
+            "down: fewer or longer words, or a shorter time with `since` and `until`"
+        ) from None
 
 
 def _kinds(raw: Any) -> list[str]:

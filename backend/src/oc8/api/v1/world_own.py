@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import AfterValidator, AwareDatetime
 
 from oc8 import models as m
@@ -127,6 +127,11 @@ async def _told(db: DbSession, found: list[sources.OwnSource]) -> list[OwnSource
     return told
 
 
+def _too_broad() -> HTTPException:
+    """Asks for less, whatever there was."""
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "too_broad"})
+
+
 @router.get("/entries", response_model=OwnEntriesDTO, dependencies=_OWN)
 async def list_own_entries(
     request: Request,
@@ -151,20 +156,23 @@ async def list_own_entries(
     async with own_place(member_id) as taken:
         if not taken:
             raise too_many(SOON_S)
-        found = await read.entries(
-            db,
-            await sight_of(db, principal),
-            member_id=member_id,
-            text=q,
-            ref_id=ref,
-            kinds=[kind] if kind is not None else (),
-            since=since,
-            until=until,
-            order=order,
-            after=after,
-            limit=limit,
-            with_map=await holds(request, db, principal, perm(WORLD, VIEW)),
-        )
+        try:
+            found = await read.entries(
+                db,
+                await sight_of(db, principal),
+                member_id=member_id,
+                text=q,
+                ref_id=ref,
+                kinds=[kind] if kind is not None else (),
+                since=since,
+                until=until,
+                order=order,
+                after=after,
+                limit=limit,
+                with_map=await holds(request, db, principal, perm(WORLD, VIEW)),
+            )
+        except read.TooBroad:
+            raise _too_broad() from None
     return OwnEntriesDTO(
         entries=[OwnEntryDTO.model_validate(one) for one in found.entries],
         cursor=paged.cursor(found.next),
