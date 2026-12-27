@@ -6,9 +6,9 @@ A person is told once, by the link an entry has to a member, else by an equal ad
 that exactly one entry of its source and one member have.
 
 Where it is not certain that a person may be shown, they are not: one hidden entry hides
-the person with all that is known of them, and so does the link to a member who was
-removed. A member whose address a hidden entry has stays out also where the two cannot
-be told to be one person.
+the person with all that is known of them. A member whose address a hidden entry has stays
+out also where the two cannot be told to be one person. With a member who was removed goes
+what was typed of them; whom the company's directory still has, works there.
 
 An `id` is made for the answer. The one of a member would say that they have access to
 oc8, and since when.
@@ -227,10 +227,7 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
             _name(placed.c.name).label("name"),
             placed.c.department,
             placed.c.job_title,
-            or_(
-                placed.c.hidden,
-                and_(placed.c.member_id.is_not(None), member.c.id.is_(None)),
-            ).label("out"),
+            placed.c.hidden.label("out"),
         )
         .outerjoin(
             other,
@@ -243,6 +240,15 @@ def _persons(tenant_id: uuid.UUID) -> CTE:
             ),
         )
         .outerjoin(member, member.c.id == placed.c.member_id)
+        # What was typed of a member goes with them. Who was fetched still works there.
+        .where(
+            or_(
+                placed.c.source != "hand",
+                placed.c.hidden,
+                placed.c.member_id.is_(None),
+                member.c.id.is_not(None),
+            )
+        )
     )
     members = select(
         member.c.id,

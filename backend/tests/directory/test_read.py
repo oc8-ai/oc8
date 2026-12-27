@@ -143,10 +143,22 @@ async def test_a_member_who_is_linked_is_not_hidden_by_anothers_address(acme: Fi
     assert await acme.shown() == [("Anna Klein", None, None)]
 
 
-@pytest.mark.parametrize("source", ["hand", "microsoft"])
-async def test_a_removed_member_is_gone_with_what_is_linked(acme: Firm, source: str) -> None:
+async def test_a_typed_entry_goes_with_its_removed_member(acme: Firm) -> None:
     anna = await acme.member("Anna", ANNA, deleted_at=NOW)
-    await acme.entry("Anna Klein", source, member_id=anna, department="Sales")
+    await acme.entry("Anna Klein", member_id=anna, department="Sales")
+    assert await acme.shown() == []
+
+
+@pytest.mark.parametrize("how", ["linked", "by mail"])
+async def test_a_fetched_one_stays_and_takes_nothing_of_the_typed_one(acme: Firm, how: str) -> None:
+    anna = await acme.member("Anna", ANNA, deleted_at=NOW)
+    link: dict[str, Any] = {"member_id": anna} if how == "linked" else {"mail": ANNA}
+    await acme.fetched("Anna Klein", department="Sales", **link)
+    typed = await acme.entry("Anni", member_id=anna, mail=ANNA, job_title="Typed")
+    assert await acme.shown() == [("Anna Klein", "Sales", None)]
+    # Hidden is hidden, whoever was removed.
+    async with acme.app_session(acme.tenant) as db:
+        (await db.get_one(m.DirectoryPerson, typed)).hidden = True
     assert await acme.shown() == []
 
 
@@ -172,8 +184,8 @@ async def test_nobody_of_another_organisation(acme: Firm, app_session: AppSessio
     await acme.member("Anna", ANNA)
     assert await acme.shown() == [("Anna", None, None)]
     # Nor by a link that should not be there.
-    await acme.fetched("Carl", member_id=await other.member("Carl"))
-    assert await acme.shown("carl") == []
+    await acme.fetched("Carl", member_id=await other.member("Theirs again"))
+    assert await acme.shown() == [("Anna", None, None), ("Carl", None, None)]
 
 
 async def test_no_department_of_oc8_is_told(acme: Firm) -> None:
