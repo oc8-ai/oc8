@@ -64,6 +64,7 @@ describe("StepList", () => {
     ).toEqual(["web", "web", "knowledge", "file", "delegation", "connection"]);
     // Also where the run has a connection: the map is oc8's own.
     expect(toolKind({ tool: "world_find", connection: "odoo" } as never)).toBe("knowledge");
+    expect(toolKind({ tool: "colleague_find", connection: "odoo" } as never)).toBe("knowledge");
   });
 
   it("renders one line per step with a web preview and raw details behind Details", () => {

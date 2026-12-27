@@ -181,6 +181,10 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
             "Looked in your appointments, mails and chats",
             "In deinen Terminen, Mails und Chats nachgesehen",
           );
+    case "colleague_find":
+      return running
+        ? t("Looking up a colleague", "Sucht einen Kollegen")
+        : t("Looked up a colleague", "Einen Kollegen gesucht");
     case "fetch_url":
       return running
         ? t("Opening a web page", "Öffnet eine Webseite")
