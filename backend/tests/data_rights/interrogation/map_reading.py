@@ -84,22 +84,30 @@ class Map(Chart):
                     or_(event.ref_id.in_(self.hidden), event.data_rights.is_not(None))
                 )
             )
+            await db.execute(delete(m.WorldNote).where(m.WorldNote.data_rights.is_not(None)))
             await db.execute(delete(m.WorldRef).where(m.WorldRef.id.in_(self.hidden)))
         await self.rejoin()
 
-    async def pages(self, who: str, *paths: str, status: int | None = None) -> None:
-        """`who` opens these pages, and once more when there is nothing hidden: a
-        difference tells of it."""
-
-        async def answers() -> list[tuple[int, str]]:
-            found = [await self.o.get(who, f"/world{path}", status=status) for path in paths]
-            return [(r.status_code, r.text) for r in found]
-
+    async def same(self, answers: Callable[[], Awaitable[dict[str, Any]]]) -> None:
+        """What is answered, and once more when there is nothing hidden: a difference
+        tells of it."""
         before = await answers()
         await self.without_hidden()
-        for path, one, other in zip(paths, before, await answers(), strict=True):
-            if one != other:
-                self.o.given_away.append(f"{path} differs: {one} and without it {other}")
+        after = await answers()
+        assert before.keys() == after.keys()
+        for asked, one in before.items():
+            if one != after[asked]:
+                told = f"{asked} differs: {one} and without it {after[asked]}"
+                self.o.given_away.append(told)
+
+    async def pages(self, who: str, *paths: str, status: int | None = None) -> None:
+        """`who` opens these pages."""
+
+        async def answers() -> dict[str, Any]:
+            found = {path: await self.o.get(who, f"/world{path}", status=status) for path in paths}
+            return {path: (r.status_code, r.text) for path, r in found.items()}
+
+        await self.same(answers)
 
 
 async def drawn(o: Org, *released: str) -> Map:
