@@ -9,6 +9,7 @@ mechanism (capas/service.py)."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -29,8 +30,11 @@ _PLUGINS_DIR = Path(__file__).resolve().parents[3] / "capas"
 
 
 @pytest.fixture(autouse=True)
-def _real_capas_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+def _real_capas_dir(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("OC8_CAPAS_PATH", str(_PLUGINS_DIR))
+    get_settings.cache_clear()
+    yield
+    # Or every later test in the process finds the shipped capas too.
     get_settings.cache_clear()
 
 
