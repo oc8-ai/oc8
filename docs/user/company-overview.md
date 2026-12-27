@@ -133,7 +133,10 @@ login, only that person sees the note. A run can write ten notes at most.
 
 **Nothing from a private conversation becomes a note.** Oscar, personal agents
 and temporary chats write none, and neither does an agent that works on
-something handed on from there.
+something handed on from there. The same holds for an agent that read a reason one
+of them gave for a decision, and in a chat that existed before the update to
+0.88.0. Two ways remain: a schedule you set up with Oscar may lead to notes, as you
+confirm its text yourself, and an agent may note what it remembered earlier.
 
 **Deleting.** You can delete your own notes. An agent's note can be deleted by
 whoever sees it and may [correct the overview](#the-same-thing-or-not), and by the
