@@ -13,6 +13,7 @@ from oc8.capas.discovery import find_plugin
 from oc8.capas.loader import load_plugin
 from oc8.config import get_settings
 from oc8.oauth import http as oauth_http
+from tests.capas.registry import as_it_was
 from tests.conftest import AppSessionFactory
 from tests.directory.rows import Firm, firm
 from tests.directory.there import CAPA, Fetching, There, fetching_firm
@@ -37,18 +38,16 @@ def there(shipped_capas: None) -> Iterator[There]:
     """The company's directory, in place of the one of the capa, and Microsoft's tokens."""
     made = There()
     found = find_plugin(CAPA)
-    # Before the look at what there is: a capa is loaded once.
+    # Outside, so that it is not loaded anew for each test.
     assert found is not None and load_plugin(found)
-    before = dict(contributions._catalogue)
-    contrib = PluginContributions(CAPA)
-    contrib.add_directory_source("microsoft", made, credential_type="ms365_app")
-    contributions.record(contrib)
+    with as_it_was():
+        contrib = PluginContributions(CAPA)
+        contrib.add_directory_source("microsoft", made, credential_type="ms365_app")
+        contributions.record(contrib)
 
-    oauth_http.set_transport_override(httpx.MockTransport(made.token))
-    yield made
-    oauth_http.set_transport_override(None)
-    contributions._catalogue.clear()
-    contributions._catalogue.update(before)
+        oauth_http.set_transport_override(httpx.MockTransport(made.token))
+        yield made
+        oauth_http.set_transport_override(None)
 
 
 @pytest.fixture

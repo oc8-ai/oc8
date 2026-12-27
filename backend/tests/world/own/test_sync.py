@@ -40,6 +40,7 @@ from oc8.world.own.contract import (
 )
 from oc8.world.own.gone import login_edited
 from oc8.world.sync import run_world_sync
+from tests.capas.registry import as_it_was
 from tests.connections.helpers import enable_plugin_row
 from tests.world.own.feed import MAX, Feed, mail
 from tests.world.own.rows import NOW, login, source
@@ -106,24 +107,22 @@ class Own:
 def feed(shipped_capas: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Feed]:
     """The feed "mail" of two shipped capas, in place of their own."""
     made = Feed()
-    before = dict(contributions._catalogue)
-    for name, login_type in (
-        (CAPA, {"provider": "microsoft", "needs_scopes": ("Mail.Read", "Mail.ReadWrite")}),
-        ("odoo_mcp", {"credential_type": "odoo_login"}),
-    ):
-        found = find_plugin(name)
-        assert found is not None and load_plugin(found)
-        contrib = PluginContributions(name)
-        contrib.add_own_feed("mail", made, **login_type)
-        contributions.record(contrib)
+    with as_it_was():
+        for name, login_type in (
+            (CAPA, {"provider": "microsoft", "needs_scopes": ("Mail.Read", "Mail.ReadWrite")}),
+            ("odoo_mcp", {"credential_type": "odoo_login"}),
+        ):
+            found = find_plugin(name)
+            assert found is not None and load_plugin(found)
+            contrib = PluginContributions(name)
+            contrib.add_own_feed("mail", made, **login_type)
+            contributions.record(contrib)
 
-    async def token(*_: Any, **__: Any) -> str:
-        return "access"
+        async def token(*_: Any, **__: Any) -> str:
+            return "access"
 
-    monkeypatch.setattr(tokens, "get_access_token", token)
-    yield made
-    contributions._catalogue.clear()
-    contributions._catalogue.update(before)
+        monkeypatch.setattr(tokens, "get_access_token", token)
+        yield made
 
 
 @pytest.fixture
