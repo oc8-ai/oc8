@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime as dt
 import uuid
 from typing import Any
@@ -11,10 +12,12 @@ import pytest
 from sqlalchemy import func, select, text
 
 from oc8 import models as m
+from oc8.config import get_settings
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
 from oc8.copilot.profile import offboard_member
 from oc8.credentials.service import update_credential
-from oc8.db.session import bind_member
+from oc8.db.session import bind_member, tenant_session
+from oc8.secrets.service import store_secret
 from oc8.world.own.gone import account_changed, empty, forget_login, forget_member
 from oc8.world.own.gone import prune as prune_own
 from oc8.world.own.sources import switch_off, switch_on
@@ -121,6 +124,39 @@ async def test_a_mailbox_at_another_server_is_another_account(
                 db, tenant_id=acme.tenant, credential_id=mailbox, field_values=values
             )
         assert await _left(acme, anna) == [1, left, left]
+
+
+async def test_who_edits_a_mailbox_has_its_row_first(
+    acme: Company, bridge: Bridge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As its removal does. Then what was read with it, and then its secrets."""
+    monkeypatch.setattr("oc8.credentials.service.store_secret", store_secret)
+    kek = base64.b64encode(bytes(32)).decode()
+    monkeypatch.setattr(get_settings(), "secret_kek", kek, raising=False)
+    anna = await acme.person("anna")
+    mailbox = await acme.credential(owner=anna)
+    async with acme.app_session(acme.tenant) as db:
+        await source(db, await db.get_one(m.Credential, mailbox), account="reader")
+
+    async def edits(**values: str) -> None:
+        # As in the app: nothing is written before it says so.
+        async with tenant_session(acme.tenant) as db:
+            await update_credential(
+                db, tenant_id=acme.tenant, credential_id=mailbox, field_values=values
+            )
+
+    await edits(password="old")
+    async with acme.app_session(acme.tenant) as other:
+        row = select(m.Credential.id).where(m.Credential.id == mailbox)
+        await other.execute(row.with_for_update(key_share=True))
+        waiting = asyncio.create_task(edits(password="new", url="https://other.acme.test"))
+        await asyncio.sleep(0.5)
+        assert not waiting.done()
+        await bind_member(other, anna)
+        for held in (m.WorldOwnSource.id, m.Secret.id):
+            # An error if the edit has one.
+            assert (await other.scalars(select(held).with_for_update(nowait=True))).all()
+    await asyncio.wait_for(waiting, 10)
 
 
 async def test_a_pass_for_the_old_account_stores_nothing_more(acme: Company) -> None:
