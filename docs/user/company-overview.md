@@ -224,9 +224,9 @@ the same list.
 - Not every statement has one. A long list names sources only for its first ten
   records.
 - In a shared chat everybody sees only the sources they may see.
-- A number that the text explains itself, as in a footnote, or that belongs to a
-  word or to code is no source and stays as it is.
-- Outside the chat there are no numbers. The result of a run and a direct message
+- A number in code or in a formula is no source, nor one that the answer explains
+  itself in a footnote with an address.
+- What oc8 tells you outside the chat has no numbers. The result of a run and a direct message
   have the link behind the statement, under the name of the system, for those who
   may see the record.
 - What an agent writes into a file or into one of your systems stays as it wrote it.

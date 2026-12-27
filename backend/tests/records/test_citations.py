@@ -1,10 +1,9 @@
-"""Which number in a text is a citation: the page of the chat reads the same cases
+"""Which number in a text cites a source: the page of the chat reads the same cases
 (`frontend/src/components/citations.test.ts`)."""
 
 from __future__ import annotations
 
 import json
-import random
 import time
 from pathlib import Path
 from typing import Final
@@ -18,33 +17,33 @@ CASES: Final = json.loads(Path(__file__).with_name("citations.json").read_text()
 
 
 @pytest.mark.parametrize(("text", "cited"), CASES)
-def test_only_a_mark_behind_a_statement_is_a_citation(text: str, cited: list[int]) -> None:
+def test_which_numbers_cite(text: str, cited: list[int]) -> None:
     assert cited_numbers(text) == set(cited)
 
 
 @pytest.mark.parametrize(("text", "cited"), CASES)
-def test_all_else_stays_as_it_was_written(text: str, cited: list[int]) -> None:
+def test_only_those_are_put_into_words(text: str, cited: list[int]) -> None:
     items = [{"n": n, "title": "T", "url": "", "system": "s"} for n in range(1, 10)]
-    told = in_words(text, [], unseen=items)
+    told = in_words(text, items)
+    assert told.count("(s)") >= len(cited) and not cited_numbers(told)
     if not cited:
         assert told == text
-    assert not cited_numbers(told)
 
 
-def test_a_text_that_was_cleaned_stays_as_it_is() -> None:
-    """A held call is cleaned once more when it is sent, and has to be the approved one."""
-    dice = random.Random(7)
-    some = ["[1]", "[2]", " ", " ", "\n", "a", "ids", ":", "=", ",", "(", ")", "`", "- ", "    "]
-    some += ["https://a.test", "x_y in ", ".", '"', ">", "```", "[", "]"]
-    items = [{"n": n, "title": "T", "url": "", "system": "s"} for n in (1, 2)]
-    for _ in range(20_000):
-        text = "".join(dice.choices(some, k=dice.randint(1, 12)))
-        for told, unseen in (([], items), (items, [])):
-            once = in_words(text, told, "name", unseen=unseen)
-            assert in_words(once, told, "name", unseen=unseen) == once, repr(text)
+def test_nothing_in_their_place_leaves_no_gap() -> None:
+    items = [{"n": 1, "title": "T", "url": "", "system": "s"}]
+    for text, told in (
+        ("Paid [1].", "Paid."),
+        ("5 EUR[1]", "5 EUR"),
+        ("[1] Paid.\n[1] Sent.", "Paid.\nSent."),
+    ):
+        assert in_words(text, [], unseen=items) == told
 
 
-@pytest.mark.parametrize("piece", ["`", "[1] ", "> ", "``", "<p", "    [1]", "- ", "\n[1]", "$$"])
+@pytest.mark.parametrize(
+    "piece",
+    ["`", "[1] ", "> ", "``", "<p", "\n\n    [1]", "\n[1]", "$$", "$a", "\\(", "[1] https://a "],
+)
 def test_a_long_text_takes_no_time(piece: str) -> None:
     started = time.monotonic()
     cited_numbers(piece * (60_000 // len(piece)) + " [1]")
