@@ -16,7 +16,7 @@ from oc8 import models as m
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.preamble import build_run_preamble, run_context
 from oc8.authz.permissions import COPILOT_USE
-from oc8.data_rights.touched import AREAS_KEY, entries_of, readers_of
+from oc8.data_rights.touched import AREAS_KEY, entries_of, of_systems, readers_of
 from oc8.runtime.intake import enqueue_run
 from oc8.world import given
 from oc8.world.asking import QUESTIONS_AT_ONCE, Asked
@@ -493,7 +493,7 @@ async def test_a_missing_pin_marks_the_turn_with_all_that_may_be_seen(o: Org) ->
 
     async def marked() -> set[str]:
         run = await _turn(o, "ben", chat)
-        return {entry.rpartition(":")[2] for entry in entries_of(run.context)}
+        return {entry.rpartition(":")[2] for entry in of_systems(entries_of(run.context))}
 
     assert await marked() == {"contacts"}
     assert "Of others that are pinned" not in _read_by_the_model(o)

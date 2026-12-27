@@ -186,6 +186,9 @@ class RunRepository:
             coalesce_key=coalesce_key,
             task_id=task_id,
             agent_version_id=agent_version_id,
+            # `inherit_areas` looks, below. Not set after it: a second UPDATE would
+            # expire what callers read of the run.
+            says_private_words=True,
         )
         self._s.add(run)
         await self._s.flush()

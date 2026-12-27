@@ -145,6 +145,7 @@ async def filled(app_session: AppSessionFactory) -> Filled:
                 context={"task": "x", "output": "o", **whose, **shown, **mark},
                 created_at=at,
                 updated_at=now - dt.timedelta(seconds=n),
+                says_private_words=True,
             )
             db.add_all(
                 [

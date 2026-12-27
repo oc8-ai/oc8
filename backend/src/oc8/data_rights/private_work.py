@@ -40,8 +40,8 @@ _SET_UP: Final = (
 
 
 async def holds_private_words(db: AsyncSession, run: m.AgentRun) -> bool:
-    """As stored now: a decision may arrive while the run works. True for a run from
-    before runs said so."""
+    """As stored now: a decision may arrive while the run works. True as well for a run
+    that does not say (`AgentRun.says_private_words`)."""
     held = run_mark()[AREAS_KEY].contains([PRIVATE_WORDS])
     says_none = select(m.AgentRun.id).where(
         m.AgentRun.id == run.id,

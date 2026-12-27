@@ -77,7 +77,8 @@ async def _run_of(
             db.add(chat)
             await db.flush()
             fields = {"source": "chat", "context": turn_in(chat), **fields}
-        run = m.AgentRun(**{"state": "running", "source": "event", "context": {}, **of, **fields})
+        made = {"state": "running", "source": "event", "context": {}, "says_private_words": True}
+        run = m.AgentRun(**{**made, **of, **fields})
         db.add(run)
         await db.flush()
         return run.id

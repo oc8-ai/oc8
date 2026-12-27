@@ -20,7 +20,7 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.backup.archive import export_archive
 from oc8.chat.modes import MODES, mode_refusal
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS
+from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS, inherit_areas
 from oc8.world import notes, read
 from oc8.world.retention import KEPT_FOR, prune
 from tests.backup.test_oscar_chats_stay_out import _read
@@ -555,6 +555,8 @@ async def test_who_is_offered_to_write_notes(chart: Chart) -> None:
         who = dict(who)
         people = [who.pop("who")] if "who" in who else []
         run_id = await _run_of(chart, asked, *people, **who)
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            await inherit_areas(db, await db.get_one(m.AgentRun, run_id))
         offered = await _offers(chart, run_id, asked)
         assert "world_look" in offered and ("world_note" in offered) is may
         call = {"ref": str(firm), "text": "x"}
@@ -570,6 +572,7 @@ async def test_a_temporary_chat_leaves_no_note(chart: Chart) -> None:
     async with chart.acme.app_session(chart.acme.tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
         run.context = {**run.context, "temporary_chat": True}
+        await inherit_areas(db, run)
     assert "world_note" not in await _offers(chart, run_id, agent)
     said = await _in_process(chart, run_id, agent, "world_note", {"ref": str(firm), "text": "x"})
     assert said.startswith("ERROR") and not await _stored(chart)

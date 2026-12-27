@@ -565,7 +565,7 @@ async def test_a_card_of_oscars_no_run_can_be_told_from_is_nobodys(office: Offic
     chat = await Chat(office).open()
     pin = oscar.pin("approval")
     run_id = await chat.turn(office.anna, "What is it?", context_refs=[pin])
-    assert await office.areas(run_id) == [f"oc8/oscar:member:{office.anna}"]
+    assert await office.areas(run_id) == [f"oc8/oscar:member:{office.anna}", PRIVATE_WORDS]
     await office.world.change(m.AgentRun, run_id, state="done")
     async with chat.db as db:
         await db.delete(await db.get_one(m.ChatSession, oscar.id))
@@ -674,7 +674,7 @@ async def test_delegated_work_that_reads_a_file_of_oscars_is_hers(office: Office
     """R73, as for a run that pins the file. Not Oscar's own runs, and not the
     next work he hands on, which holds nothing of the file."""
     oscar = await OscarChat(office).open()
-    own = [f"oc8/oscar:member:{office.anna}"]
+    own = [f"oc8/oscar:member:{office.anna}", PRIVATE_WORDS]
     office.run_id = await _wake_oscar(office, oscar)
     assert SECRET in await office.tool(
         office.run_id, READ_RUN_FILE.name, filename="report.txt", run_id=str(oscar.run)
@@ -686,7 +686,7 @@ async def test_delegated_work_that_reads_a_file_of_oscars_is_hers(office: Office
         # As the worker does when it starts it.
         other = await db.get_one(m.AgentRun, await office.scheduled())
         (await db.get_one(m.AgentRun, working)).task_id = other.task_id
-    assert await office.areas(working) == []
+    assert await office.areas(working) == [PRIVATE_WORDS]
     assert SECRET in await office.tool(working, READ_RUN_FILE.name, filename="report.txt")
     assert await office.areas(working) == own
     async with office.world.app_session(office.world.tenant) as db:
@@ -702,10 +702,10 @@ async def test_delegated_work_that_reads_a_file_of_oscars_is_hers(office: Office
 
     async with office.world.app_session(office.world.tenant) as db:
         await hand_up(db, await db.get_one(m.AgentRun, working))
-    assert await office.areas(asked) == []
+    assert await office.areas(asked) == [PRIVATE_WORDS]
     office.run_id = await _wake_oscar(office, oscar, by=working)
-    assert await office.areas(office.run_id) == []
-    assert await office.areas(await office.delegated(office.agent)) == []
+    assert await office.areas(office.run_id) == [PRIVATE_WORDS]
+    assert await office.areas(await office.delegated(office.agent)) == [PRIVATE_WORDS]
     # Nor when she points Oscar at that work.
     async with office.world.app_session(office.world.tenant) as db:
         db.add(
@@ -718,8 +718,8 @@ async def test_delegated_work_that_reads_a_file_of_oscars_is_hers(office: Office
             )
         )
     office.run_id = await _wake_oscar(office, oscar)
-    assert await office.areas(office.run_id) == []
-    assert await office.areas(await office.delegated(office.agent)) == []
+    assert await office.areas(office.run_id) == [PRIVATE_WORDS]
+    assert await office.areas(await office.delegated(office.agent)) == [PRIVATE_WORDS]
 
 
 async def test_a_file_she_sent_oscar_marks_the_work_that_uses_it(office: Office) -> None:

@@ -192,7 +192,12 @@ async def _turn_with(o: Org, who: str, agent: m.Agent, team: uuid.UUID, *turns: 
         db.add_all([task, chat])
         await db.flush()
         run = m.AgentRun(
-            state="queued", source="chat", context=turn_in(chat), task_id=task.id, **of
+            state="queued",
+            source="chat",
+            context=turn_in(chat),
+            task_id=task.id,
+            says_private_words=True,
+            **of,
         )
         db.add(run)
     o.model.will(agent.id, *turns)
