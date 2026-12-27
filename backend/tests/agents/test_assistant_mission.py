@@ -174,3 +174,12 @@ def test_mission_asks_for_self_contained_artifacts() -> None:
         "For everything else answer normally",
     ):
         assert needle in _MISSION, needle
+
+
+def test_oscar_promises_nothing_of_a_persons_own_for_later() -> None:
+    """`own_find` is refused in a follow-up (ruling T27): neither the mission nor the
+    tool may lead him to offer it."""
+    from oc8.world.tool_schemas import OWN_FIND
+
+    assert "In a follow-up you cannot read the person's own appointments and mails" in _MISSION
+    assert "not in a follow-up" in OWN_FIND.description
