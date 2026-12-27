@@ -95,6 +95,8 @@ class AgentRun(Base, PkMixin, TenantMixin, TimestampMixin):
             "evidence_state IN ('present','archived','reduced','none')",
             name="ck_agent_run_evidence_state",
         ),
+        # Who may read a task's title is asked of its runs (0198).
+        Index("ix_agent_run_task", "tenant_id", "task_id"),
     )
 
 
