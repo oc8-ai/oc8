@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth.provider import get_identity_provider
+from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers
 from tests.directory.rows import Firm, firm
@@ -300,3 +301,61 @@ async def test_searching_and_paging(acme: Firm) -> None:
         assert (got.status_code, got.json()) == (422, {"detail": {"code": "bad_cursor"}})
         for wrong in ({"q": "a\0"}, {"q": "x" * 201}, {"limit": 0}, {"limit": 201}):
             assert (await _call(acme, "GET", path, params=wrong)).status_code == 422
+
+
+async def test_only_the_hidden_people(acme: Firm) -> None:
+    """To look at them again, however many others there are."""
+    member = await acme.member("Gone", MAIL)
+    for name in ("Anna", "Ben", "Carl", "Dora"):
+        await acme.entry(name, department="Sales", hidden=name in ("Ben", "Dora"))
+    await acme.fetched("Eve", hidden=True)
+    typed = await _add(acme, name="Gone", memberId=str(member), hidden=True)
+    assert (await _call(acme, "DELETE", f"/entries/{typed['id']}")).status_code == 204
+
+    async def pages(**asked: Any) -> list[str | None]:
+        seen, cursor = list[str | None](), None
+        while True:
+            params = {"limit": 1, **asked, **({"cursor": cursor} if cursor else {})}
+            got = (await _call(acme, "GET", "/entries", params=params)).json()
+            seen += [one["name"] for one in got["items"]]
+            cursor = got["cursor"]
+            if cursor is None:
+                return seen
+
+    everybody = ["Anna", "Ben", "Carl", "Dora", "Eve", None]
+    # Last those of whom no entry is left.
+    assert await pages(hidden=True) == ["Ben", "Dora", "Eve", None]
+    assert await pages(hidden=False) == ["Anna", "Carl"]
+    assert await pages() == everybody
+    assert await pages(hidden=True, q="sales") == ["Ben", "Dora"]
+    # A cursor goes on with the question it came from.
+    first = (await _call(acme, "GET", "/entries", params={"limit": 1, "hidden": True})).json()
+    for other in ({}, {"hidden": False}):
+        params = {"cursor": first["cursor"], **other}
+        got = await _call(acme, "GET", "/entries", params=params)
+        assert (got.status_code, got.json()) == (422, {"detail": {"code": "bad_cursor"}})
+    assert (await _call(acme, "GET", "/entries", params={"hidden": "x"})).status_code == 422
+
+
+async def test_a_member_cannot_ask_for_the_hidden(acme: Firm) -> None:
+    await acme.entry("Anna")
+    await acme.entry("Ben", hidden=True)
+    params = {"hidden": True}
+    got = await _call(acme, "GET", "/entries", role="member", params=params)
+    assert got.status_code == 403 and "Ben" not in got.text
+    # Their own list does not know the word, whoever asks.
+    for role in ("member", "org_admin"):
+        plain, asked = [
+            await _call(acme, "GET", role=role, **one) for one in ({}, {"params": params})
+        ]
+        assert asked.content == plain.content and asked.status_code == 200
+    paths = create_app().openapi()["paths"]
+    known = {
+        path: {
+            one["name"]
+            for one in paths[f"/api/v1/directory{path}"]["get"]["parameters"]
+            if one["in"] == "query"
+        }
+        for path in ("", "/entries")
+    }
+    assert known == {"": {"q", "cursor", "limit"}, "/entries": {"q", "cursor", "limit", "hidden"}}

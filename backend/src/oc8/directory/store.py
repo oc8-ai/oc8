@@ -100,14 +100,21 @@ class FetchedPerson:
 
 
 async def entries(
-    db: AsyncSession, tenant_id: uuid.UUID, *, text: str, after: str | None, limit: int
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    text: str,
+    after: str | None,
+    limit: int,
+    hidden: bool | None = None,
 ) -> Page[Entry]:
     """All of them, the hidden ones too, for who manages them. After every name come those
-    hidden of whom no entry is left. `after` as in `read.people`."""
+    hidden of whom no entry is left. `hidden`: only who is, or only who is not. `after` as
+    in `read.people`, for the same `text` and `hidden`."""
     row = m.DirectoryPerson
     kept = m.DirectoryHidden
     wanted = " ".join(text.split())
-    question = ("directory-entries", tenant_id, wanted)
+    question = ("directory-entries", tenant_id, wanted, hidden)
     place = place_in(after, question)
     said = (shown(row.name), shown(row.department), shown(row.job_title))
     named = select(
@@ -140,6 +147,8 @@ async def entries(
     # Said so, as the sorting of the database may put "" anywhere.
     order = (found.c.name.is_(None), found.c.place, found.c.id)
     asked = select(found)
+    if hidden is not None:
+        asked = asked.where(found.c.hidden.is_(hidden))
     if place is not None:
         name, last = place
         at = tuple_(literal(name == ""), literal(name), literal(last))
