@@ -1171,8 +1171,9 @@ connections themselves.
 - **Upgrading to 0.89.0:** members see their own appointments and mails beside the
   company overview, and Oscar searches them for their owner. The guide is
   [Your own appointments and mails](user/company-overview.md#your-own-appointments-and-mails).
-  **One migration** (0197: three new, empty tables), no new environment variables,
-  Helm chart 0.38.0.
+  **Two migrations** (0197: three new, empty tables; 0198: an index on `agent_run`,
+  built without blocking writes, which takes a while with many runs), no new
+  environment variables, Helm chart 0.38.0.
   - **Update the app and the capas tree together** (`microsoft365`, `email`, and the
     three messengers).
   - **Nothing is read of accounts connected before the upgrade** until their owner
@@ -1180,7 +1181,9 @@ connections themselves.
   - **The rows are protected per member in the database** (row-level security), not
     only in the app. Titles and subjects are readable text there, like other content:
     whoever has the database's administrator login can read them.
-  - **They are not in a backup.**
+  - **They are not in an organisation export**, nor is any work that was told of them,
+    whichever agent did it: its runs, tasks, questions, approvals and files
+    ([backup and restore](BACKUP_RESTORE.md)).
   - **Messengers work in a direct chat only.** A link made in a group no longer
     works, and some links made in Teams must be made again too. The profile page of
     the person says so; nobody is notified.
@@ -1189,9 +1192,11 @@ connections themselves.
   - **Caddy restarts once**, as its log no longer keeps tokens. **Delete container
     logs written before this update**: they hold session tokens (see "Logs" above).
   - **Going back to 0.88.0:** run `alembic downgrade 0196` first, with the new
-    version still in place, then roll back app **and** capas tree. What was read of
-    members' accounts is lost. After the next upgrade each owner has to switch
-    their accounts on again.
+    version still in place, then roll back app **and** capas tree. **Answer or stop
+    waiting questions and approvals first**: 0.88.0 does not know that some rest on a
+    member's own appointments or mails, and shows them in full to everybody who may
+    decide them. What was read of members' accounts is lost. After the next upgrade
+    each owner has to switch their accounts on again.
 - **Upgrading to 0.88.0:** the company overview gets its pages, notes, and
   tools for Oscar and the agents. The guide is
   [Company overview](user/company-overview.md). **One migration** (0196: one new
