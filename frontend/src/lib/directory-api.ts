@@ -36,11 +36,11 @@ export interface DirectoryEntry {
 
 /** How the reading from Microsoft stands. */
 export interface DirectorySource {
-  state: "waiting" | "reading" | "ready" | "needs_consent" | "asks" | "failed";
+  state: "waiting" | "reading" | "ready" | "needs_consent" | "asks" | "failed" | "not_enabled";
   /** Of the last reading that was taken over, and how many are known from it. */
   readAt: string | null;
   people: number;
-  /** Only with `asks`: how many the last reading had, fewer than half. */
+  /** Only with `asks`: how many the last reading had, fewer than half, or nobody. */
   found: number | null;
 }
 
@@ -118,13 +118,14 @@ export function useHasDirectory(): boolean {
 }
 
 /** A list page by page; `word` undefined: all of it. */
-function usePages<T extends { id: string }>(path: string, word: string | undefined) {
+function usePages<T extends { id: string }>(path: string, word: string | undefined, hidden?: true) {
   const person = usePerson();
   const qc = useQueryClient();
   const query = useInfiniteQuery({
     ...ANSWER,
-    queryKey: [...DIRECTORY, person, path, word ?? null],
-    queryFn: ({ pageParam }) => api.get<Page<T>>(pathWith(path, { q: word, cursor: pageParam })),
+    queryKey: [...DIRECTORY, person, path, word ?? null, hidden ?? null],
+    queryFn: ({ pageParam }) =>
+      api.get<Page<T>>(pathWith(path, { q: word, hidden: hidden && "true", cursor: pageParam })),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.cursor,
     enabled: person !== null,
@@ -133,12 +134,15 @@ function usePages<T extends { id: string }>(path: string, word: string | undefin
   useEffect(() => {
     const code = refusalCode(error);
     if (code === "bad_cursor") {
-      void qc.resetQueries({ queryKey: [...DIRECTORY, person, path, word ?? null], exact: true });
+      void qc.resetQueries({
+        queryKey: [...DIRECTORY, person, path, word ?? null, hidden ?? null],
+        exact: true,
+      });
     } else if (code === "nothing_to_see") {
       // Switched off meanwhile.
       void qc.invalidateQueries({ queryKey: [...DIRECTORY, person, "on"] });
     }
-  }, [error, qc, person, path, word]);
+  }, [error, qc, person, path, word, hidden]);
   const items = data?.pages.flatMap((page) => page.items);
   // One that changed meanwhile may be on two pages.
   return { ...query, items: items && [...new Map(items.map((one) => [one.id, one])).values()] };
@@ -146,8 +150,8 @@ function usePages<T extends { id: string }>(path: string, word: string | undefin
 
 export const useColleagues = (word: string | undefined) => usePages<Colleague>("/directory", word);
 
-export const useDirectoryEntries = (word: string | undefined) =>
-  usePages<DirectoryEntry>("/directory/entries", word);
+export const useDirectoryEntries = (word: string | undefined, onlyHidden: boolean) =>
+  usePages<DirectoryEntry>("/directory/entries", word, onlyHidden || undefined);
 
 /** Asked for again while something is going on there. */
 export function useDirectorySettings() {

@@ -4892,6 +4892,9 @@ msgstr ""
 msgid "If nobody decides in time, the approval counts as rejected."
 msgstr ""
 
+msgid "If nobody is left there, switch “Who's who” off."
+msgstr ""
+
 msgid "If people write there, switch on “Messages from people arrive through this webhook”:"
 msgstr ""
 
@@ -6615,6 +6618,9 @@ msgid "Nobody in oc8"
 msgstr ""
 
 msgid "Nobody is asked for a second factor. Set-ups are kept."
+msgstr ""
+
+msgid "Nobody is hidden."
 msgstr ""
 
 msgid "Nobody is listed yet."
@@ -8927,6 +8933,9 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
+msgid "See who is hidden"
+msgstr ""
+
 msgid "Sees and decides in every department, including ones created later. Data released to a department needs a seat there."
 msgstr ""
 
@@ -10316,6 +10325,9 @@ msgstr ""
 msgid "The department already has a login for this system. Its agents use it."
 msgstr ""
 
+msgid "The directory is not read any more: the Microsoft 365 capa is switched off. The list stays as it was read last."
+msgstr ""
+
 msgid "The edit was not sent. Try again."
 msgstr ""
 
@@ -10425,6 +10437,9 @@ msgid "the kind of record read is only known from each call: name one when you t
 msgstr ""
 
 msgid "the ladder"
+msgstr ""
+
+msgid "The last reading found nobody, {people} are known. So nothing was changed."
 msgstr ""
 
 msgid "The last reading found only {found}, {people} are known. So nothing was changed."
@@ -12488,6 +12503,9 @@ msgstr ""
 msgid "Which department?"
 msgstr ""
 
+msgid "Which entries"
+msgstr ""
+
 msgid "Which model should think?"
 msgstr ""
 
@@ -12959,7 +12977,7 @@ msgstr ""
 msgid "Your organisation asks for a second factor. Choose how you want to confirm it is you."
 msgstr ""
 
-msgid "Your organisation has no Microsoft login that could read the directory. You can type the entries."
+msgid "Your organisation has no Microsoft login that could read the directory, or the Microsoft 365 capa is switched off. You can type the entries."
 msgstr ""
 
 msgid "Your organisation has no skills yet."

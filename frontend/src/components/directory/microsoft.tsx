@@ -16,26 +16,29 @@ import {
   type DirectorySource,
 } from "@/lib/directory-api";
 import { useLang, useT } from "@/lib/i18n";
-import { failedText, mayShowAgainText } from "./directory-texts";
+import { failedText } from "./directory-texts";
 
 /** `stopped`: it is no longer looked whether what is due was read. */
 export function Microsoft({
   source,
   stopped,
+  check,
 }: {
   source: DirectorySource | null;
   stopped: boolean;
+  /** The sentence that asks to check who is hidden. */
+  check: ReactNode;
 }) {
   const t = useT();
   return (
     <Section title="Microsoft">
       {source ? (
-        <Reading source={source} stopped={stopped} />
+        <Reading source={source} stopped={stopped} check={check} />
       ) : (
         <p className="text-sm text-muted-foreground">
           {t(
-            "Your organisation has no Microsoft login that could read the directory. You can type the entries.",
-            "Deine Organisation hat keine Microsoft-Anmeldung, die das Verzeichnis lesen könnte. Du kannst die Einträge eintippen.",
+            "Your organisation has no Microsoft login that could read the directory, or the Microsoft 365 capa is switched off. You can type the entries.",
+            "Deine Organisation hat keine Microsoft-Anmeldung, die das Verzeichnis lesen könnte, oder die Capa Microsoft 365 ist ausgeschaltet. Du kannst die Einträge eintippen.",
           )}
         </p>
       )}
@@ -49,7 +52,15 @@ export function Microsoft({
   );
 }
 
-function Reading({ source, stopped }: { source: DirectorySource; stopped: boolean }) {
+function Reading({
+  source,
+  stopped,
+  check,
+}: {
+  source: DirectorySource;
+  stopped: boolean;
+  check: ReactNode;
+}) {
   const t = useT();
   const { lang } = useLang();
   const { state, readAt, people, found } = source;
@@ -88,7 +99,8 @@ function Reading({ source, stopped }: { source: DirectorySource; stopped: boolea
     n === 1
       ? t("1 person", "1 Person")
       : fill(t("{n} people", "{n} Personen"), { n: formatCount(n, lang) });
-  const asks = state === "asks" && found !== null;
+  // A company without anybody is not taken over.
+  const asks = state === "asks" && found !== null && found > 0;
   return (
     <div ref={list} className="space-y-3 outline-none">
       {/* Always there, so that what changes in it is read out. */}
@@ -101,7 +113,7 @@ function Reading({ source, stopped }: { source: DirectorySource; stopped: boolea
         )}
       </div>
       {/* Not only before the first one: each can bring somebody oc8 does not know. */}
-      <p className="text-sm">{mayShowAgainText(t)}</p>
+      {check}
       <div className="flex flex-wrap gap-2">
         {asks && (
           <Button
@@ -128,16 +140,18 @@ function Reading({ source, stopped }: { source: DirectorySource; stopped: boolea
             {t("Look again", "Noch einmal nachsehen")}
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="outline"
-          // Not `disabled`: that would take the focus away.
-          aria-disabled={busy}
-          className="aria-disabled:opacity-50"
-          onClick={() => void read(null)}
-        >
-          {t("Read now", "Jetzt lesen")}
-        </Button>
+        {state !== "not_enabled" && (
+          <Button
+            size="sm"
+            variant="outline"
+            // Not `disabled`: that would take the focus away.
+            aria-disabled={busy}
+            className="aria-disabled:opacity-50"
+            onClick={() => void read(null)}
+          >
+            {t("Read now", "Jetzt lesen")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -224,7 +238,40 @@ function State({
           </Warning>
         </>
       );
+    case "not_enabled":
+      return (
+        <>
+          {known}
+          <p>
+            {t(
+              "The directory is not read any more: the Microsoft 365 capa is switched off. The list stays as it was read last.",
+              "Das Verzeichnis wird nicht mehr gelesen: Die Capa Microsoft 365 ist ausgeschaltet. Die Liste bleibt, wie sie zuletzt gelesen wurde.",
+            )}
+          </p>
+        </>
+      );
     case "asks":
+      if (found === 0) {
+        return (
+          <>
+            <p>
+              {fill(
+                t(
+                  "The last reading found nobody, {people} are known. So nothing was changed.",
+                  "Das letzte Lesen hat niemanden ergeben, bekannt sind {people}. Deshalb wurde nichts geändert.",
+                ),
+                { people: formatCount(people, lang) },
+              )}
+            </p>
+            <p className="text-muted-foreground">
+              {t(
+                "If nobody is left there, switch “Who's who” off.",
+                "Ist dort niemand mehr, schalte „Wer ist wer“ aus.",
+              )}
+            </p>
+          </>
+        );
+      }
       return (
         <>
           <p>

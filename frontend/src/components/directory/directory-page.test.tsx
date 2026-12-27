@@ -340,7 +340,16 @@ describe("Microsoft", () => {
   };
 
   it.each([
-    [null, /no Microsoft login that could read/, /keine Microsoft-Anmeldung/],
+    [
+      null,
+      /no Microsoft login that could read.*or the Microsoft 365 capa is switched off/,
+      /keine Microsoft-Anmeldung.*oder die Capa Microsoft 365 ist ausgeschaltet/,
+    ],
+    [
+      microsoft({ state: "not_enabled" }),
+      /not read any more: the Microsoft 365 capa is switched off/,
+      /nicht mehr gelesen: Die Capa Microsoft 365 ist ausgeschaltet/,
+    ],
     [
       microsoft({ state: "waiting", readAt: null, people: 0 }),
       /Not read yet/,
@@ -598,6 +607,26 @@ describe("Microsoft", () => {
     expect(document.body).not.toHaveFocus();
   });
 
+  it("offers nothing that would be refused while the capa is switched off", async () => {
+    const inside = await showSource(microsoft({ state: "not_enabled" }));
+    expect(inside.getByText("120 people")).toBeInTheDocument();
+    expect(inside.getByText("As of 27 Dec 2026, 02:14")).toBeInTheDocument();
+    expect(inside.queryByRole("button", { name: /Read now|Take over/ })).not.toBeInTheDocument();
+    const before = count();
+    await pass(120_000);
+    expect(count()).toBe(before);
+  });
+
+  it.each([
+    ["en", /found nobody.*switch “Who's who” off/],
+    ["de", /niemanden ergeben.*schalte „Wer ist wer“ aus/],
+  ] as const)("does not offer to take over nobody (%s)", async (lang, text) => {
+    const inside = await showSource(microsoft({ state: "asks", found: 0 }), lang);
+    expect(inside.getByRole("status")).toHaveTextContent(text);
+    expect(inside.queryByRole("button", { name: /Take over|übernehmen/ })).not.toBeInTheDocument();
+    expect(inside.getByRole("button", { name: /Read now|Jetzt lesen/ })).toBeInTheDocument();
+  });
+
   it("counts one person as one", async () => {
     const inside = await showSource(microsoft({ state: "asks", found: 1 }));
     expect(inside.getByText(/found only 1 person, 120 are known/)).toBeInTheDocument();
@@ -654,9 +683,12 @@ describe("Microsoft", () => {
     show();
     await button("Switch on");
     expect(screen.queryByRole("region", { name: "Microsoft" })).not.toBeInTheDocument();
-    expect(screen.getByText(/also reads your colleagues from Microsoft/)).toHaveTextContent(
-      "Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then.",
-    );
+    expect(screen.getByText(/also reads your colleagues from Microsoft/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Hidden people can show again after a change at Microsoft, a restored backup, or switching on or off. Please check the list then.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 
@@ -754,6 +786,108 @@ describe("the entries", () => {
       ),
     );
   });
+});
+
+describe("only the hidden ones", () => {
+  const all = [entry("a"), entry("b"), entry("h", { hidden: true })];
+  const filtered = (q: URLSearchParams) =>
+    page(all.filter((one) => q.get("hidden") !== "true" || one.hidden));
+
+  it("are listed by choice, and all of them again", async () => {
+    entries = filtered;
+    await manage();
+    await screen.findByText("Person a");
+    expect(asked("/directory/entries")[0].searchParams.has("hidden")).toBe(false);
+    expect(await button("All")).toHaveAttribute("aria-pressed", "true");
+    const hidden = await button("Hidden");
+    expect(hidden).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(hidden);
+    await waitFor(() => expect(screen.queryByText("Person a")).not.toBeInTheDocument());
+    expect(await screen.findByText("Person h")).toBeInTheDocument();
+    expect(hidden).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(await button("All"));
+    expect(await screen.findByText("Person a")).toBeInTheDocument();
+  });
+
+  it("keep the word, and begin without the cursor of the other list", async () => {
+    entries = (q) => (q.has("cursor") ? page([entry("z")]) : page([entry("a")], "c1"));
+    await manage();
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Search entries" }), {
+      target: { value: "per" },
+    });
+    await waitFor(() =>
+      expect(asked("/directory/entries").at(-1)?.searchParams.get("q")).toBe("per"),
+    );
+    fireEvent.click(await button("Load more"));
+    await screen.findByText("Person z");
+    entries = (q) => (q.has("cursor") ? page([entry("y")]) : page([entry("h")], "c2"));
+    fireEvent.click(await button("Hidden"));
+    await screen.findByText("Person h");
+    const first = asked("/directory/entries").at(-1)!.searchParams;
+    expect([first.get("hidden"), first.get("q"), first.get("cursor")]).toEqual([
+      "true",
+      "per",
+      null,
+    ]);
+    fireEvent.click(await button("Load more"));
+    await screen.findByText("Person y");
+    const next = asked("/directory/entries").at(-1)!.searchParams;
+    expect([next.get("hidden"), next.get("cursor")]).toEqual(["true", "c2"]);
+  });
+
+  it.each([
+    ["en", "Hidden", "Nobody is hidden."],
+    ["de", "Ausgeblendet", "Niemand ist ausgeblendet."],
+  ] as const)("may be none (%s)", async (lang, name, text) => {
+    permissions = MANAGER;
+    show(lang);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: /Manage|Verwalten/ }));
+    fireEvent.click(await button(name));
+    expect((await screen.findByText(text)).closest("[role=status]")).not.toBeNull();
+  });
+
+  it("go from the list once shown again, and the focus stays near", async () => {
+    let shown = false;
+    entries = (q) => (shown && q.get("hidden") ? page([]) : filtered(q));
+    await manage();
+    fireEvent.click(await button("Hidden"));
+    api.patch.mockImplementation(async () => {
+      shown = true;
+      return entry("h");
+    });
+    const again = await button("Show Person h again");
+    await waitFor(() => expect(screen.queryByText("Person a")).not.toBeInTheDocument());
+    again.focus();
+    fireEvent.click(again);
+    expect(await screen.findByText("Nobody is hidden.")).toBeInTheDocument();
+    expect(await button("Add somebody")).toHaveFocus();
+  });
+
+  it("give way to all when somebody is added, who would not be seen else", async () => {
+    entries = filtered;
+    await manage();
+    fireEvent.click(await button("Hidden"));
+    fireEvent.click(await button("Add somebody"));
+    fireEvent.click(await button("Cancel"));
+    expect(await button("All")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it.each([true, false])(
+    "are one press away from the sentence that asks to check (on: %s)",
+    async (on) => {
+      permissions = MANAGER;
+      enabled = on;
+      source = on ? microsoft() : microsoft({ state: "waiting", readAt: null, people: 0 });
+      entries = filtered;
+      show();
+      if (on) fireEvent.mouseDown(await screen.findByRole("tab", { name: "Manage" }));
+      fireEvent.click(await button("See who is hidden"));
+      const hidden = await button("Hidden");
+      expect(hidden).toHaveAttribute("aria-pressed", "true");
+      expect(hidden).toHaveFocus();
+      expect(await screen.findByText("Person h")).toBeInTheDocument();
+    },
+  );
 });
 
 describe("a change whose outcome is not known", () => {

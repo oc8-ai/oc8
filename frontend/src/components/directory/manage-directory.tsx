@@ -1,5 +1,5 @@
 // For who manages the members: the switch, the reading from Microsoft and the entries.
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { toast } from "sonner";
 
 import { Panel } from "@/components/app-shell";
@@ -7,7 +7,7 @@ import { fill } from "@/components/connections/texts";
 import { Button } from "@/components/ui/button";
 import { useFocusAfterMore } from "@/components/world/load-more";
 import { Outside } from "@/components/world/own-outside";
-import { Note, Section } from "@/components/world/thing-parts";
+import { BUTTON, Note, Section } from "@/components/world/thing-parts";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
   useChangeEntry,
@@ -33,18 +33,43 @@ import { Microsoft } from "./microsoft";
 import { PagedList } from "./paged-list";
 
 export function ManageDirectory({ settings }: { settings: DirectoryNow }) {
+  const t = useT();
+  const [onlyHidden, setOnlyHidden] = useState(false);
+  const choice = useRef<HTMLButtonElement>(null);
+  const check = (
+    <div className="space-y-1 text-sm">
+      <p>{mayShowAgainText(t)}</p>
+      <button
+        type="button"
+        className={BUTTON}
+        onClick={() => {
+          setOnlyHidden(true);
+          // It lies further down.
+          choice.current?.focus();
+        }}
+      >
+        {t("See who is hidden", "Ausgeblendete ansehen")}
+      </button>
+    </div>
+  );
   return (
     <div className="space-y-4">
-      <Switch settings={settings} />
+      <Switch settings={settings} check={check} />
       {settings.enabled && (
-        <Microsoft source={settings.source ?? null} stopped={settings.stopped} />
+        <Microsoft source={settings.source ?? null} stopped={settings.stopped} check={check} />
       )}
-      <Entries />
+      <Entries onlyHidden={onlyHidden} onOnlyHidden={setOnlyHidden} choice={choice} />
     </div>
   );
 }
 
-function Switch({ settings: { enabled, source } }: { settings: DirectoryNow }) {
+function Switch({
+  settings: { enabled, source },
+  check,
+}: {
+  settings: DirectoryNow;
+  check: ReactNode;
+}) {
   const t = useT();
   const change = useSwitchDirectory();
   const { confirm, ConfirmDialog } = useConfirm();
@@ -98,10 +123,10 @@ function Switch({ settings: { enabled, source } }: { settings: DirectoryNow }) {
             {t(
               "Until people were read from Microsoft, everybody with access to oc8 is listed by name.",
               "Bis Personen aus Microsoft gelesen sind, stehen alle mit Zugang zu oc8 mit Namen in der Liste.",
-            )}{" "}
-            {mayShowAgainText(t)}
+            )}
           </p>
         )}
+        {!enabled && source && check}
       </div>
       <Button
         size="sm"
@@ -117,10 +142,19 @@ function Switch({ settings: { enabled, source } }: { settings: DirectoryNow }) {
   );
 }
 
-function Entries() {
+function Entries({
+  onlyHidden,
+  onOnlyHidden,
+  choice,
+}: {
+  onlyHidden: boolean;
+  onOnlyHidden: (only: boolean) => void;
+  /** The button for the hidden ones. */
+  choice: RefObject<HTMLButtonElement | null>;
+}) {
   const t = useT();
   const [word, setWord] = useState<string | undefined>();
-  const query = useDirectoryEntries(word);
+  const query = useDirectoryEntries(word, onlyHidden);
   const focus = useFocusAfterMore<HTMLUListElement>();
   const change = useChangeEntry();
   const mayListMembers = useMay()("member:view");
@@ -133,6 +167,8 @@ function Entries() {
   const edit = (button: HTMLElement, entry: DirectoryEntry | null) => {
     // One that hangs may be saved yet: typed a second time, it would be there twice.
     if (change.isOnItsWay()) return;
+    // A new one would not be seen among the hidden.
+    if (entry === null) onOnlyHidden(false);
     opener.current = button;
     setOpen(entry);
   };
@@ -211,12 +247,34 @@ function Entries() {
       >
         {t("Add somebody", "Person eintragen")}
       </Button>
+      <div
+        role="group"
+        aria-label={t("Which entries", "Welche Einträge")}
+        className="flex flex-wrap gap-2"
+      >
+        {[false, true].map((only) => (
+          <Button
+            key={String(only)}
+            ref={only ? choice : undefined}
+            size="sm"
+            variant={only === onlyHidden ? "secondary" : "outline"}
+            aria-pressed={only === onlyHidden}
+            onClick={() => onOnlyHidden(only)}
+          >
+            {only ? t("Hidden", "Ausgeblendet") : t("All", "Alle")}
+          </Button>
+        ))}
+      </div>
       <PagedList
         word={word}
         onWord={setWord}
         label={t("Search entries", "Einträge suchen")}
         query={query}
-        empty={t("No entries yet.", "Noch keine Einträge.")}
+        empty={
+          onlyHidden
+            ? t("Nobody is hidden.", "Niemand ist ausgeblendet.")
+            : t("No entries yet.", "Noch keine Einträge.")
+        }
         focus={focus}
       >
         {query.items?.map((entry) => (
@@ -231,7 +289,7 @@ function Entries() {
                 button,
                 { id: entry.id, change: { hidden: !entry.hidden } },
                 // Of a nameless one nothing is left to show.
-                entry.name === null,
+                entry.name === null || onlyHidden,
               )
             }
           />
