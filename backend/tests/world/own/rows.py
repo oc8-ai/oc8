@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.session import bind_member
+from tests.world.chart import NOW
 
-NOW = dt.datetime.now(dt.UTC).replace(microsecond=0)
 OWN = (m.WorldOwnSource, m.WorldOwnEntry, m.WorldOwnPerson)
 
 
