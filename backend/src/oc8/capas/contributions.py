@@ -65,7 +65,7 @@ class PluginContributions:
         self.principal_resolvers: dict[str, PrincipalResolver] = {}
         # connector type id -> asks the source live whether a person can still read.
         self.access_verifiers: dict[str, AccessVerifier] = {}
-        # key -> reads members' own appointments or mails (`oc8.world.own`).
+        # key -> reads members' own appointments, mails or chats (`oc8.world.own`).
         self.own_feeds: dict[str, RegisteredFeed] = {}
 
     def add_connector(self, connector: Connector) -> None:
@@ -293,15 +293,21 @@ class PluginContributions:
         credential_type: str | None = None,
         needs_scopes: tuple[str, ...] = (),
         reads: Callable[[Mapping[str, Any]], bool] | None = None,
+        when_looked_at: bool = False,
+        optional: bool = False,
     ) -> None:
-        """A feed of members' own appointments ("calendar") or mails ("mail"): see
+        """A feed of members' own appointments ("calendar"), mails ("mail") or chats: see
         `oc8.world.own.contract`. Read with members' own logins, never the
         organisation's, and shown to that member alone.
 
         Name the login this plugin's tools sign in with, an OAuth `provider` or a
         `credential_type`; another one is never handed over. `needs_scopes`: any one
         of them opens the feed. `reads(values) -> bool`: whether a login of that type
-        has such a feed at all, by its values without passwords (POP3 has none)."""
+        has such a feed at all, by its values without passwords (POP3 has none).
+
+        `when_looked_at`: it is read once a night and when its member looks, for a system
+        that may not be asked more often. `optional`: a login without its scope is no
+        fault; the feed is offered, and signing in with the scope fills it."""
         from oc8.world.own.contract import RegisteredFeed
 
         if not key:
@@ -311,7 +317,13 @@ class PluginContributions:
         if bool(provider) == bool(credential_type):
             raise ValueError("a feed reads one kind of login")
         self.own_feeds[key] = RegisteredFeed(
-            feed, provider or None, credential_type or None, tuple(needs_scopes), reads
+            feed,
+            provider or None,
+            credential_type or None,
+            tuple(needs_scopes),
+            reads,
+            when_looked_at=when_looked_at,
+            optional=optional,
         )
 
     def add_trigger_options(self, name: str, source: Callable[..., object]) -> None:

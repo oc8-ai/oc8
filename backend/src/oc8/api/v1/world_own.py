@@ -1,4 +1,4 @@
-"""A member's own appointments and mails (`oc8.world.own`), for that member alone.
+"""A member's own appointments, mails and chats (`oc8.world.own`), for that member alone.
 
 Whose they are is said by the session and nothing else: no route takes a member, and a
 source or a cursor of somebody else is answered as one that does not exist. No right is
@@ -35,6 +35,7 @@ _TROUBLE: Final[Mapping[str, OwnTrouble]] = {
     "login_incomplete": "login_refused",
     "scope_missing": "scope_missing",
     "no_mailbox": "no_mailbox",
+    "no_service": "no_service",
     "unreachable": "not_reachable",
     "no_answer": "not_reachable",
     "busy": "not_reachable",
@@ -75,7 +76,8 @@ async def list_own_sources(db: DbSession, principal: CurrentPrincipal) -> list[O
 async def switch_own_on(
     source_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
 ) -> OwnSourceDTO:
-    """One that is paused goes on where it was; one that is read is left alone."""
+    """One that is paused goes on where it was; one that is read is left alone. Where the
+    login lacks a scope for it, the answer says so and nothing changes."""
     return await _switch(db, principal, source_id, on=True)
 
 
@@ -85,6 +87,19 @@ async def switch_own_off(
 ) -> OwnSourceDTO:
     """What was stored of it is deleted."""
     return await _switch(db, principal, source_id, on=False)
+
+
+@router.post("/look", status_code=status.HTTP_204_NO_CONTENT, dependencies=_OWN)
+async def look_at_own(db: DbSession, principal: CurrentPrincipal) -> None:
+    """The person opened the page or wants it read again. What is read only then is due,
+    unless it just was. For a person alone: a timer or an agent that called this would ask
+    a system more often than it allows."""
+    member_id = await _member(db, principal)
+    if member_id is None:
+        raise nothing()
+    await sources.look(
+        db, tenant_id=principal.tenant_id, member_id=member_id, now=dt.datetime.now(dt.UTC)
+    )
 
 
 async def _switch(
@@ -139,7 +154,7 @@ async def list_own_entries(
     principal: CurrentPrincipal,
     ref: uuid.UUID | None = None,
     q: Annotated[Text, Query(max_length=200)] = "",
-    kind: Literal["appointment", "mail"] | None = None,
+    kind: Literal["appointment", "mail", "chat"] | None = None,
     since: Time = None,
     until: Time = None,
     order: Literal["asc", "desc"] = "desc",

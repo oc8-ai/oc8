@@ -1,4 +1,4 @@
-"""Everything that deletes a member's own appointments and mails.
+"""Everything that deletes a member's own appointments, mails and chats.
 
 Nobody is bound to all members at once: they are bound one after another, and none
 afterwards. It ends with the caller's transaction, like what brought it about.
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.session import bind_member
+from oc8.world.own.daily import asked_for, left_of
 from oc8.world.own.store import account_of, in_window
 
 Login = m.OAuthConnection | m.Credential
@@ -36,6 +37,7 @@ async def login_edited(db: AsyncSession, login: Login) -> None:
     await _begin_anew(db, login, m.WorldOwnSource.account != account_of(login))
     if login.owner_member_id is None:
         return
+    await _by_scope(db, login)
     source = m.WorldOwnSource
     await bind_member(db, login.owner_member_id)
     held = await db.scalars(
@@ -46,8 +48,8 @@ async def login_edited(db: AsyncSession, login: Login) -> None:
         .execution_options(populate_existing=True)
     )
     for row in held.all():
-        if row.state == "paused":
-            row.state = "filling"
+        if row.state != "live":
+            row.state, row.token = "filling", asked_for(row.token)
         row.problem = row.next_at = row.claimed_until = None
     await db.flush()
     await bind_member(db, None)
@@ -72,17 +74,61 @@ async def _begin_anew(db: AsyncSession, login: Login, *which: ColumnElement[bool
     )
     for row in held.all():
         row.account = account_of(login)
-        if row.state in ("live", "paused"):
+        is_read = row.state in ("filling", "live", "paused")
+        if is_read:
             row.state = "filling"
         await empty(db, row)
+        if is_read:
+            row.token = asked_for(row.token)
+    await bind_member(db, login.owner_member_id)
+    await db.flush()
     await bind_member(db, None)
+
+
+async def _by_scope(db: AsyncSession, login: Login) -> None:
+    """Of the feeds a login need not open: what it opens now is read if that alone was
+    missing, and what it does not is only offered. One that is off stays off."""
+    # Deferred: it needs this module.
+    from oc8.world.own.sources import feeds_of, opens
+
+    optional = {key: feed for key, feed in (await feeds_of(db, login)).items() if feed.optional}
+    if not optional or login.owner_member_id is None:
+        return
+    source = m.WorldOwnSource
+    await bind_member(db, login.owner_member_id)
+    held = await db.scalars(
+        select(source)
+        .where(_of(login), source.state != "off", source.feed.in_(optional))
+        .order_by(source.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for row in held.all():
+        if not opens(login, optional[row.feed]):
+            await back_to_offer(db, row)
+        elif row.problem == "scope_missing":
+            row.state, row.problem, row.token = "filling", None, asked_for(row.token)
+    await bind_member(db, login.owner_member_id)
+    await db.flush()
+    await bind_member(db, None)
+
+
+async def back_to_offer(db: AsyncSession, source: m.WorldOwnSource) -> None:
+    """Its login does not open it (any more). What was read by it goes: nobody would
+    bring it up to date."""
+    source.state, source.problem = "offered", "scope_missing"
+    await empty(db, source)
 
 
 async def empty(db: AsyncSession, source: m.WorldOwnSource) -> None:
     """Delete what was read by this feed, and where reading it left off. A pass that is
-    at it stores nothing more (`store.put`)."""
+    at it stores nothing more (`store.put`). How often it was read stays known
+    (`own.daily`), and of an offer why it is no more than that."""
     await bind_member(db, source.member_id)
-    source.token = source.problem = source.next_at = source.claimed_until = None
+    source.token = left_of(source.token)
+    source.next_at = source.claimed_until = None
+    if source.state != "offered":
+        source.problem = None
     source.read_at = None
     await db.flush()
     entry = m.WorldOwnEntry
@@ -121,4 +167,12 @@ async def _delete(db: AsyncSession, member_id: uuid.UUID, rows: Delete) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
-__all__ = ["account_changed", "empty", "forget_login", "forget_member", "login_edited", "prune"]
+__all__ = [
+    "account_changed",
+    "back_to_offer",
+    "empty",
+    "forget_login",
+    "forget_member",
+    "login_edited",
+    "prune",
+]

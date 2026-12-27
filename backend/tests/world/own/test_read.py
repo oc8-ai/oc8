@@ -537,6 +537,7 @@ NAMES_THEM = {
     "backend/src/oc8/models/world_own.py",
     "backend/src/oc8/backup/tables.py",
     "backend/migrations/versions/0197_world_own.py",
+    "backend/migrations/versions/0199_world_own_chat.py",
     *(
         f"backend/src/oc8/world/own/{name}.py"
         for name in ("store", "read", "gone", "sources", "sync")

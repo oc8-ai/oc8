@@ -1,4 +1,4 @@
-"""Members' own appointments and mails (`oc8.world.own`): of each only its headers,
+"""Members' own appointments, mails and chats (`oc8.world.own`): of each only its headers,
 never a text of it or an attachment.
 
 Every row is one member's and nobody else's. Row-level security asks for the member
@@ -57,7 +57,8 @@ class WorldOwnSource(Base, PkMixin, TenantMixin):
     )
     #: A code, never a text of the system: it may quote an entry.
     problem: Mapped[str | None] = mapped_column(Text)
-    #: Where fetching left off. NULL: nothing was fetched yet.
+    #: Where fetching left off, and of some feeds how often they were read (`own.daily`).
+    #: NULL: nothing was fetched yet.
     token: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     #: NULL: due at once.
     next_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -87,7 +88,7 @@ class WorldOwnSource(Base, PkMixin, TenantMixin):
 
 
 class WorldOwnEntry(Base, PkMixin, TenantMixin):
-    """An appointment or a mail."""
+    """An appointment, a mail or a chat."""
 
     __tablename__ = "world_own_entry"
 
@@ -99,8 +100,9 @@ class WorldOwnEntry(Base, PkMixin, TenantMixin):
     #: Its id there.
     there: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
-    #: Of a mail its time. Of an all-day appointment midnight UTC of its first day and of
-    #: the day after its last, wherever its owner is: a day, not a moment.
+    #: Of a mail its time, of a chat that of its last message. Of an all-day appointment
+    #: midnight UTC of its first day and of the day after its last, wherever its owner is: a
+    #: day, not a moment.
     starts_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     all_day: Mapped[bool] = mapped_column(
@@ -129,7 +131,7 @@ class WorldOwnEntry(Base, PkMixin, TenantMixin):
         ),
         UniqueConstraint("id", "member_id", name="uq_world_own_entry_member"),
         UniqueConstraint("source_id", "member_id", "there", name="uq_world_own_entry_there"),
-        CheckConstraint("kind IN ('appointment','mail')", name="ck_world_own_entry_kind"),
+        CheckConstraint("kind IN ('appointment','mail','chat')", name="ck_world_own_entry_kind"),
         CheckConstraint("char_length(title) <= 500", name="ck_world_own_entry_title"),
         Index(
             "ix_world_own_entry_member_starts",

@@ -1,4 +1,4 @@
-"""A member's own appointments and mails: shown to nobody but them and their Oscar.
+"""A member's own appointments, mails and chats: shown to nobody but them and their Oscar.
 
 Only the modules here touch the tables (`models.world_own`): `store` writes, `read` is the
 one that answers, `gone` deletes. Nothing of it gets into the shared map, a count or a

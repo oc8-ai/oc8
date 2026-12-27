@@ -24,10 +24,11 @@ from oc8.world.keys import normalise
 
 logger = logging.getLogger(__name__)
 
-Kind = Literal["appointment", "mail"]
+Kind = Literal["appointment", "mail", "chat"]
 Role = Literal["from", "to", "with"]
 
-#: What is kept, and shown: by the end of an appointment and the time of a mail.
+#: What is kept, and shown: by the end of an appointment and the time of a mail
+#: or of the last message of a chat.
 KEPT_BACK: Final = dt.timedelta(days=90)
 KEPT_AHEAD: Final = dt.timedelta(days=180)
 #: Times beyond these are cut to them: an appointment may say that it never ends, and not
@@ -61,7 +62,7 @@ class OwnChange:
     there: str
     kind: Kind
     title: str
-    #: Of an all-day appointment see `contract.days`.
+    #: Of a chat the time of its last message. Of an all-day appointment see `contract.days`.
     starts_at: dt.datetime
     ends_at: dt.datetime | None = None
     all_day: bool = False

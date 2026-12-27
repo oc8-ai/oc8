@@ -181,5 +181,6 @@ def test_oscar_promises_nothing_of_a_persons_own_for_later() -> None:
     tool may lead him to offer it."""
     from oc8.world.tool_schemas import OWN_FIND
 
-    assert "In a follow-up you cannot read the person's own appointments and mails" in _MISSION
+    refused = "In a follow-up you cannot read the person's own appointments, mails and chats"
+    assert refused in _MISSION
     assert "not in a follow-up" in OWN_FIND.description

@@ -12,11 +12,14 @@ import pytest
 
 from oc8 import models as m
 from oc8.auth.provider import get_identity_provider
+from oc8.capas import contributions
+from oc8.capas.contributions import PluginContributions
 from oc8.db.session import bind_member
 from oc8.world.own import read as own_read
 from oc8.world.own.contract import OwnProblem
 from tests.connections.helpers import api, headers, install
 from tests.world.chart import NOW, Chart
+from tests.world.own.feed import Feed
 from tests.world.own.rows import entry, login, source
 from tests.world.source import ADMIN
 from tests.world.test_lent import _asker, _hanging
@@ -115,6 +118,7 @@ async def test_the_page_knows_every_problem(chart: Chart) -> None:
         "no_answer": "not_reachable",
         "busy": "not_reachable",
         "no_mailbox": "no_mailbox",
+        "no_service": "no_service",
         "not_enabled": "failed",
         "something new": "failed",
         None: None,
@@ -149,6 +153,48 @@ async def test_on_and_off(chart: Chart) -> None:
             row = await db.get_one(m.WorldOwnSource, of.id)
             row.state = "live"
         assert await _get(chart, "/own/entries") == NOTHING
+
+
+async def test_a_look_is_for_ones_own_alone(chart: Chart) -> None:
+    async with api() as client:
+        await install(client, headers(chart.acme.tenant, ADMIN, "org_admin"), "microsoft365")
+        contrib = PluginContributions("microsoft365")
+        fits = {"provider": "microsoft", "when_looked_at": True}
+        contrib.add_own_feed("teams", Feed(), **fits)
+        before = dict(contributions._catalogue)
+        contributions.record(contrib)
+    try:
+        anna, ben = await chart.person("anna"), await chart.person("ben")
+        later = dt.datetime.now(dt.UTC) + DAY
+        theirs = {
+            who: await _source(chart, who, feed="teams", next_at=later) for who in (anna, ben)
+        }
+        mails = await _source(chart, anna, account="mails", feed="mail", next_at=later)
+        subject, provider = "anna@acme.test", get_identity_provider()
+
+        async def due() -> set[uuid.UUID]:
+            rows = [await _row(chart, of) for of in (*theirs.values(), mails)]
+            return {row.id for row in rows if row.next_at is None}
+
+        async with api() as client:
+            for kind, status in (("agent", 403), ("plugin", 404)):
+                token = provider.mint(
+                    tenant_id=chart.acme.tenant, subject=subject, role="org_admin", kind=kind
+                )
+                sent = {"Authorization": f"Bearer {token}"}
+                got = await client.post(f"{WORLD}/own/look", headers=sent)
+                assert got.status_code == status, kind
+            assert (await client.post(f"{WORLD}/own/look")).status_code in (401, 403)
+        assert (await _call(chart, "POST", "/own/look", "nobody", "org_admin")).status_code == 404
+        assert await due() == set()
+        named = {"memberId": str(ben), "member_id": str(ben)}
+        got = await _call(chart, "POST", "/own/look", params=named, json=named)
+        assert (got.status_code, got.content) == (204, b"")
+        assert got.headers["Cache-Control"] == "no-store"
+        assert await due() == {theirs[anna].id}
+    finally:
+        contributions._catalogue.clear()
+        contributions._catalogue.update(before)
 
 
 async def test_a_source_of_somebody_else_is_none(chart: Chart) -> None:
@@ -200,6 +246,18 @@ async def test_an_entry(chart: Chart) -> None:
         ],
         "cursor": None,
     }
+
+
+async def test_a_chat_is_an_entry_of_its_own_kind(chart: Chart) -> None:
+    of = await _source(chart, await chart.person("anna"))
+    met = await _entry(chart, of, title="Lunch")
+    talked = await _entry(chart, of, MAX, kind="chat", title="", ends_at=None)
+    told = {}
+    for kind in (None, "chat", "mail"):
+        found = await _get(chart, "/own/entries", **({"kind": kind} if kind else {}))
+        told[kind] = {(one["id"], one["kind"]) for one in found["entries"]}
+    chat = (str(talked), "chat")
+    assert told == {None: {(str(met), "appointment"), chat}, "chat": {chat}, "mail": set()}
 
 
 async def test_nobody_can_name_another_member(chart: Chart) -> None:
@@ -483,6 +541,7 @@ async def test_no_answer_stays_in_a_cache(chart: Chart) -> None:
         ("GET", "/own/entries?limit=x", "member", 422),
         ("POST", f"/own/sources/{uuid.uuid4()}/on", "member", 404),
         ("POST", "/own/entries", "member", 405),
+        ("POST", "/own/look", "member", 204),
         ("GET", "/own/nothing", "member", 404),
         ("GET", "/state", "member", 200),
         ("GET", "/search?q=kunde", "member", 200),

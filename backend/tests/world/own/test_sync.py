@@ -29,6 +29,7 @@ from oc8.world.own.contract import (
     Busy,
     LoginRefused,
     NoMailbox,
+    NoSuchService,
     OwnChange,
     OwnGone,
     OwnToken,
@@ -1021,6 +1022,8 @@ async def test_no_failure_quotes_an_entry(
         patched.setattr("oc8.notifications.events.notify", no_notice)
         own.feed.before = _raising(LoginRefused(MARKER))
         await fail()
+    own.feed.before = _raising(NoSuchService(MARKER))
+    await fail()
     # It did fail each time.
     assert set(problems) == {
         "unreachable",
@@ -1029,6 +1032,7 @@ async def test_no_failure_quotes_an_entry(
         "login_refused",
         "scope_missing",
         "no_mailbox",
+        "no_service",
     }
     assert "RuntimeError" in caplog.text and "failed" in caplog.text
     notices = " ".join(f"{one.title} {one.body}" for one in await own.notices())

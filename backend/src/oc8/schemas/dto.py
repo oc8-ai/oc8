@@ -4234,23 +4234,25 @@ class WorldStateDTO(CamelModel):
     may_correct: bool
     #: The kinds they may see records of, not those there are any of.
     kinds: list[str]
-    #: They have calendars or mails of their own here (`/world/own`), seen by nobody else.
+    #: They have calendars, mails or chats of their own here (`/world/own`), seen by nobody else.
     own: bool
 
 
-#: Why one's own calendar or mailbox is not read, by what helps: to sign in again, to
-#: agree to more while doing so, to choose another account; the rest is tried again.
+#: Why something of one's own is not read, by what helps: to sign in again, to agree to
+#: more while doing so, to choose another account; `no_service` is no fault, the account
+#: just has none; the rest is tried again.
 OwnTrouble = Literal[
     "login_refused",
     "scope_missing",
     "no_mailbox",
+    "no_service",
     "not_reachable",
     "failed",
 ]
 
 
 class OwnSourceDTO(CamelModel):
-    """One calendar or mailbox of the person who asks."""
+    """One calendar, mailbox or list of chats of the person who asks."""
 
     id: uuid.UUID
     feed: str
@@ -4277,11 +4279,13 @@ class OwnThingDTO(CamelModel):
 
 
 class OwnEntryDTO(CamelModel):
-    """An appointment or a mail of the person who asks: its headers, never a text of it."""
+    """An appointment, a mail or a chat of the person who asks: its headers, never a text
+    of it."""
 
     id: uuid.UUID
-    kind: Literal["appointment", "mail"]
+    kind: Literal["appointment", "mail", "chat"]
     title: str
+    #: Of a chat the time of its last message.
     #: Of an all-day one midnight UTC of its first day and of the day after its last.
     starts_at: datetime
     ends_at: datetime | None

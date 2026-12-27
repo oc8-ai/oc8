@@ -1,4 +1,4 @@
-"""`own_find`: the asker's own appointments and mails, for their Oscar (`own.whose`). It is
+"""`own_find`: the asker's own appointments, mails and chats, for their Oscar (`own.whose`). It is
 asked, marked, fenced and cited as the tools of the map are (`world.tools`)."""
 
 from __future__ import annotations
@@ -20,10 +20,11 @@ from oc8.world.own import read as own_read
 from oc8.world.sight import WorldSight
 from oc8.world.telling import clean, filled
 
-_KINDS: Final = ("appointment", "mail")
+_KINDS: Final = ("appointment", "mail", "chat")
 #: What is asked for: more than has room.
 _MOST: Final = 25
 _MOST_PEOPLE: Final = 8
+_MOST_NAMED: Final = 3
 #: Without the account's name: also an answer that finds nothing says it (`own.read`).
 _NOT_ALL_HERE: Final = {
     "filling": "An account of theirs is still being read for the first time: something may be "
@@ -67,6 +68,9 @@ async def find(
             with_map=with_map,
         )
         states = await sources.not_all_here(db, tenant_id=run.tenant_id, member_id=member_id)
+        read_at = None
+        if not kinds or "chat" in kinds:
+            read_at = await sources.chats_read_at(db, tenant_id=run.tenant_id, member_id=member_id)
         ordered = f"Sorted by when they begin, {'the next' if ahead else 'the latest'} first."
         return Told(
             found.made_from,
@@ -74,6 +78,7 @@ async def find(
             more=found.next is not None,
             notes=[
                 *([ordered] if found.entries else []),
+                *([_as_of(read_at, zone)] if read_at is not None else []),
                 *(said for state, said in _NOT_ALL_HERE.items() if state in states),
             ],
         )
@@ -85,6 +90,14 @@ async def find(
             "the search took too long, which says nothing of what is there. Please narrow it "
             "down: fewer or longer words, or a shorter time with `since` and `until`"
         ) from None
+
+
+def _as_of(read_at: dt.datetime, zone: dt.tzinfo) -> str:
+    at = read_at.astimezone(zone).isoformat(timespec="minutes")
+    return (
+        f"Chats are not read all the time: their list is from {at}. Say so when it matters "
+        "whether there is something newer."
+    )
 
 
 def _kinds(raw: Any) -> list[str]:
@@ -117,7 +130,7 @@ def _entry(one: own_read.OwnEntry, member_id: uuid.UUID, zone: dt.tzinfo) -> dic
         **{
             CITE_FIELD: Source(
                 record_key(OWN_SYSTEM, str(member_id), one.kind, str(one.id)),
-                title or one.kind,
+                title or (_names(one) if one.kind == "chat" else "") or one.kind,
                 one.url or "",
                 clean(one.account),
                 frozenset({OWN_MARK(member_id)}),
@@ -125,6 +138,12 @@ def _entry(one: own_read.OwnEntry, member_id: uuid.UUID, zone: dt.tzinfo) -> dic
             )
         },
     )
+
+
+def _names(one: own_read.OwnEntry) -> str:
+    """What a chat without a topic goes by."""
+    named = [clean(who.name) or clean(who.mail) for who in one.people]
+    return ", ".join([name for name in named if name][:_MOST_NAMED])
 
 
 def _when(one: own_read.OwnEntry, zone: dt.tzinfo) -> dict[str, Any]:
