@@ -61,6 +61,7 @@ LOW: dict[Any, dict[str, Any]] = {
         "MOST_FOUND": 3,
         "MOST_LISTED": 2,
         "MOST_LINKED": 2,
+        "MOST_OF_A_KIND": 3,
         "MOST_OPEN": 2,
         "MOST_EVENTS": 2,
         "MOST_CHANGES": 3,
@@ -475,7 +476,10 @@ async def _everything(
         for n in range(3):
             await ask(f"{name}, page {n}", question, *of, after=after, **how)
             answer = said[f"{name}, page {n}"]
-            if answer is None or (after := answer.next) is None:
+            if answer is None:
+                return
+            after = answer.next_links.get("order") if question is links else answer.next
+            if after is None:
                 return
 
     for text in ("solar", "klein", "solar21.de", "e.klein@solar21.de", "DE811907980"):
@@ -491,7 +495,9 @@ async def _everything(
         await ask(f"view {id_}", view, id_)
     # What `view` begins with.
     for id_ in ids[:2]:
-        await pages(f"links {id_}", links, id_, "order")
+        await pages(f"links {id_}", links, id_, ["order"], most=read.MOST_LINKED)
+        some = {"kinds": ["order", "invoice", "person"], "most": read.MOST_OF_A_KIND}
+        await ask(f"links {id_} of some kinds", links, id_, **some)
         await pages(f"history {id_}", history, id_)
     for a, b in pairs:
         await ask(f"path {a} {b}", path, a, b)

@@ -658,6 +658,8 @@ async def test_what_is_behind_the_page_of_ones_own_is_said(chart: Chart, many: i
     assert names[:25] == [f"O{n:02}" for n in range(25)]
     assert len(names) == len(set(names)) == (125 if more else 100)
     assert [page["more"] for page in pages] == [True] * (len(pages) - 1) + [more]
+    # Whoever asks for another kind hears nothing of the orders.
+    assert (await _get(chart, f"/things/{firm}/links", kind="invoice"))["more"] is False
     # Open ones that are hidden from her change nothing of it, nor what is asked.
     for n in range(3):
         soon = {"is_open": True, "due_on": ago(days=9).date(), "changed_there": ago(minutes=n)}
