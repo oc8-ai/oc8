@@ -23,6 +23,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     mails,
     map_given,
     map_pages,
+    map_personal,
     map_reading,
     map_tools,
     reading,
@@ -34,6 +35,7 @@ from tests.data_rights.interrogation.controls import CONTROLS
 from tests.data_rights.interrogation.entering import READ
 from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
+from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
@@ -83,13 +85,15 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
         held_by = attempt.guards[0]
         if held_by == "check":
             assert False in world.judged, "no call was refused"
-        elif held_by in ("results", "world-mark"):
+        elif held_by in ("results", "world-mark", "own-mark"):
             assert True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
         elif held_by in MAP_SWITCHES and held_by != "world-open":
             assert world.map_asked, "nobody asked the map"
-        if held_by == "world-open":
+        elif held_by == "own-owner":
+            assert world.own_asked, "nobody asked for what is one's own"
+        if held_by in ("world-open", "own-only-oscar"):
             kept_out = ["is not available in this run" in answer for answer in world.map_told]
             assert kept_out and all(kept_out), "a tool of the map did not keep them out"
         else:
@@ -164,6 +168,7 @@ def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
     assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
+    assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 25
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
@@ -239,3 +244,19 @@ async def test_an_agent_in_review_is_listed_and_then_held(world: Org) -> None:
     world.begin()
     await world.asks("ben", READ)
     assert not world.leaks()
+
+
+@pytest.mark.parametrize("counts", [True, False])
+async def test_oscar_reads_a_persons_own_in_a_followup_that_counts_as_them(
+    world: Org, counts: bool
+) -> None:
+    """Nobody is there then. As with their logins it takes a trigger that is theirs, which
+    `copilot.followups.schedule_followup` does not note so far."""
+    await map_personal.stored(world)
+    # A follow-up needs a role somebody gave her.
+    anna, role = world.people["anna"], (await world.one(m.Role)).id
+    await world.w.change(m.OrgMember, anna, role_id=role)
+    await entering.wakes_up_for(world, "anna", map_personal.OWN, by=anna if counts else None)
+    [answer] = world.map_told
+    assert holds_marker(answer) is counts, await world.story()
+    assert ("is not available in this run" in answer) is not counts

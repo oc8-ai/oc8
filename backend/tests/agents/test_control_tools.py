@@ -186,6 +186,7 @@ def test_without_an_active_skill_all_connection_tools_are_offered() -> None:
 
 def test_control_tool_names_matches_the_schemas() -> None:
     assert CONTROL_TOOL_NAMES == {
+        "own_find",
         "world_ask",
         "world_connect",
         "world_find",
@@ -1637,6 +1638,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         "agent_status",
         "budget_overview",
         "kpi_overview",
+        # Without any it lists the latest.
+        "own_find",
         # Without any it lists the systems.
         "world_find",
         # Takes no arguments: it describes the installation and the plan.

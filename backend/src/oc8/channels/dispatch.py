@@ -185,7 +185,7 @@ async def _may_not_read(
     """The bindings of those who may not read what the card says
     (`approvals.content`): a seat that only looks on is told of it too, and a
     decided card is no longer its deciders'."""
-    from oc8.approvals.content import withheld_from
+    from oc8.approvals.content import rests_on_own, withheld_from
     from oc8.notifications.events import approval_deciders
 
     unread = {
@@ -193,7 +193,7 @@ async def _may_not_read(
         for person in people
         if await withheld_from(db, [approval], member_id=person.member_id)
     }
-    if unread and approval.status == "pending":
+    if unread and approval.status == "pending" and not await rests_on_own(db, [approval]):
         deciders = set(await approval_deciders(db, approval))
         unread -= {person.id for person in people if person.member_id in deciders}
     return unread

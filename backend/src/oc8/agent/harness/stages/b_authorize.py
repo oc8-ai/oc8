@@ -47,7 +47,7 @@ from oc8.guardrails.subjects import Subject, strictest, subjects
 from oc8.memory.policy import authorize_memory_write
 from oc8.memory.router import MAX_MEMORY_CONTENT_LENGTH
 from oc8.modelrouter import ToolCall
-from oc8.world.tool_schemas import WORLD_TOOL_NAMES
+from oc8.world.tool_schemas import MAP_TOOL_NAMES
 
 #: No lookup was made for the call: every record field is doubt.
 NO_RECORD_VALUES: Mapping[tuple[str, str], FieldValue] = MappingProxyType({})
@@ -303,7 +303,7 @@ def authorize(
         # run's own chat, for its owner only (`_chat_of_owner_run`). Falling
         # through would audit every read as a denial.
         return Decision(Effect.ALLOW)
-    if tc.name in WORLD_TOOL_NAMES:
+    if tc.name in MAP_TOOL_NAMES:
         # The map belongs to no connection: the tool looks up who asks and what
         # they may see (`oc8.world.tools`). As read_context for the audit.
         return Decision(Effect.ALLOW)

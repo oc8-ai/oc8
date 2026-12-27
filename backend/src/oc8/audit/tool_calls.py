@@ -8,7 +8,8 @@ for a chat run, the chat, so an admin can trace a call to where it came from.
 The result event carries the outcome and the duration and nothing else: a tool
 result can hold customer data or secrets, and the chain cannot be redacted
 afterwards. For the same reason the call event leaves out the arguments of the
-tools of the company overview (`told_arguments`): they are what somebody looked for.
+tools of the company overview and of what is a member's own (`told_arguments`):
+they are what somebody looked for.
 """
 
 from __future__ import annotations
@@ -21,14 +22,14 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.audit.chain import append_event
-from oc8.world.tool_schemas import WORLD_TOOL_NAMES
+from oc8.world.tool_schemas import MAP_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
 #: Core tools whose arguments the audit does not tell. All calls of them: which one
 #: turns out private is known only after the answer, and leaving the words out of
 #: those alone would tell which they are.
-OWN_TOOL_NAMES: Final = WORLD_TOOL_NAMES
+OWN_TOOL_NAMES: Final = MAP_TOOL_NAMES
 
 
 def told_arguments(

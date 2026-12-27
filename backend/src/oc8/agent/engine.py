@@ -244,7 +244,7 @@ from oc8.guardrails.compare import FieldValue
 from oc8.hooks.bus import dispatch_filter
 from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
-from oc8.memory.router import write_memory
+from oc8.memory.router import NOT_OF_ONES_OWN, keeps_nothing_of, write_memory
 from oc8.metering import check_budget, record_usage, trigger_budget_hard_stop
 from oc8.metering.usage import usage_member_id
 from oc8.modelrouter import (
@@ -4059,6 +4059,13 @@ async def run_agent(
                         # A temporary chat keeps no notes -- refused here, before
                         # a company write could park the run for an approval.
                         decision = Decision(Effect.DENY, NO_MEMORY_REFUSAL)
+                    if (
+                        tc.name == auth_tc.name == MEMORY_WRITE.name
+                        and decision.effect is not Effect.DENY
+                        and await keeps_nothing_of(db, agent, run_id)
+                    ):
+                        # Likewise: the card would show the words.
+                        decision = Decision(Effect.DENY, NOT_OF_ONES_OWN)
                     if tc.id in file_refusals:
                         decision = Decision(Effect.DENY, file_refusals[tc.id])
                     if direct_call and decision.effect is not Effect.DENY:

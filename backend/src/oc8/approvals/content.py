@@ -2,9 +2,10 @@
 
 A card quotes the work that raised it, so its words are for whoever may read
 that work (`data_rights.results`), and for whoever may decide it while it
-waits: nobody decides blind. Everybody else who sees the card learns its kind,
-agent, department, state and times, and who decided it. This only withholds;
-whether somebody sees a card at all is `approvals.repo`'s to say.
+waits: nobody decides blind. The one exception is what is somebody's own, their
+appointments and mails (`rests_on_own`): that is told to nobody else. Everybody else
+who sees the card learns its kind, agent, department, state and times, and who
+decided it. This only withholds; whether somebody sees a card at all is `approvals.repo`'s to say.
 
 Every place that sends a card or its words asks here."""
 
@@ -32,6 +33,7 @@ from oc8.data_rights.touched import (
 )
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
+from oc8.world.own import holds_own
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +143,24 @@ async def withheld_from(
     )
 
 
+async def rests_on_own(
+    db: AsyncSession, cards: Sequence[m.ApprovalRequest]
+) -> frozenset[uuid.UUID]:
+    """Those of `cards` whose work was told of a member's own appointments or mails. Who
+    is not that member never reads them, not to decide them either."""
+    work = await _work_behind(db, cards)
+    found: set[uuid.UUID] = set()
+    for card in cards:
+        flow_run = work.flow_runs.get(work.flows[card.id]) if card.id in work.flows else None
+        of_card = _Work(
+            runs={card.id: work.runs[card.id]} if card.id in work.runs else {},
+            flow_runs={flow_run.id: flow_run} if flow_run is not None else {},
+        )
+        if holds_own((await _mark_of(db, of_card)).entries):
+            found.add(card.id)
+    return frozenset(found)
+
+
 async def hidden_cards(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest], *, reader: DecisionActor | None
 ) -> frozenset[uuid.UUID]:
@@ -156,11 +176,12 @@ async def hidden_cards(
     # Once for all the cards alike, not per card: this is all of a card that
     # `decision_refusal` looks at.
     decides: dict[tuple[object, ...], bool] = {}
+    own = await rests_on_own(db, [c for c in cards if c.id in withheld and c.status == "pending"])
     hidden: set[uuid.UUID] = set()
     for card in cards:
         if card.id not in withheld:
             continue
-        if card.status == "pending":
+        if card.status == "pending" and card.id not in own:
             alike = (
                 card.department_id,
                 card.action_type,

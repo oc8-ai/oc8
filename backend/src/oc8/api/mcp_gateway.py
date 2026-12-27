@@ -192,7 +192,7 @@ from oc8.skills.runtime import (
 )
 from oc8.world import touches
 from oc8.world.overview import overview_for, with_overview
-from oc8.world.tool_schemas import WORLD_TOOL_NAMES, offered_of
+from oc8.world.tool_schemas import MAP_TOOL_NAMES, offered_of
 from oc8.world.tools import world_tools_for
 
 logger = logging.getLogger(__name__)
@@ -1345,7 +1345,7 @@ async def _call_tool(
         READ_CONTEXT.name,
         SEARCH_CHAT_FILES.name,
         READ_CHAT_FILE.name,
-        *WORLD_TOOL_NAMES,
+        *MAP_TOOL_NAMES,
     ):
         task = await _run_task(
             db,

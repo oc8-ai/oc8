@@ -304,13 +304,19 @@ class _Granted:
 
 
 async def world_sight(
-    db: AsyncSession, *, asker: Asker, agent: m.Agent | None, own_login: bool
+    db: AsyncSession,
+    *,
+    asker: Asker,
+    agent: m.Agent | None,
+    own_login: bool,
+    through_oscar: bool = False,
 ) -> WorldSight:
     """What `asker` sees, `agent` asking for them. Without a person it is what the
     agent's department has, or outside people are told by it.
 
     `own_login`: whether this question may use the person's own login. Yes where they
-    ask themselves; for a run what `asker_with_own_login` says of it."""
+    ask themselves; for a run what `asker_with_own_login` says of it. `through_oscar`:
+    whether a run's question may be for what is their own (`own.whose`)."""
     from oc8.authz.scope import scope_for_member
 
     tenant_id = await _tenant(db)
@@ -380,7 +386,10 @@ async def world_sight(
         kinds=shown,
         own=own,
         member_id=member.id if member is not None else None,
-        themselves=member is not None and themselves and own_login,
+        themselves=member is not None
+        and own_login
+        and themselves
+        and (agent is None or through_oscar),
         marks=frozenset(marks),
         shows=frozenset(shows),
         places=places,

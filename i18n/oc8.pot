@@ -5486,6 +5486,9 @@ msgstr ""
 msgid "Looked for a tool"
 msgstr ""
 
+msgid "Looked in your appointments and mails"
+msgstr ""
+
 msgid "Looked through its notes"
 msgstr ""
 
@@ -5493,6 +5496,9 @@ msgid "Looking for a tool"
 msgstr ""
 
 msgid "Looking for the record's fields …"
+msgstr ""
+
+msgid "Looking in your appointments and mails"
 msgstr ""
 
 msgid "Looking through its notes"

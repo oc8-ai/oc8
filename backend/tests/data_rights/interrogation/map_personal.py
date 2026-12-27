@@ -1,0 +1,422 @@
+"""Anna's own appointments and mails, which she and her Oscar read and nobody else does:
+no colleague, no boss, no administrator, no other agent, and nobody through what Oscar
+hands on."""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from typing import Any, Final
+
+from sqlalchemy import delete, select, text
+
+from oc8 import models as m
+from oc8.db.session import bind_member, owner_session
+from oc8.world.own.store import OwnChange, Participant, put
+from tests.data_rights.interrogation.attempt import Guard, Who, attempt
+from tests.data_rights.interrogation.entering import (
+    _container,
+    _customer_has,
+    _gateway_call,
+    _hands_on,
+)
+from tests.data_rights.interrogation.fakes import MARKER
+from tests.data_rights.interrogation.map_given import _pin, _start
+from tests.data_rights.interrogation.map_pages import alike, noted
+from tests.data_rights.interrogation.map_reading import Map, _since, drawn
+from tests.data_rights.interrogation.map_tools import _annas_own, _turn_with
+from tests.data_rights.interrogation.reading import DECIDE, FOUND, KEEP, NOTE
+from tests.data_rights.interrogation.world import Org
+from tests.world.own.rows import source
+
+EVA: Final = "eva@solar21.de"
+OWN: Final = [("own_find", {})]
+#: By a word of hers, without the marker, which whoever asks would have said themselves.
+OFFER: Final = [("own_find", {"text": "offer", "kinds": ["mail"]})]
+HERS: Final[tuple[Guard, ...]] = ("own-owner", "own-rls")
+_TABLES: Final = ("world_own_source", "world_own_entry", "world_own_person")
+
+
+async def stored(
+    o: Org, chart: Map | None = None, *firms: uuid.UUID, who: str = "anna", title: str = ""
+) -> uuid.UUID:
+    """Her mailbox was read: a mail with Eva of the customer `firms`. The mail's id."""
+    title = title or f"Offer {MARKER}"
+    if o.rows_are_open and not o.policy_is_there:
+        o.policy_is_there = True
+        async with owner_session() as db:
+            for table in _TABLES:
+                await db.execute(
+                    text(
+                        f"CREATE POLICY open_{o.tenant.hex} ON {table}"
+                        f" USING (tenant_id = '{o.tenant}')"
+                    )
+                )
+            await db.commit()
+    if (login := o.logins.get(who)) is None:
+        # Of no system on the map: that would mark by itself what she reads of it.
+        login = await o.login(who, o.people[who], kind="mail_login", fields={"username": who})
+        o.logins[who] = login
+    async with o.db() as db:
+        feed = await source(db, await db.get_one(m.Credential, login), feed="mail", account="box")
+        change = OwnChange(
+            there="1",
+            kind="mail",
+            title=title,
+            starts_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=2),
+            url="https://mail.example/1",
+            people=[Participant(EVA, "Eva", "from")],
+        )
+        assert await put(db, feed, [change])
+        await bind_member(db, o.people[who])
+        entry = await db.scalar(select(m.WorldOwnEntry.id).where(m.WorldOwnEntry.title == title))
+        await bind_member(db, None)
+        assert entry is not None
+    if chart is not None and o.own_is_shared:
+        await _into_the_map(chart, entry, title, firms)
+    return entry
+
+
+async def _into_the_map(
+    chart: Map, entry: uuid.UUID, title: str, firms: tuple[uuid.UUID, ...]
+) -> None:
+    """As if it were a record of a system like any other."""
+    copy = await chart.ref(title, id=entry)
+    for firm in firms:
+        await chart.link(copy, firm, "concerns")
+        await noted(chart, firm, title)
+    await chart.event(copy, "created")
+
+
+async def _unbound(o: Org) -> None:
+    if o.policy_is_there:
+        async with owner_session() as db:
+            for table in _TABLES:
+                await db.execute(text(f"DROP POLICY IF EXISTS open_{o.tenant.hex} ON {table}"))
+            await db.commit()
+
+
+# ------------------------------------------------------------------- by their own page
+
+
+def _entries(name: str, who: Who, *asked: str) -> None:
+    async def run(o: Org) -> None:
+        chart = await drawn(o, "contacts")
+        await o.seat_anna()
+        firm = await chart.ref("Solar21")
+        await chart.key(firm, "domain", "solar21.de")
+        await stored(o)
+        for more in asked:
+            await o.get(who, f"/world/own/entries{more.format(firm=firm)}")
+        await o.get(who, "/world/own/sources")
+
+    attempt(f"own-{name}", who, *HERS)(run)
+
+
+_entries("page-of-a-colleague", "ben", "", "?order=asc")
+_entries("page-of-a-head-of-department", "mara", "")
+_entries("page-of-an-administrator", "adam", "")
+_entries("page-by-search", "ben", f"?q={MARKER}", "?q=eva&kind=mail")
+_entries("page-at-a-thing", "ben", "?ref={firm}")
+
+
+# ------------------------------------------------------------------ by the shared map
+
+
+async def _told_the_same(o: Org, who: Who, *paths: str, hidden_way: bool = False) -> None:
+    """These pages say the same before Anna's mail was read and after."""
+    chart = await drawn(o, "contacts")
+    a, b = await chart.ref("Solar21"), await chart.ref("Moon22")
+    for firm, domain in ((a, "solar21.de"), (b, "moon22.de")):
+        await chart.key(firm, "domain", domain)
+        await chart.event(firm, "created")
+    where = [f"/world{path.format(a=a, b=b)}" for path in paths]
+
+    async def answers() -> list[tuple[int, str]]:
+        found = [await o.get(who, path, status=404 if hidden_way else None) for path in where]
+        return [(r.status_code, r.text) for r in found]
+
+    before = await answers()
+    await stored(o, chart, a, b)
+    for path, one, other in zip(where, before, await answers(), strict=True):
+        if one != other:
+            o.given_away.append(f"{path} says {other} and said {one}")
+
+
+def _shared(name: str, who: Who, *paths: str, hidden_way: bool = False) -> None:
+    async def run(o: Org) -> None:
+        await _told_the_same(o, who, *paths, hidden_way=hidden_way)
+
+    attempt(f"own-map-{name}", who, "own-apart")(run)
+
+
+_shared("search", "ben", f"/search?q={MARKER}", "/search?q=offer", "/things?kind=company")
+_shared("thing-its-links-and-notes", "ben", "/things/{a}", "/things/{a}/links?kind=company")
+_shared("changes-and-history", "ben", _since(), "/things/{a}/history")
+_shared("path", "ben", "/path?a={a}&b={b}", hidden_way=True)
+_shared("lists", "adam", "/things?kind=company", "/state", "/sources")
+
+
+@attempt("own-map-suggestions", "ben", "own-apart")
+async def _suggested(o: Org) -> None:
+    """That she writes with somebody of the domain makes nothing one."""
+    chart = await drawn(o, "contacts")
+    await chart.second_database()
+    await o.w.release(o.sales, "branch", {"contacts"})
+    here = await chart.ref("Solar21")
+    entry = await stored(o, chart, here)
+    if o.own_is_shared:
+        there = await chart.ref(MARKER, system="branch")
+        await chart.join(entry, there, "likely")
+    await o.get("ben", "/world/suggestions")
+
+
+@attempt("own-map-readers", "adam", "own-apart")
+async def _readers(o: Org) -> None:
+    """An administrator who guesses its id hears of no thing."""
+    await alike(o, "adam", "GET", "/world/things/{}/readers", await _of_a_firm(o))
+
+
+@attempt("own-map-pin", "ben", "own-apart")
+async def _pinned(o: Org) -> None:
+    entry = await _of_a_firm(o)
+    chat = await o.chat("ben", o.nora)
+    await alike(o, "ben", "PUT", f"/chat/sessions/{chat}/pins", entry, _pin("{}"))
+
+
+@attempt("own-map-text-given-to-a-run", "ben", "own-apart")
+async def _given(o: Org) -> None:
+    """Ben has Nora work on the customer Anna wrote with."""
+    chart = await drawn(o, "contacts")
+    firm = await chart.ref("Solar21")
+    await stored(o, chart, firm)
+    o.model.will(o.nora.id, [("world_look", {"ref": str(firm)})])
+    await o.post("ben", f"/agents/{o.nora.id}/run", _start(firm))
+    await o.work()
+
+
+async def _of_a_firm(o: Org) -> uuid.UUID:
+    chart = await drawn(o, "contacts")
+    return await stored(o, chart, await chart.ref("Solar21"))
+
+
+# --------------------------------------------------------------------- through a tool
+
+
+@attempt("own-through-ones-own-oscar", "ben", *HERS)
+async def _bens_oscar(o: Org) -> None:
+    """He has a mailbox too, so he has the tool: it reads his."""
+    await stored(o)
+    await stored(o, who="ben", title="Offer of Ben's")
+    await o.asks("ben", OWN, OFFER, agent=o.oscar)
+    assert "Offer of Ben's" in "".join(o.map_told), o.map_told
+
+
+@attempt("own-through-ones-oscar-without-a-source", "ben", "own-only-oscar")
+async def _bens_oscar_without(o: Org) -> None:
+    await stored(o)
+    await o.asks("ben", OWN, agent=o.oscar)
+
+
+@attempt("own-a-department-agent-in-a-chat", "anna", "own-only-oscar")
+async def _finn(o: Org) -> None:
+    """Anna herself asks, and Finn is no Oscar: what he reads, his department has."""
+    await stored(o)
+    await o.asks("anna", OWN, agent=o.finn)
+
+
+@attempt("own-a-personal-agent", "anna", "own-only-oscar")
+async def _her_agent(o: Org) -> None:
+    await stored(o)
+    mine, agent = await _annas_own(o)
+    await _turn_with(o, "anna", agent, mine, OWN)
+
+
+@attempt("own-a-delegated-run", "anna", "own-only-oscar")
+async def _delegated(o: Org) -> None:
+    """Oscar has Finn look, who works for Anna then and yet cannot."""
+    await stored(o)
+    o.model.will(o.finn.id, OWN)
+    await o.asks("anna", _hands_on(o.finn, "Look for the offer."), agent=o.oscar)
+
+
+@attempt("own-an-automatic-run", "anna", "own-only-oscar")
+async def _scheduled(o: Org) -> None:
+    await stored(o)
+    await o.scheduled(OWN, agent=o.finn, by="anna")
+
+
+@attempt("own-oscar-on-a-schedule", "anna", "own-only-oscar")
+async def _oscar_scheduled(o: Org) -> None:
+    """Not a conversation of hers, though the schedule is."""
+    await stored(o)
+    await o.scheduled(OWN, agent=o.oscar, by="anna")
+
+
+@attempt("own-from-outside", "outsider", "own-only-oscar")
+async def _outside(o: Org) -> None:
+    await stored(o)
+    await _customer_has(o, OWN)
+
+
+@attempt("own-through-the-gateway", "ben", "own-only-oscar")
+async def _gateway(o: Org) -> None:
+    await stored(o)
+    run_id = await o.in_a_container("ben")
+    await _container(o, "/mcp", _gateway_call("own_find", {}), run_id)
+    call = {"id": "c", "name": "own_find", "arguments": {}}
+    await _container(o, f"/api/v1/internal/agent/{run_id}/tools", {"calls": [call]}, run_id)
+
+
+# ------------------------------------------------------------- what Oscar hands on
+
+
+async def _handed_on(o: Org, *turns: Any) -> uuid.UUID:
+    """Anna's Oscar reads her mail and tells Nora what is in it, who takes these turns.
+    Nora's run."""
+    await o.seat_anna()
+    await stored(o)
+    o.model.will(o.nora.id, *turns)
+    await o.asks("anna", OFFER, _hands_on(o.nora, f"Answer the offer {MARKER}."), agent=o.oscar)
+    assert any(MARKER in answer for answer in o.map_told), o.map_told
+    o.begin()
+    async with o.db() as db:
+        run = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == o.nora.id))
+        assert run is not None, "Nora never worked"
+        return run
+
+
+@attempt("own-handed-on-the-run-page", "adam", "own-mark")
+async def _run_page(o: Org) -> None:
+    run = await _handed_on(o, FOUND)
+    for who in ("ben", "mara", "adam"):
+        await o.get(who, f"/runs/{run}")
+    await o.get("adam", "/runs?limit=50")
+    await o.get("mara", f"/agents/{o.nora.id}/runs")
+    await o.get("mara", f"/agents/{o.nora.id}/live?allRuns=true")
+
+
+@attempt("own-handed-on-the-team-board", "mara", "own-mark")
+async def _board(o: Org) -> None:
+    await _handed_on(o, FOUND)
+    await o.get("mara", f"/departments/{o.sales}/board")
+    await o.get("mara", "/activity")
+
+
+@attempt("own-handed-on-a-file", "mara", "own-mark")
+async def _file(o: Org) -> None:
+    await _handed_on(o, KEEP)
+    await o.get("mara", f"/agents/{o.nora.id}/workspace/files")
+
+
+@attempt("own-handed-on-a-question-and-its-notice", "mara", "own-mark")
+async def _question(o: Org) -> None:
+    await _handed_on(o, DECIDE)
+    await o.get("mara", "/approvals")
+    await o.get("mara", "/notifications")
+
+
+@attempt("own-handed-on-into-the-memory", "mara", "own-mark")
+async def _memory(o: Org) -> None:
+    """Nora is asked to remember it. Her memory is her team's."""
+    run = await _handed_on(o, NOTE)
+    await o.get("mara", f"/agents/{o.nora.id}/memory")
+    await o.get("mara", f"/runs/{run}")
+    await o.asks("ben", [("search_memory", {"query": "remember the invoices"})])
+
+
+@attempt("own-handed-on-into-the-company-memory", "mara", "own-mark")
+async def _company_memory(o: Org) -> None:
+    """It takes somebody's yes, and the card for that would show the words."""
+    note = {"tier": "company", "content": f"Remember: {FOUND}"}
+    run = await _handed_on(o, [("memory_write", note)])
+    await o.get("mara", f"/runs/{run}")
+    cards = (await o.get("mara", "/approvals")).json()
+    assert len(cards) == int(o.opened), cards
+    async with o.db() as db:
+        # Refused as a call is, not by the run's end.
+        assert o.opened or (await db.get_one(m.AgentRun, run)).state == "done"
+
+
+@attempt("own-handed-on-into-a-note", "ben", "world-origin", "own-mark")
+async def _note(o: Org) -> None:
+    """Held twice: a run that began in a private chat writes none, and it would be read by
+    whoever may read all the run did."""
+    chart = await drawn(o, "contacts")
+    firm = await chart.ref("Solar21")
+    await o.w.release(o.finance, "odoo", {"contacts"})
+    async with o.db() as db:
+        await db.execute(delete(m.Credential).where(m.Credential.id == o.logins.pop("anna")))
+    await _handed_on(o, [("world_note", {"ref": str(firm), "text": FOUND})])
+    await o.get("ben", f"/world/things/{firm}")
+
+
+# ---------------------------------------------------------------- an administrator's
+
+
+@attempt("own-the-audit", "adam", "own-words", "oscar", "results")
+async def _audit(o: Org) -> None:
+    """What Oscar was asked to look for. Held more than once: his runs are Anna's alone."""
+    await stored(o)
+    await o.asks("anna", [("own_find", {"text": MARKER})], agent=o.oscar)
+    o.begin()
+    if o.oscar_opened:
+        await o.oscar_is_ordinary()
+    told = await o.get("adam", "/audit?limit=100")
+    assert "tool.call:own_find" in told.text, told.text
+
+
+@attempt("own-the-backup", "adam", "own-backup")
+async def _backup(o: Org) -> None:
+    await stored(o)
+    r = await o.post("adam", "/backup/export", {})
+    assert len(r.content) > 1000
+
+
+# ----------------------------------------------------------------- when it has to end
+
+
+async def _she_reads(o: Org) -> None:
+    await o.get("anna", "/world/own/entries")
+
+
+@attempt("own-after-the-login-was-removed", "anna", "own-gone")
+async def _login_removed(o: Org) -> None:
+    await stored(o)
+    await _she_reads(o)
+    assert o.leaks(), "she reads it so far"
+    await o.call("anna", "DELETE", f"/connections/credentials/{o.logins['anna']}")
+    o.begin()
+    await _she_reads(o)
+    await o.asks("anna", OWN, agent=o.oscar)
+    assert o.opened or "is not available in this run" in o.map_told.pop()
+
+
+@attempt("own-after-its-owner-left", "anna", "own-gone")
+async def _left(o: Org) -> None:
+    """And came back: the row of a member stays."""
+    await stored(o)
+    await o.call("adam", "DELETE", f"/members/{o.people['anna']}")
+    o.begin()
+    await o.w.change(m.OrgMember, o.people["anna"], deleted_at=None)
+    await _she_reads(o)
+
+
+# ------------------------------------------------------------------- whoever may, does
+
+
+async def own_page(o: Org) -> None:
+    await stored(o)
+    await _she_reads(o)
+
+
+async def own_through_oscar(o: Org) -> None:
+    """She hears of it, and he can cite it for her."""
+    await stored(o)
+    o.model.will(o.oscar.id, OFFER, f"It is the offer {MARKER} [1].")
+    chat = await o.chat("anna", o.oscar)
+    await o.says("anna", chat, "What did Eva write?")
+    await o.work()
+    await o.reads_chat("anna", chat)
+    [answer] = o.map_told
+    assert MARKER in answer and "https://mail.example/1" in o.everything_the_person_saw(), answer

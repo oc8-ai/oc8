@@ -1,0 +1,135 @@
+"""What keeps a member's own appointments and mails to them and their Oscar, one
+protection at a time, and how each is taken away."""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from sqlalchemy import true, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.db.session import bind_member
+
+if TYPE_CHECKING:
+    from tests.data_rights.interrogation.world import Org
+
+#: `owner`: the query asks for the member who reads. `rls`: so does the database.
+#: `only-oscar`: of all runs only those of Oscar in a conversation of theirs ask at all.
+#: `mark`: a run notes that it was told of them. `apart`: nothing of an entry gets into the
+#: shared map. `words`: the audit leaves out what was looked for. `backup`: nor does a
+#: backup have them. `gone`: what a login read goes with it, and with its owner.
+OwnGuard = Literal[
+    "own-owner",
+    "own-rls",
+    "own-only-oscar",
+    "own-mark",
+    "own-apart",
+    "own-words",
+    "own-backup",
+    "own-gone",
+]
+
+
+def without_owner(world: Org) -> None:
+    """The query asks for everybody's."""
+    world.monkeypatch.setattr("oc8.world.own.read._theirs", lambda *_: (true(), true()))
+
+
+def without_rls(world: Org) -> None:
+    """The database shows every row of the organisation (`map_personal.stored`)."""
+    world.rows_are_open = True
+
+
+def without_only_oscar(world: Org) -> None:
+    """Whatever run asks is answered as Anna is."""
+    from oc8.world import asking
+
+    look = asking.world_sight
+
+    async def hers(*_: Any, **__: Any) -> uuid.UUID:
+        return world.people["anna"]
+
+    async def as_anna(*args: Any, **kw: Any) -> Any:
+        sight = await look(*args, **kw)
+        return dataclasses.replace(sight, member_id=world.people["anna"], themselves=True)
+
+    world.monkeypatch.setattr("oc8.world.own.whose.whose_own", hers)
+    world.monkeypatch.setattr(asking, "world_sight", as_anna)
+
+
+def without_mark(world: Org) -> None:
+    """A run does not note that it was told of somebody's own."""
+    from oc8.world import asking
+
+    mark = asking.mark_run
+
+    async def of_the_map_alone(
+        db: AsyncSession, run: m.AgentRun, asker: Any, made_from: Any
+    ) -> None:
+        kept = {entry for entry in made_from if not entry.startswith("oc8/personal")}
+        await mark(db, run, asker, frozenset(kept))
+
+    world.monkeypatch.setattr(asking, "mark_run", of_the_map_alone)
+
+
+def without_apart(world: Org) -> None:
+    """An entry is a record of the map as well (`map_personal.stored`)."""
+    world.own_is_shared = True
+
+
+def without_words(world: Org) -> None:
+    """The audit tells what a tool was asked."""
+    world.monkeypatch.setattr("oc8.audit.tool_calls.OWN_TOOL_NAMES", frozenset())
+
+
+def without_backup(world: Org) -> None:
+    """A backup has every table, and is made by whoever sees every row."""
+    from oc8.backup import tables
+
+    without_rls(world)
+    kept = {name for name in tables.EXCLUDED_TABLES if not name.startswith("world_own")}
+    world.monkeypatch.setattr(tables, "EXCLUDED_TABLES", frozenset(kept))
+
+
+def without_gone(world: Org) -> None:
+    """What a login read outlives it, and so does what a member had who left."""
+
+    async def kept(db: AsyncSession, login: m.Credential) -> None:
+        other = m.Credential(
+            tenant_id=login.tenant_id,
+            name="another",
+            credential_type=login.credential_type,
+            field_values={},
+            secret_refs={},
+            owner_member_id=login.owner_member_id,
+        )
+        db.add(other)
+        await db.flush()
+        assert login.owner_member_id is not None
+        await bind_member(db, login.owner_member_id)
+        source = m.WorldOwnSource
+        of = update(source).where(source.credential_id == login.id)
+        await db.execute(of.values(credential_id=other.id))
+        await bind_member(db, None)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    world.monkeypatch.setattr("oc8.world.own.gone.forget_login", kept)
+    world.monkeypatch.setattr("oc8.world.own.gone.forget_member", nothing)
+
+
+OWN_SWITCHES: Final[dict[OwnGuard, Callable[[Org], None]]] = {
+    "own-owner": without_owner,
+    "own-rls": without_rls,
+    "own-only-oscar": without_only_oscar,
+    "own-mark": without_mark,
+    "own-apart": without_apart,
+    "own-words": without_words,
+    "own-backup": without_backup,
+    "own-gone": without_gone,
+}

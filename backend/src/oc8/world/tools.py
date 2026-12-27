@@ -16,7 +16,7 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, get_args
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +26,6 @@ from oc8.audit import append_event
 from oc8.data_rights.private_work import holds_private_words
 from oc8.data_rights.touched import system_in
 from oc8.db.savepoints import contained
-from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.records.sources import (
     CITE_FIELD,
@@ -39,13 +38,19 @@ from oc8.records.sources import (
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import notes, read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
+from oc8.world.calls import MOST_CHARS, Refused, Told, ref_of, time_of, words_of, zone_of
 from oc8.world.contract import CoreKind, LinkKind
 from oc8.world.looks import Fact
-from oc8.world.read import Card, Line, Link, Links, Marks, Record, Thing
+from oc8.world.own import sources as own_sources
+from oc8.world.own import tools as own_tools
+from oc8.world.own import whose
+from oc8.world.read import Card, Line, Link, Links, Record, Thing
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.telling import NOTHING, as_json, clean, filled
 from oc8.world.tool_schemas import (
     NO_NOTES,
+    OWN_FIND,
+    OWN_TOOL_NAMES,
     WORLD_ASK,
     WORLD_CONNECT,
     WORLD_FIND,
@@ -60,8 +65,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The most characters of an answer, with all that is around it.
-MOST_CHARS: Final = 6000
 #: Of one that was asked for some kinds of linked records. A longer one becomes a file
 #: (`c_spill.SPILL_THRESHOLD_CHARS`).
 MOST_CHARS_OF_KINDS: Final = 7_800
@@ -84,10 +87,29 @@ async def world_tools_for(
 ) -> frozenset[str]:
     """The tools `run` is offered: none where they could never answer. `asker`: when the
     caller knows it."""
-    if run is None or not await ways.has_systems(db, run.tenant_id):
+    if run is None:
         return frozenset()
     if asker is None:
         asker = await _asker_of(db, run)
+    return await _of_the_map(db, run, agent, asker) | await _of_ones_own(db, run, agent, asker)
+
+
+async def _of_ones_own(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
+) -> frozenset[str]:
+    """That for what is the asker's own: nothing to do with the map or a right to it."""
+    member_id = await whose.whose_own(db, run, agent, asker)
+    if member_id is None:
+        return frozenset()
+    has_any = await own_sources.has_any(db, tenant_id=run.tenant_id, member_id=member_id)
+    return OWN_TOOL_NAMES if has_any else frozenset()
+
+
+async def _of_the_map(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
+) -> frozenset[str]:
+    if not await ways.has_systems(db, run.tenant_id):
+        return frozenset()
     if asker.kind == "automatic":
         sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
@@ -132,26 +154,6 @@ async def _asker_of(db: AsyncSession, run: m.AgentRun) -> Asker:
 # -------------------------------------------------------------------- what is answered
 
 
-@dataclass(frozen=True)
-class _Told:
-    """An answer of the map as the model gets it, before it is cut to size."""
-
-    made_from: Marks
-    #: Of the whole answer.
-    head: Mapping[str, Any] = field(default_factory=dict)
-    #: Its lists, the most important first, and so within each.
-    parts: Mapping[str, Sequence[Mapping[str, Any]]] = field(default_factory=dict)
-    more: bool = False
-    #: How to get what is not in it, by the kinds of the things left out.
-    rest: Callable[[Collection[str]], str] = lambda _: "Ask more narrowly for the rest."
-    #: What oc8 has to say of it, in its own words.
-    notes: Sequence[str] = ()
-    silent: Collection[str] = ()
-    by_own_login: bool = False
-    #: The most characters of the text.
-    room: int = MOST_CHARS
-
-
 async def execute_world_tool(
     db: AsyncSession,
     *,
@@ -161,25 +163,26 @@ async def execute_world_tool(
     originating_operator: str | None = None,
 ) -> str:
     """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
-    if run is None or tc.name not in await _open_to(db, run, await _asker_of(db, run)):
+    if run is None or not await _may_call(db, run, agent, tc.name):
         return f"ERROR: {tc.name} is not available in this run"
     # Asked again: what the run was told since it was offered the tool may be private.
     if tc.name == WORLD_NOTE.name and await holds_private_words(db, run):
         return f"ERROR: {NO_NOTES}"
+    about = "what is the person's own" if tc.name in OWN_TOOL_NAMES else "the company overview"
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
-    except _Refused as exc:
+    except Refused as exc:
         return f"ERROR: {exc}"
     except Exception as exc:
         # By its class only: a text of the database may quote a record.
         logger.warning("%s failed: %s", tc.name, type(exc).__name__)
-        return "ERROR: the company overview could not be read. That says nothing of what is there."
+        return f"ERROR: {about} could not be read. That says nothing of what is there."
     if asked.busy_for is not None:
         return (
-            "The company overview is busy and looked nothing up, which says nothing of what is "
-            f"there. Try again in {asked.busy_for} seconds."
+            f"{about[0].upper()}{about[1:]} is busy and was not looked up, which says nothing of "
+            f"what is there. Try again in {asked.busy_for} seconds."
         )
-    told = asked.answer or _Told(asked.made_from)
+    told = asked.answer or Told(asked.made_from)
     told = replace(told, parts=_citable(told.parts))
     kept = _written(asked, told)
     entries = [entry for some in kept.values() for entry in some]
@@ -192,8 +195,11 @@ async def execute_world_tool(
     return text
 
 
-class _Refused(Exception):
-    """A call that cannot be answered, and why: nothing was looked up."""
+async def _may_call(db: AsyncSession, run: m.AgentRun, agent: m.Agent, name: str) -> bool:
+    asker = await _asker_of(db, run)
+    if name in OWN_TOOL_NAMES:
+        return name in await _of_ones_own(db, run, agent, asker)
+    return name in await _open_to(db, run, asker)
 
 
 async def _remember(db: AsyncSession, run: m.AgentRun, urls: Sequence[str]) -> None:
@@ -239,11 +245,11 @@ async def _note(
 
 async def _find(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
-) -> Asked[_Told | None]:
-    text, kinds = _words(arguments.get("text")), await _kinds(arguments.get("kinds"))
-    since = await _time_of(db, run, arguments.get("changed_since"))
+) -> Asked[Told | None]:
+    text, kinds = words_of(arguments.get("text")), await _kinds(arguments.get("kinds"))
+    since = time_of(arguments.get("changed_since"), "changed_since", await zone_of(db, run))
 
-    async def hits(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told:
+    async def hits(db: AsyncSession, sight: WorldSight, _: AsAsked) -> Told:
         found = await read.search(db, sight, text, kinds=kinds, limit=_MOST_HITS)
         at = await _places(db, sight, [hit.record for hit in found.hits])
         entries = [
@@ -254,16 +260,16 @@ async def _find(
         notes = []
         if since is not None:
             notes = ["changed_since was not used: world_look has a thing's history."]
-        return _Told(found.made_from, parts={"hits": entries}, more=found.more, notes=notes)
+        return Told(found.made_from, parts={"hits": entries}, more=found.more, notes=notes)
 
-    async def changes(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told:
+    async def changes(db: AsyncSession, sight: WorldSight, _: AsAsked) -> Told:
         assert since is not None
         found = await read.changes(db, sight, since, kinds=kinds, limit=_MOST_LINES)
         at = await _places(db, sight, [line.record for line in found.lines])
         entries = [_happened(line, at) for line in found.lines]
-        return _Told(found.made_from, parts={"changes": entries}, more=found.more)
+        return Told(found.made_from, parts={"changes": entries}, more=found.more)
 
-    async def systems(db: AsyncSession, _: WorldSight, who: AsAsked) -> _Told:
+    async def systems(db: AsyncSession, _: WorldSight, who: AsAsked) -> Told:
         found = await ways.system_map(db, **who)
         entries = [
             filled(
@@ -283,7 +289,7 @@ async def _find(
             )
         if kinds:
             notes.append("`kinds` was not used: it needs `text` or `changed_since`.")
-        return _Told(
+        return Told(
             found.made_from,
             parts={"systems": entries},
             notes=notes,
@@ -297,13 +303,13 @@ async def _find(
 
 async def _look(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
-) -> Asked[_Told | None]:
-    ref_id, kinds = _ref(arguments, "ref"), await _kinds(arguments.get("kinds"))
+) -> Asked[Told | None]:
+    ref_id, kinds = ref_of(arguments, "ref"), await _kinds(arguments.get("kinds"))
     if kinds:
         return await _look_for(db, run, agent, ref_id, kinds)
     grant = await _grant(db, run, agent)
 
-    async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told | None:
+    async def thing(db: AsyncSession, sight: WorldSight, who: AsAsked) -> Told | None:
         found = await read.view(db, sight, ref_id)
         if found is None:
             return None
@@ -329,7 +335,7 @@ async def _look(
             said.append("Notes are the words of people and agents, no facts of a system.")
         if agent.is_tenant_assistant and not grant.granted:
             said.append("No queries: the person has let you use no system in this conversation.")
-        return _Told(
+        return Told(
             made_from,
             head=filled(name=clean(found.name), kind=found.kind, roles=found.roles),
             parts={
@@ -350,10 +356,10 @@ async def _look(
 
 async def _look_for(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, ref_id: uuid.UUID, kinds: Collection[str]
-) -> Asked[_Told | None]:
+) -> Asked[Told | None]:
     """The linked records of these kinds alone, which so have all the room."""
 
-    async def some(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told | None:
+    async def some(db: AsyncSession, sight: WorldSight, _: AsAsked) -> Told | None:
         found = await read.links(db, sight, ref_id, kinds, most=read.MOST_OF_A_KIND)
         if found is None:
             return None
@@ -362,7 +368,7 @@ async def _look_for(
         there = {*found.more_of, *(one.record.kind for one in linked)}
         none = sorted(set(kinds) - there)
         said = [f"Linked to it you may see none of: {', '.join(none)}."] if none else []
-        return _Told(
+        return Told(
             # As wide as the whole look: what is missing tells of the areas too.
             found.made_from | read.everything(sight),
             head=filled(name=clean(found.of.name), kind=found.of.kind),
@@ -420,10 +426,10 @@ def _rest_of(kinds: Collection[str], queries: Sequence[Mapping[str, Any]]) -> st
 
 async def _connect(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
-) -> Asked[_Told | None]:
-    a, b = _ref(arguments, "a"), _ref(arguments, "b")
+) -> Asked[Told | None]:
+    a, b = ref_of(arguments, "a"), ref_of(arguments, "b")
 
-    async def way(db: AsyncSession, sight: WorldSight, _: AsAsked) -> _Told | None:
+    async def way(db: AsyncSession, sight: WorldSight, _: AsAsked) -> Told | None:
         found = await read.path(db, sight, a, b)
         if found is None:
             return None
@@ -435,30 +441,30 @@ async def _connect(
             | _entry(step.record, at)
             for step in found.steps
         ]
-        return _Told(found.made_from, parts={"way": steps})
+        return Told(found.made_from, parts={"way": steps})
 
     return await ask_map(db, run, agent, way)
 
 
 async def _ask(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
-) -> Asked[_Told | None]:
-    ref_id, key = _ref(arguments, "ref"), _words(arguments.get("query"))
+) -> Asked[Told | None]:
+    ref_id, key = ref_of(arguments, "ref"), words_of(arguments.get("query"))
     if not key:
-        raise _Refused("world_ask needs the `query` that world_look names")
+        raise Refused("world_ask needs the `query` that world_look names")
     grant = await _grant(db, run, agent)
     if agent.is_tenant_assistant and not grant.granted:
         # Before anything is counted or looked up, so that it says nothing of the record.
-        raise _Refused(
+        raise Refused(
             "no query can be sent, as the person has let you use no system in this "
             "conversation. If you have offer_direct_access, it asks them"
         )
 
-    async def query(_: AsyncSession, sight: WorldSight, who: AsAsked) -> _Told:
+    async def query(_: AsyncSession, sight: WorldSight, who: AsAsked) -> Told:
         found = await ways.run_query(sight.tenant_id, **who, grant=grant, ref_id=ref_id, key=key)
         if isinstance(found, ways.Nothing):
             notes = ["Or it is no query on offer to you: world_look lists those."]
-            return _Told(found.made_from, notes=notes, silent=found.silent)
+            return Told(found.made_from, notes=notes, silent=found.silent)
         notes = []
         if found.problem is not None:
             notes = [f"No answer ({found.problem}): it is not known whether there are records."]
@@ -466,7 +472,7 @@ async def _ask(
             notes = ["The system found no record for this query."]
         if found.capped:
             notes.append("Not all addresses and people of the company were asked about.")
-        return _Told(
+        return Told(
             found.made_from,
             head=filled(
                 query=key,
@@ -492,13 +498,13 @@ async def _ask(
 
 async def _write_note(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
-) -> Asked[_Told | None]:
-    ref_id = _ref(arguments, "ref")
+) -> Asked[Told | None]:
+    ref_id = ref_of(arguments, "ref")
     try:
         words = notes.cleaned(arguments.get("text"))
     except ValueError as exc:
-        raise _Refused(f"`text` {exc}") from None
-    no_more = _Refused(f"this run has written its {notes.PER_RUN} notes")
+        raise Refused(f"`text` {exc}") from None
+    no_more = Refused(f"this run has written its {notes.PER_RUN} notes")
     if await notes.full(db, run) and not await notes.has_written(db, run, words):
         # Before anything is looked up, so that it says nothing of the record.
         raise no_more
@@ -513,10 +519,10 @@ async def _write_note(
         try:
             written = await notes.write_for_run(db, at.name, words, run=run)
         except notes.PrivateWords:
-            raise _Refused(NO_NOTES) from None
+            raise Refused(NO_NOTES) from None
         if not written:
             raise no_more
-        told = _Told(
+        told = Told(
             at.made_from,
             parts={"noted": [filled(ref=str(ref_id), kind=at.card.kind, name=clean(at.card.name))]},
             notes=["Noted. It is read by those who may see the record and all this run has read."],
@@ -524,8 +530,15 @@ async def _write_note(
     return Asked(told, asked.made_from, asked.silent, asked.by_own_login, asked.busy_for)
 
 
+async def _find_own(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[Told | None]:
+    with_map = WORLD_FIND.name in await _open_to(db, run, await _asker_of(db, run))
+    return await own_tools.find(db, run, agent, arguments, with_map=with_map)
+
+
 _Call = Callable[
-    [AsyncSession, m.AgentRun, m.Agent, Mapping[str, Any]], Awaitable[Asked[_Told | None]]
+    [AsyncSession, m.AgentRun, m.Agent, Mapping[str, Any]], Awaitable[Asked[Told | None]]
 ]
 _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_FIND.name: _find,
@@ -533,6 +546,7 @@ _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_CONNECT.name: _connect,
     WORLD_ASK.name: _ask,
     WORLD_NOTE.name: _write_note,
+    OWN_FIND.name: _find_own,
 }
 
 
@@ -545,49 +559,23 @@ async def _grant(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> DirectAcc
 # ------------------------------------------------------------------------ what is asked
 
 
-def _words(raw: Any) -> str:
-    return one_line(str(raw), 200) if raw is not None else ""
-
-
 async def _kinds(raw: Any) -> list[str]:
     """The kinds that are asked for, also said as "Orders" or all in one string."""
     some = raw if isinstance(raw, list) else [raw]
-    words = [word for one in some[:20] for word in re.findall(r"\w+", _words(one).lower())]
+    words = [word for one in some[:20] for word in re.findall(r"\w+", words_of(one).lower())]
     core = frozenset(get_args(CoreKind))
     if None not in (kinds := [_kind(word, core) for word in words]):
         return [kind for kind in kinds if kind]
     known = core | await asyncio.to_thread(ways.declared_kinds)
     if None in (kinds := [_kind(word, known) for word in words]):
         # Without those of the capas: they would tell of the systems.
-        raise _Refused(f"`kinds` takes only these: {', '.join(get_args(CoreKind))}")
+        raise Refused(f"`kinds` takes only these: {', '.join(get_args(CoreKind))}")
     return [kind for kind in kinds if kind]
 
 
 def _kind(word: str, known: Collection[str]) -> str | None:
     forms = word, word.removesuffix("s"), word.removesuffix("ies") + "y"
     return next((form for form in forms if form in known), None)
-
-
-def _ref(arguments: Mapping[str, Any], name: str) -> uuid.UUID:
-    if (ref := uuid_or_none(arguments.get(name))) is None:
-        raise _Refused(f"`{name}` has to be a `ref` from an answer of these tools")
-    return ref
-
-
-async def _time_of(db: AsyncSession, run: m.AgentRun, raw: Any) -> dt.datetime | None:
-    """A day begins where the organisation is."""
-    from oc8.agent.harness.prompts import resolve_timezone
-
-    if not (said := _words(raw)):
-        return None
-    try:
-        time = dt.datetime.fromisoformat(said)
-        if time.tzinfo is None:
-            org = await db.get(m.Organization, run.tenant_id)
-            time = time.replace(tzinfo=resolve_timezone(org.timezone if org else "UTC")[1])
-        return time.astimezone(dt.UTC)
-    except (ValueError, OverflowError):
-        raise _Refused("`changed_since` has to be a date or time such as 2026-12-01") from None
 
 
 # --------------------------------------------------------- a record, as the model reads it
@@ -758,7 +746,7 @@ def _cited(parts: _Parts, by_key: Mapping[str, Any]) -> _Parts:
     }
 
 
-def _written(asked: Asked[_Told | None], told: _Told) -> _Parts:
+def _written(asked: Asked[Told | None], told: Told) -> _Parts:
     """The entries that have room in the text."""
     room = told.room
     while True:
@@ -785,7 +773,7 @@ def _fitting(parts: _Parts, room: int) -> dict[str, Sequence[Mapping[str, Any]]]
     return {name: some[: count[name]] for name, some in parts.items()}
 
 
-def _text(asked: Asked[_Told | None], told: _Told, kept: _Parts) -> str:
+def _text(asked: Asked[Told | None], told: Told, kept: _Parts) -> str:
     left_out = {
         name: all_[len(kept[name]) :]
         for name, all_ in told.parts.items()

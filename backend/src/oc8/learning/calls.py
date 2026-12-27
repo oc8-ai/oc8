@@ -45,6 +45,7 @@ from oc8.db.session import tenant_session
 from oc8.decide.llm import agent_dispatches_locally, fallback_model
 from oc8.knowledge.embedding_policy import live_model_locality
 from oc8.learning.outcomes import _NO_LEARNING_SOURCES
+from oc8.memory.router import keeps_nothing_of
 from oc8.metering.budget import check_budget
 from oc8.metering.usage import record_usage
 from oc8.modelrouter.fallback import complete_with_fallback
@@ -87,14 +88,16 @@ async def learning_allowed(
     db: AsyncSession, *, agent: m.Agent, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> bool:
     """Whether a learning call about `run` may be made at all: the switches
-    are on, the run is no rehearsal and in no temporary chat, neither budget
-    is stopped and the agent's daily cap has room. Takes nothing from the
-    cap (`charge_learning_call` does)."""
+    are on, the run is no rehearsal, in no temporary chat and holds nothing of
+    somebody's own, neither budget is stopped and the agent's daily cap has
+    room. Takes nothing from the cap (`charge_learning_call` does)."""
     if agent.tenant_id != tenant_id or run.tenant_id != tenant_id or run.agent_id != agent.id:
         return False
     if run.source in _NO_LEARNING_SOURCES:
         return False
     if await in_temporary_chat(db, run.context):
+        return False
+    if await keeps_nothing_of(db, agent, run.id):
         return False
     if not await learning_switched_on(db, agent=agent, tenant_id=tenant_id):
         return False

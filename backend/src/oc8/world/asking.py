@@ -25,6 +25,7 @@ from oc8.audit.chain import has_staged_events
 from oc8.data_rights.touched import read_by, store_notes, take_over
 from oc8.db.session import NotLendable, bind_when_next_used, lendable, tenant_session
 from oc8.guardrails.setup_audit import at_once, take_within
+from oc8.world.own import whose
 from oc8.world.read import Marks, everything
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.ways import UNCOUNTED
@@ -125,6 +126,7 @@ async def ask_map[T](
     read: Callable[[AsyncSession, WorldSight, AsAsked], Awaitable[T]],
     *,
     query: bool = False,
+    own: bool = False,
 ) -> Asked[T]:
     """What `read`, a reader of `world.read` or `world.ways`, finds for whoever `run`
     asks for. `run` is marked with what it was made from before this returns, also where
@@ -140,9 +142,11 @@ async def ask_map[T](
     one `read` gets is bound to no organisation then, and finds nothing. Without it
     `run_query` raises.
 
+    `own`: `read` is for what is the asker's own (`own.tools`), which has places of its own.
+
     Put no time limit around this and go on with `db`: a cancel may cut `db` off in the
     statement that marks the run."""
-    return await _cancelled_once(_ask_and_mark(db, run, agent, read, query))
+    return await _cancelled_once(_ask_and_mark(db, run, agent, read, query, own))
 
 
 async def _cancelled_once[T](work: Coroutine[Any, Any, T]) -> T:
@@ -167,10 +171,11 @@ async def _ask_and_mark[T](
     agent: m.Agent,
     read: Callable[[AsyncSession, WorldSight, AsAsked], Awaitable[T]],
     query: bool,
+    own: bool,
 ) -> Asked[T]:
     try:
         async with _connection_given_back(db):
-            asker, asked = await _ask(run, agent, read, query)
+            asker, asked = await _ask(run, agent, read, query, own)
     except NoFreeConnection:
         return _busy(SOON_S)
     if asked.busy_for is None:
@@ -209,6 +214,7 @@ async def _ask[T](
     agent: m.Agent,
     read: Callable[[AsyncSession, WorldSight, AsAsked], Awaitable[T]],
     query: bool,
+    own: bool,
 ) -> tuple[Asker, Asked[T]]:
     # Deferred: both reach modules that import the map.
     from oc8.connections.login import asker_with_own_login
@@ -217,8 +223,14 @@ async def _ask[T](
     async with tenant_session(run.tenant_id) as db:
         asker = await resolve_asker(db, run)
         own_login = await asker_with_own_login(db, run, asker) is not None
-        sight = await world_sight(db, asker=asker, agent=agent, own_login=own_login)
-        place = question_place(sight, agent_id=run.agent_id, outside=asker.outside)
+        through_oscar = own and await whose.whose_own(db, run, agent, asker) is not None
+        sight = await world_sight(
+            db, asker=asker, agent=agent, own_login=own_login, through_oscar=through_oscar
+        )
+        if own and sight.member_id is not None:
+            place = own_place(sight.member_id)
+        else:
+            place = question_place(sight, agent_id=run.agent_id, outside=asker.outside)
         async with place as taken:
             if not taken:
                 return asker, _busy(SOON_S)

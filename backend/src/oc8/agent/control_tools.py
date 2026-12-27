@@ -116,7 +116,7 @@ from oc8.storage.attachments import (
     is_audio,
     store_attachment_bytes,
 )
-from oc8.world.tool_schemas import WORLD_TOOL_NAMES, WORLD_TOOLS, offered_of
+from oc8.world.tool_schemas import MAP_TOOL_NAMES, MAP_TOOLS, offered_of
 
 if TYPE_CHECKING:
     from oc8.chat.context.base import Viewer
@@ -2039,7 +2039,7 @@ CONTROL_TOOL_SCHEMAS: dict[str, NeutralTool] = {
     READ_CHAT_FILE.name: READ_CHAT_FILE,
     FETCH_URL.name: FETCH_URL,
     WEB_SEARCH.name: WEB_SEARCH,
-    **{t.name: t for t in WORLD_TOOLS},
+    **{t.name: t for t in MAP_TOOLS},
     SEARCH_MEMORY.name: SEARCH_MEMORY,
     RENDER_COMPONENT.name: RENDER_COMPONENT,
     BOARD_WRITE.name: BOARD_WRITE,
@@ -4736,7 +4736,7 @@ async def execute_control_tool(
     if direct_outcome is not None:
         return direct_outcome
 
-    if tc.name in WORLD_TOOL_NAMES:
+    if tc.name in MAP_TOOL_NAMES:
         if decision.effect is not Effect.ALLOW:
             return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
         from oc8.world.tools import execute_world_tool
