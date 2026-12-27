@@ -770,6 +770,26 @@ async def flow_agent_runs(db: AsyncSession, flow_run: m.FlowRun) -> set[uuid.UUI
     ) | set(await db.scalars(select(items.c.run_id)))
 
 
+async def flows_agent_runs(
+    db: AsyncSession, flow_runs: Collection[m.FlowRun]
+) -> dict[uuid.UUID, set[uuid.UUID]]:
+    """`flow_agent_runs` by flow run, in one query. One that is gone may be named."""
+    found = {flow_run.id: named_runs(flow_run.context or {}) for flow_run in flow_runs}
+    if not found:
+        return found
+    of_these = one_of(m.AgentBatch.flow_run_id, found)
+    items = runs_of_rows(m.AgentBatchRow.batch_id.in_(select(m.AgentBatch.id).where(of_these)))
+    rows = await db.execute(
+        select(m.AgentBatch.flow_run_id, items.c.run_id).join(
+            items, items.c.batch_id == m.AgentBatch.id
+        )
+    )
+    for flow_run_id, agent_run_id in rows:
+        if agent_run_id is not None:
+            found[flow_run_id].add(agent_run_id)
+    return found
+
+
 def named_runs(value: Any) -> set[uuid.UUID]:
     """Every `run_id` in the flow's stored stages and earlier rounds."""
     found: set[uuid.UUID] = set()

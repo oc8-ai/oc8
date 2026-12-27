@@ -7,8 +7,8 @@ export interface WaitingItem {
   title: string;
   /** A question or approval the reader may neither see nor answer; `title` is empty. */
   withheld?: boolean;
-  /** `title` is empty too, but they decide it (`Approval.ownWithheld`). */
-  ownWithheld?: boolean;
+  /** `title` is empty too, but they decide it (`Approval.partWithheld`). */
+  partWithheld?: boolean;
   createdAt: string;
 }
 
@@ -37,8 +37,8 @@ export function waitingItems(
           id: a.id,
           kind: "approval",
           title: a.title,
-          withheld: a.contentHidden && !a.ownWithheld,
-          ownWithheld: a.ownWithheld,
+          withheld: a.contentHidden && !a.partWithheld,
+          partWithheld: a.partWithheld,
           createdAt: a.createdAt ?? "",
         }),
       ),

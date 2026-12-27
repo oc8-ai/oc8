@@ -64,7 +64,7 @@ export function LiveWaiting({
           </p>
           <ul className="space-y-1">
             {items.slice(0, MAX_ROWS).map((item) => {
-              const title = item.withheld || item.ownWithheld ? withheld(item) : item.title;
+              const title = item.withheld || item.partWithheld ? withheld(item) : item.title;
               const Icon = item.kind === "approval" ? ShieldQuestion : MessageCircleQuestion;
               return (
                 <li

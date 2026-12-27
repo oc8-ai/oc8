@@ -7280,6 +7280,9 @@ msgstr ""
 msgid "Paid"
 msgstr ""
 
+msgid "Part of this is meant for another person alone and is not shown here."
+msgstr ""
+
 msgid "partial"
 msgstr ""
 
@@ -9245,9 +9248,6 @@ msgstr ""
 msgid "Something changed meanwhile. Please review again."
 msgstr ""
 
-msgid "Something from a member's own mails or appointments is withheld here. You decide without seeing it."
-msgstr ""
-
 msgid "Something is missing in the login. Complete it under Connections."
 msgstr ""
 
@@ -10326,6 +10326,9 @@ msgid "The project was not deleted. Try again."
 msgstr ""
 
 msgid "The provider needs you to sign in again. Please try once more."
+msgstr ""
+
+msgid "The question is waiting for somebody else."
 msgstr ""
 
 msgid "The question was not stopped. Try again."
@@ -12291,6 +12294,9 @@ msgid "Whoever you choose here gets these data through {agent}, even without a l
 msgstr ""
 
 msgid "Whose access is this?"
+msgstr ""
+
+msgid "Why not?"
 msgstr ""
 
 msgid "Why this change, for whoever reads the history"

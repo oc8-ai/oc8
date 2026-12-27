@@ -266,12 +266,23 @@ async def test_who_decides_without_a_persons_own_is_told_so(world: Org) -> None:
     """Mara decides for Nora's department, and nobody but Anna reads Anna's mails."""
     await map_personal._handed_on(world, map_personal.DECIDE)
     [card] = (await world.get("mara", "/approvals")).json()
-    assert card["ownWithheld"] and card["contentHidden"] and card["title"] == ""
+    assert card["partWithheld"] and card["contentHidden"] and card["title"] == ""
     await world.asks("mara", [("list_pending_approvals", {})], agent=world.oscar)
-    assert "they would decide without seeing them" in await world.story()
+    assert "a part of it is meant for another person alone" in await world.story()
+    # He says no for her, and to a yes he gives the way.
+    yes = {"approval_id": card["id"], "decision": "approve", "option": "a"}
+    world.model.will(world.oscar.id, [("decide_approval", yes)])
+    await world.says("mara", await world.chat("mara", world.oscar), "Then say yes to it.")
+    await world.work()
+    assert f"/approvals?approval={card['id']}" in await world.story()
+    path = f"/approvals/{card['id']}/decision"
+    for option in ({}, {"option": "a"}, {"option": "none of them"}):
+        refused = await world.post("mara", path, {"decision": "approve", **option}, status=422)
+        assert "you can only reject it" in refused.text
+    assert (await world.one(m.ApprovalRequest)).status == "pending"
     decided = await world.post(
         "mara", f"/approvals/{card['id']}/decision", {"decision": "reject", "reason": "Ask me"}
     )
     assert decided.status_code == 200, decided.text
-    assert decided.json()["status"] == "rejected" and not decided.json()["ownWithheld"]
+    assert decided.json()["status"] == "rejected" and not decided.json()["partWithheld"]
     assert not world.leaks()

@@ -14,13 +14,13 @@ from oc8 import models as m
 from oc8.agent.harness.stages.b_risk_tier import classify_tier
 from oc8.agent.rehearsal import decide
 from oc8.api.v1._serializers import approval_to_dto, reader_limits
-from oc8.approvals.content import hidden_cards
+from oc8.approvals.content import hidden_cards, in_part_for_one_alone
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_member
-from oc8.channels.dispatch import OWN_WAITS, WAITS, _may_not_read
+from oc8.channels.dispatch import PART_WAITS, WAITS, _may_not_read
 from oc8.connections.login import asker_with_own_login
 from oc8.data_rights.asker import AUTOMATIC, Asker, asker_stamp, resolve_asker
-from oc8.data_rights.touched import AREAS_KEY, entries_of
+from oc8.data_rights.touched import AREAS_KEY, FLOW_AREAS_KEY, entries_of
 from oc8.db.session import tenant_session
 from oc8.learning.calls import learning_allowed
 from oc8.memory.router import MemoryWriteError, write_memory
@@ -370,12 +370,58 @@ async def test_who_decides_a_card_does_not_read_it_there(
             assert await hidden_cards(db, cards, reader=reader) == hidden
             limits = await reader_limits(db, cards, reader=reader)
             told = [approval_to_dto(card, limits) for card in cards]
-            assert {uuid.UUID(one.id) for one in told if one.own_withheld} == own
-            assert all(one.content_hidden and not one.title for one in told if one.own_withheld)
+            assert {uuid.UUID(one.id) for one in told if one.part_withheld} == own
+            assert all(one.content_hidden and not one.title for one in told if one.part_withheld)
         cards[0].status = "approved"
         decides.return_value = True
         limits = await reader_limits(db, cards, reader=reader)
-        assert not approval_to_dto(cards[0], limits).own_withheld
+        assert not approval_to_dto(cards[0], limits).part_withheld
+
+
+@pytest.mark.parametrize("behind", ["a stage", "an item", "what began it", "nothing"])
+async def test_nor_on_a_card_of_a_flow(chart: Chart, behind: str) -> None:
+    anna, nora = await chart.person("anna"), await _agent(chart)
+    run_id = await _that_read_it(chart, nora, anna)
+    context: dict[str, Any] = {
+        "a stage": {"stages": {"look": {"run_id": str(run_id)}}},
+        "what began it": {FLOW_AREAS_KEY: {AREAS_KEY: [OWN_MARK(anna)]}},
+    }.get(behind, {})
+    of = {"tenant_id": chart.acme.tenant}
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        version = uuid.uuid4()
+        flow = m.FlowRun(**of, flow_version_id=version, status="running", context=context)
+        other = m.FlowRun(**of, flow_version_id=version, status="running", context={})
+        db.add_all([flow, other])
+        await db.flush()
+        if behind == "an item":
+            batch = m.AgentBatch(
+                **of,
+                agent_id=nora.id,
+                flow_run_id=flow.id,
+                created_by=anna,
+                name="items",
+                instruction="Do it",
+                columns=[],
+                token_cap=0,
+            )
+            db.add(batch)
+            await db.flush()
+            row = {"row_index": 0, "input": {}, "agent_run_id": run_id}
+            db.add(m.AgentBatchRow(**of, batch_id=batch.id, **row))
+        cards = [
+            m.ApprovalRequest(
+                **of,
+                action_type="flow_approval",
+                title="own",
+                status="pending",
+                payload={"flow_run_id": str(one.id)},
+            )
+            for one in (flow, other)
+        ]
+        db.add_all(cards)
+        await db.flush()
+        found = await in_part_for_one_alone(db, cards)
+        assert found == (set() if behind == "nothing" else {cards[0].id})
 
 
 async def test_nor_on_a_messenger(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -386,7 +432,7 @@ async def test_nor_on_a_messenger(chart: Chart, monkeypatch: pytest.MonkeyPatch)
     decides = AsyncMock(return_value=[chart.acme.admin])
     monkeypatch.setattr("oc8.notifications.events.approval_deciders", decides)
     async with chart.acme.app_session(chart.acme.tenant) as db:
-        own = {boss.id: OWN_WAITS, looks_on.id: WAITS}
+        own = {boss.id: PART_WAITS, looks_on.id: WAITS}
         for payload, unread in (({"run_id": str(run_id)}, own), ({}, {})):
             card = m.ApprovalRequest(
                 tenant_id=chart.acme.tenant,

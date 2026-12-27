@@ -176,10 +176,10 @@ def _audience(approval: m.ApprovalRequest) -> tuple[bool, uuid.UUID | None]:
 
 #: All a notice says to somebody who may not read the card.
 WAITS: Final = "Eine Entscheidung wartet"
-#: For who decides it without what is somebody's own (`approvals.content.Kept`).
-OWN_WAITS: Final = (
-    "Eine Entscheidung wartet. Etwas aus den eigenen Mails oder Terminen einer Person wird "
-    "dir nicht gezeigt. Du entscheidest, ohne es zu sehen."
+#: For who decides it without a part of it (`approvals.content.Kept`).
+PART_WAITS: Final = (
+    "Eine Entscheidung wartet. Ein Teil davon ist nur für eine andere Person bestimmt und "
+    "wird hier nicht gezeigt."
 )
 _WAS_ASKED: Final = "Eine Freigabe"
 
@@ -190,7 +190,7 @@ async def _may_not_read(
     """The bindings of those who may not read what the card says
     (`approvals.content`), and what they are told in its place: a seat that only
     looks on is told of it too, and a decided card is no longer its deciders'."""
-    from oc8.approvals.content import rests_on_own, withheld_from
+    from oc8.approvals.content import in_part_for_one_alone, withheld_from
     from oc8.notifications.events import approval_deciders
 
     unread = {
@@ -200,12 +200,12 @@ async def _may_not_read(
     }
     if unread and approval.status == "pending":
         deciders = set(await approval_deciders(db, approval))
-        own = bool(await rests_on_own(db, [approval]))
+        part = bool(await in_part_for_one_alone(db, [approval]))
         for person in people:
             if person.id not in unread or person.member_id not in deciders:
                 continue
-            if own:
-                unread[person.id] = OWN_WAITS
+            if part:
+                unread[person.id] = PART_WAITS
             else:
                 del unread[person.id]
     return unread
@@ -679,7 +679,13 @@ async def apply_decision(
     """An approve/reject tapped on a channel, taken through `decision_from`
     and reported back to the sender. Reused identically by the inbound
     webhook and the poll-based ingress."""
-    from oc8.approvals import AlreadyDecided, ApprovalError, NotYourDepartment, NotYourSayAtAll
+    from oc8.approvals import (
+        AlreadyDecided,
+        ApprovalError,
+        NotYourDepartment,
+        NotYourSayAtAll,
+        OnlyReject,
+    )
 
     try:
         result = await decision_from(
@@ -704,6 +710,10 @@ async def apply_decision(
         await db.rollback()
         when = f" ({exc.decided_at:%d.%m. %H:%M})" if exc.decided_at else ""
         await tell_sender(impl, decision.external_id, f"Already decided: {exc.status}{when}.")
+        return
+    except OnlyReject as exc:
+        await db.rollback()
+        await tell_sender(impl, decision.external_id, str(exc))
         return
     except ApprovalError:
         await db.rollback()
@@ -1056,6 +1066,7 @@ async def _answer_parked_question(
         # "1,3" would pick: nothing here can be an answer to them.
         return False
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
+    from oc8.data_rights.results import asked_of_another
     from oc8.runtime.clarification import AnswerRefused
     from oc8.runtime.person import may_answer_its_question
 
@@ -1066,7 +1077,6 @@ async def _answer_parked_question(
                 select(m.ChatSession.id).where(
                     m.ChatSession.tenant_id == tenant_id, m.ChatSession.member_id == member.id
                 )
-    from oc8.data_rights.results import asked_of_another
             )
         ).scalars()
     ]
@@ -1089,6 +1099,8 @@ async def _answer_parked_question(
     ).scalar_one_or_none()
     if run is None or not may_answer_its_question(run.context, member):
         return False
+    if await asked_of_another(db, run.id, member.id):
+        return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (
         await db.execute(
@@ -1099,8 +1111,6 @@ async def _answer_parked_question(
             .with_for_update()
         )
     ).scalar_one_or_none()
-    if await asked_of_another(db, run.id, member.id):
-        return False
     if session is None or clarification is None:
         return False
     questions = questions_from_json(run.context["pending_questions"])

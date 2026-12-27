@@ -10,14 +10,14 @@ export function useWithheldText(): string {
   return t("This content isn't shared with you.", "Dieser Inhalt ist für dich nicht freigegeben.");
 }
 
-/** The same of an approval. Who decides it without what is somebody's own
- *  (`ownWithheld`) has to know that something is missing. */
-export function useApprovalWithheldText(): (approval: { ownWithheld?: boolean }) => string {
+/** The same of an approval. Who decides it without a part of it (`partWithheld`)
+ *  has to know that something is missing. */
+export function useApprovalWithheldText(): (approval: { partWithheld?: boolean }) => string {
   const t = useT();
   const text = useWithheldText();
-  const own = t(
-    "Something from a member's own mails or appointments is withheld here. You decide without seeing it.",
-    "Etwas aus den eigenen Mails oder Terminen einer Person wird dir hier nicht gezeigt. Du entscheidest, ohne es zu sehen.",
+  const part = t(
+    "Part of this is meant for another person alone and is not shown here.",
+    "Ein Teil davon ist nur für eine andere Person bestimmt und wird hier nicht gezeigt.",
   );
-  return useCallback(({ ownWithheld }) => (ownWithheld ? own : text), [own, text]);
+  return useCallback(({ partWithheld }) => (partWithheld ? part : text), [part, text]);
 }

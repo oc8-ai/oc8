@@ -280,8 +280,8 @@ class ApprovalNames:
     others_chats: frozenset[uuid.UUID] = frozenset()
     #: Cards whose content is not for the reader (`approvals.content`).
     hidden: frozenset[uuid.UUID] = frozenset()
-    #: Those of them the reader decides without what is a member's own.
-    own_withheld: frozenset[uuid.UUID] = frozenset()
+    #: Those of them the reader decides without a part of it.
+    part_withheld: frozenset[uuid.UUID] = frozenset()
 
 
 _NO_NAMES = ApprovalNames()
@@ -389,7 +389,7 @@ async def resolve_approval_names(
         turns=await _turns(),
         others_chats=limits.others_chats,
         hidden=limits.hidden,
-        own_withheld=limits.own_withheld,
+        part_withheld=limits.part_withheld,
     )
 
 
@@ -404,7 +404,7 @@ async def reader_limits(
             db, rows, reader.member.id if reader is not None else None
         ),
         hidden=kept.hidden,
-        own_withheld=kept.own,
+        part_withheld=kept.part,
     )
 
 
@@ -508,7 +508,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             # A state of the card, like `status`: it quotes nothing.
             system_changed=payload.get(SYSTEM_CHANGED) is True,
             content_hidden=True,
-            own_withheld=a.id in resolved.own_withheld,
+            part_withheld=a.id in resolved.part_withheld,
         )
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
     # `channel_handles` into it (which messenger accounts were notified), and the

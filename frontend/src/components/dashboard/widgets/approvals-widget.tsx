@@ -15,16 +15,7 @@ import {
   Workflow,
   XCircle,
 } from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { ConfirmApprove } from "@/components/approvals/confirm-approve";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { formatReasonContext } from "@/lib/approval-reason";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
@@ -435,14 +426,13 @@ export function ApprovalsWidgetBody({
   }
 
   const pane =
-    currentApproval?.contentHidden && !currentApproval.ownWithheld ? (
+    currentApproval?.contentHidden && !currentApproval.partWithheld ? (
       <WithheldApprovalPane key={currentApproval.id} approval={currentApproval} />
     ) : currentApproval ? (
       <ApprovalPane
         key={currentApproval.id}
         approval={currentApproval}
-        mayAct={currentClarification.mayAnswer}
-        seated={mayActOn(
+        mayAct={mayActOn(
           standing.seats,
           standing.decidesEverywhere,
           currentApproval.departmentId ?? null,
@@ -455,7 +445,8 @@ export function ApprovalsWidgetBody({
       <ClarificationPane
         key={currentClarification.id}
         clarification={currentClarification}
-        mayAct={mayActOn(
+        mayAct={currentClarification.mayAnswer}
+        seated={mayActOn(
           standing.seats,
           standing.decidesEverywhere,
           currentClarification.departmentId,
@@ -867,12 +858,11 @@ export function ApprovalPane({
   // where the number goes AND put a confirm dialog in front of an approval that
   // has no number on it at all.
   const hasAmount = !!approval.amount;
-  // Decided without what is a member's own, which is told to nobody else.
-  const own = !!approval.ownWithheld;
-  const needsConfirm = hasAmount || own || approval.actionType === "tool_send";
+  // A part of it is told to somebody else alone, and decided unseen.
+  const part = !!approval.partWithheld;
+  const needsConfirm = hasAmount || part || approval.actionType === "tool_send";
   // Its options are among what is withheld: a yes would pick none of them.
-  const onlyReject = own && approval.actionType === "decision";
-  const withheldText = useApprovalWithheldText();
+  const onlyReject = part && approval.actionType === "decision";
   const canReject = reason.trim().length > 0;
 
   const approve = () => onDecide(approval, "approve", reason, choice, always && !!alwaysLabel);
@@ -883,8 +873,8 @@ export function ApprovalPane({
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-8 pt-5">
         <section>
           <ApprovalAsker approval={approval} />
-          {own ? (
-            <ContentWithheld own className="mt-2" />
+          {part ? (
+            <ContentWithheld part className="mt-2" />
           ) : (
             <>
               <h2 className="mt-2 font-serif text-2xl leading-tight">{approval.title}</h2>
@@ -1151,40 +1141,12 @@ export function ApprovalPane({
         )}
       </footer>
 
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Approve this?", "Wirklich zustimmen?")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {own
-                ? withheldText(approval)
-                : hasAmount
-                  ? t(
-                      `Approving releases ${approval.amount}. The agent carries on immediately and this cannot be taken back.`,
-                      `Mit der Zustimmung werden ${approval.amount} freigegeben. Der Agent macht sofort weiter, und das lässt sich nicht zurücknehmen.`,
-                    )
-                  : t(
-                      `Approving lets the agent run ${approval.toolName ?? "this action"} now. It sends something outward and cannot be taken back.`,
-                      `Mit der Zustimmung führt der Agent ${approval.toolName ?? "diese Aktion"} sofort aus. Dabei geht etwas nach außen, und das lässt sich nicht zurücknehmen.`,
-                    )}
-  seated,
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("Cancel", "Abbrechen")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-  /** They answer for the department, though maybe not this one. */
-  seated: boolean;
-                setConfirming(false);
-                approve();
-              }}
-            >
-              {t("Yes, approve", "Ja, zustimmen")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmApprove
+        approval={approval}
+        open={confirming}
+        onOpenChange={setConfirming}
+        onYes={approve}
+      />
     </div>
   );
 }
@@ -1205,12 +1167,15 @@ function ArgumentValue({ value }: { value: unknown }) {
 function ClarificationPane({
   clarification,
   mayAct,
+  seated,
   viewOnlyBecause,
   busy,
   onAnswer,
 }: {
   clarification: Clarification;
   mayAct: boolean;
+  /** They answer for the department, though maybe not this one. */
+  seated: boolean;
   viewOnlyBecause: ViewOnlyBecause;
   busy: boolean;
   onAnswer: (c: Clarification, answer: { text?: string; answers?: QuestionAnswers }) => void;

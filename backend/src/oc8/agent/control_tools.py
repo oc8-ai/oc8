@@ -4103,9 +4103,9 @@ _LOCK_NOT_AVAILABLE = "55P03"
 #: Stands for the title of a card about data the person may not see.
 _NOT_SHARED = "(not shared with this person)"
 #: They decide it all the same (`approvals.content.Kept`).
-_OWN_KEPT = (
-    "(rests on a member's own mails or appointments, which are withheld: tell the person that "
-    "they would decide without seeing them)"
+_PART_KEPT = (
+    "(a part of it is meant for another person alone and is not shown: say so; they can "
+    "reject it here; a yes, if one is possible, is given on its page)"
 )
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
@@ -5886,6 +5886,15 @@ async def execute_control_tool(
 
         reason = tc.arguments.get("reason")
         option = tc.arguments.get("option")
+        if verdict == "approve":
+            from oc8.approvals.content import kept_from
+
+            if (await kept_from(db, [approval_row], reader=agent_actor)).part:
+                return ControlOutcome(
+                    output="ERROR: a part of it is meant for another person alone and is not "
+                    "shown here. Tell the person so: a yes, if one is possible, is given on its "
+                    f"page, /approvals?approval={approval_row.id}. You may reject it for them."
+                )
         try:
             result = await decide_approval(
                 db,
@@ -5951,13 +5960,13 @@ async def execute_control_tool(
         from oc8.data_rights.touched import take_over
 
         withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
-        without_own = (await kept_from(db, rows, reader=agent_actor)).own
+        in_part = (await kept_from(db, rows, reader=agent_actor)).part
         told = await mark_behind(db, [r for r in rows if r.id not in withheld])
         listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
         if listing is not None and told.entries:
             await take_over(db, listing, told.entries, readers=told.readers)
         said = {r.id: _NOT_SHARED for r in rows if r.id in withheld} | dict.fromkeys(
-            without_own, _OWN_KEPT
+            in_part, _PART_KEPT
         )
         lines = [
             f"- {r.id} | {said.get(r.id, r.title)} | {r.action_type} | department {r.department_id}"

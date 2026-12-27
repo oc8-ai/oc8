@@ -87,7 +87,7 @@ export function NeedsMeWidgetBody({
         kind: "approval",
         id: a.id,
         title: a.contentHidden ? ofApproval(a) : a.title,
-        withheld: a.contentHidden && !a.ownWithheld,
+        withheld: a.contentHidden && !a.partWithheld,
         runId: a.runId ?? null,
         agentId: a.agentId,
         createdAt: a.createdAt ?? "",

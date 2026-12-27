@@ -424,9 +424,9 @@ class ApprovalDTO(CamelModel):
     #: department, state, times, who decided it and the ids of the work that
     #: waits for it are filled in.
     content_hidden: bool = False
-    #: `content_hidden`, and the reader decides it all the same: it rests on a member's
-    #: own mails or appointments, which nobody else is told. The page has to say so.
-    own_withheld: bool = False
+    #: `content_hidden`, and the reader decides it all the same: a part of it is meant for
+    #: another person alone. The page has to say so.
+    part_withheld: bool = False
 
 
 class ToolAllowRuleDTO(CamelModel):

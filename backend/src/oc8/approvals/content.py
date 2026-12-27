@@ -3,7 +3,7 @@
 A card quotes the work that raised it, so its words are for whoever may read
 that work (`data_rights.results`), and for whoever may decide it while it
 waits: nobody decides blind. The one exception is what is somebody's own, their
-appointments and mails (`rests_on_own`): that is told to nobody else. Everybody else
+appointments and mails (`in_part_for_one_alone`): that is told to nobody else. Everybody else
 who sees the card learns its kind, agent, department, state and times, and who
 decided it. This only withholds; whether somebody sees a card at all is `approvals.repo`'s to say.
 
@@ -22,11 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned
 from oc8.authz.scope import DecisionActor
-from oc8.data_rights.results import flows_hidden, hidden_among
+from oc8.data_rights.results import flows_hidden, for_one_alone, hidden_among
 from oc8.data_rights.touched import (
+    FLOW_AREAS_KEY,
     NO_MARK,
     Mark,
     flow_mark,
+    flows_agent_runs,
+    mark_of,
     of_systems,
     run_is_marked,
     runs_mark,
@@ -143,22 +146,26 @@ async def withheld_from(
     )
 
 
-async def rests_on_own(
+async def in_part_for_one_alone(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest]
 ) -> frozenset[uuid.UUID]:
     """Those of `cards` whose work was told of a member's own appointments or mails. Who
-    is not that member never reads them, not to decide them either."""
+    is not that member never reads them, not to decide them either. In at most three
+    queries more than `_work_behind`, for all the cards."""
     work = await _work_behind(db, cards)
-    found: set[uuid.UUID] = set()
-    for card in cards:
-        flow_run = work.flow_runs.get(work.flows[card.id]) if card.id in work.flows else None
-        of_card = _Work(
-            runs={card.id: work.runs[card.id]} if card.id in work.runs else {},
-            flow_runs={flow_run.id: flow_run} if flow_run is not None else {},
-        )
-        if holds_own((await _mark_of(db, of_card)).entries):
-            found.add(card.id)
-    return frozenset(found)
+    of_flows = await flows_agent_runs(db, list(work.flow_runs.values()))
+    runs = set().union(*work.runs.values(), *of_flows.values())
+    alone = (await for_one_alone(db, runs)).keys()
+    flows = {
+        id_
+        for id_, flow_run in work.flow_runs.items()
+        if of_flows[id_] & alone
+        or holds_own(mark_of((flow_run.context or {}).get(FLOW_AREAS_KEY)).entries)
+    }
+    return frozenset(
+        {card_id for card_id, of_card in work.runs.items() if of_card & alone}
+        | {card_id for card_id, flow in work.flows.items() if flow in flows}
+    )
 
 
 @dataclass(frozen=True)
@@ -166,9 +173,9 @@ class Kept:
     """Of some cards, what is not told to a reader."""
 
     hidden: frozenset[uuid.UUID]
-    #: Those of `hidden` they are to decide all the same, without what is somebody's own.
-    #: They have to be told that this is missing.
-    own: frozenset[uuid.UUID] = frozenset()
+    #: Those of `hidden` they are to decide all the same: a part is for another person
+    #: alone. They have to be told that something is missing.
+    part: frozenset[uuid.UUID] = frozenset()
 
 
 async def hidden_cards(
@@ -192,7 +199,9 @@ async def kept_from(
     # Once for all the cards alike, not per card: this is all of a card that
     # `decision_refusal` looks at.
     decides: dict[tuple[object, ...], bool] = {}
-    own = await rests_on_own(db, [c for c in cards if c.id in withheld and c.status == "pending"])
+    own = await in_part_for_one_alone(
+        db, [c for c in cards if c.id in withheld and c.status == "pending"]
+    )
     hidden: set[uuid.UUID] = set()
     undecided: set[uuid.UUID] = set()
     for card in cards:

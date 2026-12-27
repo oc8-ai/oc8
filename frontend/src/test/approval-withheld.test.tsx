@@ -149,13 +149,13 @@ describe("a withheld approval", () => {
   });
 });
 
-// Who decides it, though what is a colleague's own is told to nobody else.
-describe("an approval that rests on a member's own mails or appointments", () => {
-  const OWN_DE =
-    "Etwas aus den eigenen Mails oder Terminen einer Person wird dir hier nicht gezeigt. Du entscheidest, ohne es zu sehen.";
-  const OWN_EN =
-    "Something from a member's own mails or appointments is withheld here. You decide without seeing it.";
-  const OWN: hooks.Approval = { ...HIDDEN, actionType: "tool_send", ownWithheld: true };
+// Who decides it, though a part of it is told to one person alone.
+describe("an approval with a part that is for somebody else alone", () => {
+  const PART_DE =
+    "Ein Teil davon ist nur für eine andere Person bestimmt und wird hier nicht gezeigt.";
+  const PART_EN = "Part of this is meant for another person alone and is not shown here.";
+  const OUTWARD = "Dabei geht etwas nach außen, und das lässt sich nicht zurücknehmen.";
+  const PART: hooks.Approval = { ...HIDDEN, actionType: "tool_send", partWithheld: true };
   const pane = () =>
     show(
       <ApprovalsWidgetBody config={{}} onConfigChange={vi.fn()} initialSelectedId="a1" inline />,
@@ -165,7 +165,7 @@ describe("an approval that rests on a member's own mails or appointments", () =>
   beforeEach(() => {
     decidesEverywhere = true;
     decide = vi.fn().mockResolvedValue({ resumed: true });
-    vi.spyOn(hooks, "useApprovals").mockReturnValue({ data: [OWN], isPending: false } as never);
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({ data: [PART], isPending: false } as never);
     vi.spyOn(hooks, "useDecideApproval").mockReturnValue({
       isPending: false,
       mutateAsync: decide,
@@ -174,8 +174,8 @@ describe("an approval that rests on a member's own mails or appointments", () =>
   });
 
   it.each([
-    ["de", OWN_DE],
-    ["en", OWN_EN],
+    ["de", PART_DE],
+    ["en", PART_EN],
   ])("says so before it is decided (%s)", (lang, sentence) => {
     window.localStorage.setItem("oc8-lang", lang);
     pane();
@@ -188,7 +188,8 @@ describe("an approval that rests on a member's own mails or appointments", () =>
     fireEvent.click(screen.getByRole("button", { name: "Zustimmen" }));
     expect(decide).not.toHaveBeenCalled();
     const asked = await screen.findByRole("alertdialog");
-    expect(asked).toHaveTextContent(OWN_DE);
+    expect(asked).toHaveTextContent(PART_DE);
+    expect(asked).toHaveTextContent(OUTWARD);
     fireEvent.click(within(asked).getByRole("button", { name: "Ja, zustimmen" }));
     expect(decide).toHaveBeenCalledWith(
       expect.objectContaining({ approvalId: "a1", decision: "approve" }),
@@ -208,7 +209,7 @@ describe("an approval that rests on a member's own mails or appointments", () =>
 
   it("offers no yes to a choice nobody showed", () => {
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
-      data: [{ ...OWN, actionType: "decision" }],
+      data: [{ ...PART, actionType: "decision" }],
       isPending: false,
     } as never);
     pane();
@@ -219,16 +220,43 @@ describe("an approval that rests on a member's own mails or appointments", () =>
 
   it("leads to the decision from the dashboard and the Live tab", () => {
     show(<NeedsMeWidget config={{}} onConfigChange={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: OWN_DE }));
+    fireEvent.click(screen.getByRole("button", { name: PART_DE }));
     expect(screen.getByText("Entscheiden")).toBeInTheDocument();
     show(<LiveWaiting agentId="a" chatRunIds={new Set()} />);
     expect(screen.getByRole("button", { name: "Prüfen" })).toBeInTheDocument();
   });
 
-  it("can be answered as a held call in a chat", () => {
-    show(<HeldCallCard approval={OWN} />);
-    expect(screen.getByTestId("content-withheld")).toHaveTextContent(OWN_DE);
-    expect(screen.getByRole("button", { name: "Erlauben" })).toBeInTheDocument();
+  it("is allowed in a chat on the same second yes", async () => {
+    show(<HeldCallCard approval={PART} />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(PART_DE);
     expect(screen.getByRole("button", { name: "Ablehnen" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Erlauben" }));
+    expect(decide).not.toHaveBeenCalled();
+    const asked = await screen.findByRole("alertdialog");
+    expect(asked).toHaveTextContent(PART_DE);
+    expect(asked).toHaveTextContent(OUTWARD);
+    fireEvent.click(within(asked).getByRole("button", { name: "Ja, zustimmen" }));
+    expect(decide.mock.calls[0][0]).toMatchObject({ approvalId: "a1", decision: "approve" });
+  });
+
+  it("is a choice in a chat that can only be rejected, with a reason", () => {
+    show(<DecisionCard approval={{ ...PART, actionType: "decision" }} mayDecide />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(PART_DE);
+    expect(screen.queryByText("Wartet auf eine Freigabe.")).toBeNull();
+    const reject = screen.getByRole("button", { name: "Ablehnen" });
+    expect(reject).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Frag Anna" } });
+    fireEvent.click(reject);
+    expect(decide.mock.calls[0][0]).toEqual({
+      approvalId: "a1",
+      decision: "reject",
+      reason: "Frag Anna",
+    });
+  });
+
+  it("is no choice in a chat for who does not decide", () => {
+    show(<DecisionCard approval={{ ...PART, actionType: "decision" }} mayDecide={false} />);
+    expect(screen.getByText("Wartet auf eine Freigabe.")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
