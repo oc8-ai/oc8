@@ -1168,6 +1168,29 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.89.0:** members see their own appointments and mails beside the
+  company overview, and Oscar searches them for their owner. The guide is
+  [Your own appointments and mails](user/company-overview.md#your-own-appointments-and-mails).
+  **One migration** (0197: three new, empty tables), no new environment variables,
+  Helm chart 0.38.0.
+  - **Update the app and the capas tree together** (`microsoft365`, `email`, and the
+    three messengers).
+  - **Nothing is read of accounts connected before the upgrade** until their owner
+    switches it on. A personal account connected afterwards is read by itself.
+  - **The rows are protected per member in the database** (row-level security), not
+    only in the app. Titles and subjects are readable text there, like other content:
+    whoever has the database's administrator login can read them.
+  - **They are not in a backup.**
+  - **Messengers work in a direct chat only.** A link made in a group no longer
+    works, and some links made in Teams must be made again too. The profile page of
+    the person says so; nobody is notified.
+  - **A capa of your own for a messenger** must say that a message comes from a
+    direct chat, or oc8 refuses it ([plugin types](developer/plugin-types.md)).
+  - **Caddy restarts once**, as its log no longer keeps tokens. **Delete container
+    logs written before this update**: they hold session tokens (see "Logs" above).
+  - **Going back to 0.88.0:** run `alembic downgrade 0196` first, with the new
+    version still in place, then roll back app **and** capas tree. What was read of
+    members' accounts is lost, and is read again after the next upgrade.
 - **Upgrading to 0.88.0:** the company overview gets its pages, notes, and
   tools for Oscar and the agents. The guide is
   [Company overview](user/company-overview.md). **One migration** (0196: one new
