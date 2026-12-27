@@ -231,6 +231,27 @@ it("reads anew once an account was read for the first time", async () => {
   expect(await inside.findByText("Entry past")).toBeInTheDocument();
 });
 
+it.each([
+  ["answers again", { problem: "not_reachable" }, 60_100],
+  ["was read for the first time", { state: "filling" }, 5_100],
+] as const)("reads anew once one %s, and says nothing before that", async (_, was, wait) => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  sources = () => [source(was)];
+  await show();
+  const inside = await section();
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  const were = asked().length;
+  let answer: (one: ReturnType<typeof page>) => void = () => undefined;
+  before = () => new Promise((resolve) => (answer = resolve));
+  sources = () => [source()];
+  await act(() => vi.advanceTimersByTimeAsync(wait));
+  expect(asked()).toHaveLength(were + 2);
+  expect(inside.queryByText(NOTHING)).not.toBeInTheDocument();
+  expect(inside.getByText("Loading…")).toBeInTheDocument();
+  await act(async () => answer(page([])));
+  expect(await inside.findByText(NOTHING)).toBeInTheDocument();
+});
+
 it("keeps one that ended since the page was opened", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   ahead = () => page([entry("short", 60_000, { endsAt: from(120_000) })]);

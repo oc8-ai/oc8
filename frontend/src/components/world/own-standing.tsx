@@ -2,6 +2,7 @@
 // was read of them: only once every one that is on has answered and was read in full.
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
+import { toast } from "sonner";
 
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { useT } from "@/lib/i18n";
@@ -33,7 +34,8 @@ export function useOwnStanding() {
   const query = useOwnSources();
   const { data, isError, refetch } = query;
   const readAnew = useReadOwnAnew();
-  const { mutate } = useSwitchOwn();
+  const t = useT();
+  const { mutateAsync, isOnItsWay } = useSwitchOwn();
   const on = data?.filter(isRead);
   const each = on?.map(standingOf);
   const standing: Standing = isError
@@ -41,22 +43,35 @@ export function useOwnStanding() {
     : !each
       ? "loading"
       : (IN_ORDER.find((one) => each.includes(one)) ?? "fine");
-  const retry = () => {
+  const retry = async () => {
+    if (isOnItsWay()) return;
     const held = on?.filter((one) => one.state === "paused" && standingOf(one) === "held") ?? [];
-    // Goes on at once, and all is read anew with it.
-    if (held.length > 0) return mutate({ ids: held.map((one) => one.id), on: true });
-    void refetch();
-    readAnew();
+    try {
+      if (held.length > 0) {
+        // Goes on at once, and all is read anew with it.
+        await mutateAsync({ ids: held.map((one) => one.id), on: true });
+      } else {
+        readAnew();
+        await refetch({ throwOnError: true });
+      }
+    } catch {
+      toast.error(
+        t(
+          "That did not work. Please try again.",
+          "Das hat nicht geklappt. Bitte versuch es erneut.",
+        ),
+      );
+    }
   };
   return { sources: data, standing, retry };
 }
 
 type OwnStanding = ReturnType<typeof useOwnStanding>;
 
-function Again({ onRetry }: { onRetry: () => void }) {
+function Again({ onRetry }: { onRetry: () => unknown }) {
   const t = useT();
   return (
-    <button type="button" onClick={onRetry} className={BUTTON}>
+    <button type="button" onClick={() => void onRetry()} className={BUTTON}>
       {t("Try again", "Erneut versuchen")}
     </button>
   );
@@ -117,22 +132,28 @@ export function StandingLine({
   );
 }
 
-/** In place of a list that is empty. `known`: it was read, to its end. `again`: with the
- *  way to ask again, where no line on the accounts has it. */
+/** In place of a part that is empty. The one place that says there is nothing: only when
+ *  every account is fine, and `lists` were asked for since that is known and read to their
+ *  end. `reached`: more to come of them does not belong here. `again`: with the way to ask
+ *  again, where no line on the accounts has it. */
 export function Nothing({
   own: { standing, retry },
-  known,
+  lists,
+  reached = false,
   again = false,
   children,
 }: {
   own: OwnStanding;
-  known: boolean;
+  lists: Pages[];
+  reached?: boolean;
   again?: boolean;
   children: ReactNode;
 }) {
   const t = useT();
-  if (standing === "loading") return <LoadingLine />;
-  if (known && standing === "fine") {
+  const toTheEnd = lists.every((one) => !one.isError && (reached || !one.hasNextPage));
+  const isOld = lists.some((one) => one.isOld && !hasFailed(one));
+  if (standing === "loading" || (standing === "fine" && isOld)) return <LoadingLine />;
+  if (standing === "fine" && toTheEnd) {
     return <p className="text-sm text-muted-foreground">{children}</p>;
   }
   return (
@@ -147,6 +168,8 @@ export function Nothing({
 
 interface Pages {
   entries: unknown[] | undefined;
+  isOld: boolean;
+  hasNextPage: boolean;
   isError: boolean;
   isFetching: boolean;
   isFetchNextPageError: boolean;

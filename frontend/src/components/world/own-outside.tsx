@@ -1,11 +1,12 @@
 // Words that somebody outside wrote: a subject, a place, a name, an address.
 import { useState } from "react";
 
-import { shortMail, wholeMail } from "./own-texts";
+import { plainText, shortMail, wholeMail } from "./own-texts";
 
-/** Such a text can hold signs that turn the direction of what follows. They end with it. */
+/** Such a text can hold signs that turn the direction of what follows. They are taken
+ *  out; what runs from right to left by itself keeps to its own place. */
 export function Outside({ children }: { children: string }) {
-  return <bdi>{children}</bdi>;
+  return <bdi>{plainText(children)}</bdi>;
 }
 
 /** Whose it really is. A long one is short until it is looked at; a screen reader always

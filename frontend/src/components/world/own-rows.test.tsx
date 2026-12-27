@@ -28,7 +28,7 @@ const mail = (over: Partial<OwnEntry> = {}): OwnEntry => ({
 });
 const row = (over: Partial<OwnEntry>) => {
   render(<OwnRows entries={[mail(over)]} withThings />);
-  return screen.getByRole("listitem");
+  return screen.getAllByRole("listitem").at(-1)!;
 };
 const from = (name: string | null, address: string | null) => ({
   people: [{ name, mail: address, role: "from" as const }],
@@ -67,8 +67,9 @@ describe("who sent a mail", () => {
   });
 });
 
-it("keeps every text from outside to itself", () => {
-  const turned = (text: string) => `\u202e${text}`;
+it("keeps every text from outside to itself, without the signs that turn a line", () => {
+  // The first would end the isolation, the second then turn all that follows.
+  const turned = (text: string) => `\u2069\u202e${text}\u200f\u061c`;
   const inside = row({
     title: turned("title"),
     place: turned("place"),
@@ -76,10 +77,23 @@ it("keeps every text from outside to itself", () => {
     things: [{ refId: "r1", name: turned("thing"), kind: "company" }],
   });
   const alone = [...inside.querySelectorAll("bdi")].map((one) => one.textContent);
-  for (const text of ["title", "place", "name", "thing"]) expect(alone).toContain(turned(text));
-  const rest = inside.cloneNode(true) as HTMLElement;
-  rest.querySelectorAll("bdi").forEach((one) => one.remove());
-  expect(rest.textContent).not.toContain("\u202e");
+  for (const text of ["title", "place", "name", "thing"]) expect(alone).toContain(text);
+  expect(inside.textContent).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/);
+});
+
+it.each(
+  [..."\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c"].map((sign) => [
+    sign.charCodeAt(0).toString(16),
+    sign,
+  ]),
+)("takes U+%s out of a text", (_, sign) => {
+  expect(row({ title: `Of${sign}fer` }).querySelector("bdi")?.textContent).toBe("Offer");
+});
+
+it("makes a space of line breaks and other control characters, and leaves real names", () => {
+  const title = "One\r\ntwo\u0000three\u2028four\u0085five";
+  expect(row({ title }).querySelector("bdi")?.textContent).toBe("One two three four five");
+  expect(row({ title: "\u05e9\u05dc\u05d5\u05dd" })).toBeInTheDocument();
 });
 
 it.each(["", " ", "\u200b\u2060", "\u202e", "\u3164", "\u2800"])(

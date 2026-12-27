@@ -17,6 +17,9 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   api: { get, post },
 }));
 
+const { failed: toldOfFailure } = vi.hoisted(() => ({ failed: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { error: toldOfFailure, success: vi.fn() } }));
+
 import { ApiError } from "@/lib/api";
 import { LanguageProvider } from "@/lib/i18n";
 import type { OwnEntry, OwnSource } from "@/lib/world-own-api";
@@ -74,6 +77,7 @@ beforeEach(() => {
   mails = () => page([]);
   client = new QueryClient();
   post.mockReset().mockResolvedValue(undefined);
+  toldOfFailure.mockReset();
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return me;
     if (path === "/governance") return { callerPermissions: permissions };
@@ -124,6 +128,10 @@ async function show(address = "/overview?tab=mine", lang: "en" | "de" = "en") {
   return { router, ...view };
 }
 const section = (name: string) => screen.findByRole("region", { name });
+
+const failing = () => {
+  throw new ApiError("no", 400, {});
+};
 
 describe("the tab", () => {
   it("stands in the address, and only a tab there is", () => {
@@ -345,9 +353,6 @@ describe("what is missing", () => {
       expect(screen.queryByText(text)).not.toBeInTheDocument();
     }
   };
-  const failing = () => {
-    throw new ApiError("no", 400, {});
-  };
   const counted = () => get.mock.calls.filter(([path]) => path === "/world/own/sources").length;
 
   it("is told when reading again failed, and asked for again", async () => {
@@ -386,6 +391,14 @@ describe("what is missing", () => {
     const part = within(await section("Latest mails"));
     expect(await part.findByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(part.queryByText("No mails yet.")).not.toBeInTheDocument();
+  });
+
+  it("is not known of today while there are more appointments", async () => {
+    appointments = () => page([], "c1");
+    await show();
+    await screen.findByRole("button", { name: "Load more" });
+    expect(await within(await section("Today")).findByText(MISSING)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing planned for today.")).not.toBeInTheDocument();
   });
 
   it("is not known while there are more mails", async () => {
@@ -444,6 +457,22 @@ describe("what is missing", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith("/world/own/sources/s1/on"));
   });
 
+  it.each(["", "paused"])("a failed second try is told (%s)", async (state) => {
+    sources = () => [
+      state === "paused" ? source({ state, problem: "failed" }) : source({ problem: "failed" }),
+    ];
+    await show();
+    await screen.findByText(/does not answer right now/);
+    sources = failing;
+    post.mockRejectedValue(new ApiError("no", 400, {}));
+    expect(toldOfFailure).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(toldOfFailure).toHaveBeenCalledWith("That did not work. Please try again."),
+    );
+    expect(toldOfFailure).toHaveBeenCalledTimes(1);
+  });
+
   it("is nothing when an account is only off", async () => {
     sources = () => [source(), source({ id: "s2", feed: "mail", state: "off" })];
     await show();
@@ -490,6 +519,109 @@ describe("a page that stays open", () => {
     fireEvent(document, new Event("visibilitychange"));
     await waitFor(() => expect([about("appointment"), about("mail")]).toEqual([3, 3]));
   });
+
+  describe("with more than a page of mails", () => {
+    const later = () => act(() => vi.advanceTimersByTimeAsync(60_000));
+    /** Three pages on the screen, as a person gets them. */
+    const threePages = async () => {
+      const pages: Record<string, Page> = {
+        c1: page([mail("b", { url: "https://x.de/b" })], "c2"),
+        c2: page([mail("c", { url: "https://x.de/c" })], "c3"),
+      };
+      mails = async (q) => {
+        // As from a server: the button is seen to load.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return pages[q.get("cursor") ?? ""] ?? page([mail("a")], "c1");
+      };
+      const view = await show();
+      for (const id of ["b", "c"]) {
+        const more = await screen.findByRole("button", { name: "Load more" });
+        more.focus();
+        fireEvent.click(more);
+        await screen.findByText(`Entry ${id}`);
+        await act(() => vi.advanceTimersByTimeAsync(100));
+      }
+      expect(about("mail")).toBe(3);
+      await later();
+      return view;
+    };
+
+    it("asks only for the first again, and keeps all when it is the same", async () => {
+      await threePages();
+      fireEvent.focus(window);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(about("mail")).toBe(4);
+      expect(screen.getByText("Entry c")).toBeInTheDocument();
+      // That counts as a reading too.
+      fireEvent.focus(window);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(about("mail")).toBe(4);
+    });
+
+    it("drops the further ones when something is new", async () => {
+      await threePages();
+      (document.activeElement as HTMLElement).blur();
+      mails = () => page([mail("new"), mail("a")], "c9");
+      fireEvent.focus(window);
+      expect(await screen.findByText("Entry new")).toBeInTheDocument();
+      expect(screen.queryByText("Entry c")).not.toBeInTheDocument();
+      expect(about("mail")).toBe(4);
+      expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    });
+
+    it("drops them too when the first is now the last", async () => {
+      await threePages();
+      mails = () => page([mail("a")]);
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByText("Entry c")).not.toBeInTheDocument());
+      expect(screen.getByText("Entry a")).toBeInTheDocument();
+    });
+
+    it("leaves nothing behind when the page is left meanwhile", async () => {
+      const { unmount } = await threePages();
+      let answer: (one: Page) => void = () => undefined;
+      mails = () => new Promise<Page>((resolve) => (answer = resolve));
+      fireEvent.focus(window);
+      unmount();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      await act(async () => answer(page([mail("new", { title: "Secret offer" })])));
+      const kept = client.getQueryCache().getAll();
+      expect(JSON.stringify(kept.map((one) => one.state.data))).not.toContain("Secret offer");
+    });
+
+    it("keeps a row that has the focus, and so all of them", async () => {
+      await threePages();
+      const row = screen.getByRole("link", { name: /Entry c/ });
+      row.focus();
+      const were = mails;
+      mails = (q) => (q.has("cursor") ? were(q) : page([mail("new"), mail("a")], "c1"));
+      fireEvent.focus(window);
+      expect(await screen.findByText("Entry new")).toBeInTheDocument();
+      expect(row).toBeInTheDocument();
+      expect(row).toHaveFocus();
+    });
+
+    it("tells when that fails, and leaves the focus on the button", async () => {
+      await threePages();
+      const more = screen.getByRole("button", { name: "Load more" });
+      more.focus();
+      mails = failing;
+      fireEvent.focus(window);
+      expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+      expect(screen.getByText("Entry c")).toBeInTheDocument();
+      expect(more).toHaveFocus();
+    });
+
+    it("does not move the focus when the button goes by itself", async () => {
+      await threePages();
+      (document.activeElement as HTMLElement).blur();
+      mails = () => page([mail("new"), mail("a")]);
+      fireEvent.focus(window);
+      await screen.findByText("Entry new");
+      expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+      expect(document.body).toHaveFocus();
+    });
+  });
 });
 
 it("loads older mails on request", async () => {
@@ -511,6 +643,81 @@ describe("how the accounts stand", () => {
     await act(() => vi.advanceTimersByTimeAsync(5_100));
     expect(await screen.findByText("Entry a")).toBeInTheDocument();
     expect(screen.queryByText(/still being read/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["answers again", { problem: "not_reachable" }, {}],
+    ["has another problem", { problem: "not_reachable" }, { problem: "failed" }],
+    ["was read again", { readAt: "1" }, { readAt: "2" }],
+    ["is behind a new login", { account: "a@x.de" }, { account: "b@x.de" }],
+  ] as const)("reads the entries anew when one %s", async (_, was, is) => {
+    let now: object = was;
+    sources = () => [source(now)];
+    await show();
+    await section("Today");
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    const before = asked().length;
+    now = is;
+    appointments = () => page([entry("a")]);
+    await act(() => vi.advanceTimersByTimeAsync(60_100));
+    expect(await screen.findByText("Entry a")).toBeInTheDocument();
+    // Once each, and not again while nothing changes.
+    const after = asked().length;
+    expect(after).toBeLessThanOrEqual(before + 2);
+    await act(() => vi.advanceTimersByTimeAsync(60_100));
+    expect(asked()).toHaveLength(after);
+  });
+
+  it("does not say nothing before the entries were read after the change", async () => {
+    let filling = true;
+    sources = () => [source({ state: filling ? "filling" : "live" })];
+    await show();
+    await screen.findByText(/still being read/);
+    let answer: (one: Page) => void = () => undefined;
+    appointments = () => new Promise<Page>((resolve) => (answer = resolve));
+    filling = false;
+    await act(() => vi.advanceTimersByTimeAsync(5_100));
+    expect(screen.queryByText(/still being read/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Nothing planned/)).not.toBeInTheDocument();
+    expect(within(await section("Today")).getByText("Loading…")).toBeInTheDocument();
+    await act(async () => answer(page([])));
+    expect(await screen.findByText("Nothing planned for today.")).toBeInTheDocument();
+  });
+
+  it("does not take an answer for new that was asked for before the change", async () => {
+    let filling = true;
+    sources = () => [source({ state: filling ? "filling" : "live" })];
+    let answer: (one: Page) => void = () => undefined;
+    appointments = () => new Promise<Page>((resolve) => (answer = resolve));
+    await show();
+    await screen.findByText(/still being read/);
+    filling = false;
+    await act(() => vi.advanceTimersByTimeAsync(5_100));
+    const old = answer;
+    appointments = () => page([entry("a")]);
+    let said = false;
+    const watch = new MutationObserver(() => {
+      said ||= !!screen.queryByText("Nothing planned for today.");
+    });
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+    await act(async () => old(page([])));
+    expect(await screen.findByText("Entry a")).toBeInTheDocument();
+    watch.disconnect();
+    expect(said).toBe(false);
+  });
+
+  it("asks once more after a change where the entries had failed, not for ever", async () => {
+    let problem: string | null = "failed";
+    sources = () => [source({ problem })];
+    const refused = vi.fn(failing);
+    appointments = refused;
+    await show();
+    await screen.findAllByRole("button", { name: "Try again" });
+    expect(refused).toHaveBeenCalledTimes(1);
+    problem = null;
+    await act(() => vi.advanceTimersByTimeAsync(60_100));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(refused).toHaveBeenCalledTimes(2);
   });
 
   it("leads to the connections when one is not read", async () => {

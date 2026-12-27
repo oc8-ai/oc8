@@ -124,28 +124,52 @@ export function useReadOwnAnew() {
   return () => readAnew(qc, person);
 }
 
+/** The sources, and how often what is read of them has changed since they were first
+ *  asked for: only entries asked for after the last change say how it is now. */
+interface Known {
+  sources: OwnSource[];
+  turn: number;
+}
+
+/** All of a source counts, whatever the server tells of it: its state, its problem, when
+ *  it was read. */
+const standOf = (sources: OwnSource[]) =>
+  JSON.stringify(sources.filter(isRead).sort((a, b) => (a.id < b.id ? -1 : 1)));
+
+const knownOf = (qc: QueryClient, person: string | null) =>
+  qc.getQueryData<Known>(sourcesKey(person));
+
+const sourcesQuery = (qc: QueryClient, person: string | null) => ({
+  queryKey: sourcesKey(person),
+  queryFn: async (): Promise<Known> => {
+    const sources = await read<OwnSource[]>("/world/own/sources");
+    const was = knownOf(qc, person);
+    if (!was) return { sources, turn: 0 };
+    return { sources, turn: was.turn + Number(standOf(was.sources) !== standOf(sources)) };
+  },
+  gcTime: 0,
+  retry: retryUnlessRefused,
+});
+
 export function useOwnSources() {
   const person = usePerson();
   const qc = useQueryClient();
   const query = useQuery({
-    queryKey: sourcesKey(person),
-    queryFn: () => read<OwnSource[]>("/world/own/sources"),
+    ...sourcesQuery(qc, person),
+    select: ({ sources }) => sources,
     enabled: person !== null,
-    gcTime: 0,
-    retry: retryUnlessRefused,
     refetchInterval: ({ state: { data } }) =>
-      data?.some((one) => one.state === "filling")
+      data?.sources.some((one) => one.state === "filling")
         ? 5_000
-        : data?.some((one) => one.state === "live")
+        : data?.sources.some((one) => one.state === "live")
           ? 60_000
           : false,
   });
-  // The menu and the entries go by them: also when a login was removed elsewhere on
-  // the page, or a first reading has ended.
+  // The menu goes by them: also when a login was removed elsewhere on the page.
   const { data } = query;
   const now = data
     ?.filter(isRead)
-    .map((one) => `${one.id} ${one.account} ${one.state === "filling"}`)
+    .map((one) => one.id)
     .sort()
     .join("\n");
   const before = useRef<{ person: string | null; now: string } | null>(null);
@@ -155,7 +179,6 @@ export function useOwnSources() {
     before.current = { person, now };
     if (!was || was.person !== person || was.now === now) return;
     void qc.invalidateQueries({ queryKey: [...WORLD_MAP, person, "state"] });
-    readAnew(qc, person);
   }, [now, person, qc]);
   return query;
 }
@@ -191,33 +214,92 @@ export function useSwitchOwn() {
   };
 }
 
+interface ReadPage extends OwnPage {
+  asked: Asked;
+  /** Of the sources, when it was asked for. */
+  turn: number;
+}
+
 /** A list page by page. A cursor counts only for the question it was given for, so what
  *  was asked goes with it: `ask` may name the time it is now. */
 function useOwnPages(queryKey: readonly unknown[], ask: () => Asked, enabled: boolean) {
+  const person = usePerson();
   const qc = useQueryClient();
+  const readPage = async (next: { cursor: string; asked: Asked } | null): Promise<ReadPage> => {
+    const asked = next?.asked ?? { limit: AT_ONCE, ...ask() };
+    const turn = knownOf(qc, person)?.turn ?? 0;
+    const page = await read<OwnPage>(
+      pathWith("/world/own/entries", { ...asked, cursor: next?.cursor }),
+    );
+    return { ...page, asked, turn };
+  };
   const query = useInfiniteQuery({
     ...ANSWER,
     queryKey,
-    queryFn: async ({ pageParam }) => {
-      const asked = pageParam?.asked ?? { limit: AT_ONCE, ...ask() };
-      const page = await read<OwnPage>(
-        pathWith("/world/own/entries", { ...asked, cursor: pageParam?.cursor }),
-      );
-      return { ...page, asked };
-    },
+    queryFn: ({ pageParam }) => readPage(pageParam),
     initialPageParam: null as { cursor: string; asked: Asked } | null,
     getNextPageParam: ({ cursor, asked }) => (cursor === null ? null : { cursor, asked }),
     enabled,
   });
-  const { error } = query;
+  const { data, error, isError, refetch } = query;
   const key = JSON.stringify(queryKey);
   useEffect(() => {
     if (refusalCode(error) !== "bad_cursor") return;
     void qc.resetQueries({ queryKey: JSON.parse(key) as unknown[], exact: true });
   }, [error, qc, key]);
-  const entries = query.data?.pages.flatMap((page) => page.entries);
+
+  // Whoever shows entries also shows how the sources stand, and so asks for them.
+  const { data: turn = 0 } = useQuery({
+    ...sourcesQuery(qc, person),
+    select: (known) => known.turn,
+    enabled: false,
+  });
+  const readIn = data?.pages[0].turn;
+  const isOld = readIn !== undefined && readIn !== turn;
+  // Once for each change: one that fails is asked for again by the person.
+  const tried = useRef(turn);
+  useEffect(() => {
+    if (tried.current === turn || !(isOld || (isError && readIn === undefined))) return;
+    tried.current = turn;
+    void refetch();
+  }, [turn, readIn, isOld, isError, refetch]);
+
+  const looking = useRef(false);
+  /** Reads in the background whether something is new. Of several pages only the first is
+   *  asked for; the others go when it has changed, unless `held`: then all are read. */
+  const look = async (held: () => boolean) => {
+    if (looking.current || query.isFetching) return;
+    if (!data || data.pages.length === 1) return void refetch({ cancelRefetch: false });
+    looking.current = true;
+    try {
+      const first = await readPage(null);
+      // Read or left meanwhile.
+      if (qc.getQueryData(queryKey) !== data) return;
+      if (qc.isFetching({ queryKey, exact: true }) > 0) return;
+      const [was, ...others] = data.pages;
+      const same =
+        first.cursor !== null && JSON.stringify(first.entries) === JSON.stringify(was.entries);
+      if (!same && held()) return void refetch();
+      qc.setQueryData<typeof data>(
+        queryKey,
+        same
+          ? { ...data, pages: [first, ...others] }
+          : { pages: [first], pageParams: data.pageParams.slice(0, 1) },
+      );
+    } catch {
+      // It tells of the failure, or gets through.
+      if (qc.getQueryData(queryKey) === data) void refetch({ cancelRefetch: false });
+    } finally {
+      looking.current = false;
+    }
+  };
+
+  const entries = data?.pages.flatMap((page) => page.entries);
   return {
     ...query,
+    look,
+    /** From before the last change of the sources. */
+    isOld,
     entries: entries && [...new Map(entries.map((one) => [one.id, one])).values()],
   };
 }

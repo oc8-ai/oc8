@@ -1,6 +1,6 @@
 // "My day": the person's own appointments of today and the next days, and their latest
 // mails. Each part is loaded by itself: one that is slow or fails takes no other along.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Lock } from "lucide-react";
 
 import { LoadingLine } from "@/components/data-rights/states";
@@ -37,17 +37,20 @@ const EVERY = 5 * 60_000;
 const JUST_NOW = 10_000;
 
 /** Reads a list again when the person comes back to it, and now and then meanwhile. */
-function useFresh({
-  refetch,
-  dataUpdatedAt,
-}: {
-  refetch: (how: { cancelRefetch: boolean }) => unknown;
-  dataUpdatedAt: number;
-}) {
+function useFresh(
+  query: { look: (held: () => boolean) => unknown; dataUpdatedAt: number },
+  list: RefObject<HTMLElement | null>,
+) {
+  const now = useRef(query);
+  useEffect(() => {
+    now.current = query;
+  });
   useEffect(() => {
     const look = () => {
       if (document.visibilityState === "hidden") return;
-      if (Date.now() - dataUpdatedAt >= JUST_NOW) void refetch({ cancelRefetch: false });
+      if (Date.now() - now.current.dataUpdatedAt < JUST_NOW) return;
+      // Who opened a mail in a new tab comes back to its row.
+      void now.current.look(() => !!list.current?.contains(document.activeElement));
     };
     const timer = window.setInterval(look, EVERY);
     window.addEventListener("focus", look);
@@ -57,7 +60,7 @@ function useFresh({
       window.removeEventListener("focus", look);
       document.removeEventListener("visibilitychange", look);
     };
-  }, [refetch, dataUpdatedAt]);
+  }, [list]);
 }
 
 export function OwnDay() {
@@ -90,8 +93,8 @@ function Appointments({ own }: { own: Own }) {
     localIso(midnight(today)),
     localIso(midnight(today, DAYS_AHEAD + 1)),
   );
-  useFresh(query);
   const { list, leaving } = useFocusAfterMore<HTMLDivElement>();
+  useFresh(query, list);
   const heldUp = heldUpText(query, t);
   const title = t("Today", "Heute");
   if (!query.entries) {
@@ -108,14 +111,13 @@ function Appointments({ own }: { own: Own }) {
   const days = byDay(query.entries, today);
   const now = days.get(today);
   const later = [...days].filter(([day]) => day !== today);
-  const known = !query.isError && !query.hasNextPage;
   return (
     <>
       <Section title={title}>
         {now ? (
           <OwnRows entries={now} under={today} withThings />
         ) : (
-          <Nothing own={own} known={known || (!query.isError && later.length > 0)}>
+          <Nothing own={own} lists={[query]} reached={later.length > 0}>
             {t("Nothing planned for today.", "Heute steht nichts an.")}
           </Nothing>
         )}
@@ -123,7 +125,7 @@ function Appointments({ own }: { own: Own }) {
       </Section>
       <Section title={t("The next 7 days", "Die nächsten 7 Tage")}>
         {later.length === 0 && !query.hasNextPage && (
-          <Nothing own={own} known={known}>
+          <Nothing own={own} lists={[query]}>
             {t("Nothing planned yet.", "Noch steht nichts an.")}
           </Nothing>
         )}
@@ -161,32 +163,29 @@ function Mails({ own }: { own: Own }) {
   const t = useT();
   const query = useOwnMails();
   const { entries } = query;
-  useFresh(query);
   const { list, leaving } = useFocusAfterMore<HTMLUListElement>();
+  useFresh(query, list);
   const heldUp = heldUpText(query, t);
   return (
     <Section title={t("Latest mails", "Neueste Mails")}>
       {entries && entries.length > 0 && <OwnRows list={list} entries={entries} withThings />}
       {entries?.length === 0 && !query.hasNextPage && (
-        <Nothing own={own} known={!query.isError}>
+        <Nothing own={own} lists={[query]}>
           {t("No mails yet.", "Noch keine Mails.")}
         </Nothing>
       )}
-      {hasFailed(query) ? (
-        <ReadAgain queries={[query]} />
-      ) : !entries ? (
-        <LoadingLine text={heldUp ?? undefined} />
-      ) : (
-        query.hasNextPage && (
-          <LoadMore
-            loading={query.isFetchingNextPage}
-            onClick={(button) => {
-              leaving(button);
-              void query.fetchNextPage();
-            }}
-            className={BUTTON}
-          />
-        )
+      <ReadAgain queries={[query]} />
+      {!entries && !hasFailed(query) && <LoadingLine text={heldUp ?? undefined} />}
+      {/* Stays when a reading in the background fails: it may have the focus. */}
+      {query.hasNextPage && !query.isFetchNextPageError && (
+        <LoadMore
+          loading={query.isFetchingNextPage}
+          onClick={(button) => {
+            leaving(button);
+            void query.fetchNextPage();
+          }}
+          className={BUTTON}
+        />
       )}
       {entries && heldUp && <Note>{heldUp}</Note>}
     </Section>

@@ -110,7 +110,7 @@ export function OwnSection({ refId }: { refId: string }) {
       <ReadAgain queries={queries} />
       {/* One line is enough: that on the accounts, or that something may be missing. */}
       {nothing && !isTold(own.standing, true) && (
-        <Nothing own={own} known={!queries.some((one) => one.isError)} again>
+        <Nothing own={own} lists={queries} again>
           {t("No appointments or mails of yours here.", "Hier hast du keine Termine oder Mails.")}
         </Nothing>
       )}

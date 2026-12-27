@@ -108,6 +108,13 @@ export function whenText(entry: OwnEntry, under: string | null, t: T, lang: stri
 export const isVisible = (text: string | null): text is string =>
   !!text && /[^\s\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/u.test(text);
 
+/** In one line, and without the signs that turn the direction of a text: one of them could
+ *  end the place it is kept to, and the next turn the words beside it. */
+export const plainText = (text: string) =>
+  text
+    .replace(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, "")
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, " ");
+
 /** An address with the signs shown that would hide or turn a part of it. */
 export const wholeMail = (mail: string) =>
   mail.replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu, "\ufffd");

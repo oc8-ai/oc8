@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
+import { ApiError } from "@/lib/api";
 import { useGovernance, useMay } from "@/lib/governance-hooks";
 import { useAuth } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -20,8 +21,10 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
   const state = useWorldState();
 
   const mayView = may("world:view");
-  // Refused without the right: there is nothing of their own either.
-  if (governance.data && !mayView && state.isError && !state.data) return <NothingVisible />;
+  // Only a refusal says that there is nothing for them; any other failure passes.
+  if (!state.data && state.error instanceof ApiError && state.error.status === 403) {
+    return <NothingVisible />;
+  }
   const failed = [governance, me, state].find((one) => one.isError && !one.data);
   if (failed) {
     return (
