@@ -294,6 +294,49 @@ async def test_only_what_is_cited_is_listed(nora: Citing) -> None:
     assert shown["content"] == text
 
 
+def _table(*cells: str) -> dict[str, Any]:
+    return {"columns": [{"key": "a", "label": "Offer"}], "rows": [{"a": cell} for cell in cells]}
+
+
+async def test_what_a_component_says_cites_as_the_text_does(desk: Citing) -> None:
+    await desk.open()
+    desk.bridge.answer = _bodies(*({"id": id_, "name": f"P{id_}"} for id_ in range(1, 6)))
+    await desk.call("search_records", {"model": PARTNER, "fields": ["name"]})
+    held = {"component_key": "data_table", "props": _table("Offer 7 [2]", "`x[5]`")}
+    drawn = [
+        ("data_table", {**_table("[1]"), "caption": "As of today"}),
+        ("tabs", {"sections": [{"title": "Offers", "component": held}]}),
+        ("callout", {"body": "Not paid [3]."}),
+        ("code", {"code": "rows[4]"}),
+    ]
+    drawn_by_run = [{"component_key": key, "props": props} for key, props in drawn]
+    await desk.has(rendered_components=drawn_by_run)
+    await desk.answers("Here they are.")
+    shown = await desk.shown()
+    assert [item["n"] for item in _items(shown)] == [1, 2, 3]
+    # What the model wrote stays.
+    assert [one["props"] for one in shown["renderedComponents"]] == [props for _, props in drawn]
+
+
+async def test_a_component_cites_the_web_too(desk: Citing) -> None:
+    await desk.open()
+    drawn = {"component_key": "data_table", "props": _table("up [1]")}
+    await desk.has(**{WEB_SEARCH_HITS_KEY: [HIT], "rendered_components": [drawn]})
+    await desk.answers("Here they are.")
+    assert [item["title"] for item in _items(await desk.shown())] == ["Prices"]
+
+
+async def test_whoever_may_not_see_it_finds_no_source_of_a_component(nora: Citing) -> None:
+    await nora.open()
+    await nora.reads()
+    drawn = {"component_key": "data_table", "props": _table("[1]")}
+    await nora.has(rendered_components=[drawn])
+    await nora.answers("It is a customer.")
+    assert [item["title"] for item in _items(await nora.shown())] == ["Solar21"]
+    await nora.releases_only("accounting")
+    await _nowhere(nora, "Solar21")
+
+
 async def test_an_answer_that_cites_nothing_loses_nothing(nora: Citing) -> None:
     await nora.open()
     await nora.reads()

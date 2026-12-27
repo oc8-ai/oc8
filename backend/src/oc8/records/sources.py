@@ -320,10 +320,10 @@ def _dicts(raw: object) -> list[dict[str, Any]]:
     return [one for one in raw if isinstance(one, dict)] if isinstance(raw, list) else []
 
 
-def cited_records(context: Mapping[str, Any] | None, answer: str) -> list[dict[str, Any]]:
-    """The records `answer` cites, as chat sources (`ChatSourceDTO`), each with its
+def cited_records(context: Mapping[str, Any] | None, *texts: str) -> list[dict[str, Any]]:
+    """The records the answer cites in `texts`, as chat sources (`ChatSourceDTO`), each with its
     entries and who read them: `chat.told.shown_parts` takes them off again."""
-    cited = cited_numbers(answer)
+    cited = cited_numbers(*texts)
     return [
         {
             "n": one["n"],

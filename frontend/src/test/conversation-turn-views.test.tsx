@@ -342,6 +342,81 @@ describe("sources from the company overview", () => {
     expect(document.activeElement?.tagName).toBe("LI");
   });
 
+  const drawing = (renderedComponents: { componentKey: string; props: object }[]) => (
+    <AssistantTurn
+      sessionId="s"
+      turn={{
+        kind: "assistant",
+        key: "a1",
+        replyToId: "u1",
+        variants: [
+          {
+            ...base,
+            id: "a1",
+            content: "Here they are.",
+            renderedComponents: renderedComponents as never,
+            parts: [{ type: "sources", items: [record] }],
+          },
+        ],
+        liveRunId: null,
+      }}
+    />
+  );
+  const columns = [{ key: "a", label: "Offer", format: "currency" }];
+
+  it.each([
+    ["data_table", { columns, rows: [{ a: "1200 [1]" }] }],
+    ["data_table", { columns, rows: [{ a: "x" }], caption: "By the books [1]" }],
+    ["record_card", { title: "Offer", fields: [{ label: "Paid", value: "no [1]" }] }],
+    ["key_value", { items: [{ label: "Paid", value: "no [1]" }] }],
+    ["checklist", { items: [{ text: "Paid [1]" }] }],
+    ["checklist", { items: [{ text: "Paid", note: "no [1]" }] }],
+    ["timeline", { events: [{ date: "today", title: "Paid [1]" }] }],
+    ["timeline", { events: [{ date: "today", title: "Paid", detail: "no [1]" }] }],
+    ["callout", { body: "Not paid [1]." }],
+    [
+      "tabs",
+      {
+        sections: [
+          {
+            title: "A",
+            component: { component_key: "data_table", props: { columns, rows: [{ a: "[1]" }] } },
+          },
+        ],
+      },
+    ],
+  ])("are cited from a %s as from the text (%#)", (componentKey, props) => {
+    Element.prototype.scrollIntoView = vi.fn();
+    wrap(drawing([{ componentKey, props }]));
+    fireEvent.click(screen.getByRole("button", { name: "Source 1: Invoice 2026/114" }));
+    expect(document.activeElement).toHaveTextContent("Invoice 2026/114");
+    expect(document.activeElement?.tagName).toBe("LI");
+  });
+
+  it("leave a component's other numbers and its code as they are", () => {
+    const rows = [{ a: "None [2]" }, { a: "`x[1]`" }];
+    wrap(
+      drawing([
+        { componentKey: "data_table", props: { columns, rows } },
+        { componentKey: "code", props: { code: "rows[1]" } },
+      ]),
+    );
+    expect(screen.queryByRole("button", { name: /^Source / })).toBeNull();
+    expect(screen.getByRole("cell", { name: "None [2]" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "`x[1]`" })).toBeInTheDocument();
+  });
+
+  it("leave a cited amount an amount, also when sorting", () => {
+    const rows = [{ a: "1200 [1]" }, { a: "300,5 [1]" }, { a: "900 [1]" }];
+    wrap(drawing([{ componentKey: "data_table", props: { columns, rows } }]));
+    fireEvent.click(screen.getByRole("button", { name: "Offer" }));
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "300.50[1]",
+      "900.00[1]",
+      "1,200.00[1]",
+    ]);
+  });
+
   it("keep their numbers where one is missing", () => {
     wrap(answer("a1", [record, { ...record, n: 4, title: "Ticket 9" }], "A [1], B [4], C [2]."));
     expect(screen.getByRole("button", { name: "Source 4: Ticket 9" })).toBeInTheDocument();
