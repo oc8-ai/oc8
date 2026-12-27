@@ -257,6 +257,27 @@ function pageFixtures(): Record<string, Fixture> {
     "/activity": [ACTIVITY],
     "/runs/*": RUN,
     "/world/state": { on: true, mayCorrect: true, kinds: WORLD_KINDS },
+    "/directory": {
+      items: [{ id: "d1", name: LONG, department: LONG, jobTitle: LONG }],
+      cursor: null,
+    },
+    "/directory/settings": {
+      enabled: true,
+      source: { state: "needs_consent", readAt: MINUTES_AGO, people: 120, found: null },
+    },
+    "/directory/entries": {
+      items: [
+        {
+          id: "d1",
+          name: LONG,
+          department: LONG,
+          jobTitle: LONG,
+          hidden: true,
+          source: "hand",
+        },
+      ],
+      cursor: null,
+    },
     "/world/things": {
       hits: [
         {
@@ -435,6 +456,19 @@ for (const [path, title] of PAGES) {
     expect(await overflowing(tab)).toEqual([]);
   });
 }
+
+test("managing who's who fits the phone, and so does typing an entry", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, pageFixtures());
+  await tab.goto("/directory");
+  await tab.getByRole("tab", { name: "Manage" }).click();
+  await expect(tab.getByText("User.Read.All").first()).toBeVisible();
+  await expect(tab.getByRole("listitem").first()).toBeVisible();
+  expect(await overflowing(tab)).toEqual([]);
+  await tab.getByRole("button", { name: "Add somebody" }).click();
+  const dialog = tab.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeInViewport();
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+});
 
 test("the page of a thing in the company overview fits the phone", async ({ page: tab }) => {
   await signedInWithMockApi(tab, pageFixtures());

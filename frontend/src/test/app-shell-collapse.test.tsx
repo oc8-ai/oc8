@@ -70,6 +70,7 @@ vi.mock("@/lib/governance-hooks", () => ({
   useCallerCapabilities: () => null,
 }));
 
+vi.mock("@/lib/directory-api", () => ({ useHasDirectory: () => false }));
 vi.mock("@/lib/world-map-api", () => ({ useWorldState: () => ({ data: undefined }) }));
 
 // Out of scope for this feature (brief: "Do not touch CopilotDock,

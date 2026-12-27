@@ -56,6 +56,9 @@ msgstr ""
 msgid "“{path}” lies under another field of the action; a call never has both"
 msgstr ""
 
+msgid "“Who's who” is switched off. You can switch it on under “Manage”."
+msgstr ""
+
 msgid "(empty)"
 msgstr ""
 
@@ -191,6 +194,9 @@ msgstr ""
 msgid "{n} more in My work"
 msgstr ""
 
+msgid "{n} people"
+msgstr ""
+
 msgid "{n} rules"
 msgstr ""
 
@@ -321,6 +327,9 @@ msgid "1 connection"
 msgstr ""
 
 msgid "1 department"
+msgstr ""
+
+msgid "1 person"
 msgstr ""
 
 msgid "1 record"
@@ -746,6 +755,9 @@ msgstr ""
 msgid "Add seat"
 msgstr ""
 
+msgid "Add somebody"
+msgstr ""
+
 msgid "Add stage"
 msgstr ""
 
@@ -1077,6 +1089,9 @@ msgid "Amount"
 msgstr ""
 
 msgid "Amount (USD)"
+msgstr ""
+
+msgid "An address that was saved stays if you type nothing here."
 msgstr ""
 
 msgid "An admin has to install this template."
@@ -1925,6 +1940,9 @@ msgstr ""
 msgid "Change"
 msgstr ""
 
+msgid "Change {name}"
+msgstr ""
+
 msgid "Change color"
 msgstr ""
 
@@ -1965,6 +1983,9 @@ msgid "Change releases"
 msgstr ""
 
 msgid "Change runtime"
+msgstr ""
+
+msgid "Change the entry"
 msgstr ""
 
 msgid "changed"
@@ -2262,6 +2283,9 @@ msgid "Collaboration"
 msgstr ""
 
 msgid "Collapse sidebar"
+msgstr ""
+
+msgid "Colleagues"
 msgstr ""
 
 msgid "Coming up"
@@ -3437,6 +3461,12 @@ msgstr ""
 msgid "Delete"
 msgstr ""
 
+msgid "Delete {name}"
+msgstr ""
+
+msgid "Delete {name}?"
+msgstr ""
+
 msgid "Delete agent"
 msgstr ""
 
@@ -3585,6 +3615,9 @@ msgid "Department seats"
 msgstr ""
 
 msgid "Department that decides"
+msgstr ""
+
+msgid "Department:"
 msgstr ""
 
 msgid "departments"
@@ -4064,6 +4097,9 @@ msgstr ""
 msgid "Entering…"
 msgstr ""
 
+msgid "Entries"
+msgstr ""
+
 msgid "Entries are missing from this log."
 msgstr ""
 
@@ -4143,6 +4179,9 @@ msgid "Every save is kept — nothing is pruned."
 msgstr ""
 
 msgid "Every step sends the whole conversation again -- instructions, skills, the tool list and every earlier result -- so input tokens add up with each step."
+msgstr ""
+
+msgid "Everybody who may see the company overview will then see the name, department and job title of all colleagues. Nobody sees email addresses, or who uses oc8."
 msgstr ""
 
 msgid "Everyone"
@@ -4505,6 +4544,9 @@ msgstr ""
 msgid "from extra parameters"
 msgstr ""
 
+msgid "From Microsoft"
+msgstr ""
+
 msgid "From scratch"
 msgstr ""
 
@@ -4733,7 +4775,16 @@ msgstr ""
 msgid "Helpful"
 msgstr ""
 
+msgid "Hidden"
+msgstr ""
+
 msgid "hide"
+msgstr ""
+
+msgid "Hide"
+msgstr ""
+
+msgid "Hide {name}"
 msgstr ""
 
 msgid "Hide chats"
@@ -4746,6 +4797,9 @@ msgid "Hide the text"
 msgstr ""
 
 msgid "Hide work panel"
+msgstr ""
+
+msgid "Hiding takes out the whole person, with every entry of the same address. Whoever is in oc8 is listed without an entry: to hide them, add one with their email address and hide it."
 msgstr ""
 
 msgid "Hire a new agent"
@@ -4838,6 +4892,9 @@ msgstr ""
 msgid "If that email exists and a mail server is configured, a reset link was sent."
 msgstr ""
 
+msgid "If that is right, take it over: oc8 reads once more, and whoever is missing there goes from here. Typed entries stay."
+msgstr ""
+
 msgid "If this archive was taken on a different oc8 instance, restoring it also replaces every member and role this company has with the source instance's — including your own membership. Because those rows carry sign-in identities from the source instance's own login provider, this can remove your own access to this company."
 msgstr ""
 
@@ -4884,6 +4941,9 @@ msgid "In a personal department the owner confirms changes on their card: in the
 msgstr ""
 
 msgid "In archive"
+msgstr ""
+
+msgid "In oc8"
 msgstr ""
 
 msgid "In Progress"
@@ -5108,6 +5168,12 @@ msgstr ""
 msgid "Its skills and the tools the department offers."
 msgstr ""
 
+msgid "Job title"
+msgstr ""
+
+msgid "Job title:"
+msgstr ""
+
 msgid "Join"
 msgstr ""
 
@@ -5247,6 +5313,9 @@ msgid "Leave a field empty for no limit. Applies to every personal department th
 msgstr ""
 
 msgid "Leave agent mode"
+msgstr ""
+
+msgid "Leave as it is"
 msgstr ""
 
 msgid "Leave blank to keep unchanged"
@@ -5555,6 +5624,9 @@ msgstr ""
 msgid "Making a note"
 msgstr ""
 
+msgid "Manage"
+msgstr ""
+
 msgid "Manage flows"
 msgstr ""
 
@@ -5682,6 +5754,9 @@ msgid "Microphone access was denied."
 msgstr ""
 
 msgid "Microphone level"
+msgstr ""
+
+msgid "Microsoft does not let oc8 read the directory yet. The right “User.Read.All” is missing."
 msgstr ""
 
 msgid "Mine"
@@ -5838,6 +5913,9 @@ msgid "Name updated"
 msgstr ""
 
 msgid "Name your workspace"
+msgstr ""
+
+msgid "Name, department and job title are what everybody sees."
 msgstr ""
 
 msgid "Name, email or VAT number"
@@ -6221,6 +6299,12 @@ msgstr ""
 msgid "No documents yet."
 msgstr ""
 
+msgid "No email address here: everybody sees this."
+msgstr ""
+
+msgid "No entries yet."
+msgstr ""
+
 msgid "no example record was found"
 msgstr ""
 
@@ -6270,6 +6354,9 @@ msgid "No login set up yet"
 msgstr ""
 
 msgid "No login yet — connect one."
+msgstr ""
+
+msgid "No longer in Microsoft"
 msgstr ""
 
 msgid "No longer updated"
@@ -6476,10 +6563,16 @@ msgstr ""
 msgid "No, start from scratch"
 msgstr ""
 
+msgid "Nobody"
+msgstr ""
+
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
 msgid "Nobody else can answer it either. Stop it to write on here."
+msgstr ""
+
+msgid "Nobody found."
 msgstr ""
 
 msgid "Nobody has signed in to this company yet — use quick access below."
@@ -6492,6 +6585,9 @@ msgid "Nobody in oc8"
 msgstr ""
 
 msgid "Nobody is asked for a second factor. Set-ups are kept."
+msgstr ""
+
+msgid "Nobody is listed yet."
 msgstr ""
 
 msgid "Nobody left to assign. People appear here after they have signed in once."
@@ -6560,6 +6656,9 @@ msgstr ""
 msgid "Not every test passes. You can still publish."
 msgstr ""
 
+msgid "Not everybody fits in this list. If somebody is missing, type their email address."
+msgstr ""
+
 msgid "Not everything was saved, so the review goes on. Not saved:"
 msgstr ""
 
@@ -6585,6 +6684,9 @@ msgid "Not part of any backup:"
 msgstr ""
 
 msgid "Not reached"
+msgstr ""
+
+msgid "Not read yet. It begins by itself in a moment."
 msgstr ""
 
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
@@ -6816,6 +6918,9 @@ msgid "oc8 recognises this call"
 msgstr ""
 
 msgid "oc8 stores subject or topic, people, time, place and link, never the text of a mail or a message."
+msgstr ""
+
+msgid "oc8 then also reads your colleagues from Microsoft."
 msgstr ""
 
 msgid "oc8 tries again by itself."
@@ -7110,6 +7215,12 @@ msgid "Optional"
 msgstr ""
 
 msgid "Optional logins"
+msgstr ""
+
+msgid "Optional. Choose who this is in oc8. Others are not told."
+msgstr ""
+
+msgid "Optional. It only says who this is, so that nobody is listed twice. It is never shown to others."
 msgstr ""
 
 msgid "Options, separated by commas"
@@ -7571,6 +7682,9 @@ msgstr ""
 msgid "Please try again."
 msgstr ""
 
+msgid "Please type a name."
+msgstr ""
+
 msgid "Plugin setup failed."
 msgstr ""
 
@@ -7866,6 +7980,9 @@ msgid "Read it"
 msgstr ""
 
 msgid "Read its instructions"
+msgstr ""
+
+msgid "Read now"
 msgstr ""
 
 msgid "Read the text before importing"
@@ -8642,6 +8759,9 @@ msgstr ""
 msgid "Search Capas…"
 msgstr ""
 
+msgid "Search colleagues"
+msgstr ""
+
 msgid "Search connections"
 msgstr ""
 
@@ -8661,6 +8781,9 @@ msgid "Search departments, agents, skills…"
 msgstr ""
 
 msgid "Search departments…"
+msgstr ""
+
+msgid "Search entries"
 msgstr ""
 
 msgid "Search for the other record that is the same as {name}."
@@ -8985,6 +9108,12 @@ msgid "show"
 msgstr ""
 
 msgid "Show"
+msgstr ""
+
+msgid "Show {name} again"
+msgstr ""
+
+msgid "Show again"
 msgstr ""
 
 msgid "Show all {n}"
@@ -9563,6 +9692,9 @@ msgstr ""
 msgid "Switch off"
 msgstr ""
 
+msgid "Switch off “Who's who”?"
+msgstr ""
+
 msgid "Switch off {account}"
 msgstr ""
 
@@ -9597,6 +9729,9 @@ msgid "Switched off"
 msgstr ""
 
 msgid "Switched off now: {names}."
+msgstr ""
+
+msgid "Switched on"
 msgstr ""
 
 msgid "Switching the schedule off, then the webhook starts…"
@@ -9654,6 +9789,9 @@ msgid "Take back"
 msgstr ""
 
 msgid "Take care of what just arrived."
+msgstr ""
+
+msgid "Take over {people}"
 msgstr ""
 
 msgid "Take this correction back?"
@@ -10244,6 +10382,9 @@ msgstr ""
 msgid "the ladder"
 msgstr ""
 
+msgid "The last reading found only {found}, {people} are known. So nothing was changed."
+msgstr ""
+
 msgid "The last sync failed."
 msgstr ""
 
@@ -10592,6 +10733,9 @@ msgstr ""
 msgid "then"
 msgstr ""
 
+msgid "Then only who manages the users sees this page. What was read from Microsoft is deleted. What was typed stays."
+msgstr ""
+
 msgid "Then try again."
 msgstr ""
 
@@ -10838,6 +10982,9 @@ msgstr ""
 msgid "This can be taken back."
 msgstr ""
 
+msgid "This cannot be saved like that."
+msgstr ""
+
 msgid "This cannot be undone."
 msgstr ""
 
@@ -10919,7 +11066,16 @@ msgstr ""
 msgid "This deletes every agent, run and knowledge item this company currently has and replaces them with the contents of the uploaded file. It cannot be undone."
 msgstr ""
 
+msgid "This deletes only the typed entry. Whoever is in oc8 or in Microsoft is still listed."
+msgstr ""
+
 msgid "This department has no team lead to receive the task."
+msgstr ""
+
+msgid "This entry comes from Microsoft. Here it can only be hidden."
+msgstr ""
+
+msgid "This entry is no longer there."
 msgstr ""
 
 msgid "This feature is not available for your organisation."
@@ -10964,6 +11120,9 @@ msgstr ""
 msgid "This goes beyond “Applies to” – please describe it more narrowly."
 msgstr ""
 
+msgid "This has changed meanwhile. Here you see how it is now."
+msgstr ""
+
 msgid "This holds for everybody in the organisation."
 msgstr ""
 
@@ -10985,10 +11144,16 @@ msgstr ""
 msgid "This is no longer a personal department, or its owner has left."
 msgstr ""
 
+msgid "This is not an email address."
+msgstr ""
+
 msgid "This is not how the connection reads the record"
 msgstr ""
 
 msgid "This is required."
+msgstr ""
+
+msgid "This is too long."
 msgstr ""
 
 msgid "This is where this agent works. Ask it something, or wait for its next run."
@@ -11076,6 +11241,9 @@ msgid "This Oscar draft is gone or expired."
 msgstr ""
 
 msgid "This passkey is already registered."
+msgstr ""
+
+msgid "This person is no longer in oc8."
 msgstr ""
 
 msgid "This proposal has expired."
@@ -11553,6 +11721,9 @@ msgid "Type this company's name to confirm"
 msgstr ""
 
 msgid "Type your answer…"
+msgstr ""
+
+msgid "Typed"
 msgstr ""
 
 msgid "Unassign this provider's models from every agent before removing it."
@@ -12299,6 +12470,9 @@ msgstr ""
 msgid "Who watches the thinking of"
 msgstr ""
 
+msgid "Who's who"
+msgstr ""
+
 msgid "Whoever answers questions for this agent's department can, in My work. Or you stop it and write on here."
 msgstr ""
 
@@ -12671,6 +12845,9 @@ msgstr ""
 msgid "Your chats by date and project"
 msgstr ""
 
+msgid "Your colleagues, their departments and job titles."
+msgstr ""
+
 msgid "Your company"
 msgstr ""
 
@@ -12707,6 +12884,9 @@ msgstr ""
 msgid "Your message was not sent. Try again."
 msgstr ""
 
+msgid "Your Microsoft administrator grants it in the Microsoft Entra admin center: App registrations, the app for oc8, API permissions, Add a permission, Microsoft Graph, Application permissions, User.Read.All. Then click “Grant admin consent” there, and “Read now” here."
+msgstr ""
+
 msgid "Your model providers. Add more via the wizard — cloud accounts or local servers."
 msgstr ""
 
@@ -12720,6 +12900,9 @@ msgid "Your office is open!"
 msgstr ""
 
 msgid "Your organisation asks for a second factor. Choose how you want to confirm it is you."
+msgstr ""
+
+msgid "Your organisation has no Microsoft login that could read the directory. You can type the entries."
 msgstr ""
 
 msgid "Your organisation has no skills yet."

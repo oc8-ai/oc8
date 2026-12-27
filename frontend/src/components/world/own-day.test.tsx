@@ -95,6 +95,9 @@ beforeEach(() => {
     if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/world/state") return state;
     if (path === "/world/sources") return [];
+    if (path.startsWith("/directory")) {
+      throw new ApiError("off", 404, { detail: { code: "nothing_to_see" } });
+    }
     if (path === "/world/own/sources") return sources();
     if (path.startsWith("/world/own/entries?")) {
       const asked = new URLSearchParams(path.split("?")[1]);
