@@ -302,15 +302,6 @@ async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> N
     assert not await _may(chart, raised, agent)
 
 
-async def _anna(chart: Chart) -> uuid.UUID:
-    async with chart.acme.app_session(chart.acme.tenant) as db:
-        found = await db.scalar(
-            select(m.OrgMember.id).where(m.OrgMember.subject == "anna@acme.test")
-        )
-        assert found is not None
-        return found
-
-
 async def test_a_lead_that_hands_on_work_again_and_again_may_note(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
     for where, may in (("schedule", True), ("oscar", False)):
@@ -330,6 +321,44 @@ async def test_a_chain_that_goes_in_a_circle_tells_no_origin(chart: Chart) -> No
     of = {**STAMP, "parent_run_id": str(last)}
     await chart.acme.change(m.AgentRun, first, source="delegation", context=of)
     assert not await _may(chart, last, agent)
+
+
+# --------------------------------------------------------------- and what is pinned
+
+
+async def _anna(chart: Chart) -> uuid.UUID:
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        found = await db.scalar(
+            select(m.OrgMember.id).where(m.OrgMember.subject == "anna@acme.test")
+        )
+        assert found is not None
+        return found
+
+
+@pytest.mark.parametrize("where", ["oscar", "own", "temporary", "department"])
+@pytest.mark.parametrize("kind", ["chat_session", "run"])
+async def test_what_is_pinned_to_the_chat_counts_too(chart: Chart, where: str, kind: str) -> None:
+    begun = await _run(chart, await _begins(chart, where))
+    of = {"chat_session": begun.context["chat_session_id"], "run": str(begun.id)}
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await _anna(chart))
+    turn = await _run(chart, run_id)
+    pins = [{"kind": kind, "id": of[kind], "label": "x"}]
+    await chart.acme.change(m.AgentRun, run_id, context={**turn.context, "context_manifest": pins})
+    assert await _may(chart, run_id, agent) is (where == "department")
+    assert await _may(chart, await _delegated(chart, agent, run_id), agent) is (
+        where == "department"
+    )
+
+
+@pytest.mark.parametrize("kind", ["chat_session", "run"])
+async def test_a_pin_that_is_gone_counts_as_private(chart: Chart, kind: str) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, await chart.person("anna", *ALL_ODOO))
+    turn = await _run(chart, run_id)
+    pins = [{"kind": kind, "id": str(uuid.uuid4()), "label": "x"}]
+    await chart.acme.change(m.AgentRun, run_id, context={**turn.context, "context_manifest": pins})
+    assert not await _may(chart, run_id, agent)
 
 
 # ------------------------------------------------------------------- when it is asked

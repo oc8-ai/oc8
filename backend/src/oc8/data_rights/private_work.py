@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.connections.causal import causal_ancestors, has_causal_link
+from oc8.data_rights.pins import pinned_ids
 from oc8.data_rights.touched import flow_agent_runs, handed_to
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
@@ -39,6 +40,10 @@ async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
             seen.add(one.id)
             if await _is_private(db, one):
                 return True
+            pinned = await _pinned(db, one)
+            if pinned is None:
+                return True
+            waiting += pinned
             runs, flows = await handed_to(db, one)
             if one is top and not runs and not flows and not await _is_a_beginning(db, one):
                 return True
@@ -58,8 +63,24 @@ async def _is_private(db: AsyncSession, run: m.AgentRun) -> bool:
     chat_id = uuid_or_none((run.context or {}).get("chat_session_id"))
     if chat_id is None:
         return run.source == "chat"
+    return await _is_private_chat(db, chat_id)
+
+
+async def _is_private_chat(db: AsyncSession, chat_id: uuid.UUID) -> bool:
     chat = await db.get(m.ChatSession, chat_id)
-    return chat is None or await _is_somebodys_own(db, chat.agent_id)
+    return chat is None or chat.temporary or await _is_somebodys_own(db, chat.agent_id)
+
+
+async def _pinned(db: AsyncSession, run: m.AgentRun) -> list[m.AgentRun] | None:
+    """The runs pinned to the turn `run` answers. None: a private chat is, or what is
+    pinned is gone."""
+    pins = pinned_ids((run.context or {}).get("context_manifest"))
+    for chat_id in pins.get("chat_session", ()):
+        if await _is_private_chat(db, chat_id):
+            return None
+    ids = pins.get("run", set())
+    runs = list(await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, ids))))
+    return runs if len(runs) == len(ids) else None
 
 
 async def _is_somebodys_own(db: AsyncSession, agent_id: uuid.UUID) -> bool:

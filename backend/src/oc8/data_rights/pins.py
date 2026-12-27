@@ -37,7 +37,8 @@ class Pinned:
     readers: set[str] = field(default_factory=set)
 
 
-def _ids(manifest: object) -> dict[str, set[uuid.UUID]]:
+def pinned_ids(manifest: object) -> dict[str, set[uuid.UUID]]:
+    """What a manifest names, by kind."""
     found: dict[str, set[uuid.UUID]] = {}
     for entry in manifest if isinstance(manifest, list) else []:
         if isinstance(entry, Mapping) and (named := uuid_or_none(entry.get("id"))) is not None:
@@ -121,7 +122,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     from oc8.runtime.approval_resume import run_of_approval
 
     context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
-    pins = _ids(context.get("context_manifest"))
+    pins = pinned_ids(context.get("context_manifest"))
     pinned = Pinned(runs=set(pins.get("run", ())))
     if not pins:
         return pinned
