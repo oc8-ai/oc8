@@ -270,7 +270,9 @@ async def test_two_concurrent_claims_of_one_approval_let_exactly_one_win(
     async with app_session(tenant) as db:
         run_id = (await _run(db, tenant, context)).id
 
-    async def claim(pause: float) -> str | None:
+    both_have_read = asyncio.Barrier(2)
+
+    async def claim() -> str | None:
         async with app_session(tenant) as db:
             run = await db.get(m.AgentRun, run_id)
             assert run is not None
@@ -278,8 +280,8 @@ async def test_two_concurrent_claims_of_one_approval_let_exactly_one_win(
                 db, context=run.context, tenant_id=tenant, task_id=run.task_id
             )
             assert decisions.approved(S)  # both see it unused
-            await asyncio.sleep(pause)
+            await asyncio.wait_for(both_have_read.wait(), 30)
             return await claim_approval(db, run, decisions, S)
 
-    results = await asyncio.gather(claim(0.0), claim(0.05))
+    results = await asyncio.gather(claim(), claim())
     assert sorted(r or "" for r in results) == ["", "a1"]
