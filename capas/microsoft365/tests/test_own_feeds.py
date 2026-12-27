@@ -21,6 +21,7 @@ from oc8.oauth import http as oauth_http
 from oc8.world.own.contract import (
     Busy,
     LoginRefused,
+    NoMailbox,
     OwnChange,
     OwnGone,
     OwnLogin,
@@ -591,7 +592,8 @@ async def test_a_pause_is_asked_of_core_and_not_waited_for(
     [
         (401, "InvalidAuthenticationToken", LoginRefused),
         (403, "ErrorAccessDenied", ScopeMissing),
-        (404, "MailboxNotEnabledForRESTAPI", ScopeMissing),
+        (404, "MailboxNotEnabledForRESTAPI", NoMailbox),
+        (403, "MailboxNotSupportedForRESTAPI", NoMailbox),
     ],
 )
 async def test_a_login_that_does_not_do(

@@ -29,6 +29,7 @@ OwnProblem = Literal[
     # The member has to do something: it is asked no more until then.
     "login_incomplete",
     "login_refused",
+    "no_mailbox",
     "scope_missing",
     # Tried again by itself.
     "busy",
@@ -83,6 +84,11 @@ class ScopeMissing(Exception):
     """The login does not open this feed. Another sign-in may."""
 
 
+class NoMailbox(Exception):
+    """The account has no mailbox or calendar of its own. Signing in again changes
+    nothing; that it has one now is for its member to say."""
+
+
 class Busy(Exception):
     """The system asks for a pause, of so many seconds if it said."""
 
@@ -98,8 +104,10 @@ class OwnFeed(Protocol):
         """What changed since `token`, and it ends when it is up to date.
 
         Without a token: everything in the window. Once that has ended, over as many
-        calls as it takes, core removes what did not come. So it ends only if nothing
-        was left out, and raises otherwise.
+        calls as it takes, core removes what did not come. So a feed raises if it could
+        not read a page or a folder. An entry it cannot read stops nothing: it leaves
+        that one out, counts it and goes on. An older copy goes with the next whole
+        reading.
 
         Yield an `OwnToken` after each page and at the end. Core may stop after any of
         them and calls again with it. It has to lead on even in the midst of a first
@@ -107,8 +115,8 @@ class OwnFeed(Protocol):
         is read as a whole each time.
 
         May raise `ResyncRequired` (the token is no longer taken: core begins without
-        one), `LoginRefused`, `ScopeMissing` and `Busy`. Everything else is tried again
-        later. It must not block the event loop."""
+        one), `LoginRefused`, `ScopeMissing`, `NoMailbox` and `Busy`. Everything else is
+        tried again later. It must not block the event loop."""
         ...
 
 
@@ -143,6 +151,7 @@ __all__ = [
     "Busy",
     "Kind",
     "LoginRefused",
+    "NoMailbox",
     "OwnChange",
     "OwnFeed",
     "OwnGone",

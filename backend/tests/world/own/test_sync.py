@@ -26,6 +26,7 @@ from oc8.world.own import sources, store, sync
 from oc8.world.own.contract import (
     Busy,
     LoginRefused,
+    NoMailbox,
     OwnChange,
     OwnGone,
     OwnToken,
@@ -490,6 +491,18 @@ async def test_a_login_without_the_permission(own: Own, how: str) -> None:
     assert [one.member_id for one in await own.notices()] == [own.anna]
 
 
+async def test_an_account_without_a_mailbox_is_asked_again_only_when_told_to(own: Own) -> None:
+    def none(_: int) -> None:
+        raise NoMailbox
+
+    own.feed.before = none
+    assert (await own.once()).problem == "no_mailbox"
+    row = await own.source()
+    assert (row.state, row.problem, row.next_at) == ("paused", "no_mailbox", None)
+    assert await sync.due_sources(own.acme.tenant, own.clock + 30 * DAY) == []
+    assert [one.member_id for one in await own.notices()] == [own.anna]
+
+
 async def test_what_passes_is_tried_again_later_and_told_nobody(own: Own) -> None:
     def busy(_: int) -> None:
         raise Busy(1800)
@@ -618,6 +631,7 @@ async def test_no_failure_quotes_an_entry(
         Busy(MARKER),  # type: ignore[arg-type]
         LoginRefused(MARKER),
         ScopeMissing(MARKER),
+        NoMailbox(MARKER),
     ):
         # Once with nothing read, once with an entry waiting for its token.
         for page in range(2):
@@ -666,6 +680,7 @@ async def test_no_failure_quotes_an_entry(
         "busy",
         "login_refused",
         "scope_missing",
+        "no_mailbox",
     }
     assert "RuntimeError" in caplog.text and "failed" in caplog.text
     notices = " ".join(f"{one.title} {one.body}" for one in await own.notices())

@@ -39,6 +39,7 @@ from oc8.oauth.errors import OAuthError, OAuthReauthRequired
 from oc8.world.own.contract import (
     Busy,
     LoginRefused,
+    NoMailbox,
     OwnChange,
     OwnGone,
     OwnLogin,
@@ -393,6 +394,8 @@ async def _next(
         raise _Stop("login_refused") from None
     except ScopeMissing:
         raise _Stop("scope_missing") from None
+    except NoMailbox:
+        raise _Stop("no_mailbox") from None
     except Busy as exc:
         wait_s = exc.retry_after_s
         raise _Later("busy", wait_s if isinstance(wait_s, int | float) else 0) from None

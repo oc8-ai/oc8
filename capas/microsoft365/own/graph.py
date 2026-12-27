@@ -19,6 +19,7 @@ import httpx
 from oc8.world.own.contract import (
     Busy,
     LoginRefused,
+    NoMailbox,
     Participant,
     ResyncRequired,
     Role,
@@ -29,7 +30,7 @@ GRAPH: Final = "https://graph.microsoft.com/v1.0"
 _CODE: Final = re.compile(r"[A-Za-z0-9_.]{1,64}")
 #: Graph no longer knows where a link goes on. Compared in lower case.
 _LOST: Final = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
-#: The account has no Exchange mailbox: another one may have.
+#: The account has no Exchange mailbox.
 _NO_MAILBOX: Final = frozenset({"mailboxnotenabledforrestapi", "mailboxnotsupportedforrestapi"})
 #: Not our turn. Without a time to wait core knows one.
 _BUSY: Final = frozenset({429, 503, 504})
@@ -139,7 +140,9 @@ def _refusal(answer: httpx.Response) -> Exception:
         return Busy(_pause(answer.headers.get("Retry-After", "")))
     if status == 401:
         return LoginRefused()
-    if status == 403 or code.lower() in _NO_MAILBOX:
+    if code.lower() in _NO_MAILBOX:
+        return NoMailbox()
+    if status == 403:
         return ScopeMissing()
     return (NotThere if status == 404 else Answered)(f"{status} {code}".strip())
 
