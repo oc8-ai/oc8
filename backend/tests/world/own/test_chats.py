@@ -11,13 +11,18 @@ from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
 from oc8 import models as m
 from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
+from oc8.capas.discovery import find_plugin
+from oc8.capas.loader import import_entry_point
 from oc8.db.session import bind_member
+from oc8.oauth import http as oauth_http
+from oc8.oauth import tokens
 from oc8.world.own import sources, sync
 from oc8.world.own.contract import (
     Busy,
@@ -219,7 +224,6 @@ async def test_a_look_does_not_give_more_tries(own: Own) -> None:
 async def test_a_login_that_gives_no_token_is_not_tried_for_ever(
     own: Own, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from oc8.oauth import tokens
     from oc8.oauth.errors import OAuthExchangeFailed
 
     tried: list[int] = []
@@ -625,3 +629,68 @@ async def test_the_largest_chat_there_is_has_all_its_people(own: Own) -> None:
         who = m.WorldOwnPerson
         rows = await db.execute(select(who.entry_id, func.count()).group_by(who.entry_id))
         assert {there[id_]: n for id_, n in rows.tuples()} == {"full": 250, "more": 250}
+
+
+async def test_no_word_of_a_teams_message_is_stored(
+    acme: Company,
+    shipped_capas: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The feed of the shipped capa, up to the tables."""
+    found = find_plugin(CAPA)
+    assert found is not None
+    shipped = PluginContributions(CAPA)
+    import_entry_point(str(found.path), "own:register")(shipped)  # type: ignore[operator]
+    monkeypatch.setitem(contributions._catalogue, CAPA, shipped)
+
+    async def token(*_: Any, **__: Any) -> str:
+        return "access"
+
+    talk = {
+        "id": "19:1",
+        "chatType": "group",
+        "topic": "Fair",
+        "webUrl": "https://teams.microsoft.com/l/chat/1",
+        "viewpoint": {"isHidden": False},
+        "members": [
+            {"userId": "me", "displayName": "Anna", "email": "alias@acme.test"},
+            {"userId": "eva", "displayName": "Eva", "email": "eva@kunde.example"},
+        ],
+        "lastMessagePreview": {
+            "createdDateTime": NOW.isoformat(),
+            "body": {"content": "GEHEIM-4711"},
+            "from": {"user": {"displayName": "GEHEIM-4711"}},
+        },
+    }
+
+    def graph(request: httpx.Request) -> httpx.Response:
+        said = {"value": [talk]} if request.url.path.endswith("/me/chats") else {"id": "ME"}
+        return httpx.Response(200, json=said)
+
+    monkeypatch.setattr(tokens, "get_access_token", token)
+    caplog.set_level("DEBUG")
+    await enable_plugin_row(acme.app_session, acme.tenant, CAPA)
+    anna = await acme.person("anna")
+    async with acme.app_session(acme.tenant) as db:
+        signed_in = await login(db, acme.tenant, anna, "anna@acme.test")
+        signed_in.scopes = [SCOPE]
+        await sources.connected(db, signed_in)
+        await bind_member(db, anna)
+        of = (
+            await db.scalars(select(m.WorldOwnSource).where(m.WorldOwnSource.feed == "teams"))
+        ).one()
+    oauth_http.set_transport_override(httpx.MockTransport(graph))
+    try:
+        done = await sync.sync_own(of.id, tenant_id=acme.tenant, member_id=anna, now=NOW)
+    finally:
+        oauth_http.set_transport_override(None)
+    assert (done.finished, done.problem) == (True, None)
+    async with acme.app_session(acme.tenant) as db:
+        await bind_member(db, anna)
+        stored = ""
+        for table in (m.WorldOwnSource, m.WorldOwnEntry, m.WorldOwnPerson):
+            for row in await db.scalars(select(table)):
+                stored += repr({name.key: getattr(row, name.key) for name in table.__table__.c})
+    assert "Fair" in stored and "eva@kunde.example" in stored and "alias@" not in stored
+    assert "GEHEIM" not in stored + caplog.text

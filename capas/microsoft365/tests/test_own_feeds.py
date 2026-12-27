@@ -11,9 +11,10 @@ import sys
 import time
 import tracemalloc
 from collections.abc import Callable, Iterator
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 import pytest
@@ -25,6 +26,7 @@ from oc8.world.own.contract import (
     Busy,
     LoginRefused,
     NoMailbox,
+    NoSuchService,
     OwnChange,
     OwnGone,
     OwnLogin,
@@ -48,6 +50,7 @@ sys.path.insert(0, str(PLUGIN_ROOT))
 
 import own.answer as answer  # noqa: E402
 import own.calendar as calendar  # noqa: E402
+import own.chats as chats  # noqa: E402
 import own.graph as client  # noqa: E402
 import own.mail as mail  # noqa: E402
 
@@ -140,6 +143,9 @@ class FakeGraph:
         #: When a mail really came: Graph says it to the second, and compares it exactly.
         self.exactly: dict[str, str] = {}
         #: Answers a request in place of the mailbox, if it wants to.
+        #: The chats of the member, whose own id this is.
+        self.chats: list[dict[str, Any]] = []
+        self.me = "ME-1"
         self.instead: Callable[[httpx.Request], httpx.Response | None] = lambda _: None
 
     def put(self, where: str, *items: dict[str, Any], said: bool = True) -> None:
@@ -170,6 +176,17 @@ class FakeGraph:
                 return self._delta(name, query)
             if path == delta.removesuffix("/delta"):
                 return self._listed(name, query)
+        if path == "/v1.0/me":
+            return httpx.Response(200, json=self._selected({"id": self.me, "mail": SECRET}, query))
+        if path == "/v1.0/me/chats":
+            return self._chats(query)
+        if path.startswith("/v1.0/chats/") and path.endswith("/members"):
+            # It takes no parameters.
+            assert not query.keys() - {"$skip"}
+            found = [one for one in self.chats if one["id"] == path.split("/")[3]]
+            if not found:
+                return httpx.Response(404, json={"error": {"code": "NotFound"}})
+            return self._part(found[0]["members"], query, f"{self.host}{quote(path)}")
         there = path.split("/")[4]
         if path.endswith("/instances"):
             assert query["startDateTime"] < query["endDateTime"]
@@ -248,6 +265,35 @@ class FakeGraph:
         if base and skip + self.size < len(items):
             on = httpx.QueryParams({**query, "$skip": str(skip + self.size)})
             said["@odata.nextLink"] = f"{base}?{on}"
+        return httpx.Response(200, json=said)
+
+    def _chats(self, query: dict[str, str]) -> httpx.Response:
+        assert query["$expand"] == "members,lastMessagePreview"
+        assert query["$orderby"] == "lastMessagePreview/createdDateTime desc"
+        size = int(query["$top"])
+        assert size <= 50 and "$select" not in query
+
+        def last(one: dict[str, Any]) -> str:
+            return ((one.get("lastMessagePreview") or {}).get("createdDateTime")) or ""
+
+        newest = sorted(self.chats, key=last, reverse=True)
+        skip = int(query.pop("$skip", 0))
+        left, page = 25, []
+        for one in newest[skip : skip + size]:
+            # As documented: so many members in one answer, whatever chats they are of.
+            page.append({**one, "members": one["members"][:left]})
+            left -= len(page[-1]["members"])
+        said: dict[str, Any] = {"value": page}
+        if skip + size < len(newest):
+            on = httpx.QueryParams({**query, "$skip": str(skip + size)})
+            said["@odata.nextLink"] = f"{self.host}/v1.0/me/chats?{on}"
+        return httpx.Response(200, json=said)
+
+    def _part(self, items: list[Any], query: dict[str, str], base: str) -> httpx.Response:
+        skip = int(query.get("$skip", 0))
+        said: dict[str, Any] = {"value": items[skip : skip + self.size]}
+        if skip + self.size < len(items):
+            said["@odata.nextLink"] = f"{base}?$skip={skip + self.size}"
         return httpx.Response(200, json=said)
 
     def _came(self, item: dict[str, Any]) -> str:
@@ -1052,10 +1098,416 @@ async def test_a_link_to_elsewhere_is_not_followed(
     assert graph.requests == []
 
 
+# ------------------------------------------------------------------------- the chats
+
+EVA = "eva@kunde.example"
+
+
+def member(who: str, mail: str | None = None, name: str | None = None) -> dict[str, Any]:
+    return {
+        "@odata.type": "#microsoft.graph.aadUserConversationMember",
+        "id": f"MCMj-{who}",
+        "roles": [],
+        "displayName": name or who.title(),
+        "userId": who,
+        "email": mail or f"{who}@kunde.example",
+        "visibleHistoryStartDateTime": "0001-01-01T00:00:00Z",
+    }
+
+
+#: Her address there is another one than that of her login.
+MYSELF = member("me-1", "ada.lovelace@alias.example", "Ada")
+
+
+def conversation(there: str, written: str | None = at(10), **fields: Any) -> dict[str, Any]:
+    preview = {
+        "id": "1622853091207",
+        "createdDateTime": written,
+        "isDeleted": False,
+        "messageType": "message",
+        "body": {"contentType": "text", "content": f"{SECRET} salary"},
+        "from": {"user": {"id": "eva", "displayName": SECRET}},
+        "eventDetail": {"chatDisplayName": SECRET, "members": [{"displayName": SECRET}]},
+    }
+    return {
+        "id": there,
+        "topic": None,
+        "chatType": "oneOnOne",
+        "createdDateTime": "2020-12-04T23:10:28.51Z",
+        "lastUpdatedDateTime": "2020-12-04T23:10:36.925Z",
+        "webUrl": f"https://teams.microsoft.com/l/chat/{there}/0",
+        "viewpoint": {"isHidden": False, "lastMessageReadDateTime": "0001-01-01T00:00:00Z"},
+        "isHiddenForAllMembers": False,
+        "members": [MYSELF, member("eva")],
+        "lastMessagePreview": preview if written is not None else None,
+        **fields,
+    }
+
+
+def group(there: str, *who: str, **fields: Any) -> dict[str, Any]:
+    members = [MYSELF, *map(member, who)]
+    return conversation(there, **{"chatType": "group", "members": members, **fields})
+
+
+@pytest.fixture
+def talks(monkeypatch: pytest.MonkeyPatch) -> Reader:
+    monkeypatch.setattr(chats, "APART_S", 0.0)
+    return Reader(chats.Chats())
+
+
+def asked(graph: FakeGraph, what: str) -> int:
+    return len([path for path in graph.paths() if path.endswith(what)])
+
+
+async def test_a_chat_with_one_person(graph: FakeGraph, talks: Reader) -> None:
+    graph.chats = [conversation("a", "2027-01-10T09:00:00.293Z")]
+    await talks.read()
+    assert talks.entries == {
+        "a": OwnChange(
+            there="a",
+            kind="chat",
+            title="",
+            starts_at=dt.datetime(2027, 1, 10, 9, 0, 0, 293000, tzinfo=dt.UTC),
+            url="https://teams.microsoft.com/l/chat/a/0",
+            people=[Participant(EVA, "Eva", "with")],
+        )
+    }
+    assert asked(graph, "/me/chats") == 1 and asked(graph, "/members") == 0
+
+
+async def test_a_group_with_and_without_a_topic(graph: FakeGraph, talks: Reader) -> None:
+    graph.chats = [group("a", "eva", "max", topic="Fair"), group("b", "eva", "max")]
+    await talks.read()
+    assert {there: one.title for there, one in talks.entries.items()} == {"a": "Fair", "b": ""}
+    for one in talks.entries.values():
+        assert [(who.name, who.role) for who in one.people] == [("Eva", "with"), ("Max", "with")]
+
+
+@pytest.mark.parametrize(
+    "left_out",
+    [
+        {"chatType": "meeting"},
+        {"chatType": "unknownFutureValue"},
+        {"viewpoint": {"isHidden": True}},
+        {"isHiddenForAllMembers": True},
+    ],
+)
+async def test_what_is_no_chat_to_be_shown(
+    graph: FakeGraph, talks: Reader, left_out: dict[str, Any]
+) -> None:
+    graph.chats = [conversation("a"), group("b", "eva", **left_out)]
+    await talks.read()
+    assert set(talks.entries) == {"a"}
+
+
+async def test_one_that_is_long_silent_ends_the_reading(graph: FakeGraph, talks: Reader) -> None:
+    graph.chats = [
+        *(conversation(f"a{n}") for n in range(chats.PAGE_SIZE - 1)),
+        conversation("last", "2026-10-13T09:00:00Z"),
+        *(conversation(f"old{n}", "2026-10-13T08:59:59Z") for n in range(100)),
+    ]
+    await talks.read()
+    assert len(talks.entries) == chats.PAGE_SIZE and "last" in talks.entries
+    # The page with the first silent one is the last, but for a look at what came meanwhile.
+    assert asked(graph, "/me/chats") == 3
+
+
+async def test_oneself_is_left_out_by_id_and_nobody_else(graph: FakeGraph, talks: Reader) -> None:
+    """Under an alias, and beside somebody with the address of the login."""
+    namesake = member("other", LOGIN.account, "Ada")
+    graph.chats = [group("a", "eva", members=[MYSELF, namesake, member("eva")])]
+    await talks.read()
+    assert [who.mail for who in talks.entries["a"].people] == [LOGIN.account, EVA]
+
+
+async def test_a_group_of_forty_has_all_of_them(graph: FakeGraph, talks: Reader) -> None:
+    """Graph hands over 25 members in one answer, of whatever chats."""
+    graph.size = 30
+    graph.chats = [
+        conversation("first", at(11)),
+        group("big", *(f"p{n}" for n in range(40)), lastMessagePreview={"createdDateTime": at(10)}),
+        # Nothing is left for these.
+        group("small", "eva", "max", lastMessagePreview={"createdDateTime": at(9)}),
+        conversation("one", at(8)),
+    ]
+    await talks.read()
+    found = {there: {who.name for who in one.people} for there, one in talks.entries.items()}
+    assert found["big"] == {f"P{n}" for n in range(40)}
+    assert found["small"] == {"Eva", "Max"} and found["one"] == found["first"] == {"Eva"}
+    asked_of = [path.split("/")[3] for path in graph.paths() if path.endswith("/members")]
+    # That of two people is whole, so it is not asked about.
+    assert asked_of == ["big", "big", "small", "one"]
+
+
+async def test_a_group_whose_members_are_not_told_is_left_out(
+    graph: FakeGraph, talks: Reader, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Rather than told as if those Graph named were all."""
+    graph.chats = [group("big", *(f"p{n}" for n in range(40))), conversation("a", at(9))]
+
+    def instead(request: httpx.Request) -> httpx.Response | None:
+        if not request.url.path.endswith("/members") or "big" not in request.url.path:
+            return None
+        return httpx.Response(403, json={"error": {"code": "Forbidden", "message": SECRET}})
+
+    graph.instead = instead
+    await talks.read()
+    assert set(talks.entries) == {"a"}
+    assert "1 chats" in caplog.text and "big" not in caplog.text
+
+
+async def test_page_after_page_and_on_after_a_stop(graph: FakeGraph, talks: Reader) -> None:
+    graph.chats = [
+        conversation(f"a{n:02}", f"2027-01-10T09:{59 - n:02}:00Z")
+        for n in range(chats.PAGE_SIZE * 2 + 5)
+    ]
+    await talks.read(pages=1)
+    assert len(talks.entries) == chats.PAGE_SIZE
+    await talks.read()
+    assert set(talks.entries) == {one["id"] for one in graph.chats}
+    # Who the member is is asked once.
+    assert asked(graph, "/v1.0/me") == 1
+
+
+async def test_one_that_is_written_in_meanwhile_is_not_lost(
+    graph: FakeGraph, talks: Reader
+) -> None:
+    """It moves to the front, before where reading has got to."""
+    graph.chats = [
+        conversation(f"a{n:02}", f"2027-01-10T09:{59 - n:02}:00Z")
+        for n in range(chats.PAGE_SIZE + 5)
+    ]
+    last = graph.chats[-1]
+    await talks.read(pages=1)
+    assert last["id"] not in talks.entries
+    last["lastMessagePreview"]["createdDateTime"] = at(11)
+    await talks.read()
+    assert talks.entries[last["id"]].starts_at == dt.datetime(2027, 1, 11, 9, tzinfo=dt.UTC)
+    assert len(talks.entries) == len(graph.chats)
+
+
+async def test_no_more_than_one_request_a_second(
+    graph: FakeGraph, talks: Reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert chats.APART_S == 0.0
+    monkeypatch.setattr(chats, "APART_S", 0.05)
+    times: list[float] = []
+    graph.instead = lambda _: times.append(time.monotonic())  # type: ignore[func-returns-value]
+    graph.chats = [group("big", *(f"p{n}" for n in range(40))), group("b", "eva")]
+    await talks.read()
+    assert len(times) == 4
+    assert all(b - a >= 0.045 for a, b in pairwise(times))
+
+
+async def test_teams_asks_for_a_pause(graph: FakeGraph, talks: Reader) -> None:
+    graph.chats = [group("big", *(f"p{n}" for n in range(40)))]
+    for where in ("/me/chats", "/members"):
+
+        def instead(request: httpx.Request, where: str = where) -> httpx.Response | None:
+            if not request.url.path.endswith(where):
+                return None
+            return httpx.Response(429, headers={"Retry-After": "17"}, json={"error": {}})
+
+        graph.instead = instead
+        with pytest.raises(Busy) as busy:
+            await talks.read()
+        assert busy.value.retry_after_s == 17
+
+
+NO_LICENSE = (
+    "Failed to get license information for the user. Ensure user has a valid Office365 "
+    "license assigned to them."
+)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "said", "error"),
+    [
+        (403, "Forbidden", NO_LICENSE, NoSuchService),
+        # What else is refused, or cannot be said, is not taken for that.
+        (403, "Forbidden", "Missing scope permissions on the request.", ScopeMissing),
+        (403, "Forbidden", 7, ScopeMissing),
+        (404, "NotFound", NO_LICENSE, client.GraphFailed),
+        (400, "BadRequest", NO_LICENSE, client.GraphFailed),
+        (401, "InvalidAuthenticationToken", "", LoginRefused),
+        (500, "UnknownError", "", client.GraphFailed),
+    ],
+)
+async def test_an_account_without_teams(
+    graph: FakeGraph, talks: Reader, status: int, code: str, said: Any, error: type[Exception]
+) -> None:
+    refused = {"error": {"code": code, "message": said}}
+
+    def instead(request: httpx.Request) -> httpx.Response | None:
+        chat = request.url.path.endswith("/me/chats")
+        return httpx.Response(status, json=refused) if chat else None
+
+    graph.instead = instead
+    with pytest.raises(Exception) as failed:
+        await talks.read()
+    assert type(failed.value) is error or (
+        error is client.GraphFailed and isinstance(failed.value, error)
+    )
+    assert "license" not in str(failed.value)
+
+
+async def test_a_mailbox_does_not_know_that_there_is_no_teams(
+    graph: FakeGraph, mails: Reader
+) -> None:
+    refused = {"error": {"code": "Forbidden", "message": NO_LICENSE}}
+    graph.instead = lambda _: httpx.Response(403, json=refused)
+    with pytest.raises(ScopeMissing):
+        await mails.read()
+
+
+@pytest.mark.parametrize("preview", [None, {"body": {"content": SECRET}}, "left away"])
+async def test_a_scope_that_does_not_give_the_time(
+    graph: FakeGraph, talks: Reader, preview: Any
+) -> None:
+    none = [conversation(f"a{n}", lastMessagePreview=preview) for n in range(chats.PAGE_SIZE + 1)]
+    if preview == "left away":
+        for one in none:
+            del one["lastMessagePreview"]
+    graph.chats = none
+    with pytest.raises(ScopeMissing):
+        await talks.read()
+    assert talks.entries == {}
+    # Nothing written yet in some is no fault, on whichever page they are.
+    talks.token = None
+    graph.chats = [*none, conversation("b")]
+    await talks.read()
+    assert set(talks.entries) == {"b"}
+
+
+async def test_no_chats_at_all_is_a_good_reading(graph: FakeGraph, talks: Reader) -> None:
+    await talks.read()
+    assert talks.entries == {} and asked(graph, "/me/chats") == 1
+
+
+async def test_an_odd_chat_stops_no_other(
+    graph: FakeGraph, talks: Reader, caplog: pytest.LogCaptureFixture
+) -> None:
+    odd: list[Any] = [
+        conversation("", topic=SECRET),
+        conversation("time", "soon"),
+        conversation("types", topic=7, webUrl="http://x", members=[None, 7, {}], viewpoint=7),
+    ]
+    graph.chats = [*odd, conversation("a")]
+    await talks.read()
+    assert set(talks.entries) == {"types", "a"}
+    assert (talks.entries["types"].title, talks.entries["types"].url) == ("", None)
+    assert "2 chats" in caplog.text and SECRET not in caplog.text
+
+
+def _held(exc: BaseException | None) -> Iterator[Any]:
+    """All that an error leads to: its words, what it came from, and what was at hand
+    wherever it passed."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield from (str(exc), repr(exc), exc.args, vars(exc))
+        step = exc.__traceback__
+        while step is not None:
+            if "/capas/microsoft365/own/" in step.tb_frame.f_code.co_filename:
+                for value in step.tb_frame.f_locals.values():
+                    yield value
+                    yield getattr(value, "__dict__", None)
+                    yield bytes(value) if isinstance(value, bytearray) else None
+            step = step.tb_next
+        exc = exc.__cause__ or exc.__context__
+
+
+@pytest.mark.parametrize("how", ["good", "refused", "no JSON", "cut off", "too long", "no list"])
+async def test_no_word_of_a_message_goes_anywhere(
+    graph: FakeGraph, talks: Reader, caplog: pytest.LogCaptureFixture, how: str
+) -> None:
+    """Through the real client and its connection, at every level of its log."""
+    import httpcore
+    from opentelemetry import trace
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    page = json.dumps({"value": [conversation("a"), group("b", "eva")]})
+    said, status = {
+        "good": (page, 200),
+        "refused": (json.dumps({"error": {"code": "Down", "message": SECRET}}), 500),
+        "no JSON": (page[:-3], 200),
+        "cut off": (page, 200),
+        "too long": (page, 200),
+        "no list": (json.dumps({"value": conversation("a")}), 200),
+    }[how]
+    me = json.dumps({"id": "ME-1"})
+    longer = 9 if how == "cut off" else 0
+
+    def wire(body: str, status: int, longer: int = 0) -> bytes:
+        size = len(body.encode()) + longer
+        return f"HTTP/1.1 {status} OK\r\nContent-Length: {size}\r\n\r\n{body}".encode()
+
+    # Each request has a connection of its own.
+    streams = [[wire(me, 200)], *([[wire(said, status, longer), b""]] * 4)]
+
+    class Network(httpcore.AsyncMockBackend):
+        async def connect_tcp(self, *_: Any, **__: Any) -> Any:
+            return httpcore.AsyncMockStream(list(streams.pop(0)))
+
+    class Wire(httpx.AsyncHTTPTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self._pool = httpcore.AsyncConnectionPool(network_backend=Network([]))
+            return await super().handle_async_request(request)
+
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    caplog.set_level(logging.DEBUG)
+    for name in ("httpx", "httpcore"):
+        caplog.set_level(logging.DEBUG, logger=name)
+    failed: BaseException | None = None
+    with pytest.MonkeyPatch.context() as patched:
+        if how == "too long":
+            patched.setattr(client, "MOST_BYTES", 900)
+        oauth_http.set_transport_override(Wire())
+        HTTPXClientInstrumentor().instrument(tracer_provider=provider)
+        try:
+            patched.setattr(trace, "get_tracer", lambda *a, **k: provider.get_tracer("t"))
+            await talks.read()
+        except Exception as exc:
+            failed = exc
+        finally:
+            HTTPXClientInstrumentor().uninstrument()
+    assert (failed is None) is (how == "good")
+    if failed is not None:
+        assert isinstance(failed, client.GraphFailed)
+        for value in _held(failed):
+            assert SECRET not in repr(value), type(value)
+    else:
+        assert set(talks.entries) == {"a", "b"}
+    assert "receive_response_body" in caplog.text
+    assert SECRET not in caplog.text and "salary" not in caplog.text
+    spans = exporter.get_finished_spans()
+    assert spans and all(span.name.startswith("own.graph.") for span in spans)
+    for word in (SECRET, "graph.microsoft.com", TOKEN):
+        assert word not in " ".join(span.to_json() for span in spans)
+    assert SECRET not in repr(talks.said) + repr(talks.token)
+
+
+async def test_core_knows_the_chats() -> None:
+    contrib = PluginContributions("microsoft365")
+    import_entry_point(str(PLUGIN_ROOT), "own:register")(contrib)  # type: ignore[operator]
+    feed = contrib.own_feeds["teams"]
+    assert (feed.provider, feed.credential_type) == ("microsoft", None)
+    assert feed.when_looked_at and feed.optional
+    for one in ("Chat.ReadBasic", "Chat.Read", "https://graph.microsoft.com/Chat.ReadWrite"):
+        assert feed.opened_by(["openid", one])
+    assert not feed.opened_by(["openid", "Mail.Read", "ChannelMessage.Read.All"])
+    for key in ("calendar", "mail"):
+        assert not (contrib.own_feeds[key].when_looked_at or contrib.own_feeds[key].optional)
+
+
 async def test_core_knows_the_feeds() -> None:
     contrib = PluginContributions("microsoft365")
     import_entry_point(str(PLUGIN_ROOT), "own:register")(contrib)  # type: ignore[operator]
-    assert set(contrib.own_feeds) == {"calendar", "mail"}
+    assert set(contrib.own_feeds) == {"calendar", "mail", "teams"}
     both = ["openid", "https://graph.microsoft.com/Mail.Read", "Calendars.ReadWrite"]
     for key, wanted in (("calendar", "Calendars.Read"), ("mail", "Mail.ReadBasic")):
         feed = contrib.own_feeds[key]

@@ -107,6 +107,35 @@ async def test_switching_teams_as_me_on_adds_its_scopes(
     assert set(scopes[len(MICROSOFT_TOOL_SCOPES) :]) == TEAMS
 
 
+async def test_teams_chats_adds_the_one_scope_that_lists_them(
+    redis_url: str, installed: list[InstalledIntegration]
+) -> None:
+    option = _microsoft365().integration.scope_options["teams_chats"]
+    assert option.scopes == ["Chat.ReadBasic"]
+    assert option.label_translations["de"] and option.help_translations["de"]
+    more = {}
+    for picked in ([], ["teams_as_me"], ["teams_chats"], ["teams_as_me", "teams_chats"]):
+        scopes = _scopes(await _start({"owner": "me", "scopeOptions": picked}))
+        assert scopes[: len(MICROSOFT_TOOL_SCOPES)] == list(MICROSOFT_TOOL_SCOPES)
+        more[tuple(picked)] = set(scopes[len(MICROSOFT_TOOL_SCOPES) :])
+    # That it is there changes no sign-in that does not name it.
+    assert more == {
+        (): set(),
+        ("teams_as_me",): TEAMS,
+        ("teams_chats",): {"Chat.ReadBasic"},
+        ("teams_as_me", "teams_chats"): {*TEAMS, "Chat.ReadBasic"},
+    }
+
+
+async def test_the_organisation_never_asks_for_a_persons_chats(
+    redis_url: str, installed: list[InstalledIntegration]
+) -> None:
+    assert "teams_chats" in _microsoft365().integration.scope_options
+    assert _scopes(await _start({"owner": "organisation"})) == list(MICROSOFT_TOOL_SCOPES)
+    r = await _start({"owner": "organisation", "scopeOptions": ["teams_chats"]})
+    assert r.status_code == 422 and "own connection" in r.text
+
+
 async def test_an_option_no_enabled_capa_declares_is_refused(
     redis_url: str, installed: list[InstalledIntegration]
 ) -> None:

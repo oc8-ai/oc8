@@ -26,7 +26,7 @@ connectors = "connector.connector:register"
 # agent per new mail. The app needs the Mail.Read application permission
 # (Mail.ReadWrite, which the mail tools need, covers it).
 event_sources = "events.source:register"
-# Members' own appointments and mails for the company overview.
+# Members' own appointments, mails and Teams chats for the company overview.
 own_feeds = "own:register"
 
 [[plugin.triggers]]
