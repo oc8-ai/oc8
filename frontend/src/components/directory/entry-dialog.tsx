@@ -26,7 +26,9 @@ import { useAssignees, type RoleAssignee } from "@/lib/roles-hooks";
 import {
   entryErrorText,
   fieldErrors,
+  isRefused,
   nameMissingText,
+  notKnownText,
   type Field,
   type FieldErrors,
 } from "./directory-texts";
@@ -68,12 +70,7 @@ export function EntryDialog({
   const readAnew = useReadDirectoryAnew();
   const close = () => {
     if (saving.current) {
-      toast.warning(
-        t(
-          "It is not known whether the entry was saved. Please look in the list whether it is there.",
-          "Es ist nicht bekannt, ob der Eintrag gespeichert wurde. Bitte sieh in der Liste nach, ob er da ist.",
-        ),
-      );
+      toast.warning(notKnownText(!entry, t));
       void readAnew();
     }
     onClose();
@@ -125,20 +122,24 @@ export function EntryDialog({
       );
     } catch (error) {
       if (!shown.current) {
-        toast.error(
-          fill(
-            t(
-              "The entry for {name} was not saved.",
-              "Der Eintrag für {name} wurde nicht gespeichert.",
-            ),
-            { name: now.name },
-          ),
-        );
+        if (!isRefused(error)) toast.warning(notKnownText(!entry, t));
+        else {
+          const text = entry
+            ? t(
+                "The change to {name} was not saved.",
+                "Die Änderung an {name} wurde nicht gespeichert.",
+              )
+            : t(
+                "The entry for {name} was not saved.",
+                "Der Eintrag für {name} wurde nicht gespeichert.",
+              );
+          toast.error(fill(text, { name: now.name }));
+        }
         return;
       }
       const wrong = fieldErrors(error, t);
       if (Object.keys(wrong).length > 0) tell(wrong);
-      else setFailure(entryErrorText(error, t));
+      else setFailure(isRefused(error) ? entryErrorText(error, t) : notKnownText(!entry, t));
     } finally {
       saving.current = false;
     }

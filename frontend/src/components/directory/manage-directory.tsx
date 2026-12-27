@@ -17,6 +17,7 @@ import {
   type DirectorySettings,
   type EntryChange,
 } from "@/lib/directory-api";
+import { useMay } from "@/lib/governance-hooks";
 import { useT } from "@/lib/i18n";
 import {
   directoryName,
@@ -24,6 +25,7 @@ import {
   failedText,
   mayShowAgainText,
   namelessText,
+  withoutMicrosoftText,
 } from "./directory-texts";
 import { EntryDialog } from "./entry-dialog";
 import { Microsoft } from "./microsoft";
@@ -81,6 +83,9 @@ function Switch({ settings: { enabled, source } }: { settings: DirectorySettings
             )}
           </p>
         )}
+        {!enabled && !source && (
+          <p className="text-sm text-muted-foreground">{withoutMicrosoftText(t)}</p>
+        )}
         {!enabled && source && (
           <p className="text-sm text-muted-foreground">
             {t(
@@ -111,6 +116,7 @@ function Entries() {
   const query = useDirectoryEntries(word);
   const focus = useFocusAfterMore<HTMLUListElement>();
   const change = useChangeEntry();
+  const mayListMembers = useMay()("member:view");
   const { confirm, ConfirmDialog } = useConfirm();
   const add = useRef<HTMLButtonElement>(null);
   /** null: a new one. */
@@ -118,6 +124,8 @@ function Entries() {
   const opener = useRef<HTMLElement | null>(null);
 
   const edit = (button: HTMLElement, entry: DirectoryEntry | null) => {
+    // One that hangs may be saved yet: typed a second time, it would be there twice.
+    if (change.isOnItsWay()) return;
     opener.current = button;
     setOpen(entry);
   };
@@ -143,10 +151,10 @@ function Entries() {
             "The name is not kept. The person stays hidden as far as oc8 knows them by their Microsoft ID or their oc8 account. If you want them back in the list, show them again first.",
             "Der Name wird nicht gespeichert. Die Person bleibt ausgeblendet, soweit oc8 sie über ihre Microsoft-Kennung oder ihr oc8-Konto kennt. Soll sie wieder in der Liste stehen, zeig sie zuerst wieder.",
           )
-        : t(
-            "This deletes only the typed entry. Whoever was read from Microsoft is still listed. While nobody was, so is everybody in oc8.",
-            "Das löscht nur den eingetippten Eintrag. Wer aus Microsoft gelesen wurde, steht weiter in der Liste. Solange das niemand ist, auch alle in oc8.",
-          ),
+        : `${t(
+            "This deletes only the typed entry. Whoever was read from Microsoft is still listed.",
+            "Das löscht nur den eingetippten Eintrag. Wer aus Microsoft gelesen wurde, steht weiter in der Liste.",
+          )} ${withoutMicrosoftText(t)}`,
       confirmLabel: t("Delete", "Löschen"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });
@@ -165,11 +173,27 @@ function Entries() {
       )}
       <Note>
         {t(
-          "Hiding takes out the whole person, as far as oc8 knows which entries are theirs. To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it.",
-          "Ausblenden nimmt die ganze Person heraus, soweit oc8 weiß, welche Einträge zu ihr gehören. Steht jemand ohne Eintrag in der Liste, trag die Person ein, wähle, wer sie in oc8 ist, und blende sie dann aus.",
-        )}
+          "Hiding takes out the whole person, as far as oc8 knows which entries are theirs.",
+          "Ausblenden nimmt die ganze Person heraus, soweit oc8 weiß, welche Einträge zu ihr gehören.",
+        )}{" "}
+        {mayListMembers
+          ? t(
+              "To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it.",
+              "Steht jemand ohne Eintrag in der Liste, trag die Person ein, wähle, wer sie in oc8 ist, und blende sie dann aus.",
+            )
+          : t(
+              "Somebody listed without an entry can only be hidden by who may also see the users.",
+              "Wer ohne Eintrag in der Liste steht, lässt sich nur von jemandem ausblenden, der auch die Benutzer sehen darf.",
+            )}
       </Note>
-      <Button ref={add} size="sm" onClick={(event) => edit(event.currentTarget, null)}>
+      <Button
+        ref={add}
+        size="sm"
+        // Not `disabled`: that would take the focus away.
+        aria-disabled={change.isBusy}
+        className="aria-disabled:opacity-50"
+        onClick={(event) => edit(event.currentTarget, null)}
+      >
         {t("Add somebody", "Person eintragen")}
       </Button>
       <PagedList
@@ -185,7 +209,7 @@ function Entries() {
             key={entry.id}
             entry={entry}
             busy={change.isBusy}
-            onChange={(button) => !change.isOnItsWay() && edit(button, entry)}
+            onChange={(button) => edit(button, entry)}
             onRemove={(button) => void remove(button, entry)}
             onHide={(button) =>
               void send(

@@ -1412,6 +1412,9 @@ msgstr ""
 msgid "As first reported"
 msgstr ""
 
+msgid "As long as nobody comes from Microsoft, everybody with access to oc8 is listed too."
+msgstr ""
+
 msgid "As of"
 msgstr ""
 
@@ -4799,7 +4802,7 @@ msgstr ""
 msgid "Hide work panel"
 msgstr ""
 
-msgid "Hiding takes out the whole person, as far as oc8 knows which entries are theirs. To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it."
+msgid "Hiding takes out the whole person, as far as oc8 knows which entries are theirs."
 msgstr ""
 
 msgid "Hire a new agent"
@@ -5115,6 +5118,9 @@ msgid "It is about to be read again."
 msgstr ""
 
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
+msgstr ""
+
+msgid "It is not known whether the change was saved. Please look in the list whether the change is there."
 msgstr ""
 
 msgid "It is not known whether the entry was saved. Please look in the list whether it is there."
@@ -9401,6 +9407,9 @@ msgstr ""
 msgid "Somebody holds this role. Choose where they go first."
 msgstr ""
 
+msgid "Somebody listed without an entry can only be hidden by who may also see the users."
+msgstr ""
+
 msgid "Someone else has decided already."
 msgstr ""
 
@@ -10188,6 +10197,9 @@ msgid "The call worked."
 msgstr ""
 
 msgid "The certificate is not accepted yet. Check the upload and try again."
+msgstr ""
+
+msgid "The change to {name} was not saved."
 msgstr ""
 
 msgid "The chat was not changed. Try again."
@@ -11090,7 +11102,7 @@ msgstr ""
 msgid "This deletes every agent, run and knowledge item this company currently has and replaces them with the contents of the uploaded file. It cannot be undone."
 msgstr ""
 
-msgid "This deletes only the typed entry. Whoever was read from Microsoft is still listed. While nobody was, so is everybody in oc8."
+msgid "This deletes only the typed entry. Whoever was read from Microsoft is still listed."
 msgstr ""
 
 msgid "This department has no team lead to receive the task."
@@ -11502,6 +11514,9 @@ msgid "To adjust it, just keep typing what should be different."
 msgstr ""
 
 msgid "To department"
+msgstr ""
+
+msgid "To hide somebody who is listed without an entry, add one, choose who it is in oc8, and hide it."
 msgstr ""
 
 msgid "to hire an assistant, like any agent."

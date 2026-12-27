@@ -11,6 +11,28 @@ export const directoryName = (t: T) => t("Who's who", "Wer ist wer");
 export const namelessText = (t: T) =>
   t("Hidden person, name not kept", "Ausgeblendete Person, Name nicht gespeichert");
 
+export const withoutMicrosoftText = (t: T) =>
+  t(
+    "As long as nobody comes from Microsoft, everybody with access to oc8 is listed too.",
+    "Solange niemand aus Microsoft kommt, stehen auch alle mit Zugang zu oc8 in der Liste.",
+  );
+
+/** Whether the server said no, so that nothing was changed. Without an answer, or with a
+ *  failure of its own, it may have been all the same. */
+export const isRefused = (error: unknown) =>
+  error instanceof ApiError && error.status >= 400 && error.status < 500;
+
+export const notKnownText = (isNew: boolean, t: T) =>
+  isNew
+    ? t(
+        "It is not known whether the entry was saved. Please look in the list whether it is there.",
+        "Es ist nicht bekannt, ob der Eintrag gespeichert wurde. Bitte sieh in der Liste nach, ob er da ist.",
+      )
+    : t(
+        "It is not known whether the change was saved. Please look in the list whether the change is there.",
+        "Es ist nicht bekannt, ob die Änderung gespeichert wurde. Bitte sieh in der Liste nach, ob sie da ist.",
+      );
+
 /** Somebody hidden of whom neither Microsoft's id nor an account in oc8 is known is not
  *  found again once the list is made from something else. */
 export const mayShowAgainText = (t: T) =>

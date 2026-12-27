@@ -210,7 +210,7 @@ export type EntryChange =
   | { remove: string };
 
 /** Changes one entry. Hiding means the whole person, who may have others: so both lists are
- *  read anew, and it ends once they are. One comes after the other, none is dropped.
+ *  read anew, and it ends once they are. Only one at a time is to be begun.
  *  `onDone`: once the server has it. */
 export function useChangeEntry(onDone?: () => void) {
   const qc = useQueryClient();
@@ -225,7 +225,6 @@ export function useChangeEntry(onDone?: () => void) {
       else await api.patch<DirectoryEntry>(path(to.id), to.change);
     },
     networkMode: "always",
-    scope: { id: "directory-entries" },
     onSuccess: onDone,
     onSettled: readAnew,
   });

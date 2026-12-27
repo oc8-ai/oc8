@@ -501,6 +501,18 @@ describe("Microsoft", () => {
     expect(await inside.findByText("120 people")).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", "As long as nobody comes from Microsoft, everybody with access to oc8 is listed too."],
+    ["de", "Solange niemand aus Microsoft kommt, stehen auch alle mit Zugang zu oc8 in der Liste."],
+  ] as const)("is told of before switching on without a login (%s)", async (lang, text) => {
+    permissions = MANAGER;
+    enabled = false;
+    show(lang);
+    await button(/^(Switch on|Einschalten)$/);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/also reads|liest die Kollegen/)).not.toBeInTheDocument();
+  });
+
   it("is not there while the directory is off", async () => {
     permissions = MANAGER;
     enabled = false;
@@ -648,7 +660,7 @@ describe("somebody hidden", () => {
     [
       false,
       "en",
-      "This deletes only the typed entry. Whoever was read from Microsoft is still listed. While nobody was, so is everybody in oc8.",
+      "This deletes only the typed entry. Whoever was read from Microsoft is still listed. As long as nobody comes from Microsoft, everybody with access to oc8 is listed too.",
     ],
   ] as const)("is told of before deleting (hidden: %s, %s)", async (hidden, lang, text) => {
     permissions = MANAGER;
@@ -691,7 +703,7 @@ describe("while a change is on its way", () => {
 
   it("no other can be begun on a row", async () => {
     const end = await hiding();
-    for (const name of ["Change Person b", "Delete Person b", "Hide Person b"]) {
+    for (const name of ["Add somebody", "Change Person b", "Delete Person b", "Hide Person b"]) {
       const one = await button(name);
       expect(one).toHaveAttribute("aria-disabled", "true");
       fireEvent.click(one);
@@ -706,18 +718,16 @@ describe("while a change is on its way", () => {
     );
   });
 
-  it("a typed entry is saved after it, once, and not dropped", async () => {
-    const end = await hiding();
+  it("a typed entry is saved once, however fast it is pressed", async () => {
+    await manage();
     fireEvent.click(await button("Add somebody"));
     fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Vera" } });
+    api.post.mockResolvedValue(entry("v"));
     const save = await button("Save");
     act(() => {
       save.click();
       save.click();
     });
-    await pass(100);
-    expect(api.post).not.toHaveBeenCalled();
-    await end();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(api.post).toHaveBeenCalledTimes(1);
   });
@@ -741,7 +751,7 @@ describe("while a change is on its way", () => {
     it("keeps what was typed if it fails", async () => {
       const { fail } = await saving();
       await act(async () => fail(refused(500, "no")));
-      expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
+      expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
       expect(screen.getByLabelText("Name")).toHaveValue("Vera");
       fireEvent.click(await button("Cancel"));
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -759,12 +769,60 @@ describe("while a change is on its way", () => {
       expect(await screen.findByText("Vera")).toBeInTheDocument();
     });
 
-    it("tells afterwards that it failed after all", async () => {
+    it("tells afterwards that it was refused after all", async () => {
       const { fail } = await saving();
       fireEvent.click(await button("Cancel"));
       await act(async () => fail(refused(409, { code: "member_has_entry" })));
       await waitFor(() =>
         expect(toast.error.mock.calls).toEqual([["The entry for Vera was not saved."]]),
+      );
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["a lost connection", new TypeError("Failed to fetch")],
+      ["a 504", refused(504, "no")],
+      ["a 500", refused(500, "no")],
+    ])("does not say that nothing was saved after %s", async (_, error) => {
+      const { fail } = await saving();
+      fireEvent.click(await button("Cancel"));
+      await act(async () => fail(error));
+      await waitFor(() => expect(toast.warning.mock.calls).toEqual([[unknown], [unknown]]));
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("leaves no way to type the entry a second time meanwhile", async () => {
+      const { done } = await saving();
+      fireEvent.click(await button("Cancel"));
+      const add = await button("Add somebody");
+      expect(add).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(add);
+      await pass(100);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await act(async () => done());
+      await waitFor(() => expect(add).toHaveAttribute("aria-disabled", "false"));
+      fireEvent.click(add);
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    });
+
+    it("has words of its own for a change", async () => {
+      entries = () => page([entry("a")]);
+      await manage();
+      let fail = (_: unknown) => {};
+      api.patch.mockImplementation(() => new Promise((_, no) => (fail = no)));
+      fireEvent.click(await button("Change Person a"));
+      fireEvent.change(await screen.findByLabelText("Department"), { target: { value: "Sales" } });
+      fireEvent.click(await button("Save"));
+      await waitFor(() => expect(api.patch).toHaveBeenCalled());
+      fireEvent.click(await button("Cancel"));
+      expect(toast.warning.mock.calls).toEqual([
+        [
+          "It is not known whether the change was saved. Please look in the list whether the change is there.",
+        ],
+      ]);
+      await act(async () => fail(refused(409, { code: "fetched" })));
+      await waitFor(() =>
+        expect(toast.error.mock.calls).toEqual([["The change to Person a was not saved."]]),
       );
     });
   });
@@ -935,7 +993,7 @@ describe("typing an entry", () => {
   it("says in the window when it failed for another reason", async () => {
     await opened();
     await type("Name", "Vera");
-    api.post.mockRejectedValue(refused(500, "raw words"));
+    api.post.mockRejectedValue(refused(403, "raw words"));
     await save();
     expect(await screen.findByRole("alert")).toHaveTextContent(/did not work/);
     expect(document.body).not.toHaveTextContent("raw words");
@@ -973,6 +1031,10 @@ describe("typing an entry", () => {
     fireEvent.mouseDown(await screen.findByRole("tab", { name: "Manage" }));
     fireEvent.click(await button("Add somebody"));
     await field("Name");
+    expect(screen.getByText(/^Hiding takes out/)).toHaveTextContent(
+      /Somebody listed without an entry can only be hidden by who may also see the users\.$/,
+    );
+    expect(document.body).not.toHaveTextContent(/choose/i);
     expect(screen.queryByLabelText("In oc8")).not.toBeInTheDocument();
     expect(asked("/members")).toEqual([]);
   });
