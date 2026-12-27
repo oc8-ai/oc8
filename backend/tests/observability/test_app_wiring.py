@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Iterator
 
@@ -80,3 +81,94 @@ async def test_app_starts_with_otel_console(monkeypatch: pytest.MonkeyPatch) -> 
     from oc8.observability import shutdown_observability
 
     shutdown_observability()
+
+
+@pytest.mark.parametrize("names", ["old", "http", "http/dup"])
+async def test_a_trace_of_a_request_has_no_query_string(
+    monkeypatch: pytest.MonkeyPatch, names: str
+) -> None:
+    """What somebody searches for is there, and the collector is another's to read."""
+    import httpx
+    from opentelemetry import trace
+    from opentelemetry.instrumentation._semconv import _OpenTelemetrySemanticConventionStability
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from oc8 import config
+
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", names)
+    monkeypatch.setattr(_OpenTelemetrySemanticConventionStability, "_initialized", False)
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    settings = config.get_settings()
+    monkeypatch.setattr(settings, "otel_enabled", True, raising=False)
+    app = create_app(settings)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for path in ("/health", "/api/v1/world/search", "/api/v1/webhooks/divorce/x"):
+            await client.get(f"{path}?q=divorce&ref=x")
+        with contextlib.suppress(Exception):
+            # There is no database.
+            await client.post("/api/v1/webhooks/divorce", json={})
+    spans = exporter.get_finished_spans()
+    said = [f"{span.name} {dict(span.attributes or {})}" for span in spans]
+    assert any("/api/v1/world/search" in one for one in said)
+    assert any("/api/v1/webhooks/***" in one for one in said)
+    assert not any("divorce" in one or "ref=" in one for one in said), said
+
+
+@pytest.mark.parametrize("names", ["old", "http", "http/dup"])
+async def test_a_trace_of_a_request_to_another_system_has_no_secret(
+    monkeypatch: pytest.MonkeyPatch, names: str
+) -> None:
+    """Telegram has the bot's token in the path, others a key in the query string."""
+    import httpx
+    from opentelemetry.instrumentation._semconv import _OpenTelemetrySemanticConventionStability
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from oc8 import observability
+    from oc8.config import Settings
+
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", names)
+    monkeypatch.setattr(_OpenTelemetrySemanticConventionStability, "_initialized", False)
+    exporter = InMemorySpanExporter()
+    monkeypatch.setattr(observability, "_build_span_exporter", lambda _: exporter)
+    monkeypatch.setattr(
+        "opentelemetry.sdk.trace.export.BatchSpanProcessor", lambda one: SimpleSpanProcessor(one)
+    )
+
+    async def answers(_: object, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    # A test before this one may have left it on, with a provider of its own.
+    if HTTPXClientInstrumentor().is_instrumented_by_opentelemetry:
+        HTTPXClientInstrumentor().uninstrument()
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", answers)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda *_: httpx.Response(200))
+    observability.setup_observability(
+        Settings(otel_enabled=True, otel_exporter="console", otel_metrics_enabled=False)
+    )
+    urls = (
+        "https://api.telegram.org/bot12:SECRET/getMe?key=SECRET",
+        "https://discord.com/api/webhooks/12/SECRET",
+        "https://api.example.com/v1/things?key=SECRET",
+    )
+    try:
+        async with httpx.AsyncClient() as client:
+            for url in urls:
+                await client.get(url)
+        with httpx.Client() as plain:
+            for url in urls:
+                plain.get(url)  # noqa: ASYNC212 - it answers at once
+    finally:
+        HTTPXClientInstrumentor().uninstrument()
+        observability.shutdown_observability()
+    said = [f"{span.name} {dict(span.attributes or {})}" for span in exporter.get_finished_spans()]
+    assert len(said) == 6 and not any("SECRET" in one for one in said), said
+    for seen in ("telegram.org/bot***/getMe", "/api/webhooks/***", "example.com/v1/things"):
+        assert sum(seen in one for one in said) == 2

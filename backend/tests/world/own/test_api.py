@@ -248,6 +248,14 @@ async def test_only_a_person_who_is_signed_in(chart: Chart) -> None:
                 )
                 status, body = await told(client, path, token)
                 assert status == answer and (status == 403 or body == empty), kind
+        # The menu goes by the same rule.
+        for kind, own in (("operator", True), ("plugin", False)):
+            token = provider.mint(
+                tenant_id=chart.acme.tenant, subject=subject, role="org_admin", kind=kind
+            )
+            status, body = await told(client, "/state", token)
+            assert (status, body["own"]) == (200, own), kind
+        for path, empty in (("/own/entries", NOTHING), ("/own/sources", [])):
             # The same person elsewhere, and once they have left.
             other = provider.mint(tenant_id=uuid.uuid4(), subject=subject, role="member")
             assert await told(client, path, other) == (200, empty)

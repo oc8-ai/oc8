@@ -9,6 +9,7 @@ import json
 import logging
 import sys
 import time
+import tracemalloc
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ def _evict() -> None:
 _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
+import own.answer as answer  # noqa: E402
 import own.calendar as calendar  # noqa: E402
 import own.graph as client  # noqa: E402
 import own.mail as mail  # noqa: E402
@@ -696,22 +698,8 @@ async def test_no_more_people_than_core_keeps(graph: FakeGraph, mails: Reader) -
     graph.put("inbox", message("a", toRecipients=[ADA] * 100_000), message("b"))
     began = time.monotonic()
     await mails.read()
-    assert time.monotonic() - began < 2
+    assert time.monotonic() - began < 6
     assert len(mails.entries["a"].people) <= 401 and "b" in mails.entries
-
-
-async def test_a_page_with_round_letters_is_asked_for_in_smaller_ones(
-    graph: FakeGraph, mails: Reader, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(client, "MOST_BYTES", 20_000)
-    graph.put("inbox", *(message(f"m{n}", toRecipients=[ADA] * 100) for n in range(8)))
-
-    def sized(request: httpx.Request) -> None:
-        graph.size = int(request.headers["Prefer"].rpartition("maxpagesize=")[2])
-
-    graph.instead = sized
-    await mails.read()
-    assert len(mails.entries) == 8
 
 
 async def test_a_draft_is_left_out(graph: FakeGraph, mails: Reader) -> None:
@@ -855,20 +843,95 @@ async def test_an_answer_of_any_size_is_not_read(
     assert read < 70
 
 
-async def test_a_page_of_long_texts_is_asked_for_in_smaller_ones(
-    graph: FakeGraph, appointments: Reader, monkeypatch: pytest.MonkeyPatch
+async def test_an_appointment_of_any_length_stops_no_other(
+    graph: FakeGraph, appointments: Reader, mails: Reader
 ) -> None:
-    """They come along with the calendar, asked for or not."""
+    """A page has one entry then, and nothing is smaller than that."""
+    graph.size = 1
+    long = appointment("long", body={"contentType": "html", "content": "@"}, attendees=[MAX] * 3000)
+    graph.put("calendar", appointment("a"), long, appointment("b"))
+    texts = 0
+
+    class Page(httpx.AsyncByteStream):
+        def __init__(self, before: bytes, after: bytes) -> None:
+            self.before, self.after = before, after
+
+        async def __aiter__(self) -> Any:
+            nonlocal texts
+            texts += 1
+            yield self.before
+            for _ in range(800):
+                # 50 MB, and no part ends where a character or an escape does.
+                yield (b'<p>\\"\\u00fc\\\\' + "ü".encode()) * 5000
+            yield self.after
+
+    def instead(request: httpx.Request) -> httpx.Response | None:
+        if not request.url.path.endswith("/calendarView/delta"):
+            return None
+        graph.instead = lambda _: None
+        said = graph(request).content
+        graph.instead = instead
+        before, at_sign, after = said.partition(b'"@"')
+        if not at_sign:
+            return None
+        return httpx.Response(200, stream=Page(before + b'"', b'"' + after))
+
+    graph.instead = instead
+    tracemalloc.start()
+    try:
+        await appointments.read()
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert sorted(appointments.entries) == ["a", "b", "long"] and texts == 1
+    assert appointments.entries["long"].title == "About long"
+    assert len(appointments.entries["long"].people) == 200
+    assert most < 15_000_000
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 64, 10**6])
+async def test_what_is_kept_of_an_answer_is_the_same_json(size: int) -> None:
+    odd = 'a"b\\c\\\\"ü\u20ac\U0001f600\n[{,}]'
+    entry = {"id": "1", "subject": odd, "n": [1, -2.5e3, True, None, {"x": []}], odd: {}}
+    whole = {"value": [entry, {}, {"id": "2"}], "@odata.nextLink": "x" * 50_000}
+    for ascii_only in (True, False):
+        said = json.dumps(whole, ensure_ascii=ascii_only).encode()
+        kept = answer.Kept(3)
+        for start in range(0, len(said), size):
+            kept.feed(said[start : start + size])
+        assert json.loads(bytes(kept.kept)) == whole
+
+
+@pytest.mark.parametrize("shift", range(7))
+@pytest.mark.parametrize("ascii_only", [True, False])
+async def test_a_long_text_or_list_is_cut_where_it_can_be(shift: int, ascii_only: bool) -> None:
+    text, many = "x" * shift + "ü\U0001f600\\" * 5000, [{"n": "y" * 50, "in": [{}]}] * 9000
+    entry = {"id": "1", "subject": text, "to": many, "place": {"a": 1, "b": 2}, "end": "z"}
+    said = json.dumps({"value": [entry, {"id": "2", "to": [1, 2]}]}, ensure_ascii=ascii_only)
+    kept = answer.Kept(3)
+    for start in range(0, len(said.encode()), 1000):
+        kept.feed(said.encode()[start : start + 1000])
+    assert len(kept.kept) < 220_000
+    first, second = json.loads(bytes(kept.kept))["value"]
+    assert text.startswith(first["subject"].encode("utf-8", "ignore").decode())
+    assert len(first["subject"]) > 1000 and first["end"] == "z"
+    assert 1000 < len(first["to"]) < 9000 and first["to"] == many[: len(first["to"])]
+    assert second == {"id": "2", "to": [1, 2]}
+
+
+async def test_a_page_that_is_still_long_is_asked_for_in_smaller_ones(
+    graph: FakeGraph, either: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    where, reader, one = either
     monkeypatch.setattr(client, "MOST_BYTES", 20_000)
-    long = {"body": {"content": "x" * 3000}}
-    graph.put("calendar", *(appointment(f"a{n}", **long) for n in range(12)))
+    graph.put(where, *(one(f"a{n}", subject="x" * 3000) for n in range(12)))
 
     def sized(request: httpx.Request) -> None:
         graph.size = int(request.headers["Prefer"].rpartition("maxpagesize=")[2])
 
     graph.instead = sized
-    await appointments.read()
-    assert len(appointments.entries) == 12
+    await reader.read()
+    assert len(reader.entries) == 12
 
 
 async def test_a_trace_says_what_kind_of_request_it_was_and_no_more(

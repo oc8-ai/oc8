@@ -31,12 +31,14 @@ from oc8.world.own.contract import (
     Role,
     ScopeMissing,
 )
+from own.answer import Kept
 
 GRAPH: Final = "https://graph.microsoft.com/v1.0"
-#: Of one answer. Whoever sends a mail or an invitation chooses how long it is.
+#: Of one answer, after its long texts and lists were cut (`answer`).
 MOST_BYTES = 10 * 1024 * 1024
 #: Entries of a page that is asked for again, as it was longer than that.
 _FEWER: Final = (5, 1)
+_AT_ONCE: Final = 16384
 _CODE: Final = re.compile(r"[A-Za-z0-9_.]{1,64}")
 #: Graph no longer knows where a link goes on. Compared in lower case.
 _LOST: Final = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
@@ -141,7 +143,9 @@ class Graph:
         )
         with span, suppress_http_instrumentation():
             try:
-                status, said_with, said = await self._answer(_to_graph(url), params, headers)
+                status, said_with, said = await self._answer(
+                    _to_graph(url), params, headers, Kept(3 if kind == "page" else 1)
+                )
             except httpx.HTTPError as exc:
                 raise GraphFailed(type(exc).__name__) from None
         try:
@@ -155,15 +159,21 @@ class Graph:
         return body
 
     async def _answer(
-        self, url: str, params: Mapping[str, str] | None, headers: Mapping[str, str]
+        self,
+        url: str,
+        params: Mapping[str, str] | None,
+        headers: Mapping[str, str],
+        said: Kept,
     ) -> tuple[int, Mapping[str, str], bytes]:
-        said = bytearray()
         async with self._client.stream("GET", url, params=params, headers=headers) as answer:
             async for part in answer.aiter_bytes():
-                said += part
-                if len(said) > MOST_BYTES:
-                    raise TooLong
-        return answer.status_code, answer.headers, bytes(said)
+                for start in range(0, len(part), _AT_ONCE):
+                    said.feed(part[start : start + _AT_ONCE])
+                    if len(said.kept) > MOST_BYTES:
+                        raise TooLong
+                    # Others get their turn, however fast it comes.
+                    await asyncio.sleep(0)
+        return answer.status_code, answer.headers, bytes(said.kept)
 
 
 def _kept(item: Mapping[str, Any], keep: Collection[str]) -> dict[str, Any]:

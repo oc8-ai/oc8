@@ -1469,7 +1469,7 @@ async def _refuse_reset_over_tenant_roles(session: AsyncSession) -> None:
 
 async def run_seed(reset: bool = False) -> None:
     settings = get_settings()
-    engine = create_async_engine(settings.migration_async_url)
+    engine = create_async_engine(settings.migration_async_url, hide_parameters=True)
     sm = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with sm() as session:

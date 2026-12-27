@@ -495,6 +495,10 @@ services:
 
   caddy:
     restart: unless-stopped
+    # Change it with the Caddyfile: `up` leaves a running Caddy alone, with the old
+    # file, unless something here is new.
+    labels:
+      ai.oc8.caddyfile: "2"
     image: docker.io/library/caddy:2
     depends_on:
       - frontend

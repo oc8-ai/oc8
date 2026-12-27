@@ -1145,6 +1145,19 @@ connections themselves.
 ## Operating notes
 
 - **Logs:** `docker compose logs -f backend` (or `worker`, `scheduler`, …).
+  The backend logs method, path and status of each request, without the query
+  string, which can hold what somebody searched for or a session token, and without
+  the token of a webhook. The bundled Caddy does the same in the line it writes for
+  a request it cannot pass on.
+  - **An ingress or a proxy of your own keeps its own log**, usually with the query
+    string and the webhook's token. In nginx, log `$uri` in place of `$request`:
+    `log_format oc8 '$remote_addr "$request_method $uri" $status';` with
+    `access_log /var/log/nginx/access.log oc8;` (ingress-nginx: `log-format-upstream`
+    in its ConfigMap). A webhook's token stays in `$uri`, and nginx's error log always
+    has the full request: treat both as secret.
+  - **Logs written before this update hold session tokens and webhook tokens.** Delete
+    them, also where they are shipped to, and renew the webhooks' addresses if others
+    could read them.
 - **Backup and restore:** follow [the pilot backup/restore runbook](PILOT_BACKUP_RESTORE.md)
   and rehearse it before inviting pilot users.
 - **Reset data:** `docker compose down -v` drops the Postgres volume; the next
@@ -3198,7 +3211,8 @@ This stack is for testing, and skips what production needs:
   default; point `OTEL_EXPORTER_OTLP_ENDPOINT` at a collector and set
   `OTEL_SDK_DISABLED=false` to use it). With it on, the text of a database error
   goes to the collector, and it can quote what was to be stored, such as the
-  subject of a member's own mail. So can the log with `OC8_LOG_SQL`.
+  subject of a member's own mail. So can the log. The values given to a statement
+  are in neither, nor in the log with `OC8_LOG_SQL`, which has the statements only.
 - The agent sandbox pulls its image at run time and starts sibling containers on
   the host — a standard docker-out-of-docker arrangement, fine for
   straightforward runs but not isolated the way a production runtime would be.

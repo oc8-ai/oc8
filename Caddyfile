@@ -10,6 +10,19 @@
 # variable is entirely UNSET, but docker-compose's `environment:` always sets
 # it (to "" when .env leaves OC8_DOMAIN empty) -- Caddy's default would never
 # fire, leaving an empty address and a config Caddy refuses to parse.
+{
+	# Caddy writes a line for each request it cannot pass on, as while the backend
+	# restarts. The query string can hold a session token or a search, the path of a
+	# webhook its token, and headers any secret: none of them belongs in a log.
+	log default {
+		format filter {
+			wrap json
+			request>uri regexp "[?].*|(/webhooks(?:/|%2[Ff]))[^/?]+" "${1}"
+			request>headers delete
+		}
+	}
+}
+
 {$OC8_DOMAIN} {
 	# Backend: the API and the root-level liveness endpoint.
 	handle /api/* {

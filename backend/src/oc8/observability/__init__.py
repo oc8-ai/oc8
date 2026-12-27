@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from oc8.config import Settings
+from oc8.observability.logs import redact
 
 if TYPE_CHECKING:
     from opentelemetry.metrics import Meter
@@ -191,6 +192,22 @@ def _build_metric_reader(settings: Settings) -> Any:
     )
 
 
+def mask_url(span: Any, _request: Any = None) -> None:
+    """For the span of a request to oc8 or to another system. As in the log: no query
+    string, which holds what somebody searches for, a session token or a key, and no
+    secret of a path (`logs.redact`)."""
+    if not span.is_recording():
+        return
+    for name in ("http.url", "http.target", "url.full", "url.path", "url.query"):
+        if isinstance(said := span.attributes.get(name), str):
+            kept = "" if name == "url.query" else redact(said.partition("?")[0])
+            span.set_attribute(name, kept)
+
+
+async def _mask_url(span: Any, request: Any) -> None:
+    mask_url(span, request)
+
+
 def setup_observability(settings: Settings) -> None:
     """Idempotent. Does nothing when otel_enabled is False."""
     global _providers_set
@@ -221,7 +238,7 @@ def setup_observability(settings: Settings) -> None:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
         from opentelemetry.instrumentation.logging import LoggingInstrumentor
 
-        HTTPXClientInstrumentor().instrument()
+        HTTPXClientInstrumentor().instrument(request_hook=mask_url, async_request_hook=_mask_url)
         LoggingInstrumentor().instrument(set_logging_format=True)
 
         _providers_set = True

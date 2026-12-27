@@ -124,7 +124,7 @@ async def owner_session() -> AsyncIterator[AsyncSession]:
     Tenant-Erstellung, die die RLS-Policies der App-Rolle verbieten (Migrationen
     0013/0015 beschränken `organization` INSERT auf `id =
     current_setting('app.tenant_id')`, was kein owner-session-Aufrufer setzt)."""
-    engine = create_async_engine(get_settings().migration_async_url)
+    engine = create_async_engine(get_settings().migration_async_url, hide_parameters=True)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with sessions() as session:

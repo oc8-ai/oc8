@@ -157,11 +157,12 @@ _TEXT_TYPES = {
 
 class MailError(Exception):
     """A failure whose message is safe to show anyone: our own wording, no
-    secret. `reason` is "auth", "unreachable" or "invalid"."""
+    secret. `reason` is "auth", "unreachable" or "invalid". `may_pass`: an "auth"
+    whose server did not say that it is the password."""
 
-    def __init__(self, message: str, *, reason: str = "invalid") -> None:
+    def __init__(self, message: str, *, reason: str = "invalid", may_pass: bool = False) -> None:
         super().__init__(message)
-        self.reason = reason
+        self.reason, self.may_pass = reason, may_pass
 
 
 class NotOnPop3(MailError):
@@ -313,7 +314,38 @@ def _connect(
 # returned, so the name is never looked up a second time.
 
 
-class _PinnedImap(imaplib.IMAP4):
+class _Greeted(imaplib.IMAP4):
+    """Until the login is taken a server has little to say, and whatever it is, no more
+    than this is held of it."""
+
+    _MOST = 1_000_000
+    _said = 0
+    #: Set by `imap_session`. Not `state`, which a server chooses with its greeting.
+    has_logged_in = False
+
+    def _connect(self) -> None:
+        super()._connect()  # type: ignore[misc]
+        if self.state != "NONAUTH":
+            # PREAUTH: no STARTTLS is possible after it, and nobody has said who we are.
+            raise self.abort("signed in before the login")
+
+    def _hold(self, size: int) -> None:
+        if not self.has_logged_in:
+            self._said += size + 200
+            if self._said > self._MOST:
+                raise self.abort("too much before the login")
+
+    def read(self, size: int) -> bytes:
+        self._hold(size)
+        return super().read(size)
+
+    def readline(self) -> bytes:
+        line = super().readline()
+        self._hold(len(line))
+        return line
+
+
+class _PinnedImap(_Greeted):
     def __init__(self, host: str, port: int, addresses: Sequence[str]) -> None:
         self._addresses = addresses
         super().__init__(host, port, timeout=TIMEOUT_SECONDS)
@@ -322,7 +354,7 @@ class _PinnedImap(imaplib.IMAP4):
         return _connect(self._addresses, self.port, timeout)
 
 
-class _PinnedImapSsl(imaplib.IMAP4_SSL):
+class _PinnedImapSsl(_Greeted, imaplib.IMAP4_SSL):
     def __init__(
         self, host: str, port: int, addresses: Sequence[str], context: ssl.SSLContext
     ) -> None:
@@ -598,8 +630,9 @@ def _fail(
     )
 
 
-def _rejected(side: str) -> MailError:
-    return MailError(f"The {side} server rejected the username or password.", reason="auth")
+def _rejected(side: str, *, may_pass: bool = False) -> MailError:
+    said = f"The {side} server rejected the username or password."
+    return MailError(said, reason="auth", may_pass=may_pass)
 
 
 # --- addresses and text -------------------------------------------------------
@@ -1231,6 +1264,7 @@ def _is_for_now(exc: imaplib.IMAP4.error) -> bool:
 
 
 _FOR_NOW = re.compile(r"\[(?:UNAVAILABLE|INUSE|LIMIT|SERVERBUG)\]", re.I)
+_WRONG_PASSWORD = re.compile(r"\[(?:AUTHENTICATIONFAILED|EXPIRED)\]", re.I)
 
 
 @contextmanager
@@ -1239,7 +1273,7 @@ def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imapl
     addresses = _vet(host, guard)
     try:
         context = tls_context(host, account.ca_certificate)
-        conn: imaplib.IMAP4
+        conn: _Greeted
         if account.incoming_security == "ssl":
             conn = _PinnedImapSsl(host, port, addresses, context)
         else:
@@ -1261,11 +1295,13 @@ def imap_session(account: Account, guard: Guard | None = None) -> Iterator[imapl
         except UnicodeEncodeError:
             user, secret = account.username.encode(), account.password.encode()
             conn.authenticate("PLAIN", lambda _: b"\0" + user + b"\0" + secret)
+        conn.has_logged_in = True
     except Exception as exc:
         with suppress(Exception):
             conn.shutdown()
         if isinstance(exc, imaplib.IMAP4.error) and not _is_for_now(exc):
-            raise _rejected("incoming") from None
+            may_pass = _WRONG_PASSWORD.search(str(exc)) is None
+            raise _rejected("incoming", may_pass=may_pass) from None
         raise _fail("incoming", host, exc, account, before_login=True) from None
     try:
         yield conn
