@@ -381,7 +381,7 @@ async def speak_message(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "message not found")
     if msg.role != "assistant":
         raise HTTPException(status.HTTP_409_CONFLICT, "only an answer can be read aloud")
-    content = in_words(msg.content or "", part_items(msg.parts), "drop")
+    content = in_words(msg.content or "", [], unseen=part_items(msg.parts))
     # Checked before stripping too, so no markdown pass sees an oversized text.
     if len(content) > _MAX_RAW_CHARS:
         raise _too_long()

@@ -29,7 +29,7 @@ from oc8.runtime.run_context import merge_context
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers
 from tests.data_rights.gates import GATES
-from tests.data_rights.rights import World, custom
+from tests.data_rights.rights import World, custom, in_days
 from tests.world.test_overview import FIRM, PARTNER, Desk
 from tests.world.test_touches import INVOICE, READ
 
@@ -142,7 +142,7 @@ async def test_each_record_a_system_gives_has_its_own_number(nora: Citing) -> No
     first = await nora.reads()
     assert _cites(first) == [1]
     # How to cite is oc8's word, so it stands outside of what the system said.
-    assert "Cite each record" in first.split("</external>")[1]
+    assert "cite each record" in first.split("</external>")[1]
     await nora.goes_on()
     nora.bridge.answer = _bodies({"id": 7, "name": "INV-7"}, {"id": 8, "name": "INV-8"})
     listed = await nora.call("search_records", {"model": INVOICE, "fields": ["name"]})
@@ -158,7 +158,7 @@ async def test_the_map_and_the_system_name_a_record_alike(nora: Citing) -> None:
     numbers = _cites(seen.text)
     # The firm, its three invoices and its order; some of them twice.
     assert sorted(set(numbers)) == [1, 2, 3, 4, 5] and numbers[0] == 1
-    assert "Cite" in seen.text
+    assert "never in files, records" in seen.text
     await nora.goes_on()
     assert _cites(await nora.reads()) == [1]
 
@@ -247,7 +247,7 @@ async def test_a_long_list_hardly_grows(nora: Citing, monkeypatch: pytest.Monkey
     await nora.goes_on()
     listed = (await nora.call("search_records", {**ask[1], "limit": 101})).text
     assert len(_cites(listed)) <= sources.MOST_PER_ANSWER
-    assert "Cite" in listed and len(listed) - plain <= 320
+    assert "cite each record" in listed and len(listed) - plain <= 320
 
 
 async def test_two_calls_at_once_get_two_numbers(desk: Citing) -> None:
@@ -313,7 +313,8 @@ async def test_a_record_without_an_address_shows_its_system_and_name(desk: Citin
     [item] = _items(await desk.shown())
     assert item == {"n": 1, "title": "Solar21", "url": "", "kind": "record", "system": "odoo"}
     items = run_sources((await desk.run()).context)
-    assert in_words("A customer [1].", items) == "A customer (odoo, Solar21)."
+    assert in_words("A customer [1].", items) == "A customer (odoo)."
+    assert in_words("A customer [1].", items, "name") == "A customer (odoo, Solar21)."
 
 
 async def test_a_later_answer_of_the_run_gets_no_number_twice(desk: Citing) -> None:
@@ -464,7 +465,7 @@ async def test_a_run_and_a_messenger_get_the_link_behind_the_statement(
     desk.says = "It is a customer [1], they say [9]."
     call = ToolCall(id="c", name="get_record", arguments=dict(FIRM))
     assert await desk.executed([call]) == "done"
-    worded = f"It is a customer ([Solar21]({SOLAR})), they say [9]."
+    worded = f"It is a customer ([odoo]({SOLAR})), they say [9]."
     assert (await desk.run()).context["output"] == worded
     assert sent == [worded if one_to_one else "It is a customer, they say [9]."]
     shown = await desk.shown()
@@ -501,7 +502,7 @@ async def test_a_member_gets_the_links_they_may_see(desk: Citing) -> None:
     desk.says = "One [1], two [2], three [3], four [4]."
     assert await desk.executed() == "done"
     output = (await desk.run()).context["output"]
-    worded = f"One ([P1]({PAGES}/P1)), two, three, four ([Prices](https://prices.test/a))."
+    worded = f"One ([odoo]({PAGES}/P1)), two, three, four ([prices.test](https://prices.test/a))."
     assert output == worded
 
 
@@ -520,13 +521,34 @@ async def test_where_that_cannot_be_told_nothing_is_named(
     assert (await desk.run()).context["output"] == "One."
 
 
+async def test_a_link_that_oc8_never_gave_out_is_none_here_either(desk: Citing) -> None:
+    await desk.open()
+    foreign = _source(1, "P1", desk.entry("contacts")) | {"url": f"{HOST}/web#id=99"}
+    await desk.has(record_sources=[foreign])
+    desk.says = "One [1]."
+    assert await desk.executed() == "done"
+    output = (await desk.run()).context["output"]
+    assert output.startswith("One (") and HOST not in output
+
+
+async def test_while_its_agent_is_in_review_a_source_is_shown_as_before(nora: Citing) -> None:
+    await nora.open()
+    await nora.reads()
+    await nora.answers("It is a customer [1].")
+    await nora.releases_only("accounting")
+    await nora.world.change(m.Agent, nora.agent.id, data_rights_review_until=in_days(3))
+    assert [item["title"] for item in _items(await nora.shown())] == ["Solar21"]
+    await nora.world.change(m.Agent, nora.agent.id, data_rights_review_until=in_days(-1))
+    assert not _items(await nora.shown())
+
+
 async def test_what_nobody_asked_for_names_them_for_whoever_may_see_the_run(desk: Citing) -> None:
     await desk.open()
     await desk.leg_for("automatic")
     await desk.has(record_sources=[_source(1, "P1", desk.entry("contacts"))])
     desk.says = "One [1]."
     assert await desk.executed() == "done"
-    assert (await desk.run()).context["output"] == f"One ([P1]({PAGES}/P1))."
+    assert (await desk.run()).context["output"] == f"One ([odoo]({PAGES}/P1))."
 
 
 async def test_in_a_file_a_name_is_no_picture_and_no_link(desk: Citing) -> None:
@@ -557,9 +579,12 @@ async def test_a_name_makes_no_link_and_no_markup() -> None:
         {"n": 2, "title": "www.evil.test", "url": "javascript:alert(1)", "system": "o"},
         {"n": 3, "title": "P", "url": "https://a.test/x_(1)", "system": "o"},
     ]
-    assert in_words("a [1]", items) == f"a ([x evil.test b y]({SOLAR}))"
-    assert in_words("a [2]", items) == "a (o, evil.test)"
-    assert in_words("a [3]", items) == "a ([P](<https://a.test/x_(1)>))"
+    assert in_words("a [1]", items, "name") == "a (o, x evil.test b y)"
+    assert in_words("a [2]", items, "name") == "a (o, evil.test)"
+    of_the_system = [{**one, "system": one["title"]} for one in items]
+    assert in_words("a [1]", of_the_system) == f"a ([x evil.test b y]({SOLAR}))"
+    assert in_words("a [2]", of_the_system) == "a (evil.test)"
+    assert in_words("a [3]", items) == "a ([o](<https://a.test/x_(1)>))"
     assert in_words(f"a [P1]({SOLAR}) [1].", items) == f"a [P1]({SOLAR})."
     assert in_words("`a[1]` [4] [1](b)", items) == "`a[1]` [4] [1](b)"
 
@@ -575,23 +600,77 @@ async def test_what_an_agent_sends_out_has_no_bare_number(nora: Citing) -> None:
     assert sent["body"] == "Your order is on its way."
 
 
-async def test_a_draft_goes_out_as_it_is(desk: Citing) -> None:
+async def test_no_call_that_writes_has_a_bare_number(desk: Citing) -> None:
     await desk.open()
     await desk.has(record_sources=[_source(1, "Solar21", desk.entry("contacts"))])
-    text = {"body": "Paid [1].", "ids": "[1]"}
+    text = {"body": "Paid [1].", "ids": "[1]", "domain": "[('id', 'in', [1])]", "file": "a[1].pdf"}
 
-    async def sent(tool: str, config: dict[str, Any], core: bool = False) -> dict[str, Any]:
+    async def sent(tool: str, core: bool = False, **more: Any) -> dict[str, Any]:
         async with desk.world.app_session(desk.world.tenant) as db:
             run = await db.get_one(m.AgentRun, desk.run_id)
-            return await sources.sent_in_words(db, run, tool, dict(text), core=core, config=config)
+            given = {**text, **more}
+            config = dict(desk.conn.config)
+            return await sources.sent_in_words(db, run, tool, given, core=core, config=config)
 
-    names = {"recipient_fields": {"draft": ["to"], "list": []}}
-    worded = {"body": "Paid.", "ids": "[1]"}
-    assert await sent("draft", names) == worded == await sent("undeclared", names)
-    assert await sent("list", names) == text
-    assert await sent("push_file", {"outward_tools": ["comment"]}) == text
+    worded = {**text, "body": "Paid."}
+    for tool in ("update_record", "nobody_classified_it"):
+        assert await sent(tool) == worded
+    assert await sent("search_records") == text
     # A core tool is what it is, whatever the run's connection says.
-    assert await sent("read_run_file", names, core=True) == text
+    for tool in ("propose_change", "board_write", "world_note", "memory_write", "a_new_one"):
+        assert await sent(tool, core=True) == worded
+    for tool in ("run_shell", "web_search", "read_run_file"):
+        assert await sent(tool, core=True) == text
+    # What one part of a message says a number is, holds for all of it.
+    footnote = {"notes": "[1] https://law.test/ruling"}
+    assert await sent("update_record", **footnote) == text | footnote
+    for name, content in (("a.md", "Paid."), ("a", "Paid."), ("a.json", "Paid [1].")):
+        file = {"filename": name, "content": "Paid [1]."}
+        assert (await sent("write_output_file", core=True, **file))["content"] == content
+
+
+async def test_a_message_keeps_its_own_footnotes(nora: Citing) -> None:
+    """What is approved is what is sent, and neither differs from what the model wrote."""
+    await nora.open(definition={"clarify_before_irreversible": False})
+    await nora.reads()
+    await nora.goes_on()
+    body = "As your lawyer wrote in [1]:\n[1] https://law.test/ruling\n    x = rows[1]"
+    await nora.call("post_message", {"model": PARTNER, "record_id": 1, "body": body})
+    [(_, sent)] = [call for call in nora.bridge.calls if call[0] == "post_message"]
+    assert sent["body"] == body
+
+
+async def test_an_answer_with_footnotes_lists_no_record_for_them(nora: Citing) -> None:
+    await nora.open()
+    await nora.reads()
+    await nora.answers("The law [1] says so.\n\n[1] https://law.test/ruling")
+    assert not _items(await nora.shown())
+
+
+@pytest.mark.parametrize("one_to_one", [True, False])
+async def test_choices_name_the_record_only_where_one_person_reads_them(
+    nora: Citing, monkeypatch: pytest.MonkeyPatch, one_to_one: bool
+) -> None:
+    async def channels(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"teams": SimpleNamespace(one_to_one=one_to_one)}
+
+    monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", channels)
+    await nora.open()
+    await nora.reads()
+    await nora.goes_on()
+    await nora.has(chat_channel="teams", chat_channel_external_id="7")
+    options = [{"key": "y", "label": "Yes"}, {"key": "n", "label": "No"}]
+    question = {"id": "q", "prompt": "Shall I write to them [1]?", "options": options}
+    asked = await nora.call("ask_user", {"questions": [question]})
+    context = (await nora.run()).context
+    kept = {k: v for k, v in context.items() if k not in ("record_sources", "transcript")}
+    said = (
+        asked.text
+        + json.dumps(kept)
+        + "".join(str(vars(one)) for one in await nora.rows(m.Clarification))
+    )
+    assert ("write to them (odoo, Solar21)?" in said) is one_to_one
+    assert ("write to them?" in said) is not one_to_one and "write to them [1]" not in said
 
 
 async def test_nor_has_a_notification(nora: Citing) -> None:
@@ -668,7 +747,7 @@ async def test_nor_a_number_of_what_its_tools_said() -> None:
     from oc8.chat.digest import build_work_digest
 
     result = (
-        "Cite each record your answer relies on by its oc8_cite, e.g. [1].\n"
+        f"{sources.how_to_cite('[1]')}\n"
         '{"hits":[{"name":"Solar21","oc8_cite":"[1]","open":true}]}'
     )
     digest = build_work_digest(
@@ -677,7 +756,7 @@ async def test_nor_a_number_of_what_its_tools_said() -> None:
         restricted=False,
     )
     assert digest is not None and '{"name":"Solar21","open":true}' in digest
-    assert "[1]" not in digest and "Cite" not in digest
+    assert "[1]" not in digest and "cite" not in digest
 
 
 async def test_a_pinned_chat_and_a_voice_have_no_number(

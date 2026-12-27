@@ -18,8 +18,9 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote, urlsplit
 
@@ -29,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, entries_of, read_by, system_key
 from oc8.db.savepoints import contained
+from oc8.records.citations import citations, cited_numbers, defined_numbers
 from oc8.records.links import _item_ref, records_in, safe_url, without_replay_note
 from oc8.runtime.fencing import one_line
 
@@ -52,12 +54,9 @@ MOST_PER_ANSWER: Final = 10
 _HIGHEST: Final = 99
 _NAME_CHARS: Final = 80
 _NUMBERED: Final = re.compile(
-    rf',?\s*"{CITE_FIELD}": ?"\[\d+\]"|Cite each record [^\n]* {CITE_FIELD}, e\.g\. \[\d+\]\.\n?'
+    rf',?\s*"{CITE_FIELD}": ?"\[\d+\]"'
+    rf"|In your answer, cite each record [^\n]* {CITE_FIELD}[^\n]*\n?"
 )
-
-_CITATION: Final = re.compile(r"\[(\d{1,2})\](?!\()")
-#: Code and formulas, as the chat tells them apart: `[1]` in there cites nothing.
-_CODE: Final = re.compile(r"(```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$))")
 _MARKUP: Final = re.compile(r"(?i)\w+://|www\.|[\[\]()<>`|\\]+")
 
 
@@ -87,7 +86,10 @@ def record_key(system: str, place: str, entity: str, record_id: str) -> str:
 
 
 def how_to_cite(example: str) -> str:
-    return f"Cite each record your answer relies on by its {CITE_FIELD}, e.g. {example}."
+    return (
+        f"In your answer, cite each record it relies on by its {CITE_FIELD}, e.g. {example}; "
+        "never in files, records, mails or tasks."
+    )
 
 
 def without_numbers(result: str) -> str:
@@ -319,11 +321,6 @@ def _dicts(raw: object) -> list[dict[str, Any]]:
     return [one for one in raw if isinstance(one, dict)] if isinstance(raw, list) else []
 
 
-def cited_numbers(text: str) -> frozenset[int]:
-    prose = _CODE.split(text)[::2]
-    return frozenset(int(n) for some in prose for n in _CITATION.findall(some))
-
-
 def cited_records(context: Mapping[str, Any] | None, answer: str) -> list[dict[str, Any]]:
     """The records `answer` cites, as chat sources (`ChatSourceDTO`), each with its
     entries and who read them: `chat.told.shown_parts` takes them off again."""
@@ -343,30 +340,30 @@ def cited_records(context: Mapping[str, Any] | None, answer: str) -> list[dict[s
     ]
 
 
-How = Literal["link", "place", "name", "drop"]
+How = Literal["place", "name", "drop"]
 
 
-def in_words(text: str, items: Iterable[Mapping[str, Any]], how: How = "link") -> str:
-    """`text` with each number that stands for one of `items` replaced: by the link, or
-    system and record without one. `place`: the link under the system's name, without what
-    the record is called; `name`: no link; `drop`: by nothing. Every other number stays."""
-    said = {item["n"]: _said(item, how) for item in items if isinstance(item.get("n"), int)}
-    if not said or not cited_numbers(text) & said.keys():
-        return text
-    pieces = _CODE.split(text)
-    pieces[::2] = [_replaced(piece, said) for piece in pieces[::2]]
-    return "".join(pieces)
-
-
-def _replaced(text: str, said: Mapping[int, str]) -> str:
-    out = ""
-    end = 0
-    for match in _CITATION.finditer(text):
+def in_words(
+    text: str,
+    items: Iterable[Mapping[str, Any]],
+    how: How = "place",
+    *,
+    unseen: Iterable[Mapping[str, Any]] = (),
+    defined: Collection[int] = (),
+) -> str:
+    """`text` with each number that cites one of `items` replaced. `place`: by the link
+    under the system's name, or that name without one, as what the record is called stays
+    readable for whoever may read the text later; `name`: by system and record; `drop`: by
+    nothing, as each of `unseen`. Every other number stays, also those `defined` elsewhere
+    in the same message."""
+    said = {item["n"]: "" for item in unseen if isinstance(item.get("n"), int)}
+    said |= {item["n"]: _said(item, how) for item in items if isinstance(item.get("n"), int)}
+    out, end = "", 0
+    for match in citations(text) if said else ():
         words = said.get(int(match[1]))
-        if words is None:
+        if words is None or int(match[1]) in defined:
             continue
-        before = text[end : match.start()]
-        out += before
+        out += text[end : match.start()]
         end = match.end()
         bare = out.rstrip(" \t")
         # The model may have written the link itself.
@@ -385,7 +382,7 @@ def _said(item: Mapping[str, Any], how: How) -> str:
     title, system = _plain(item.get("title")), _plain(item.get("system"))
     if how == "place":
         title = system or _plain(urlsplit(url).hostname)
-    if url and how != "name" and title:
+    if url and how == "place" and title:
         return f"[{title}]({f'<{url}>' if re.search(r'[()]', url) else url})"
     return ", ".join(dict.fromkeys(one for one in (system, title) if one))
 
@@ -411,7 +408,7 @@ def _plain(name: object) -> str:
 # ------------------------------------------------------- for whoever reads it elsewhere
 
 
-async def worded(db: AsyncSession, run: m.AgentRun | None, text: str, how: How = "link") -> str:
+async def worded(db: AsyncSession, run: m.AgentRun | None, text: str, how: How = "place") -> str:
     """`text` with the numbers of the run in words for whoever it answers to, of the
     records they may see. Everybody else gets nothing in their place."""
     return (await _worder(db, run, how))(text) if cited_numbers(text) else text
@@ -422,10 +419,12 @@ async def without_sources(db: AsyncSession, run: m.AgentRun | None, text: str) -
     return await worded(db, run, text, "drop")
 
 
-async def _worder(db: AsyncSession, run: m.AgentRun | None, how: How) -> Callable[[str], str]:
+async def _worder(
+    db: AsyncSession, run: m.AgentRun | None, how: How, defined: Collection[int] = ()
+) -> Callable[[str], str]:
     items = await stored_sources(db, run.id) if run is not None else []
     told = [] if run is None or how == "drop" else await _may_be_told(db, run, items)
-    return lambda text: in_words(in_words(text, told, how), items, "drop")
+    return lambda text: in_words(text, told, how, unseen=items, defined=defined)
 
 
 async def _may_be_told(
@@ -462,21 +461,43 @@ def _is_marked(item: Mapping[str, Any]) -> bool:
     return isinstance(item.get(AREAS_KEY), list)
 
 
-#: Core tools whose texts leave the chat, and what a number in them becomes. Not what
-#: colleagues read, whose rights nobody asks here.
+#: Core tools whose texts go to somebody the run knows, and what a number in them becomes.
+#: In those of every other it becomes nothing: colleagues read them, whose rights nobody
+#: asks here.
 _ELSEWHERE: Final[Mapping[str, How]] = {
     "ask_user": "name",
-    "delegate_task": "link",
-    "memory_write": "drop",
-    "notify_owner": "drop",
-    "request_decision": "drop",
+    "delegate_task": "place",
     "responsibility_close": "name",
     "responsibility_open": "name",
     "responsibility_update": "name",
     "schedule_followup": "name",
-    "submit_result": "link",
-    "suggest_replies": "drop",
+    "submit_result": "place",
 }
+#: Core tools that take a question or a command and leave no text for anybody.
+_AS_WRITTEN: Final = frozenset(
+    {
+        "fetch_url",
+        "find_tools",
+        "read_chat_file",
+        "read_context",
+        "read_instruction_file",
+        "read_reference_file",
+        "read_resource",
+        "read_run_file",
+        "run_program",
+        "run_shell",
+        "search_chat_files",
+        "search_knowledge",
+        "search_memory",
+        "web_search",
+        "world_ask",
+        "world_connect",
+        "world_find",
+        "world_look",
+    }
+)
+#: Files that are read as they are written; in any other `[1]` may be a value.
+_PROSE: Final = frozenset({"", ".htm", ".html", ".markdown", ".md", ".txt"})
 
 
 async def sent_in_words(
@@ -488,17 +509,41 @@ async def sent_in_words(
     core: bool,
     config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The arguments of a call without the run's numbers, where they are a text for
-    somebody who has no list of sources. Who reads what a system's tool writes to people
-    nobody knows: they get neither the number nor what it stands for. `config`: its
-    connection's."""
-    how = _ELSEWHERE.get(tool) if core else None
-    if not core and _writes_to_people(tool, config or {}):
-        how = "drop"
-    if how is None or not any(cited_numbers(text) for text in _texts(arguments)):
+    """The arguments of a call without the run's numbers, which stand for nothing outside
+    the chat. All calls pass here before anything judges them, so what is approved is what
+    is sent. Who reads what a system's tool writes nobody knows: they get neither the number
+    nor what it stands for. `config`: its connection's."""
+    texts = list(_texts(arguments))
+    if not any(cited_numbers(text) for text in texts):
         return arguments
-    changed: dict[str, Any] = _each_text(arguments, await _worder(db, run, how))
+    if core:
+        if tool in _AS_WRITTEN:
+            return arguments
+        how = _ELSEWHERE.get(tool, "drop")
+        # Choices go to the messenger the person wrote from, a question alone does not.
+        choices = tool == "ask_user" and arguments.get("questions")
+        if choices and not await _asks_in_private(db, run):
+            how = "drop"
+    elif _only_reads(tool, config or {}):
+        return arguments
+    else:
+        how = "drop"
+    word = await _worder(db, run, how, defined_numbers(texts))
+    if core and tool == "write_output_file":
+        name, content = str(arguments.get("filename") or ""), arguments.get("content")
+        if PurePath(name).suffix.lower() not in _PROSE or not isinstance(content, str):
+            return arguments
+        return {**arguments, "content": word(content)}
+    changed: dict[str, Any] = _each_text(arguments, word)
     return changed
+
+
+async def _asks_in_private(db: AsyncSession, run: m.AgentRun | None) -> bool:
+    """Whether nobody but the person sees a question the run sends them."""
+    from oc8.channels.registry import reaches_one_person
+
+    channel = (run.context or {}).get("chat_channel") if run is not None else None
+    return run is None or not channel or await reaches_one_person(db, run.tenant_id, str(channel))
 
 
 def _texts(value: Any) -> Iterable[str]:
@@ -508,19 +553,25 @@ def _texts(value: Any) -> Iterable[str]:
     return [text for one in some for text in _texts(one)] if isinstance(value, dict | list) else []
 
 
-def _writes_to_people(tool: str, config: Mapping[str, Any]) -> bool:
-    """Also a draft, which is sent as it is: where a capa says of its tools whom they name
-    (`recipient_fields`), any but those that name nobody."""
-    outward, named = config.get("outward_tools"), config.get("recipient_fields")
-    return (isinstance(outward, list) and tool in outward) or (
-        isinstance(named, dict) and named.get(tool) != []
+def _only_reads(tool: str, config: Mapping[str, Any]) -> bool:
+    """As its capa says. What nobody classified may write."""
+    from oc8.authz.pdp import required_right
+    from oc8.capas.discovery import resolve_tool_pack_connection
+
+    declared = resolve_tool_pack_connection(
+        str(config.get("_plugin_name", "")), str(config.get("_connection_key", ""))
     )
+    scopes = declared.scopes if declared is not None else None
+    return required_right(tool, scopes if isinstance(scopes, dict) else None) == "read"
+
+
+#: A list or an object written as a text.
+_DATA: Final = re.compile(r"\s*[\[{(][\s\S]*[\]})]\s*")
 
 
 def _each_text(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
-        # A list of ids is written the same way.
-        return change(value) if re.search(r"[^\W\d_]", value) else value
+        return value if _DATA.fullmatch(value) else change(value)
     if isinstance(value, dict):
         return {name: _each_text(one, change) for name, one in value.items()}
     if isinstance(value, list):

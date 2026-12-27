@@ -224,8 +224,11 @@ the same list.
 - Not every statement has one. A long list names sources only for its first ten
   records.
 - In a shared chat everybody sees only the sources they may see.
-- Outside the chat there are no numbers. There the link stands behind the
-  statement, for those who may see the record.
+- A number that the text explains itself, as in a footnote, or that belongs to a
+  word or to code is no source and stays as it is.
+- Outside the chat there are no numbers. The result of a run and a direct message
+  have the link behind the statement, under the name of the system, for those who
+  may see the record. Files, mails, tasks and records in your systems have neither.
 - **People from outside get no sources**, neither a name nor a link.
 
 ## Who sees what

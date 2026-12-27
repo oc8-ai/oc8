@@ -31,6 +31,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { Check, Copy, ExternalLink, Image as ImageIcon } from "lucide-react";
 
+import { citations } from "@/components/citations";
 import { ArtifactCard } from "@/components/conversation/artifacts/artifact-card";
 import { useArtifacts } from "@/components/conversation/artifacts/context";
 import { extractArtifacts, type Artifact } from "@/components/conversation/artifacts/extract";
@@ -285,13 +286,9 @@ function ExternalImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-const CITATION = /\[(\d{1,2})\](?!\()/g;
-// Fenced blocks (closed or still streaming) and inline code spans: `[1]`
-// there is code (an index), never a citation; and a dollar there is no math.
+// Fenced blocks (closed or still streaming) and inline code spans: a dollar
+// there is no math.
 const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/;
-// The same, and `$$` math (after `mathInProse`, all math is): `[1]` there
-// is part of a formula.
-const CODE_OR_MATH = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|\$\$[\s\S]*?(?:\$\$|$))/;
 const BLANK_LINE = /\n[ \t]*\n/;
 
 /** A formula's lines, each kept inside the list item or quote: a fenced
@@ -400,16 +397,15 @@ function withMath(text: string): string {
 
 function withCitations(text: string, cited: ReadonlySet<number>): string {
   if (cited.size === 0) return text;
-  return text
-    .split(CODE_OR_MATH)
-    .map((part, i) =>
-      i % 2 === 1
-        ? part
-        : part.replace(CITATION, (whole, n: string) =>
-            cited.has(Number(n)) ? `[\\[${n}\\]](#cite-${n})` : whole,
-          ),
-    )
-    .join("");
+  let out = "";
+  let end = 0;
+  for (const { at, n } of citations(text)) {
+    if (!cited.has(n)) continue;
+    const mark = text.indexOf("]", at) + 1;
+    out += `${text.slice(end, at)}[\\[${n}\\]](#cite-${n})`;
+    end = mark;
+  }
+  return out + text.slice(end);
 }
 
 /** A block's markdown as it is parsed: math, then citations. */

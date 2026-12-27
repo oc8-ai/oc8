@@ -50,8 +50,8 @@ class Told:
         than the next turn's, which gives its own. In their place stand the links, for
         the next answer to name; what a record is called is a system's word, not one of
         the model's own."""
-        linked = in_words(message.content, part_items(self.parts.get(message.id)), "place")
-        return in_words(linked, part_items(message.parts), "drop")
+        shown = part_items(self.parts.get(message.id))
+        return in_words(message.content, shown, unseen=part_items(message.parts))
 
     def words(self, message: m.ChatMessage) -> str:
         """A person's message as the model is told it."""

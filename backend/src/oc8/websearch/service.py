@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.config import get_settings
-from oc8.records.sources import cited_numbers
+from oc8.records.citations import cited_numbers
 from oc8.secrets.service import SecretNotFound, delete_secret, resolve_secret, store_secret
 from oc8.websearch.providers import (
     KEYED_PROVIDERS,

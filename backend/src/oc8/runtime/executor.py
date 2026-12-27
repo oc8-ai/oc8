@@ -38,6 +38,7 @@ from oc8.approvals.changed_system import note_unmade_calls
 from oc8.approvals.repo import DIRECT_ACCESS_ACTION
 from oc8.authz.pdp import frame_allows_key
 from oc8.batches.context import BATCH_SOURCE
+from oc8.channels.registry import reaches_one_person
 from oc8.chat.digest import build_work_digest
 from oc8.chat.replay import chat_replay_of
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, is_temporary_run
@@ -59,7 +60,6 @@ from oc8.connections.tool_connection import (
 )
 from oc8.data_rights.asker import member_asker, record_text_author
 from oc8.data_rights.touched import hand_up, inherit_areas
-from oc8.db.savepoints import contained
 from oc8.db.session import tenant_session
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import (
@@ -768,20 +768,6 @@ async def _tell_channel(*, tenant_id: uuid.UUID, channel: str, external_id: str,
     if impl is None:
         return
     await tell_sender_gated(impl, external_id, text)
-
-
-async def _reaches_one_person(db: AsyncSession, tenant_id: uuid.UUID, channel: str) -> bool:
-    """Whether nobody but the linked member reads what the channel says (`one_to_one`,
-    `channels.base`). Where that is not known, others may."""
-    from oc8.channels.registry import channels_for_tenant
-
-    try:
-        async with contained(db):
-            impl = (await channels_for_tenant(db, tenant_id=tenant_id)).get(channel)
-    except Exception:
-        logger.warning("could not load %s channel to ask who reads it", channel, exc_info=True)
-        return False
-    return getattr(impl, "one_to_one", False) is True
 
 
 #: What a Telegram sender is told when their chat run PARKS rather than
@@ -3052,7 +3038,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         if done_sender is not None:
                             done_channel, done_external_id = done_sender
                             answer = result.output
-                            if answer != chat_answer and not await _reaches_one_person(
+                            if answer != chat_answer and not await reaches_one_person(
                                 db, run.tenant_id, done_channel
                             ):
                                 answer = await without_sources(db, run, chat_answer)
