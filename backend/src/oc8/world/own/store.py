@@ -165,7 +165,7 @@ async def _write(
     what = ["reading", *(name for name in _columns(changes[0]) if name != "there")]
     stored = await db.execute(
         new.on_conflict_do_update(
-            index_elements=[entry.source_id, entry.there],
+            index_elements=[entry.source_id, entry.member_id, entry.there],
             set_={name: new.excluded[name] for name in what},
         ).returning(entry.there, entry.id)
     )

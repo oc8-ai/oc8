@@ -17,6 +17,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Text,
@@ -63,8 +64,15 @@ class WorldOwnSource(Base, PkMixin, TenantMixin):
     claimed_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        UniqueConstraint("oauth_connection_id", "feed", name="uq_world_own_source_oauth"),
-        UniqueConstraint("credential_id", "feed", name="uq_world_own_source_credential"),
+        # For what is below it: that has the same member. All keys have it in them: one
+        # without would tell somebody else that there is a row.
+        UniqueConstraint("id", "member_id", name="uq_world_own_source_member"),
+        UniqueConstraint(
+            "oauth_connection_id", "member_id", "feed", name="uq_world_own_source_oauth"
+        ),
+        UniqueConstraint(
+            "credential_id", "member_id", "feed", name="uq_world_own_source_credential"
+        ),
         CheckConstraint(
             "num_nonnulls(oauth_connection_id, credential_id) = 1",
             name="ck_world_own_source_one_login",
@@ -84,9 +92,7 @@ class WorldOwnEntry(Base, PkMixin, TenantMixin):
     member_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="CASCADE"), nullable=False
     )
-    source_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("world_own_source.id", ondelete="CASCADE"), nullable=False
-    )
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     #: Its id there.
     there: Mapped[str] = mapped_column(Text, nullable=False)
@@ -113,7 +119,14 @@ class WorldOwnEntry(Base, PkMixin, TenantMixin):
     reading: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     __table_args__ = (
-        UniqueConstraint("source_id", "there", name="uq_world_own_entry_there"),
+        ForeignKeyConstraint(
+            ["source_id", "member_id"],
+            ["world_own_source.id", "world_own_source.member_id"],
+            ondelete="CASCADE",
+            name="fk_world_own_entry_source",
+        ),
+        UniqueConstraint("id", "member_id", name="uq_world_own_entry_member"),
+        UniqueConstraint("source_id", "member_id", "there", name="uq_world_own_entry_there"),
         CheckConstraint("kind IN ('appointment','mail')", name="ck_world_own_entry_kind"),
         CheckConstraint("char_length(title) <= 500", name="ck_world_own_entry_title"),
         Index(
@@ -133,9 +146,7 @@ class WorldOwnPerson(Base, PkMixin, TenantMixin):
     member_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("org_member.id", ondelete="CASCADE"), nullable=False
     )
-    entry_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("world_own_entry.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    entry_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     #: In the one spelling of `world.keys`. NULL: no address that can be compared.
     mail: Mapped[str | None] = mapped_column(Text)
     #: NULL also where it is nobody's own, as with free mail.
@@ -144,6 +155,12 @@ class WorldOwnPerson(Base, PkMixin, TenantMixin):
     role: Mapped[str] = mapped_column(Text, nullable=False)
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["entry_id", "member_id"],
+            ["world_own_entry.id", "world_own_entry.member_id"],
+            ondelete="CASCADE",
+            name="fk_world_own_person_entry",
+        ),
         CheckConstraint("role IN ('from','to','with')", name="ck_world_own_person_role"),
         Index("ix_world_own_person_mail", "member_id", "mail"),
         Index("ix_world_own_person_domain", "member_id", "domain"),

@@ -102,6 +102,28 @@ async def test_nobody_writes_for_another_member(
             await db.execute(insert(table).values({**row, "id": uuid.uuid4()}))
 
 
+@pytest.mark.parametrize("table", ["world_own_entry", "world_own_person"])
+async def test_a_row_below_somebody_elses_is_refused_as_below_none(
+    app_session: AppSessionFactory, table: str
+) -> None:
+    """Else one could learn of an id whether it is there."""
+    tenant, target = uuid.uuid4(), Base.metadata.tables[table]
+    above = "source_id" if table == "world_own_entry" else "entry_id"
+    async with app_session(tenant) as db:
+        anna, ben = await _member(db, tenant), await _member(db, tenant)
+        await _fill(db, tenant, anna)
+        row = dict((await db.execute(select(target))).one()._mapping)
+    errors = []
+    for of in (row[above], uuid.uuid4()):
+        with pytest.raises(IntegrityError, match=f"fk_{table}_") as raised:
+            async with app_session(tenant) as db:
+                await bind_member(db, ben)
+                mine = {**row, "id": uuid.uuid4(), "member_id": ben, above: of}
+                await db.execute(insert(target).values(mine))
+        errors.append(str(raised.value.orig).replace(str(of), "it"))
+    assert errors[0] == errors[1]
+
+
 @pytest.mark.parametrize("gone", ["login", "member"])
 async def test_the_rows_go_with_the_login_and_the_member(
     app_session: AppSessionFactory, gone: str

@@ -1,7 +1,9 @@
 """Members' own appointments and mails (`oc8.world.own`).
 
 Three tables of their own beside the map: whose feed it is, the entries, and the people
-these name. Everything goes with the member and with the login it was read with.
+these name. Everything goes with the member and with the login it was read with. What is
+below another row has the same member, by the foreign key: a row below somebody else's is
+refused as one below none.
 
 The first policies that ask for the member too. `app.member_id` is set for one transaction
 (`db.session.bind_member`). It is missing in a session that never had it and empty after
@@ -43,8 +45,9 @@ _TABLES = {
         token jsonb,
         next_at timestamptz,
         claimed_until timestamptz,
-        CONSTRAINT uq_world_own_source_oauth UNIQUE (oauth_connection_id, feed),
-        CONSTRAINT uq_world_own_source_credential UNIQUE (credential_id, feed),
+        CONSTRAINT uq_world_own_source_member UNIQUE (id, member_id),
+        CONSTRAINT uq_world_own_source_oauth UNIQUE (oauth_connection_id, member_id, feed),
+        CONSTRAINT uq_world_own_source_credential UNIQUE (credential_id, member_id, feed),
         CONSTRAINT ck_world_own_source_one_login CHECK (
             num_nonnulls(oauth_connection_id, credential_id) = 1
         ),
@@ -56,7 +59,7 @@ _TABLES = {
         id uuid PRIMARY KEY,
         tenant_id uuid NOT NULL,
         member_id uuid NOT NULL REFERENCES org_member(id) ON DELETE CASCADE,
-        source_id uuid NOT NULL REFERENCES world_own_source(id) ON DELETE CASCADE,
+        source_id uuid NOT NULL,
         kind text NOT NULL,
         there text NOT NULL,
         title text NOT NULL,
@@ -69,7 +72,10 @@ _TABLES = {
         url text,
         cancelled boolean NOT NULL DEFAULT false,
         reading integer NOT NULL DEFAULT 0,
-        CONSTRAINT uq_world_own_entry_there UNIQUE (source_id, there),
+        CONSTRAINT fk_world_own_entry_source FOREIGN KEY (source_id, member_id)
+            REFERENCES world_own_source (id, member_id) ON DELETE CASCADE,
+        CONSTRAINT uq_world_own_entry_member UNIQUE (id, member_id),
+        CONSTRAINT uq_world_own_entry_there UNIQUE (source_id, member_id, there),
         CONSTRAINT ck_world_own_entry_kind CHECK (kind IN ('appointment','mail')),
         CONSTRAINT ck_world_own_entry_title CHECK (char_length(title) <= 500)
     """,
@@ -77,11 +83,13 @@ _TABLES = {
         id uuid PRIMARY KEY,
         tenant_id uuid NOT NULL,
         member_id uuid NOT NULL REFERENCES org_member(id) ON DELETE CASCADE,
-        entry_id uuid NOT NULL REFERENCES world_own_entry(id) ON DELETE CASCADE,
+        entry_id uuid NOT NULL,
         mail text,
         domain text,
         name text,
         role text NOT NULL,
+        CONSTRAINT fk_world_own_person_entry FOREIGN KEY (entry_id, member_id)
+            REFERENCES world_own_entry (id, member_id) ON DELETE CASCADE,
         CONSTRAINT ck_world_own_person_role CHECK (role IN ('from','to','with'))
     """,
 }
