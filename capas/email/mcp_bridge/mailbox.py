@@ -313,7 +313,30 @@ def _connect(
 # returned, so the name is never looked up a second time.
 
 
-class _PinnedImap(imaplib.IMAP4):
+class _Greeted(imaplib.IMAP4):
+    """Until the login is taken a server has little to say, and whatever it is, no more
+    than this is held of it."""
+
+    _MOST = 1_000_000
+    _said = 0
+
+    def _hold(self, size: int) -> None:
+        if self.state in ("LOGOUT", "NONAUTH"):
+            self._said += size + 200
+            if self._said > self._MOST:
+                raise self.abort("too much before the login")
+
+    def read(self, size: int) -> bytes:
+        self._hold(size)
+        return super().read(size)
+
+    def readline(self) -> bytes:
+        line = super().readline()
+        self._hold(len(line))
+        return line
+
+
+class _PinnedImap(_Greeted):
     def __init__(self, host: str, port: int, addresses: Sequence[str]) -> None:
         self._addresses = addresses
         super().__init__(host, port, timeout=TIMEOUT_SECONDS)
@@ -322,7 +345,7 @@ class _PinnedImap(imaplib.IMAP4):
         return _connect(self._addresses, self.port, timeout)
 
 
-class _PinnedImapSsl(imaplib.IMAP4_SSL):
+class _PinnedImapSsl(_Greeted, imaplib.IMAP4_SSL):
     def __init__(
         self, host: str, port: int, addresses: Sequence[str], context: ssl.SSLContext
     ) -> None:

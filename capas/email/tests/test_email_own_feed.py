@@ -559,30 +559,129 @@ async def test_an_answer_of_any_length_is_not_held(
     # With the part of the server, which is made up here too.
     assert most < 40 * MEGA
     healthy = {f"INBOX:7:{n}" for n in range(1, 501)} - {"INBOX:7:7"}
-    assert healthy <= set(reader.entries) and imap.logins == 1
+    assert healthy <= set(reader.entries)
+    # Of one mail the rest is dropped. A server that talks beside it is left.
+    assert imap.logins == (2 if "records" in which else 1)
 
 
 async def test_a_page_of_many_large_mails_comes_in_smaller_portions(
     imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(feed, "_MOST_ANSWER", 200_000)
+    monkeypatch.setattr(feed, "_MOST_KEPT", 500_000)
     imap.put(**{f"u{n}": Mail(to=[ADA] * 500) for n in range(1, 101)})
     await reader.read()
-    assert len(reader.entries) == 100 and len(imap.asked("UID FETCH")) < 40
+    assert len(reader.entries) == 100 and imap.logins == 4
 
 
+@pytest.mark.parametrize(
+    "step", ["CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"]
+)
 async def test_a_server_that_never_stops_talking_is_left(
+    imap: FakeImap, reader: Reader, step: str
+) -> None:
+    imap.put(u5=Mail())
+
+    def endless() -> Iterator[bytes]:
+        while True:
+            yield b"* OK more\r\n* 9 FETCH (FLAGS (\\Seen))\r\n" * 1000
+
+    imap.instead = lambda command: endless if command.startswith(step) else None
+    tracemalloc.start()
+    try:
+        async with asyncio.timeout(60):
+            if step == "LOGOUT":
+                await reader.read()
+            else:
+                with pytest.raises(Exception) as failed:
+                    await reader.read()
+                assert not isinstance(failed.value, LoginRefused | ResyncRequired)
+                assert reader.token is None
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert most < 40 * MEGA
+    await _until(lambda: imap.open == 0)
+
+
+async def test_what_nobody_asked_for_does_not_pile_up(
     imap: FakeImap, reader: Reader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(feed, "_MOST_ANSWER", 200_000)
-    imap.put(**{f"u{n}": Mail() for n in range(1, 101)})
+    """Each time less than what would end the connection."""
+    monkeypatch.setattr(feed, "SEARCHED_AT_ONCE", 1)
+    imap.put(**{f"u{n}": Mail() for n in range(1, 13)})
+    talk = b"* 9 FETCH (FLAGS (\\Seen))\r\n" * 35_000
     imap.instead = lambda command: (
-        (lambda: _flood("many records", 1)) if command.startswith("UID FETCH") else None
+        (lambda: iter([talk, b"* SEARCH 5\r\n"])) if command.startswith("UID SEARCH") else None
     )
-    with pytest.raises(Exception) as failed:
+    tracemalloc.start()
+    try:
         await reader.read()
-    assert str(failed.value) == "MailboxFailed"
-    assert len(imap.asked("UID FETCH")) == 11 and reader.token is None
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert list(reader.entries) == ["INBOX:7:5"] and imap.logins == 1
+    assert most < 10 * MEGA
+
+
+async def test_one_mail_that_makes_the_server_talk_for_ever_is_left_out(
+    imap: FakeImap, reader: Reader, caplog: pytest.LogCaptureFixture, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(feed, "_MOST_KEPT", 500_000)
+    imap.put(**{f"u{n}": Mail() for n in range(1, 101)})
+
+    def endless() -> Iterator[bytes]:
+        while True:
+            yield b"* OK more\r\n" * 1000
+
+    def instead(command: str) -> Any:
+        odd = command.startswith("UID FETCH") and "ENVELOPE" in command
+        return endless if odd and _names(command.split()[2], 7) else None
+
+    imap.instead = instead
+    await reader.read()
+    assert len(reader.entries) == 99 and "1 mails" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("line", "lost"),
+    [
+        # That is no literal, as `imaplib` sees it too.
+        (b"* 9 FETCH (FLAGS ({20} ))\r\n", set()),
+        # Here it takes the beginning of the next mail, until the night. No other is lost.
+        (b"* OK [ALERT] room for {20}\r\n", {1}),
+        (b"* 9 FETCH (UID 9 ENVELOPE (" + b"x" * 200_000 + b"{20}\r\n", {1}),
+    ],
+)
+async def test_a_line_that_only_looks_like_a_literal(
+    imap: FakeImap, reader: Reader, line: bytes, lost: set[int]
+) -> None:
+    imap.put(**{f"u{n}": Mail() for n in range(1, 6)})
+    asked = 0
+
+    def instead(command: str) -> Any:
+        nonlocal asked
+        asked += command.startswith("UID FETCH")
+        if not command.startswith("UID FETCH") or asked > 1:
+            return None
+        said = [
+            b"* %d FETCH %s" % (n, Mail().fetched(n, "ENVELOPE INTERNALDATE")) for n in range(1, 6)
+        ]
+        return lambda: iter([line, *(one + b"\r\n" for one in said)])
+
+    imap.instead = instead
+    await reader.read()
+    assert set(reader.entries) == {f"INBOX:7:{n}" for n in {1, 2, 3, 4, 5} - lost}
+    assert imap.logins == 1
+
+
+async def test_a_word_like_a_literal_at_the_end_of_an_answer(
+    imap: FakeImap, reader: Reader
+) -> None:
+    imap.put(u5=Mail())
+    real = imap._answer
+    imap._answer = lambda *args: [*(said := real(*args))[:-1], said[-1] + b" {20}"]  # type: ignore[method-assign]
+    await reader.read()
+    assert list(reader.entries) == ["INBOX:7:5"] and imap.logins == 1
 
 
 async def test_a_long_page_ends_when_nobody_waits_for_it(
