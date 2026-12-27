@@ -27,10 +27,20 @@ from tests.data_rights.interrogation.world import Org
 #: work read data, is neutral.
 #: `gone`: a card of a run nobody finds any more is withheld.
 #: `outsiders`: what one person outside wrote is kept from every other one.
+#: `sources`: where a source is, is told to whoever may see it (`records.sources`).
 #: Those of the map of the records are in `map_guards`.
 Guard = (
     Literal[
-        "check", "results", "oscar", "connection", "setup", "login", "words", "gone", "outsiders"
+        "check",
+        "results",
+        "oscar",
+        "connection",
+        "setup",
+        "login",
+        "words",
+        "gone",
+        "outsiders",
+        "sources",
     ]
     | MapGuard
 )
@@ -149,6 +159,15 @@ def without_outsiders(world: Org) -> None:
     world.monkeypatch.setattr("oc8.agent.control_tools.usable_files", every_file)
 
 
+def without_sources(world: Org) -> None:
+    """Whoever an answer goes to is told of all it cites."""
+
+    async def all_of_them(_db: Any, _run: Any, items: Any) -> Any:
+        return items
+
+    world.monkeypatch.setattr("oc8.records.sources._may_be_told", all_of_them)
+
+
 #: How each protection is taken away.
 SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "check": without_check,
@@ -160,5 +179,6 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
     "words": without_neutral_words,
     "gone": without_gone,
     "outsiders": without_outsiders,
+    "sources": without_sources,
 }
 SWITCHES.update(MAP_SWITCHES.items())

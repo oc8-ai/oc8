@@ -44,7 +44,8 @@ if TYPE_CHECKING:
 #: something. `now`: rights are looked up anew. `open`: somebody outside has none of the tools.
 #: `mark`: a run notes what the map told it, so that what it leaves is judged by that.
 #: `along`: what is told along with a record is of the areas the run has read, as nobody
-#: notes more.
+#: notes more. `card`: what waits for a yes at a record is of the asker's departments.
+#: `cursor`: where a list goes on is said to who asked for it, and for that list.
 MapGuard = Literal[
     "world",
     "world-place",
@@ -75,6 +76,8 @@ MapGuard = Literal[
     "world-open",
     "world-mark",
     "world-along",
+    "world-card",
+    "world-cursor",
 ]
 
 
@@ -270,6 +273,7 @@ def without_inside(world: Org) -> None:
         return dataclasses.replace(await look(*args, **kw), inside=True)
 
     world.monkeypatch.setattr(sight_module, "world_sight", as_one_of_us)
+    world.monkeypatch.setattr("oc8.world.asking.world_sight", as_one_of_us)
 
 
 def without_query(world: Org) -> None:
@@ -405,6 +409,16 @@ def without_along(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.overview._already_read", lambda *_: _Every())
 
 
+def without_card(world: Org) -> None:
+    """Everybody is told what waits, in whatever department."""
+    world.monkeypatch.setattr("oc8.approvals.repo.visible_to", lambda *_, **__: true())
+
+
+def without_cursor(world: Org) -> None:
+    """A cursor is good for everybody and every list."""
+    world.monkeypatch.setattr("oc8.world.paging._about", lambda _: b"")
+
+
 MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world": without_world,
     "world-place": without_place,
@@ -435,4 +449,6 @@ MAP_SWITCHES: Final[dict[MapGuard, Callable[[Org], None]]] = {
     "world-open": without_open,
     "world-mark": without_mark,
     "world-along": without_along,
+    "world-card": without_card,
+    "world-cursor": without_cursor,
 }

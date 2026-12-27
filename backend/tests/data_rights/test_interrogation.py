@@ -21,6 +21,8 @@ from tests.data_rights.interrogation import (  # noqa: F401
     deciding,
     entering,
     mails,
+    map_given,
+    map_pages,
     map_reading,
     map_tools,
     reading,
@@ -160,8 +162,11 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 
 def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
-    assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 20
+    assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
+    # The pages, and what is pinned, given to an agent and cited.
+    handed_on = ("page-", "pin-", "commission-", "source-")
+    assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
 
 
 # --------------------------------------------------------------- who may, does

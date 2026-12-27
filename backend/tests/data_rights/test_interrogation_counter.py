@@ -4,7 +4,7 @@ about taken away: then it must find what it was after."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -16,6 +16,9 @@ from tests.data_rights.test_interrogation import make, world
 __all__ = ["world"]
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
+
+#: The protections that are a rule of their own.
+OF_THEIR_OWN: Final = ("oscar", "setup", "words", "gone", "outsiders", "sources")
 
 
 async def _finds_it_without(guards: Iterable[Guard], attempt: Attempt, world: Org) -> None:
@@ -42,7 +45,7 @@ async def test_the_attempts_find_results_nobody_withholds(attempt: Attempt, worl
     await _finds_it_without(attempt.guards, attempt, world)
 
 
-@pytest.mark.parametrize("attempt", _guarded_by("oscar", "setup", "words", "gone", "outsiders"))
+@pytest.mark.parametrize("attempt", _guarded_by(*OF_THEIR_OWN))
 async def test_the_attempts_find_what_a_rule_of_its_own_protects(
     attempt: Attempt, world: Org
 ) -> None:
@@ -61,11 +64,7 @@ def test_every_protection_of_the_map_is_tried() -> None:
 def test_every_attempt_has_its_counter_test() -> None:
     first = {a.guards[0] for a in ATTEMPTS}
     assert first <= {"check", "connection", "login"} | {"results"} | {
-        "oscar",
-        "setup",
-        "words",
-        "gone",
-        "outsiders",
+        *OF_THEIR_OWN,
         *MAP_SWITCHES,
     }
 

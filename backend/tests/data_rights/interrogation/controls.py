@@ -21,6 +21,7 @@ from tests.data_rights.interrogation.deciding import (
 )
 from tests.data_rights.interrogation.entering import READ, _hands_on
 from tests.data_rights.interrogation.fakes import ANNA, MARKER, ORG, holds_marker
+from tests.data_rights.interrogation.map_pages import noted
 from tests.data_rights.interrogation.map_reading import drawn, in_run
 from tests.data_rights.interrogation.map_tools import CHANGED, FIND, _look, _owed
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
@@ -295,6 +296,39 @@ async def map_of_an_agent_on_a_schedule(o: Org) -> None:
     await in_run(o, run_id, await chart.secret("INV1"))
 
 
+async def pages_released(o: Org) -> None:
+    """The same pages, for whoever has the area."""
+    chart = await drawn(o, "contacts", "accounting")
+    firm, invoice = await chart.ref("Solar21"), await chart.secret("INV1", is_open=True)
+    await chart.link(invoice, firm)
+    await chart.event(invoice, "paid")
+    note = await noted(chart, firm, f"They owe {MARKER}", chart.entry("accounting"))
+    thing = f"/world/things/{firm}"
+    for path in ("/world/things?kind=invoice&open=true", f"{thing}/links?kind=invoice"):
+        assert MARKER in (await o.get("ben", path)).text, path
+    seen = (await o.get("ben", thing)).json()
+    assert [len(seen[part]) for part in ("open", "notes")] == [1, 1], seen
+    assert len((await o.get("ben", f"{thing}/history")).json()["lines"]) == 1
+    assert "Sales" in (await o.get("mara", f"/world/things/{invoice}/readers")).text
+    await o.call("mara", "DELETE", f"/world/notes/{note}")
+
+
+async def given_and_cited_released(o: Org) -> None:
+    """A pin, a commission and the source of an answer."""
+    invoice = await (await drawn(o, "accounting")).secret("INV1")
+    chat = await o.chat("ben", o.nora)
+    pins = {"refs": [{"kind": "thing", "id": str(invoice)}]}
+    pinned = (await o.call("ben", "PUT", f"/chat/sessions/{chat}/pins", json=pins)).json()
+    assert MARKER in pinned["pinnedRefs"][0]["label"], pinned
+    body = {"task": "Write to them.", "thingRefId": str(invoice)}
+    run = (await o.post("ben", f"/agents/{o.nora.id}/run", body)).json()
+    await o.work()
+    assert (await o.get("ben", f"/runs/{run['id']}")).json()["thing"] == "given"
+    cites = await o.asks("ben", FIND, "It is paid [1].")
+    answer = (await o.get("ben", f"/chat/sessions/{cites}/messages")).json()[-1]
+    assert MARKER in str(answer["parts"]) and answer["content"] == "It is paid [1].", answer
+
+
 async def map_query_released(o: Org) -> None:
     chart = await drawn(o, "contacts", "accounting")
     firm, invoice = await chart.ref("Solar21"), await chart.secret("INV1")
@@ -370,4 +404,6 @@ CONTROLS: Final[dict[Callable[[Org], Awaitable[None]], str | None]] = {
     map_own: ANNA,
     map_of_an_agent_on_a_schedule: None,
     map_query_released: ORG,
+    pages_released: None,
+    given_and_cited_released: None,
 }
