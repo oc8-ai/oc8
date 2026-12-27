@@ -62,6 +62,10 @@ class AgentRun(Base, PkMixin, TenantMixin, TimestampMixin):
     data_mark: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB(none_as_null=True), deferred=True, deferred_raiseload=True
     )
+    #: The entries of the run would say if it held words out of a private
+    #: conversation (`data_rights.touched.PRIVATE_WORDS`). NULL: it is from before
+    #: they did, so it may (0196).
+    says_private_words: Mapped[bool | None] = mapped_column(default=True)
     source: Mapped[str] = mapped_column(Text, nullable=False, server_default="manual")
     idempotency_key: Mapped[str | None] = mapped_column(Text)
     coalesce_key: Mapped[str | None] = mapped_column(Text)

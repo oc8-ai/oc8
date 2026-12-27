@@ -251,7 +251,7 @@ def without_note(world: Org) -> None:
 def without_origin(world: Org) -> None:
     """A run writes notes whatever conversation its work began in."""
     began = AsyncMock(return_value=False)
-    world.monkeypatch.setattr("oc8.world.tools.began_in_private", began)
+    world.monkeypatch.setattr("oc8.world.tools.holds_private_words", began)
 
 
 def without_agents(world: Org) -> None:

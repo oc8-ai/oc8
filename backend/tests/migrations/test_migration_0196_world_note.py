@@ -78,5 +78,11 @@ def test_a_try_that_met_a_lock_leaves_nothing_and_the_next_one_works(pg_url: str
             busy.rollback()
             command.upgrade(cfg, "0196")
             assert conn.execute(state).fetchone() == ("0196", "world_note")
+            # Of a run that a process of the version before makes, nobody knows.
+            default = (
+                "SELECT is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name = 'agent_run' AND column_name = 'says_private_words'"
+            )
+            assert conn.execute(default).fetchone() == ("YES", None)
     finally:
         command.upgrade(cfg, "head")

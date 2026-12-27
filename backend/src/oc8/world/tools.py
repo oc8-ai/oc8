@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.audit import append_event
-from oc8.data_rights.private_work import began_in_private
+from oc8.data_rights.private_work import holds_private_words
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.runtime.fencing import fence, one_line
@@ -81,14 +81,14 @@ async def world_tools_for(
         if not any(sight.kinds.values()):
             return frozenset()
     tools = await _open_to(db, run, asker)
-    if WORLD_NOTE.name in tools and await began_in_private(db, run):
+    if WORLD_NOTE.name in tools and await holds_private_words(db, run):
         tools -= {WORLD_NOTE.name}
     return tools
 
 
 async def _open_to(db: AsyncSession, run: m.AgentRun, asker: Asker) -> frozenset[str]:
     """The tools whoever `run` asks for may use. What they answer, `world_sight` decides,
-    and whether the run may leave a note, `began_in_private`."""
+    and whether the run may leave a note, `holds_private_words`."""
     from oc8.authz.authority import authority_for_member
     from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
     from oc8.data_rights.releases import live_member
@@ -146,7 +146,7 @@ async def execute_world_tool(
     if run is None or tc.name not in await _open_to(db, run, await _asker_of(db, run)):
         return f"ERROR: {tc.name} is not available in this run"
     # Asked again: what the run was told since it was offered the tool may be private.
-    if tc.name == WORLD_NOTE.name and await began_in_private(db, run):
+    if tc.name == WORLD_NOTE.name and await holds_private_words(db, run):
         return f"ERROR: {NO_NOTES}"
     try:
         asked = await _CALLS[tc.name](db, run, agent, tc.arguments)

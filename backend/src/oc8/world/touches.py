@@ -97,6 +97,7 @@ from oc8.data_rights.touched import (
     readers_of,
     run_mark,
     stored_mark,
+    without_private_words,
 )
 from oc8.db.lists import one_of
 from oc8.db.savepoints import contained, rolled_back_by, staged_inside
@@ -841,7 +842,8 @@ def _event(
         "what": what,
         "happened_at": at,
         "params": {"agent_id": str(run.agent_id), **params},
-        "data_rights": mark,
+        # Codes and names of agents, none of the words the run was told.
+        "data_rights": without_private_words(mark),
         "run_id": run.run_id,
         "approval_id": None,
         "member_id": None,

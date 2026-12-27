@@ -1,157 +1,120 @@
-"""Whether the work of a run began in a private conversation: a chat with Oscar, with an
-agent of somebody's own, or a temporary one. What is said there is for that person alone,
-so nothing of it may become something others read, however many runs lie between."""
+"""Where private words come into the work of agents: a chat with Oscar, with an agent of
+somebody's own or a temporary one, and a reason such an agent gave for a decision. What is
+said there is for that person alone, so nothing of it may become something others read.
+
+The run they come in at gets an entry among those of what it read
+(`touched.PRIVATE_WORDS`), which goes wherever these go. It hides nothing from anybody."""
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
-from typing import Final
+from collections.abc import Collection, Mapping
+from typing import Any, Final
 
-from sqlalchemy import or_, select
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.connections.causal import causal_ancestors, has_causal_link
-from oc8.data_rights.pins import pinned_ids
-from oc8.data_rights.touched import flow_agent_runs, handed_to, runs_behind, told_before
-from oc8.db.lists import one_of
+from oc8.data_rights.touched import AREAS_KEY, PRIVATE_WORDS, handed_to, run_mark
 from oc8.ids import uuid_or_none
 
-#: On a card, and in the context of the run that gets its reason: an agent that decided
-#: for somebody wrote it, out of a conversation of theirs.
+#: On a card, and in the context a run is made with: an agent that decided for somebody
+#: wrote the reason.
 PRIVATE_WORDS_KEY: Final = "private_words"
-#: Sources of a run that goes on with the work of others.
-_AFTER_OTHERS: Final = ("delegation", "decision", "handoff", "flow")
+#: Sources of a run that names no other: a person, the clock or an event began it.
+_BEGINNINGS: Final = ("manual", "cron", "event", "webhook", "chat", "rehearsal", "batch")
+#: Pins that quote what somebody said or an agent did.
+_TOLD: Final = ("run", "chat_session", "file", "approval", "responsibility")
+#: Pins of what was set up.
+_SET_UP: Final = (
+    "agent",
+    "department",
+    "skill",
+    "flow",
+    "knowledge_base",
+    "data_source",
+    "source_file",
+    "thing",
+)
 
 
-async def began_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
-    """Up the causal chain of `run`, and from each run on it over the handoff or the flow
-    it works for, what is pinned to it and what its conversation told it before. True as
-    well where that can no longer be told."""
-    walk = _Walk(db, waiting=[run])
-    while walk.waiting:
-        current = walk.waiting.pop()
-        if current.id in walk.seen:
-            continue
-        chain = [current]
-        async for ancestor in causal_ancestors(db, current, through_decisions=True):
-            chain.append(ancestor)
-        top = chain[-1]
-        if has_causal_link(top, through_decisions=True):
-            # The walk ends after so many links and goes on from there. Where it got no
-            # further, the run before is gone, or the chain is a circle.
-            if top is current or top.id in walk.seen:
-                return True
-            walk.waiting.append(chain.pop())
-        if await _got_private_words(db, {one.id for one in chain}):
+async def holds_private_words(db: AsyncSession, run: m.AgentRun) -> bool:
+    """As stored now: a decision may arrive while the run works. True for a run from
+    before runs said so."""
+    held = run_mark()[AREAS_KEY].contains([PRIVATE_WORDS])
+    says_none = select(m.AgentRun.id).where(
+        m.AgentRun.id == run.id,
+        m.AgentRun.says_private_words.is_(True),
+        held.is_not(True),
+    )
+    return await db.scalar(says_none) is None
+
+
+async def begins_in_private(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether private words come in with `run` itself, not with what it was told by
+    others. True as well where it does not say, or not any more, what it goes on from."""
+    from oc8.chat.temporary import is_temporary_run
+
+    context = run.context if isinstance(run.context, dict) else {}
+    if context.get(PRIVATE_WORDS_KEY) or is_temporary_run(context):
+        return True
+    if await _is_somebodys_own(db, run.agent_id):
+        return True
+    chat_id = uuid_or_none(context.get("chat_session_id"))
+    if chat_id is not None and await private_chats(db, {chat_id}):
+        return True
+    if chat_id is None and (run.source == "chat" or context.get("chat_session_id")):
+        return True
+    if has_causal_link(run, through_decisions=True):
+        async for _before in causal_ancestors(db, run, through_decisions=True):
+            return False
+        return True
+    runs, flows = await handed_to(db, run)
+    if runs:
+        return False
+    if run.source == "handoff":
+        return not await _was_handed_openly(db, run, by_a_flow=bool(flows))
+    return not flows and run.source not in _BEGINNINGS
+
+
+async def private_chats(db: AsyncSession, chats: Collection[uuid.UUID]) -> bool:
+    """Whether one of the chats is private, or gone."""
+    for chat_id in chats:
+        chat = await db.get(m.ChatSession, chat_id)
+        if chat is None or chat.temporary or await _is_somebodys_own(db, chat.agent_id):
             return True
-        for one in chain:
-            walk.seen.add(one.id)
-            if await _is_private(db, one) or await walk.told_in_private(one):
-                return True
-            runs, flows = await handed_to(db, one)
-            if one is top and not runs and not flows and not await _is_a_beginning(db, one):
-                return True
-            behind = await _set_off_by(db, flows)
-            if behind is None:
-                return True
-            handed = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, runs)))
-            walk.waiting += [*behind, *handed]
     return False
 
 
-@dataclass
-class _Walk:
-    db: AsyncSession
-    #: Still to be followed back.
-    waiting: list[m.AgentRun]
-    seen: set[uuid.UUID] = field(default_factory=set)
-    #: Those whose words were read again.
-    read: set[uuid.UUID] = field(default_factory=set)
-
-    async def told_in_private(self, run: m.AgentRun) -> bool:
-        """What `run` read beside its task. True: something private, or what is gone."""
-        context = run.context or {}
-        if await self._pinned([context.get("context_manifest")]):
-            return True
-        return await self._read_again(
-            await told_before(self.db, run),
-            agent_id=run.agent_id,
-            chat_id=uuid_or_none(context.get("chat_session_id")),
-        )
-
-    async def _pinned(self, manifests: Iterable[object]) -> bool:
-        chats, runs = set[uuid.UUID](), set[uuid.UUID]()
-        for pins in map(pinned_ids, manifests):
-            chats |= pins.get("chat_session", set())
-            runs |= pins.get("run", set())
-        for chat_id in chats:
-            chat = await self.db.get(m.ChatSession, chat_id)
-            if chat is None or await _is_private_chat(self.db, chat):
-                return True
-            behind = await runs_behind(self.db, m.ChatMessage.session_id == chat_id)
-            if await self._read_again(
-                set(behind.values()), agent_id=chat.agent_id, chat_id=chat_id
-            ):
-                return True
-        return bool(runs) and not await self._follow(runs)
-
-    async def _read_again(
-        self, runs: set[uuid.UUID], *, agent_id: uuid.UUID, chat_id: uuid.UUID | None
-    ) -> bool:
-        """`runs` of one conversation, the plain turns of a long one all at once."""
-        runs = runs - self.read - self.seen
-        self.read |= runs
-        if not runs:
-            return False
-        if await _got_private_words(self.db, runs):
-            return True
-        context = m.AgentRun.context
-        these = one_of(m.AgentRun.id, runs)
-        apart = or_(
-            m.AgentRun.agent_id != agent_id,
-            context["chat_session_id"].astext.is_distinct_from(str(chat_id) if chat_id else None),
-            m.AgentRun.source.in_(_AFTER_OTHERS),
-            context.has_any(array(["wake_of_run_id", "parent_run_id", FLOW_ROOT_KEY])),
-        )
-        self.waiting += await self.db.scalars(select(m.AgentRun).where(these, apart))
-        manifest = context["context_manifest"]
-        pinning = or_(*(manifest.contains([{"kind": kind}]) for kind in ("chat_session", "run")))
-        return await self._pinned(await self.db.scalars(select(manifest).where(these, pinning)))
-
-    async def _follow(self, runs: set[uuid.UUID]) -> bool:
-        """False: one of them is gone."""
-        found = list(await self.db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, runs))))
-        self.waiting += found
-        return len(found) == len(runs)
-
-
-async def _is_private(db: AsyncSession, run: m.AgentRun) -> bool:
-    from oc8.chat.temporary import is_temporary_run
-
-    if await _is_somebodys_own(db, run.agent_id) or is_temporary_run(run.context):
-        return True
-    chat_id = uuid_or_none((run.context or {}).get("chat_session_id"))
-    if chat_id is None:
-        return run.source == "chat"
-    chat = await db.get(m.ChatSession, chat_id)
-    return chat is None or await _is_private_chat(db, chat)
-
-
-async def _is_private_chat(db: AsyncSession, chat: m.ChatSession) -> bool:
-    return chat.temporary or await _is_somebodys_own(db, chat.agent_id)
-
-
-async def _got_private_words(db: AsyncSession, runs: Collection[uuid.UUID]) -> bool:
-    """Asked of the database: a decision may arrive while the run works."""
-    marked = select(m.AgentRun.id).where(
-        one_of(m.AgentRun.id, runs), m.AgentRun.context.has_key(PRIVATE_WORDS_KEY)
+def pins_nobody_can_tell(manifest: object) -> bool:
+    """Whether a turn's manifest names what cannot be looked up, or of a kind that may
+    quote anything."""
+    entries = manifest if isinstance(manifest, list) else []
+    return any(
+        not isinstance(entry, Mapping)
+        or entry.get("kind") not in (*_TOLD, *_SET_UP)
+        or (entry.get("kind") in _TOLD and uuid_or_none(entry.get("id")) is None)
+        for entry in entries
     )
-    return await db.scalar(marked.limit(1)) is not None
+
+
+def notes_that_say_none() -> Any:
+    """The queried note surely holds no private words: it has no such entry, and a person
+    wrote it or a run that would say so."""
+    source = m.MemoryRecord.source_run_id
+    runs = select(m.AgentRun.id).where(m.AgentRun.says_private_words.is_(True))
+    held = m.MemoryRecord.record_metadata[AREAS_KEY].contains([PRIVATE_WORDS])
+    by_person = and_(m.MemoryRecord.origin == "manual", source.is_(None))
+    return and_(held.is_not(True), or_(by_person, source.in_(runs)))
+
+
+async def notes_hold_private_words(db: AsyncSession, notes: Collection[m.MemoryRecord]) -> bool:
+    ids = {note.id for note in notes}
+    if not ids:
+        return False
+    these = select(m.MemoryRecord.id).where(m.MemoryRecord.id.in_(ids), notes_that_say_none())
+    return bool(ids - set(await db.scalars(these)))
 
 
 async def _is_somebodys_own(db: AsyncSession, agent_id: uuid.UUID) -> bool:
@@ -164,67 +127,27 @@ async def _is_somebodys_own(db: AsyncSession, agent_id: uuid.UUID) -> bool:
     return await withholds_content_from_trail(db, agent_id)
 
 
-async def _is_a_beginning(db: AsyncSession, run: m.AgentRun) -> bool:
-    """Whether work may begin with `run`, which names nothing before it. A handoff that a
-    person raised by hand is their own word to others."""
-    if run.source != "handoff":
-        return run.source not in ("delegation", "decision")
-    by_hand = (
-        select(m.Handoff.id)
-        .join(m.OrgMember, m.OrgMember.subject_uuid == m.Handoff.created_by)
-        .where(
-            m.Handoff.tenant_id == run.tenant_id,
-            m.OrgMember.tenant_id == run.tenant_id,
-            m.Handoff.target_task_id == run.task_id,
-            m.Handoff.source_task_id.is_(None),
+async def _was_handed_openly(db: AsyncSession, run: m.AgentRun, *, by_a_flow: bool) -> bool:
+    """Whether no run is behind the handoff `run` works on, and none is missing: a flow
+    raised it, or a person by hand, which is their own word to others."""
+    raised = select(m.Handoff.id).where(
+        m.Handoff.tenant_id == run.tenant_id,
+        m.Handoff.target_task_id == run.task_id,
+        m.Handoff.source_task_id.is_(None),
+    )
+    if not by_a_flow:
+        raised = raised.join(m.OrgMember, m.OrgMember.subject_uuid == m.Handoff.created_by).where(
+            m.OrgMember.tenant_id == run.tenant_id
         )
-    )
-    return await db.scalar(by_hand.limit(1)) is not None
+    return await db.scalar(raised.limit(1)) is not None
 
 
-async def _set_off_by(db: AsyncSession, flows: Collection[uuid.UUID]) -> list[m.AgentRun] | None:
-    """The runs whose ending set these flows off, also over other flows. None: that cannot
-    be told, or an agent of somebody's own worked in one of them."""
-    from oc8.collab.flow_finished import AGENT_RUN_FINISHED, run_behind
-
-    waiting, seen, found = list(flows), set[uuid.UUID](), list[m.AgentRun]()
-    while waiting:
-        flow_id = waiting.pop()
-        if flow_id in seen:
-            continue
-        seen.add(flow_id)
-        flow = await db.get(m.FlowRun, flow_id)
-        if flow is None:
-            return None
-        runs = {one for one in await flow_agent_runs(db, flow) if one is not None}
-        if await _got_private_words(db, runs) or await _decided_in_private(db, flow_id):
-            return None
-        held = one_of(m.AgentRun.id, runs)
-        for agent_id in await db.scalars(select(m.AgentRun.agent_id).where(held).distinct()):
-            if await _is_somebodys_own(db, agent_id):
-                return None
-        behind = run_behind(flow.trigger_key)
-        if behind is None:
-            continue
-        event, run_id = behind
-        if event != AGENT_RUN_FINISHED:
-            waiting.append(run_id)
-            continue
-        first = await db.get(m.AgentRun, run_id)
-        if first is None:
-            return None
-        found.append(first)
-    return found
-
-
-async def _decided_in_private(db: AsyncSession, flow_id: uuid.UUID) -> bool:
-    """Later stages may be told the reason of an approval stage."""
-    card = select(m.ApprovalRequest.id).where(
-        m.ApprovalRequest.action_type == "flow_approval",
-        m.ApprovalRequest.payload["flow_run_id"].astext == str(flow_id),
-        m.ApprovalRequest.payload.has_key(PRIVATE_WORDS_KEY),
-    )
-    return await db.scalar(card.limit(1)) is not None
-
-
-__all__ = ["PRIVATE_WORDS_KEY", "began_in_private"]
+__all__ = [
+    "PRIVATE_WORDS_KEY",
+    "begins_in_private",
+    "holds_private_words",
+    "notes_hold_private_words",
+    "notes_that_say_none",
+    "pins_nobody_can_tell",
+    "private_chats",
+]

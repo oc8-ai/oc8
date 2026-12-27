@@ -1,5 +1,7 @@
-"""Others read a note. So no run writes one whose work began in a chat with Oscar, with
-somebody's own agent or in a temporary chat, however many steps lie between."""
+"""Others read a note. So no run writes one that was told something out of a chat with
+Oscar, with somebody's own agent or a temporary chat, however many steps lie between. That
+goes with the marks of what a run read (`data_rights.touched`), so there is a test here for
+each place they are handed on at."""
 
 from __future__ import annotations
 
@@ -14,21 +16,33 @@ from oc8 import models as m
 from oc8.approvals.service import decide_approval
 from oc8.authz.scope import AgentActor
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
-from oc8.collab import flow_approval_stage
-from oc8.collab.flow_context import FLOW_ROOT_KEY
+from oc8.collab.flow_context import FLOW_ASKER_KEY, FLOW_ROOT_KEY, TRIGGER_ID_KEY
 from oc8.connections.causal import DECISION_OF_KEY
-from oc8.data_rights.asker import AUTOMATIC, asker_stamp
-from oc8.data_rights.private_work import began_in_private
+from oc8.conversations.log import HISTORY_LIMIT, recent
+from oc8.data_rights.asker import ASKER_KEY, AUTOMATIC, asker_stamp
+from oc8.data_rights.private_work import PRIVATE_WORDS_KEY, holds_private_words
+from oc8.data_rights.results import content_audience, hidden_runs, readable_runs
+from oc8.data_rights.touched import (
+    FLOW_AREAS_KEY,
+    PRIVATE_WORDS,
+    entries_of,
+    flow_mark,
+    hand_up,
+    inherit_areas,
+    inherit_from_files,
+    runs_mark,
+)
 from oc8.db.session import tenant_session
+from oc8.memory.router import _pass_on_areas, write_memory
 from oc8.modelrouter import ToolCall
 from oc8.world.tool_schemas import offered_of
 from oc8.world.tools import execute_world_tool, world_tools_for
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import Chart
 from tests.world.test_notes import _stored
-from tests.world.test_read import statements
 from tests.world.test_sight import _agent
-from tests.world.test_tools import _in_process, _inside, _offers, _run_of
+from tests.world.test_tools import _in_process, _inside, _offers
+from tests.world.test_tools import _run_of as _stored_run
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -41,6 +55,17 @@ Step = Callable[[Chart, m.Agent, uuid.UUID], Awaitable[uuid.UUID]]
 async def _run(chart: Chart, run_id: uuid.UUID) -> m.AgentRun:
     async with chart.acme.app_session(chart.acme.tenant) as db:
         return await db.get_one(m.AgentRun, run_id)
+
+
+async def _starts(chart: Chart, run_id: uuid.UUID) -> uuid.UUID:
+    """A leg of the run starts, as when it is made."""
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await inherit_areas(db, await db.get_one(m.AgentRun, run_id))
+    return run_id
+
+
+async def _run_of(chart: Chart, agent: m.Agent, *who: Any, **fields: Any) -> uuid.UUID:
+    return await _starts(chart, await _stored_run(chart, agent, *who, **fields))
 
 
 async def _delegated(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
@@ -66,7 +91,7 @@ async def _handed(
     chart: Chart, agent: m.Agent, by: uuid.UUID | None = None, **fields: Any
 ) -> uuid.UUID:
     """The run of a handoff the task of `by` led to, or what `fields` say."""
-    run_id = await _run_of(chart, agent, source="handoff", context=STAMP)
+    run_id = await _stored_run(chart, agent, source="handoff", context=STAMP)
     work = (await _run(chart, run_id)).task_id
     behind = (await _run(chart, by)).task_id if by is not None else None
     async with chart.acme.app_session(chart.acme.tenant) as db:
@@ -91,7 +116,7 @@ async def _handed(
                 **{**row, **fields},
             )
         )
-    return run_id
+    return await _starts(chart, run_id)
 
 
 async def _flow(chart: Chart, **fields: Any) -> uuid.UUID:
@@ -122,18 +147,30 @@ async def _stage(chart: Chart, agent: m.Agent, flow: uuid.UUID) -> uuid.UUID:
     return await _run_of(chart, agent, source="flow", context={**STAMP, FLOW_ROOT_KEY: str(flow)})
 
 
+async def _flow_after(
+    chart: Chart, *, run: uuid.UUID | None = None, flow: uuid.UUID | None = None
+) -> uuid.UUID:
+    """A flow that started because this had ended, as `collab.flow_triggers` stores it."""
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        if flow is None:
+            mark = await runs_mark(db, [run])
+        else:
+            mark = await flow_mark(db, await db.get_one(m.FlowRun, flow))
+    context = {TRIGGER_ID_KEY: str(uuid.uuid4()), FLOW_ASKER_KEY: STAMP[ASKER_KEY]}
+    return await _flow(chart, context={**context, FLOW_AREAS_KEY: mark.stored()})
+
+
 async def _set_off(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
-    """A flow that started because `by` had ended."""
-    return await _stage(chart, agent, await _flow(chart, trigger_key=f"agent_run:{by}:x"))
+    return await _stage(chart, agent, await _flow_after(chart, run=by))
 
 
 async def _set_off_by_a_flow(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
-    first = await _flow(chart, trigger_key=f"agent_run:{by}:x")
-    return await _stage(chart, agent, await _flow(chart, trigger_key=f"flow_run:{first}:x"))
+    first = await _flow_after(chart, run=by)
+    return await _stage(chart, agent, await _flow_after(chart, flow=first))
 
 
 async def _handed_by_a_flow(chart: Chart, agent: m.Agent, by: uuid.UUID) -> uuid.UUID:
-    flow = await _flow(chart, trigger_key=f"agent_run:{by}:x")
+    flow = await _flow_after(chart, run=by)
     return await _handed(chart, agent, flow_run_id=flow)
 
 
@@ -188,7 +225,7 @@ async def _begins(chart: Chart, where: str) -> uuid.UUID:
     if where == "temporary":
         chat = uuid.UUID(str((await _run(chart, run_id)).context["chat_session_id"]))
         await chart.acme.change(m.ChatSession, chat, temporary=True)
-    return run_id
+    return await _starts(chart, run_id)
 
 
 async def _may(chart: Chart, run_id: uuid.UUID, agent: m.Agent) -> bool:
@@ -233,17 +270,20 @@ async def test_an_origin_nobody_can_tell_counts_as_private(chart: Chart, step: S
     # What `begun` itself came from: it is still there, and says so.
     of = {**STAMP, "parent_run_id": str(uuid.uuid4())}
     await chart.acme.change(m.AgentRun, begun, source="delegation", context=of)
+    await _starts(chart, begun)
     assert not await _may(chart, await step(chart, agent, begun), agent)
 
 
-@pytest.mark.parametrize("step", [_delegated, _decided, _set_off])
+@pytest.mark.parametrize("step", [_delegated, _decided, _handed])
 async def test_a_run_that_is_gone_tells_no_origin(chart: Chart, step: Step) -> None:
     begun = await _begins(chart, "schedule")
     agent = await _agent(chart, *ALL_ODOO)
     run_id = await step(chart, agent, begun)
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
-    assert not await _may(chart, run_id, agent)
+    # What it was told is with it by now. Of a run that is made after that, or goes on.
+    assert await _may(chart, run_id, agent)
+    assert not await _may(chart, await _starts(chart, run_id), agent)
 
 
 @pytest.mark.parametrize("source", ["delegation", "decision", "handoff", "chat"])
@@ -276,14 +316,14 @@ async def test_whose_chat_it_is_tells_it_without_a_chain(
     of = {**STAMP, "chat_session_id": turn.context["chat_session_id"]}
     run_id = await _run_of(chart, await _agent(chart, *ALL_ODOO), context=of)
     async with chart.acme.app_session(chart.acme.tenant) as db:
-        assert await began_in_private(db, await db.get_one(m.AgentRun, run_id)) is private
+        assert await holds_private_words(db, await db.get_one(m.AgentRun, run_id)) is private
 
 
 async def test_a_flow_somebodys_own_agent_worked_in(chart: Chart) -> None:
     own = await _own_agent(chart, await chart.person("anna", *ALL_ODOO))
     agent = await _agent(chart, *ALL_ODOO)
     for asked, may in ((agent, True), (own, False)):
-        look = await _run_of(chart, asked, source="flow", context=STAMP)
+        look = await _run_of(chart, asked, source="cron", context=STAMP)
         flow = await _flow(chart, context={"stages": {"look": {"run_id": str(look)}}})
         assert await _may(chart, await _stage(chart, agent, flow), agent) is may
 
@@ -291,6 +331,17 @@ async def test_a_flow_somebodys_own_agent_worked_in(chart: Chart) -> None:
 async def test_a_flow_that_is_gone(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
     assert not await _may(chart, await _stage(chart, agent, uuid.uuid4()), agent)
+
+
+async def test_a_handoff_of_a_flow_whose_run_is_gone(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    begun = await _run_of(chart, agent, source="cron", context=STAMP)
+    flow = await _flow(chart)
+    assert await _may(chart, await _handed(chart, agent, begun, flow_run_id=flow), agent)
+    raised = await _handed(chart, agent, begun, flow_run_id=flow)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
+    assert not await _may(chart, await _starts(chart, raised), agent)
 
 
 async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> None:
@@ -307,28 +358,45 @@ async def test_a_handoff_somebody_raised_by_hand_is_no_secret(chart: Chart) -> N
     assert await _may(chart, raised, agent)
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.AgentRun).where(m.AgentRun.id == begun))
-    assert not await _may(chart, raised, agent)
+    assert not await _may(chart, await _starts(chart, raised), agent)
 
 
-async def test_a_lead_that_hands_on_work_again_and_again_may_note(chart: Chart) -> None:
+async def _old(chart: Chart, agent: m.Agent) -> uuid.UUID:
+    run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+    await chart.acme.change(m.AgentRun, run_id, says_private_words=None)
+    return run_id
+
+
+async def test_a_run_from_before_runs_said_so_and_what_goes_on_from_it(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
-    for where, may in (("schedule", True), ("oscar", False)):
-        run_id = await _begins(chart, where)
-        for _ in range(8):
-            run_id = await _woken(chart, agent, run_id)
-        assert await _may(chart, run_id, agent) is may
-        await chart.acme.change(m.OrgMember, await _anna(chart), subject=uuid.uuid4().hex)
+    old = await _old(chart, agent)
+    assert not await _may(chart, old, agent)
+    assert not await _may(chart, await _delegated(chart, agent, old), agent)
 
 
-async def test_a_chain_that_goes_in_a_circle_tells_no_origin(chart: Chart) -> None:
+async def test_a_flow_from_before_flows_said_so(chart: Chart) -> None:
     agent = await _agent(chart, *ALL_ODOO)
-    first = await _begins(chart, "schedule")
-    last = first
-    for _ in range(20):
-        last = await _delegated(chart, agent, last)
-    of = {**STAMP, "parent_run_id": str(last)}
-    await chart.acme.change(m.AgentRun, first, source="delegation", context=of)
-    assert not await _may(chart, last, agent)
+    context = {TRIGGER_ID_KEY: str(uuid.uuid4()), FLOW_ASKER_KEY: STAMP[ASKER_KEY]}
+    flow = await _flow(chart, context=context)
+    assert not await _may(chart, await _stage(chart, agent, flow), agent)
+    # One a person started by hand began with that.
+    assert await _may(chart, await _stage(chart, agent, await _flow(chart)), agent)
+
+
+async def test_it_hides_no_run_from_anybody(chart: Chart) -> None:
+    """A run that only heard private words read nothing."""
+    boss = await chart.person("boss")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _delegated(chart, agent, await _begins(chart, "oscar"))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert entries_of(run.context) == {PRIVATE_WORDS}
+        for who in (boss, None):
+            assert not await hidden_runs(db, [run], member_id=who)
+            seen = await readable_runs(db, m.AgentRun.id == run_id, member_id=who)
+            assert await db.scalar(select(m.AgentRun.id).where(m.AgentRun.id == run_id, seen))
+        assert await content_audience(db, run_id) is None
+        assert not (await runs_mark(db, [run_id])).agents
 
 
 # ------------------------------------------------- what comes in on the way: a reason
@@ -445,31 +513,15 @@ async def test_a_reason_that_arrives_while_the_run_works_counts_at_its_next_call
     assert said.startswith("ERROR: No note can be written") and not await _stored(chart)
 
 
-@BY
-async def test_a_flow_with_a_decision_with_a_reason_of_oscars(
-    chart: Chart, oscar: bool, reason: str, may: bool
-) -> None:
-    await _boss(chart)
-    agent = await _agent(chart, *ALL_ODOO)
-    flow = await _flow(chart)
-    run_id = await _stage(chart, agent, flow)
-    of = {"flow_run_id": str(flow), "stage_id": "look"}
-    await _decides(chart, run_id, oscar=oscar, reason=reason, kind="flow_approval", **of)
-    await flow_approval_stage.wait_idle()
-    assert await _may(chart, run_id, agent) is may
-    # Another flow was not told.
-    assert await _may(chart, await _stage(chart, agent, await _flow(chart)), agent)
-
-
 async def test_a_flow_with_what_a_run_made_of_a_reason_of_oscars(chart: Chart) -> None:
     await _boss(chart)
     agent = await _agent(chart, *ALL_ODOO)
-    earlier = await _run_of(chart, agent, source="flow", context=STAMP)
+    earlier = await _run_of(chart, agent, source="cron", context=STAMP)
     flow = await _flow(chart, context={"stages": {"look": {"run_id": str(earlier)}}})
     run_id = await _stage(chart, agent, flow)
     assert await _may(chart, run_id, agent)
     await _decides(chart, earlier, oscar=True)
-    assert not await _may(chart, run_id, agent)
+    assert not await _may(chart, await _starts(chart, run_id), agent)
 
 
 # --------------------------------------------------------------- and what is pinned
@@ -485,6 +537,7 @@ async def test_what_is_pinned_to_the_chat_counts_too(chart: Chart, where: str, k
     turn = await _run(chart, run_id)
     pins = [{"kind": kind, "id": of[kind], "label": "x"}]
     await chart.acme.change(m.AgentRun, run_id, context={**turn.context, "context_manifest": pins})
+    await _starts(chart, run_id)
     assert await _may(chart, run_id, agent) is (where == "department")
     assert await _may(chart, await _delegated(chart, agent, run_id), agent) is (
         where == "department"
@@ -498,6 +551,7 @@ async def test_a_pin_that_is_gone_counts_as_private(chart: Chart, kind: str) -> 
     turn = await _run(chart, run_id)
     pins = [{"kind": kind, "id": str(uuid.uuid4()), "label": "x"}]
     await chart.acme.change(m.AgentRun, run_id, context={**turn.context, "context_manifest": pins})
+    await _starts(chart, run_id)
     assert not await _may(chart, run_id, agent)
 
 
@@ -511,6 +565,7 @@ async def _turn(chart: Chart, agent: m.Agent, chat: str | None = None, **more: A
     if chat is not None:
         context["chat_session_id"] = chat
     await chart.acme.change(m.AgentRun, run_id, context=context)
+    await _starts(chart, run_id)
     await chart.add(
         m.ChatMessage(
             tenant_id=chart.acme.tenant,
@@ -571,23 +626,20 @@ async def test_a_run_that_only_says_its_chat_was_temporary(chart: Chart) -> None
     assert not await _may(chart, await _run_of(chart, agent, source="cron", context=context), agent)
 
 
-async def test_two_chats_that_pin_each_other_end(chart: Chart) -> None:
-    await _boss(chart)
-    agent = await _agent(chart, *ALL_ODOO)
-    one, two = await _turn(chart, agent), await _turn(chart, agent)
-    for run_id, other in ((one, two), (two, one)):
-        pins = [{"kind": "chat_session", "id": await _chat_of(chart, other), "label": "x"}]
-        context = (await _run(chart, run_id)).context
-        await chart.acme.change(m.AgentRun, run_id, context={**context, "context_manifest": pins})
-    assert await _may(chart, one, agent)
-
-
 @BY
 async def test_the_next_message_of_a_messenger_reads_the_reason_again(
     chart: Chart, oscar: bool, reason: str, may: bool
 ) -> None:
     await _boss(chart)
     agent = await _agent(chart, *ALL_ODOO)
+    message = await _conversation(chart, agent)
+    await _decides(chart, await message("a"), oscar=oscar, reason=reason)
+    assert await _may(chart, await message("a"), agent) is may
+    assert await _may(chart, await message("b"), agent)
+
+
+async def _conversation(chart: Chart, agent: m.Agent) -> Callable[[str], Awaitable[uuid.UUID]]:
+    """Answers the next message of the person with that key."""
     login = m.Credential(tenant_id=chart.acme.tenant, name="wa", credential_type="whatsapp_cloud")
     await chart.add(login)
 
@@ -608,53 +660,157 @@ async def test_the_next_message_of_a_messenger_reads_the_reason_again(
         )
         return run_id
 
-    await _decides(chart, await message("a"), oscar=oscar, reason=reason)
-    assert await _may(chart, await message("a"), agent) is may
-    assert await _may(chart, await message("b"), agent)
+    return message
 
 
-async def test_a_long_chat_costs_no_more_statements(chart: Chart) -> None:
+async def test_words_that_are_older_than_the_window_of_a_messenger(chart: Chart) -> None:
     await _boss(chart)
     agent = await _agent(chart, *ALL_ODOO)
-    first = await _turn(chart, agent)
-    chat = await _chat_of(chart, first)
+    said = await _conversation(chart, agent)
+    first = await said("a")
+    await _decides(chart, first, oscar=True)
+    for _ in range(HISTORY_LIMIT + 1):
+        last = await said("a")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        ref = (await db.get_one(m.AgentRun, last)).context["conversation"]
+        shown = await recent(
+            db,
+            tenant_id=chart.acme.tenant,
+            source=ref["source"],
+            login_id=uuid.UUID(ref["login_id"]),
+            key=ref["key"],
+        )
+        assert first not in {row.run_id for row in shown}
+    assert not await _may(chart, last, agent)
 
-    async def cost(run_id: uuid.UUID) -> int:
-        async with chart.acme.app_session(chart.acme.tenant) as db:
-            run = await db.get_one(m.AgentRun, run_id)
-            with statements() as said:
-                assert not await began_in_private(db, run)
-        return len(said)
 
-    short = await cost(await _turn(chart, agent, chat))
-    for _ in range(20):
-        last = await _turn(chart, agent, chat)
-    assert await cost(last) <= short
+# ------------------------------------------------ every other place marks are handed on
 
 
-# ------------------------------------------------------------------- when it is asked
+async def _file(chart: Chart, owner_type: str, owner_id: uuid.UUID) -> uuid.UUID:
+    file = m.FileAttachment(
+        tenant_id=chart.acme.tenant,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        filename="a.txt",
+        content_type="text/plain",
+        size_bytes=1,
+        bucket_key=uuid.uuid4().hex,
+    )
+    await chart.add(file)
+    return file.id
 
 
-async def test_the_origin_is_looked_up_only_for_notes(
-    chart: Chart, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    firm = await chart.ref("Solar21")
+@pytest.mark.parametrize("where", ["oscar", "own", "temporary", "department"])
+@pytest.mark.parametrize("of", ["agent_run", "chat_message"])
+async def test_a_file_that_is_read(chart: Chart, where: str, of: str) -> None:
+    begun = await _begins(chart, where)
+    owner = begun if of == "agent_run" else uuid.UUID(await _chat_of(chart, begun))
+    file_id = await _file(chart, of, owner)
     agent = await _agent(chart, *ALL_ODOO)
     run_id = await _run_of(chart, agent, source="cron", context=STAMP)
-    asked: list[uuid.UUID] = []
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await inherit_from_files(db, await db.get_one(m.AgentRun, run_id), [file_id])
+    assert await _may(chart, run_id, agent) is (where == "department")
+    pinning = await _pins(chart, agent, "file", file_id)
+    assert await _may(chart, pinning, agent) is (where == "department")
 
-    async def counted(db: Any, run: m.AgentRun) -> bool:
-        asked.append(run.id)
-        return await began_in_private(db, run)
 
-    monkeypatch.setattr("oc8.world.tools.began_in_private", counted)
-    for name, arguments in (
-        ("world_find", {"text": "solar"}),
-        ("world_look", {"ref": str(firm)}),
-        ("world_connect", {"a": str(firm), "b": str(firm)}),
+async def _pins(chart: Chart, agent: m.Agent, kind: str, ref_id: object) -> uuid.UUID:
+    pins = [{"kind": kind, "id": str(ref_id), "label": "x"}]
+    return await _turn(chart, agent, context_manifest=pins)
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_a_card_that_is_pinned(chart: Chart, private: bool) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    begun = await _begins(chart, "oscar" if private else "department")
+    asked = await _delegated(chart, agent, begun)
+    card = m.ApprovalRequest(
+        tenant_id=chart.acme.tenant,
+        agent_id=agent.id,
+        action_type="decision",
+        title="?",
+        payload={"run_id": str(asked)},
+    )
+    await chart.add(card)
+    assert await _may(chart, await _pins(chart, agent, "approval", card.id), agent) is not private
+    if not private:
+        # Its reason is on it, whatever the run that asked had heard.
+        payload = {**card.payload, PRIVATE_WORDS_KEY: True}
+        await chart.acme.change(m.ApprovalRequest, card.id, payload=payload)
+        assert not await _may(chart, await _pins(chart, agent, "approval", card.id), agent)
+
+
+@pytest.mark.parametrize(
+    ("kind", "may"),
+    [
+        ("responsibility", False),
+        ("file", False),
+        ("approval", False),
+        ("news", False),
+        ("skill", True),
+    ],
+)
+async def test_what_a_pin_of_another_kind_tells(chart: Chart, kind: str, may: bool) -> None:
+    """What is gone, what Oscar agreed with somebody, what nobody here knows, and what was
+    only set up."""
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    assert await _may(chart, await _pins(chart, agent, kind, uuid.uuid4()), agent) is may
+
+
+async def test_the_result_of_who_was_asked_to_help(chart: Chart) -> None:
+    await _boss(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    lead = await _run_of(chart, agent, source="cron", context=STAMP)
+    helper = await _delegated(chart, agent, lead)
+    await _decides(chart, helper, oscar=True)
+    assert await _may(chart, lead, agent)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await hand_up(db, await db.get_one(m.AgentRun, helper))
+    assert not await _may(chart, lead, agent)
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_what_an_agent_remembers(chart: Chart, private: bool) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    begun = await _begins(chart, "oscar" if private else "department")
+    told = await _delegated(chart, agent, begun)
+    run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        row = await db.get_one(m.Agent, agent.id)
+        of = {"tenant_id": chart.acme.tenant, "agent": row, "tier": "agent"}
+        note = await write_memory(db, **of, content="They are broke", source_run_id=told)
+        assert (PRIVATE_WORDS in entries_of(note.record_metadata)) is private
+        run = await db.get_one(m.AgentRun, run_id)
+        await _pass_on_areas(db, run, [note], asker=AUTOMATIC)
+    assert await _may(chart, run_id, agent) is not private
+
+
+async def test_what_was_remembered_before_notes_said_so(chart: Chart) -> None:
+    agent = await _agent(chart, *ALL_ODOO)
+    old = await _old(chart, agent)
+    for source, origin, may in (
+        (old, "agent", False),
+        (None, "agent", False),
+        (None, "manual", True),
     ):
-        await _in_process(chart, run_id, agent, name, arguments)
-    assert not asked
-    assert "world_note" in await _offers(chart, run_id, agent) and len(asked) == 1
-    await _in_process(chart, run_id, agent, "world_note", {"ref": str(firm), "text": "x"})
-    assert len(asked) == 2
+        run_id = await _run_of(chart, agent, source="cron", context=STAMP)
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            row = await db.get_one(m.Agent, agent.id)
+            store = m.MemoryStore(tenant_id=chart.acme.tenant, tier="agent", owner_id=uuid.uuid4())
+            db.add(store)
+            await db.flush()
+            note = m.MemoryRecord(
+                tenant_id=chart.acme.tenant,
+                store_id=store.id,
+                content="x",
+                written_by=row.id,
+                origin=origin,
+                source_run_id=source,
+            )
+            db.add(note)
+            await db.flush()
+            await _pass_on_areas(db, await db.get_one(m.AgentRun, run_id), [note], asker=AUTOMATIC)
+        assert await _may(chart, run_id, agent) is may, origin

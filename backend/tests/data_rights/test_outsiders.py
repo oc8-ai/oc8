@@ -30,6 +30,7 @@ from oc8.data_rights.asker import (
 )
 from oc8.data_rights.results import content_audience, hidden_among
 from oc8.data_rights.touched import (
+    PRIVATE_WORDS,
     UNASKED_KEY,
     Mark,
     entries_of,
@@ -268,7 +269,7 @@ async def test_what_is_made_of_such_a_note_is_no_customers_either(desk: Desk) ->
     await desk.note(await desk.called(), SECRET)
     for reading in (await desk.scheduled(), await desk.asked_by(desk.anna)):
         assert SECRET in await _asks_her_memory(desk, reading)
-        assert (await desk.mark_of(reading)).entries == {WORDS}
+        assert _from_outside(await desk.mark_of(reading)) == {WORDS}
         note = await desk.note(reading, f"{SECRET}, she said")
         assert await desk.held_by(note) == {WORDS}
     assert SECRET not in await desk.recalled(OUTSIDE, SECRET)
@@ -282,6 +283,11 @@ async def _before_the_upgrade(desk: Desk, run_id: uuid.UUID | None, **fields: An
         note = await write_memory(db, **args, **fields)
         note.source_run_id = run_id
         return note.id
+
+
+def _from_outside(mark: Mark) -> frozenset[str]:
+    """What is gone or older may have heard something private as well."""
+    return mark.entries - {PRIVATE_WORDS}
 
 
 async def test_a_note_from_before_goes_by_the_run_it_came_from(desk: Desk) -> None:
@@ -301,7 +307,7 @@ async def test_a_note_from_before_goes_by_the_run_it_came_from(desk: Desk) -> No
         # Whoever reads it now hands that on.
         reading = await desk.scheduled()
         assert SECRET in await _asks_her_memory(desk, reading)
-        assert (await desk.mark_of(reading)).entries == {WORDS}
+        assert _from_outside(await desk.mark_of(reading)) == {WORDS}
         await _forget(desk, note)
     poll = await desk.new_run(source="event", context=asker_stamp(AUTOMATIC))
     for run_id in (await desk.asked_by(desk.anna), await desk.scheduled(), poll):
@@ -787,10 +793,10 @@ async def test_a_file_of_older_work_hands_its_words_on(desk: Desk, kind: str) ->
     by_tool, by_argument = await desk.scheduled(), await desk.scheduled()
     if kind != "gone":  # the tool finds no file whose run is gone
         await desk.tool(by_tool, READ_RUN_FILE.name, filename=f"{old}.txt")
-        assert (await desk.mark_of(by_tool)).entries == {WORDS}
+        assert _from_outside(await desk.mark_of(by_tool)) == {WORDS}
     async with desk.world.app_session(desk.world.tenant) as db:
         await inherit_from_files(db, await db.get_one(m.AgentRun, by_argument), [file_id])
-    assert (await desk.mark_of(by_argument)).entries == {WORDS}
+    assert _from_outside(await desk.mark_of(by_argument)) == {WORDS}
     await desk.note(by_argument, SECRET)
     assert SECRET not in await desk.recalled(OUTSIDE, SECRET)
 
@@ -816,7 +822,7 @@ async def _made(desk: Desk, source: str, context: dict[str, Any]) -> frozenset[s
             context={**desk._bound(), **context},
             source=source,
         )
-    return (await desk.mark_of(run.id)).entries
+    return _from_outside(await desk.mark_of(run.id))
 
 
 @OLD
@@ -870,12 +876,12 @@ async def test_a_flow_from_before_holds_what_started_it(desk: Desk) -> None:
     outside = {TRIGGER_ID_KEY: str(uuid.uuid4()), FLOW_ASKER_KEY: asker_stamp(OUTSIDE)["asker"]}
     nightly = {**outside, FLOW_ASKER_KEY: asker_stamp(AUTOMATIC)["asker"]}
     async with desk.world.app_session(desk.world.tenant) as db:
-        assert (await flow_mark(db, old)).entries == {WORDS}
-        assert (await flow_mark(db, by_hand)).entries == set()
+        assert _from_outside(await flow_mark(db, old)) == {WORDS}
+        assert _from_outside(await flow_mark(db, by_hand)) == set()
         started = m.FlowRun(tenant_id=desk.world.tenant, context=outside)
-        assert (await flow_mark(db, started)).entries == {WORDS}
+        assert _from_outside(await flow_mark(db, started)) == {WORDS}
         started = m.FlowRun(tenant_id=desk.world.tenant, context=nightly)
-        assert (await flow_mark(db, started)).entries == set()
+        assert _from_outside(await flow_mark(db, started)) == set()
 
 
 async def test_a_flow_that_is_gone_may_have_been_a_messages(desk: Desk) -> None:

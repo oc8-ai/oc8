@@ -37,8 +37,7 @@ class Pinned:
     readers: set[str] = field(default_factory=set)
 
 
-def pinned_ids(manifest: object) -> dict[str, set[uuid.UUID]]:
-    """What a manifest names, by kind."""
+def _ids(manifest: object) -> dict[str, set[uuid.UUID]]:
     found: dict[str, set[uuid.UUID]] = {}
     for entry in manifest if isinstance(manifest, list) else []:
         if isinstance(entry, Mapping) and (named := uuid_or_none(entry.get("id"))) is not None:
@@ -71,6 +70,8 @@ async def told_by_files(
 ) -> set[str]:
     """The entries `run` gets for reading files of a chat with Oscar."""
     from oc8.copilot.privacy import oscar_run_members, oscar_session_members
+    from oc8.data_rights.private_work import private_chats
+    from oc8.data_rights.touched import PRIVATE_WORDS
 
     if (await db.get_one(m.Agent, run.agent_id)).is_tenant_assistant:
         return set()
@@ -79,7 +80,8 @@ async def told_by_files(
         *(await oscar_run_members(db, runs)).values(),
         *(await oscar_session_members(db, chats)).values(),
     }
-    return _of_members(owners)
+    private = {PRIVATE_WORDS} if await private_chats(db, chats) else set()
+    return _of_members(owners) | private
 
 
 async def less_oscars_own(db: AsyncSession, run: m.AgentRun, entries: Collection[str]) -> set[str]:
@@ -112,8 +114,14 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         oscar_session_members,
         oscar_task_members,
     )
+    from oc8.data_rights.private_work import (
+        PRIVATE_WORDS_KEY,
+        pins_nobody_can_tell,
+        private_chats,
+    )
     from oc8.data_rights.touched import (
         OUTSIDE_WORDS,
+        PRIVATE_WORDS,
         entries_of,
         flow_mark,
         readers_of,
@@ -122,8 +130,10 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     from oc8.runtime.approval_resume import run_of_approval
 
     context: Mapping[str, Any] = run.context if isinstance(run.context, Mapping) else {}
-    pins = pinned_ids(context.get("context_manifest"))
+    pins = _ids(context.get("context_manifest"))
     pinned = Pinned(runs=set(pins.get("run", ())))
+    if pins_nobody_can_tell(context.get("context_manifest")):
+        pinned.entries.add(PRIVATE_WORDS)
     if not pins:
         return pinned
     tenant = run.tenant_id
@@ -145,13 +155,23 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     chats |= sent_in
 
     oscar = set(await db.scalars(oscar_agent_ids()))
-    for card in await db.scalars(
-        select(m.ApprovalRequest).where(
-            m.ApprovalRequest.id.in_(pins.get("approval", ())),
-            m.ApprovalRequest.tenant_id == tenant,
+    cards = list(
+        await db.scalars(
+            select(m.ApprovalRequest).where(
+                m.ApprovalRequest.id.in_(pins.get("approval", ())),
+                m.ApprovalRequest.tenant_id == tenant,
+            )
         )
-    ):
+    )
+    # What an agent is responsible for was agreed in its member's chat with Oscar.
+    private = (
+        bool(pins.get("responsibility"))
+        or len(files) < len(pins.get("file", ()))
+        or len(cards) < len(pins.get("approval", ()))
+    )
+    for card in cards:
         payload = card.payload or {}
+        private = private or PRIVATE_WORDS_KEY in payload
         if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
             flow_run = await db.get(m.FlowRun, flow_run_id)
             if flow_run is not None and flow_run.tenant_id == tenant:
@@ -160,12 +180,14 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
                 pinned.readers |= mark.readers
             else:  # gone, with whatever started it
                 pinned.entries.add(OUTSIDE_WORDS)
+                private = True
         raised_by = await run_of_approval(db, card)
         named = raised_by.id if raised_by is not None else uuid_or_none(payload.get("run_id"))
         direct = payload.get("direct_access")
         if isinstance(direct, Mapping):
             chat = uuid_or_none(direct.get("session_id"))
             chats |= {chat} if chat is not None else set()
+        private = private or (named is None and flow_run_id is None)
         if named is not None:
             pinned.runs.add(named)
         elif card.task_id is not None and card.agent_id in oscar:
@@ -186,6 +208,8 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
             db, m.ChatMessage.session_id.in_(sessions), m.ChatMessage.tenant_id == tenant
         )
         pinned.runs |= set(behind.values())
+    if private or await private_chats(db, chats):
+        pinned.entries.add(PRIVATE_WORDS)
     owners |= set((await oscar_run_members(db, pinned.runs)).values())
     owners |= set((await oscar_session_members(db, chats)).values())
     if run.agent_id not in oscar:

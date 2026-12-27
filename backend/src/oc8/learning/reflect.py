@@ -84,10 +84,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.digest import build_work_digest
 from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.private_work import notes_that_say_none
 from oc8.data_rights.results import from_inside
 from oc8.data_rights.touched import (
     AREAS_KEY,
     OUTSIDE_WORDS,
+    PRIVATE_WORDS,
     holds_no_more,
     run_entries,
     run_readers,
@@ -681,6 +683,8 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
             # A marked note is judged above; an older one says nothing of it.
             marked = m.MemoryRecord.record_metadata.has_key(AREAS_KEY)
             known = and_(known, or_(marked, from_inside(m.MemoryRecord.store_id == store.id)))
+        if PRIVATE_WORDS not in read:
+            known = and_(known, notes_that_say_none())
         notes = await similar_records(
             db,
             store=store,
