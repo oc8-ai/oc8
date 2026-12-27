@@ -885,7 +885,7 @@ async def test_an_appointment_of_any_length_stops_no_other(
         tracemalloc.stop()
     assert sorted(appointments.entries) == ["a", "b", "long"] and texts == 1
     assert appointments.entries["long"].title == "About long"
-    assert len(appointments.entries["long"].people) == 200
+    assert len(appointments.entries["long"].people) == 250
     assert most < 15_000_000
 
 

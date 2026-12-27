@@ -612,3 +612,16 @@ async def test_a_chat_is_stored_with_its_people(own: Own) -> None:
         await bind_member(db, own.anna)
         roles = await db.execute(select(m.WorldOwnPerson.role, func.count()).group_by("role"))
         assert roles.tuples().all() == [("with", 2)]
+
+
+async def test_the_largest_chat_there_is_has_all_its_people(own: Own) -> None:
+    """Teams lets 250 into one."""
+    many = [Participant(f"p{n}@kunde.example", f"P{n}", "with") for n in range(251)]
+    own.feed.put(chat("full", people=many[:250]), chat("more", people=many))
+    await own.once()
+    there = {one.id: one.there for one in (await own.entries()).values()}
+    async with own.acme.app_session(own.acme.tenant) as db:
+        await bind_member(db, own.anna)
+        who = m.WorldOwnPerson
+        rows = await db.execute(select(who.entry_id, func.count()).group_by(who.entry_id))
+        assert {there[id_]: n for id_, n in rows.tuples()} == {"full": 250, "more": 250}

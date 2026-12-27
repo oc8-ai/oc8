@@ -35,8 +35,8 @@ KEPT_AHEAD: Final = dt.timedelta(days=180)
 #: every such time is one in UTC, or for the database.
 _FIRST: Final = dt.datetime(1900, 1, 1, tzinfo=dt.UTC)
 _LAST: Final = dt.datetime(2200, 1, 1, tzinfo=dt.UTC)
-#: Of one entry. A round letter has thousands.
-MOST_PEOPLE: Final = 200
+#: Of one entry: all of the largest chat Teams has. A round letter has thousands.
+MOST_PEOPLE: Final = 250
 #: A cut address leads elsewhere, so a longer one is left out.
 _URL_CHARS: Final = 2000
 #: The longest id that is kept as it is, and the longest address there can be. An index
