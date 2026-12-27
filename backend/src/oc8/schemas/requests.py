@@ -10,7 +10,9 @@ from typing import Annotated, Any, Literal
 
 import jsonschema
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
@@ -1682,3 +1684,61 @@ class CorrectWorldRequest(CamelModel):
     a: uuid.UUID
     b: uuid.UUID
     verdict: Literal["same", "different"]
+
+
+class DirectorySettingsRequest(CamelModel):
+    enabled: StrictBool
+
+
+def _one_line(value: object) -> object:
+    """Blank is nothing."""
+    if not isinstance(value, str):
+        return value
+    if "\0" in value:
+        raise ValueError("no NUL character is possible")
+    return " ".join(value.split()) or None
+
+
+def _no_address(value: str) -> str:
+    """Everybody sees the name, and an address nobody; `directory.read` shows no such name."""
+    if "@" in value:
+        raise ValueError("a name, not an address")
+    return value
+
+
+_PersonName = Annotated[
+    str, BeforeValidator(_one_line), Field(max_length=200), AfterValidator(_no_address)
+]
+_PersonText = Annotated[Annotated[str, Field(max_length=200)] | None, BeforeValidator(_one_line)]
+_PersonMail = Annotated[
+    Annotated[str, Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+$"), AfterValidator(str.lower)]
+    | None,
+    BeforeValidator(_one_line),
+]
+
+
+class AddDirectoryEntryRequest(CamelModel):
+    """A colleague, typed by hand. `mail` and `memberId` say who of oc8 it is, and are not
+    given out again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _PersonName
+    department: _PersonText = None
+    job_title: _PersonText = None
+    mail: _PersonMail = None
+    member_id: uuid.UUID | None = None
+    hidden: StrictBool = False
+
+
+class ChangeDirectoryEntryRequest(CamelModel):
+    """What is left out stays. A fetched entry can only be hidden, or shown again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _PersonName = ""
+    department: _PersonText = None
+    job_title: _PersonText = None
+    mail: _PersonMail = None
+    member_id: uuid.UUID | None = None
+    hidden: StrictBool = False
