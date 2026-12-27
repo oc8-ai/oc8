@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from tests.data_rights.interrogation.trying import world  # noqa: F401
 from tests.data_rights.interrogation.world import Org
-from tests.data_rights.test_interrogation import world  # noqa: F401
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
