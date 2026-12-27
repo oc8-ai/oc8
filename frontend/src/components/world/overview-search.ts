@@ -15,7 +15,12 @@ export interface OverviewSearch {
   /** Without one: every kind for a word, else the first of the list. */
   kind?: string;
   open?: true;
+  /** Without one: the company, where there is something of it to see. */
+  tab?: OverviewTab;
 }
+
+export const OVERVIEW_TABS = ["company", "mine"] as const;
+export type OverviewTab = (typeof OVERVIEW_TABS)[number];
 
 /** The word to search for in what was typed; undefined while it is too short. */
 export function wordOf(typed: string): string | undefined {
@@ -25,11 +30,13 @@ export function wordOf(typed: string): string | undefined {
 
 export function overviewSearch(search: Record<string, unknown>): OverviewSearch {
   const { q, kind, open } = search;
+  const tab = OVERVIEW_TABS.find((one) => one === search.tab);
   // The router reads a word of digits in the address as a number.
   const word = typeof q === "string" || typeof q === "number" ? wordOf(String(q)) : undefined;
   return {
     ...(word ? { q: word } : {}),
     ...(typeof kind === "string" && kind ? { kind } : {}),
     ...(open === true ? { open } : {}),
+    ...(tab ? { tab } : {}),
   };
 }

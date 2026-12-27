@@ -25,6 +25,8 @@ export interface WorldState {
   /** Off also where there is only what the person may not see. */
   on: boolean;
   mayCorrect: boolean;
+  /** They have appointments or mails of their own here, seen by nobody else. */
+  own: boolean;
   /** The kinds they may see, not those there are any of. */
   kinds: string[];
 }
@@ -238,7 +240,8 @@ const isBusy = (error: unknown): error is ApiError =>
 
 const MOST_WAITS = 5;
 
-const ANSWER = {
+/** How every answer about the overview is kept. */
+export const ANSWER = {
   gcTime: 0,
   staleTime: Number.POSITIVE_INFINITY,
   refetchOnWindowFocus: false,
@@ -268,7 +271,7 @@ export function hitsOf(data: InfiniteData<WorldListed, unknown> | undefined): Wo
   return [...new Map(hits.map((hit) => [hit.record.refId, hit])).values()];
 }
 
-function pathWith(path: string, params: Record<string, string | number | null | undefined>) {
+export function pathWith(path: string, params: Record<string, string | number | null | undefined>) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== null && value !== undefined) query.set(key, String(value));
@@ -338,7 +341,7 @@ export function useWorldSearch(
   });
 }
 
-const thingKey = (person: string | null, refId: string) =>
+export const thingKey = (person: string | null, refId: string) =>
   [...WORLD_MAP, person, "thing", refId] as const;
 
 export function useWorldThing(refId: string) {

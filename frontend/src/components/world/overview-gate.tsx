@@ -11,7 +11,8 @@ import { useWorldSources } from "@/lib/world-api";
 import { useWorldState, type WorldState } from "@/lib/world-map-api";
 import { nothingText } from "./world-texts";
 
-/** Shows `children` to who has the overview, and to everybody else why not. */
+/** Shows `children` to who has the overview or something of their own in it, and to
+ *  everybody else why not. */
 export function OverviewGate({ children }: { children: (state: WorldState) => ReactNode }) {
   const governance = useGovernance();
   const me = useAuth();
@@ -34,7 +35,9 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
       </Notice>
     );
   }
-  if (!state.data.on) return may("world:manage") ? <NotOn /> : <NothingVisible />;
+  if (!state.data.on && !state.data.own) {
+    return may("world:manage") ? <NotOn /> : <NothingVisible />;
+  }
   return <>{children(state.data)}</>;
 }
 
@@ -59,7 +62,7 @@ function NothingVisible() {
 }
 
 /** For who may switch it on. It may be on and only show them nothing. */
-function NotOn() {
+export function NotOn() {
   const t = useT();
   const sources = useWorldSources();
   if (sources.data?.length) return <NothingVisible />;
