@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import logging
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
 from sqlalchemy import ColumnElement, and_, delete, func, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -20,6 +22,8 @@ from oc8.guardrails.addresses import normalised_address
 from oc8.models.world import NAME_CHARS
 from oc8.world.keys import normalise
 
+logger = logging.getLogger(__name__)
+
 Kind = Literal["appointment", "mail"]
 Role = Literal["from", "to", "with"]
 
@@ -30,6 +34,10 @@ KEPT_AHEAD: Final = dt.timedelta(days=180)
 MOST_PEOPLE: Final = 200
 #: A cut address leads elsewhere, so a longer one is left out.
 _URL_CHARS: Final = 2000
+#: The longest id that is kept as it is, and the longest address there can be. An index
+#: takes no value of any length, and whoever sends a mail chooses the addresses in it.
+_ID_CHARS: Final = 500
+_MAIL_CHARS: Final = 320
 #: Of the entries sent in one statement, which takes 32,767 values.
 _AT_ONCE: Final = 500
 
@@ -88,9 +96,9 @@ def _in_days(change: OwnChange) -> OwnChange:
     )
 
 
-def _is_in_window(change: OwnChange, now: dt.datetime) -> bool:
-    ends = change.ends_at or change.starts_at
-    return ends >= now - KEPT_BACK and change.starts_at <= now + KEPT_AHEAD
+def _is_in_window(row: dict[str, Any], now: dt.datetime) -> bool:
+    starts, ends = row["starts_at"], row["ends_at"] or row["starts_at"]
+    return bool(ends >= now - KEPT_BACK and starts <= now + KEPT_AHEAD)
 
 
 async def put(
@@ -104,16 +112,43 @@ async def put(
     """Store these, the last of each id, and remove those outside the window. `source` is
     as the pass that read them claimed it, `reading` the one they came with
     (`remove_unread`). False, with nothing stored: it is gone, switched off, emptied for
-    another account, or somebody else's claim."""
+    another account, or somebody else's claim.
+
+    What a sender or a system wrote never raises: one mail would stop its feed for good.
+    What cannot be kept of it is left out, alone, and counted."""
     now = now or dt.datetime.now(dt.UTC)
-    last = {change.there: _in_days(change) for change in changes}
-    kept = [change for change in last.values() if _is_in_window(change, now)]
+    last: dict[str, _Row | None] = {}
+    without, nobody = 0, 0
+    for change in changes:
+        try:
+            there = _id(change.there)
+            row = _row(change)
+        except (AttributeError, OverflowError, TypeError, ValueError):
+            without += 1
+            continue
+        nobody += row.left_out
+        last[there] = row if _is_in_window(row.columns, now) else None
     if not await _hold(db, source):
         return False
-    await remove(db, source, last.keys() - {change.there for change in kept})
+    if without or nobody:
+        logger.warning(
+            "own: source %s: %d entries and %d people left out", source.id, without, nobody
+        )
+    await _delete(db, source, [there for there, row in last.items() if row is None])
+    kept = [row for row in last.values() if row is not None]
     for start in range(0, len(kept), _AT_ONCE):
         await _write(db, source, kept[start : start + _AT_ONCE], reading)
     return True
+
+
+@dataclass(frozen=True)
+class _Row:
+    """An entry as it is stored."""
+
+    columns: dict[str, Any]
+    people: list[dict[str, str | None]]
+    #: How many of the people are not among them.
+    left_out: int
 
 
 async def _hold(db: AsyncSession, source: m.WorldOwnSource) -> bool:
@@ -132,11 +167,16 @@ async def _hold(db: AsyncSession, source: m.WorldOwnSource) -> bool:
 
 
 async def remove(db: AsyncSession, source: m.WorldOwnSource, there: Iterable[str]) -> None:
+    """By their ids there."""
+    await _delete(db, source, [_id(one) for one in there if isinstance(one, str) and one])
+
+
+async def _delete(db: AsyncSession, source: m.WorldOwnSource, ids: Collection[str]) -> None:
     entry = m.WorldOwnEntry
     await bind_member(db, source.member_id)
     await db.execute(
         delete(entry)
-        .where(entry.source_id == source.id, one_of(entry.there, [_clean(id_) for id_ in there]))
+        .where(entry.source_id == source.id, one_of(entry.there, ids))
         .execution_options(synchronize_session=False)
     )
 
@@ -153,16 +193,13 @@ async def remove_unread(db: AsyncSession, source: m.WorldOwnSource, reading: int
 
 
 async def _write(
-    db: AsyncSession, source: m.WorldOwnSource, changes: Sequence[OwnChange], reading: int
+    db: AsyncSession, source: m.WorldOwnSource, some: Sequence[_Row], reading: int
 ) -> None:
     entry, person = m.WorldOwnEntry, m.WorldOwnPerson
     whose = {"tenant_id": source.tenant_id, "member_id": source.member_id}
     whole = {"source_id": source.id, "reading": reading, **whose}
-    rows = [{"id": uuid7(), **whole, **_columns(one)} for one in changes]
-    if not rows:
-        return
-    new = pg_insert(entry).values(rows)
-    what = ["reading", *(name for name in _columns(changes[0]) if name != "there")]
+    new = pg_insert(entry).values([{"id": uuid7(), **whole, **one.columns} for one in some])
+    what = ["reading", *(name for name in some[0].columns if name != "there")]
     stored = await db.execute(
         new.on_conflict_do_update(
             index_elements=[entry.source_id, entry.member_id, entry.there],
@@ -176,41 +213,71 @@ async def _write(
         .execution_options(synchronize_session=False)
     )
     people = [
-        {"id": uuid7(), "entry_id": ids[_clean(one.there)], **whose, **_person(who)}
-        for one in changes
-        for who in one.people[:MOST_PEOPLE]
+        {"id": uuid7(), "entry_id": ids[one.columns["there"]], **whose, **who}
+        for one in some
+        for who in one.people
     ]
     if people:
         await db.execute(insert(person), people)
 
 
-def _columns(change: OwnChange) -> dict[str, Any]:
-    url = _clean(change.url or "")
-    ends = change.ends_at
-    return {
-        "there": _clean(change.there),
-        "kind": change.kind,
-        "title": _clean(change.title)[:NAME_CHARS],
-        "starts_at": change.starts_at,
-        "ends_at": ends if ends is not None and ends > change.starts_at else None,
-        "all_day": change.all_day,
-        "place": _clean(change.place or "")[:NAME_CHARS] or None,
-        "outgoing": change.outgoing,
-        "thread": _clean(change.thread or "") or None,
-        "url": url if 0 < len(url) <= _URL_CHARS else None,
-        "cancelled": change.cancelled,
-    }
+def _id(there: str) -> str:
+    """The id as it is, or a hash of it: two never become one, as they would cut or
+    cleaned."""
+    if not there:
+        raise ValueError("no id")
+    if len(there) <= _ID_CHARS and there == _clean(there):
+        return there
+    return "sha256:" + hashlib.sha256(there.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _person(who: Participant) -> dict[str, str | None]:
-    # Also a placeholder like `noreply@`: no record has one as its key (`world.keys`).
-    mail = normalised_address(who.mail or "")
-    return {
-        "mail": mail,
-        "domain": normalise("domain", mail.partition("@")[2]) if mail is not None else None,
-        "name": _clean(who.name or "")[:NAME_CHARS] or None,
-        "role": who.role,
-    }
+def _row(change: OwnChange) -> _Row:
+    """Raises for what is no entry."""
+    if change.kind not in get_args(Kind):
+        raise ValueError("no kind")
+    change = _in_days(change)
+    starts, ends = change.starts_at, change.ends_at
+    if starts.tzinfo is None or (ends is not None and ends.tzinfo is None):
+        raise ValueError("a time without a zone")
+    url, thread = _clean(change.url or ""), _clean(change.thread or "")
+    people = [_person(who) for who in change.people[:MOST_PEOPLE]]
+    return _Row(
+        {
+            "there": _id(change.there),
+            "kind": change.kind,
+            "title": _clean(change.title or "")[:NAME_CHARS],
+            "starts_at": starts,
+            "ends_at": ends if ends is not None and ends > starts else None,
+            "all_day": bool(change.all_day),
+            "place": _clean(change.place or "")[:NAME_CHARS] or None,
+            "outgoing": bool(change.outgoing),
+            "thread": _id(thread) if thread else None,
+            "url": url if 0 < len(url) <= _URL_CHARS else None,
+            "cancelled": bool(change.cancelled),
+        },
+        [who for who in people if who is not None],
+        people.count(None),
+    )
+
+
+def _person(who: Participant) -> dict[str, str | None] | None:
+    """None: nothing of them can be kept. An address that is none, or longer than one can
+    be, is left out, and the name stays."""
+    try:
+        if who.role not in get_args(Role):
+            return None
+        name = _clean(who.name or "")[:NAME_CHARS] or None
+    except (AttributeError, TypeError, ValueError):
+        return None
+    try:
+        # Also a placeholder like `noreply@`: no record has one as its key (`world.keys`).
+        mail = normalised_address(who.mail or "")
+    except (AttributeError, TypeError, ValueError):
+        mail = None
+    if mail is not None and len(mail) > _MAIL_CHARS:
+        mail = None
+    domain = normalise("domain", mail.partition("@")[2]) if mail is not None else None
+    return {"mail": mail, "domain": domain, "name": name, "role": who.role}
 
 
 def _clean(text: str) -> str:

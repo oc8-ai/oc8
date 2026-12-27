@@ -148,6 +148,7 @@ async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
     source.state = "filling"
     source.problem = source.next_at = source.claimed_until = None
     await db.flush()
+    await bind_member(db, None)
 
 
 async def switch_off(db: AsyncSession, source: m.WorldOwnSource) -> None:

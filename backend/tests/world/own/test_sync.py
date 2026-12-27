@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from oc8 import models as m
 from oc8.capas import contributions
@@ -624,16 +624,28 @@ async def test_no_failure_quotes_an_entry(
             own.feed.before = raising(exc, page)
             await fail()
     own.feed.before = None
-    # Errors of the database, which quote what they were given.
+    # What is no entry is left out, and the rest is read.
     for broken in (
         _broken(kind="secret"),
-        _broken(people=(Participant(MAX, MARKER, "nobody"),)),  # type: ignore[arg-type]
         _broken(starts_at=MARKER),
         _broken(starts_at=NOW.replace(tzinfo=None)),
-        _broken(title=None),
+        _broken(people=(Participant(MAX, MARKER, "nobody"),)),  # type: ignore[arg-type]
     ):
         own.feed.there["m1"] = broken
         await fail()
+        assert problems.pop() is None
+
+    async def refused(db: Any, of: Any, changes: Any, **_: Any) -> bool:
+        """As the database would, which quotes what it was given."""
+        if not (changes := list(changes)):
+            return await store.put(db, of, changes)
+        await db.execute(text("SELECT CAST(:it AS integer)"), {"it": changes[0].title})
+        raise AssertionError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sync, "put", refused)
+        await fail()
+        assert "DBAPIError" in caplog.text or "DataError" in caplog.text
     own.feed.there["m1"] = _broken()
     own.feed.ahead = [MARKER, OwnToken({"at": object()})]
     await fail()

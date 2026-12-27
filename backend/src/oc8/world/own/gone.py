@@ -1,7 +1,10 @@
 """Everything that deletes a member's own appointments and mails.
 
 Nobody is bound to all members at once: they are bound one after another, and none
-afterwards. It ends with the caller's transaction, like what brought it about."""
+afterwards. It ends with the caller's transaction, like what brought it about.
+
+A login without an owner is the organisation's. It has no personal feed, as only a
+member's own login gets one (`sources`), so there is nothing to delete for it."""
 
 from __future__ import annotations
 
