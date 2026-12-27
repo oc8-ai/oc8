@@ -17,7 +17,20 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, func, not_, or_, select, tuple_
+from sqlalchemy import (
+    ARRAY,
+    ColumnElement,
+    Select,
+    Text,
+    and_,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    true,
+    tuple_,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -34,8 +47,9 @@ from oc8.world.things import STEPS, judged
 MOST_ENTRIES: Final = 50
 #: Of the records an entry has to do with.
 MOST_THINGS: Final = 10
-#: Of the records looked at for a page: more share an address only if it is nobody's.
-_MOST_LOOKED_AT: Final = 2000
+#: Of the records with an address, and of those with a domain, of a page that the member's
+#: own login is asked about, all in one question.
+_MOST_LOOKED_AT: Final = 5000
 #: What a participant and a record can have in common. The nearer first.
 _RULES: Final = ("mail", "domain")
 
@@ -122,6 +136,7 @@ async def entries(
     rows = await _rows(db, sight, member_id, fits, limit + 1)
     page = rows[:limit]
     people = await _people(db, sight, member_id, [one.id for one, _ in page])
+    await bind_member(db, None)
     things = await _things(db, sight, [who for some in people.values() for who in some])
     found = [
         OwnEntry(
@@ -276,27 +291,76 @@ async def _keys(db: AsyncSession, refs: Collection[SeenRef]) -> list[tuple[uuid.
 async def _things(
     db: AsyncSession, sight: WorldSight, people: Collection[m.WorldOwnPerson]
 ) -> dict[tuple[str, str], list[SeenRef]]:
-    """By rule and value the visible records that these share an open field with. Every
-    system the member has a login to is asked, also about nothing, and nothing of its
-    answer is kept: a later one that is older would tell that there was something to ask."""
-    key, ref = m.WorldKey, m.WorldRef
-    shared = [
-        and_(key.rule == rule, one_of(key.value, {getattr(who, rule) for who in people} - {None}))
-        for rule in _RULES
-    ]
-    having = select(key.ref_id).where(key.tenant_id == sight.tenant_id, or_(*shared))
-    rows = await db.scalars(
-        select(ref)
-        .where(ref.id.in_(having), askable(sight))
-        # What needs no asking first: no hidden one may take its place.
-        .order_by(visible(sight).desc(), ref.changed_there.desc(), ref.id)
-        .limit(_MOST_LOOKED_AT)
-    )
-    candidates = list(rows)
-    seen = {one.id: one for one in await confirmed(db, sight, candidates, passing=candidates)}
+    """By rule and value the visible records that these share an open field with.
+
+    No hidden record changes the answer. What a release shows is looked up by itself, so
+    many for each value. What only the member's own login can tell of is asked for with
+    all there are of a value or none (`_all_with`): were they cut, hidden ones that are
+    newer would push out one they may see. Every system the member has a login to is
+    asked, also about nothing, and nothing of its answer is kept: a later one that is older
+    would tell that there was something to ask."""
+    ref = m.WorldRef
+    shared = {rule: {getattr(who, rule) for who in people} - {None} for rule in _RULES}
+    free: dict[uuid.UUID, m.WorldRef] = {}
+    ask: list[m.WorldRef] = []
+    for rule, values in shared.items():
+        first = await db.scalars(select(ref).where(ref.id.in_(_first_with(sight, rule, values))))
+        free |= {one.id: one for one in first}
+    if sight.own:
+        ids = {id_ for rule in _RULES for id_ in await _all_with(db, sight, rule, shared[rule])}
+        rows = await db.scalars(
+            select(ref).where(one_of(ref.id, ids - free.keys()), askable(sight))
+        )
+        ask = list(rows)
+    shown = await confirmed(db, sight, [*free.values(), *ask], passing=ask)
+    seen = {one.id: one for one in shown}
     found: dict[tuple[str, str], list[SeenRef]] = defaultdict(list)
     for id_, rule, value in await _keys(db, seen.values()):
         found[rule, value].append(seen[id_])
+    return found
+
+
+def _first_with(sight: WorldSight, rule: str, values: Collection[str]) -> Select[tuple[uuid.UUID]]:
+    """Of each value the first records, as an entry names them, that a release shows."""
+    key, ref = m.WorldKey, m.WorldRef
+    value = func.unnest(literal(sorted(values), ARRAY(Text))).table_valued("value").render_derived()
+    first = (
+        select(ref.id)
+        .join(key, key.ref_id == ref.id)
+        .where(key.tenant_id == sight.tenant_id, key.rule == rule, key.value == value.c.value)
+        .where(visible(sight))
+        .order_by(func.lower(ref.name), ref.id)
+        .limit(MOST_THINGS)
+        .correlate(value)
+        .lateral()
+    )
+    return select(first.c.id).select_from(value.join(first, true()))
+
+
+async def _all_with(
+    db: AsyncSession, sight: WorldSight, rule: str, values: Collection[str]
+) -> list[uuid.UUID]:
+    """All records with one of these values, the rare values first, as long as they fit
+    into the work of one question. A value that does not is left out whole: so many share
+    it that it says little, like free mail."""
+    key = m.WorldKey
+    value = func.unnest(literal(sorted(values), ARRAY(Text))).table_valued("value").render_derived()
+    some = (
+        select(key.ref_id)
+        .where(key.tenant_id == sight.tenant_id, key.rule == rule, key.value == value.c.value)
+        .limit(_MOST_LOOKED_AT + 1)
+        .correlate(value)
+        .lateral()
+    )
+    query = select(value.c.value, func.array_agg(some.c.ref_id)).select_from(
+        value.join(some, true())
+    )
+    rows = (await db.execute(query.group_by(value.c.value))).tuples().all()
+    found: list[uuid.UUID] = []
+    for _, ids in sorted(rows, key=lambda row: (len(row[1]), row[0])):
+        if len(found) + len(ids) > _MOST_LOOKED_AT:
+            break
+        found += ids
     return found
 
 

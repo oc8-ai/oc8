@@ -210,8 +210,8 @@ class WorldSight:
     #: By source, where the asker's own login leads to the place its records are from.
     own: Mapping[uuid.UUID, Own] = field(default_factory=dict)
     member_id: uuid.UUID | None = None
-    #: The person asks themselves, or through their Oscar: no other agent gets what is
-    #: theirs alone (`world.own`).
+    #: The person asks themselves, or through their Oscar, and the question may use what
+    #: is their own: nothing else gets what is theirs alone (`world.own`).
     themselves: bool = False
     #: What a run may have read whose work the asker may hear of.
     marks: frozenset[str] = frozenset()
@@ -370,7 +370,7 @@ async def world_sight(
         marks.add(OUTSIDE_WORDS)
     if member is not None and granted.themselves and own_login:
         marks |= {f"{key}:member:{member.id}" for key in releases.systems}
-    themselves = member is not None and (agent is None or agent.is_tenant_assistant)
+    themselves = agent is None or agent.is_tenant_assistant
     if member is not None and themselves:
         # Of no system, so always.
         marks.add(OWN_MARK(member.id))
@@ -380,7 +380,7 @@ async def world_sight(
         kinds=shown,
         own=own,
         member_id=member.id if member is not None else None,
-        themselves=themselves,
+        themselves=member is not None and themselves and own_login,
         marks=frozenset(marks),
         shows=frozenset(shows),
         places=places,

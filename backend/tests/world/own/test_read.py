@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, true
+from sqlalchemy import insert, select, text, true
 
 import oc8
 from oc8 import models as m
@@ -106,6 +106,32 @@ async def test_no_agent_but_oscar_is_answered_for_the_member(chart: Chart) -> No
     assert [await told(agent) for agent in (nora, mine)] == before
     assert all(found.entries == [] for some in before for found in some)
     assert [len(found.entries) for found in await told(oscar)] == [1, 1]
+
+
+async def test_without_the_own_login_nothing_is_theirs(chart: Chart) -> None:
+    """A run that may not use what is the person's own."""
+    anna = await chart.person("anna")
+    ask = [{"own_login": own_login} for own_login in (False, True)]
+
+    async def told(**how: Any) -> OwnFound:
+        async with chart.asks(anna, **how) as (db, sight):
+            return await entries(db, sight, member_id=anna)
+
+    before = await told(**ask[0])
+    await _entry(chart, await _feed(chart, anna), MAX)
+    assert await told(**ask[0]) == before and before.entries == []
+    assert len((await told(**ask[1])).entries) == 1
+
+
+async def test_nobody_is_bound_after_an_answer(chart: Chart) -> None:
+    anna = await chart.person("anna", "contacts")
+    ref = await chart.ref("Kunde")
+    await chart.key(ref, "mail", MAX)
+    await _entry(chart, await _feed(chart, anna), MAX)
+    async with chart.asks(anna) as (db, sight):
+        for of in (None, ref):
+            assert len((await entries(db, sight, member_id=anna, ref_id=of)).entries) == 1
+            assert list(await db.scalars(select(m.WorldOwnEntry))) == []
 
 
 @pytest.mark.parametrize("without", ["row-level security", "the query"])
@@ -234,6 +260,96 @@ async def test_a_match_nobody_may_know_of_leaves_no_trace(
     assert "ThingName" in repr(await _read(chart, ben))
     if why == "closed":
         assert "ThingName" in (await told())[0]
+
+
+async def _many(chart: Chart, count: int, rule: str, value: str, **fields: Any) -> None:
+    """Records of the area "sales" with this key."""
+    refs = [
+        {
+            "id": uuid.uuid4(),
+            "tenant_id": chart.acme.tenant,
+            "source_id": chart.sources["odoo"],
+            "entity": "sale.order",
+            "record_id": str(1_000_000 + n),
+            "kind": "order",
+            "entry": chart.entry("sales"),
+            "name": f"Hidden {n}",
+            "changed_there": NOW,
+            **fields,
+        }
+        for n in range(count)
+    ]
+    keys = [
+        {
+            "id": uuid.uuid4(),
+            "tenant_id": chart.acme.tenant,
+            "ref_id": ref["id"],
+            "rule": rule,
+            "value": value,
+        }
+        for ref in refs
+    ]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(insert(m.WorldRef), refs)
+        await db.execute(insert(m.WorldKey), keys)
+
+
+@pytest.mark.parametrize("own_login", [True, False])
+@pytest.mark.parametrize("rule", ["mail", "domain"])
+async def test_no_number_of_hidden_records_changes_the_answer(
+    chart: Chart, rule: str, own_login: bool
+) -> None:
+    """Newer ones with the same address or domain: not by a word, nor by what is asked."""
+    seen = await chart.ref("Seen", changed_there=NOW - dt.timedelta(days=9))
+    await chart.key(seen, rule, MAX if rule == "mail" else "kunde.example")
+    anna = await chart.person("anna", *([] if own_login else ["contacts"]))
+    if own_login:
+        await chart.acme.credential(owner=anna)
+        await chart.opens(seen)
+    await _entry(chart, await _feed(chart, anna), MAX, "eva@kunde.example")
+
+    async def told() -> tuple[str, int]:
+        chart.bridge.calls.clear()
+        await chart.forget()
+        return repr(await _read(chart, anna)), len(chart.bridge.calls)
+
+    before = await told()
+    assert "Seen" in before[0] and (before[1] > 0) is own_login
+    await _many(chart, 2000, "domain", "kunde.example")
+    await _many(chart, 300, "mail", MAX, entity="crm.lead", kind="deal")
+    assert await told() == before
+
+
+async def test_a_domain_of_too_many_names_nothing_and_harms_no_other(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the person's own login would have to be asked about is bounded. A domain that
+    does not fit is left out whole: a part of it would hang on which are newer."""
+    monkeypatch.setattr(own_read, "_MOST_LOOKED_AT", 50)
+    big, small, near = [await chart.ref(name) for name in ("Big", "Small", "Near")]
+    await chart.key(big, "domain", "big.example")
+    await chart.key(small, "domain", "small.example")
+    await chart.key(near, "mail", "max@big.example")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(big, small, near)
+    await _entry(
+        chart, await _feed(chart, anna), "max@big.example", "eva@small.example", title="Both"
+    )
+
+    async def named() -> list[str]:
+        await chart.forget()
+        [one] = (await _read(chart, anna)).entries
+        return [thing.name for thing in one.things]
+
+    assert await named() == ["Near", "Big", "Small"]
+    await _many(chart, 60, "domain", "big.example")
+    assert await named() == ["Near", "Small"]
+    # Whoever has it released is not asked for anything, and sees it as before.
+    ben = await chart.person("ben", "contacts")
+    await _entry(chart, await _feed(chart, ben), "max@big.example")
+    [one] = (await _read(chart, ben)).entries
+    assert [thing.name for thing in one.things] == ["Near", "Big"]
 
 
 async def test_a_hidden_thing_is_answered_as_an_unknown_one(chart: Chart) -> None:
