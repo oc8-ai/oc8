@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from difflib import unified_diff
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -716,6 +717,12 @@ async def test_nothing_in_an_answer_tells_how_many_are_hidden(chart: Chart) -> N
     assert len(first["suggestions"][0].pairs) == 4
 
 
+def _difference(before: list[Any], after: list[Any]) -> str:
+    """All of it: pytest cuts it off, and it may not happen again."""
+    lines = ([repr(one) for one in told] for told in (before, after))
+    return "\n".join(unified_diff(*lines, "before", "after", lineterm=""))
+
+
 async def test_no_list_is_shared_with_what_is_hidden(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -729,6 +736,10 @@ async def test_no_list_is_shared_with_what_is_hidden(
         (read, "_MOST_NEXT_ASKED"),
     ):
         monkeypatch.setattr(of, name, 5)
+    # It asks about calls, not about time: a look that misses its deadline changes them.
+    for name in ("WITHIN_S", "OPENS_WITHIN_S", "_STEP_S", "_REDIS_WITHIN_S"):
+        monkeypatch.setattr(sight_module, name, 60)
+    monkeypatch.setattr(read, "PATH_WITHIN_S", 120)
     await chart.on("desk")
     firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
     twin, daughter = await chart.ref("Nord GmbH", system="desk"), await chart.ref("Solar Nord")
@@ -779,8 +790,8 @@ async def test_no_list_is_shared_with_what_is_hidden(
         await chart.said(firm, await chart.ref("Told apart"), "different")
     now = await told()
     for before, after in zip(first, now, strict=True):
-        assert after[1] == before[1]
-        assert repr(after[0]) == repr(before[0])
+        assert after[1] == before[1], _difference(before[1], after[1])
+        assert repr(after[0]) == repr(before[0]), _difference([before[0]], [after[0]])
 
 
 async def test_the_system_searches_as_the_map_does(chart: Chart) -> None:
