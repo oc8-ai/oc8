@@ -309,6 +309,14 @@ def with_private_words(stored: object) -> dict[str, Any]:
     return (mark_of(stored) | TOLD_IN_PRIVATE).stored()
 
 
+def with_colleagues_words(stored: object) -> dict[str, Any]:
+    """The mark of a flow run (`FLOW_AREAS_KEY`) that was told what a colleague wrote. One
+    that did not say whether it has `PRIVATE_WORDS` still does not."""
+    said = isinstance(stored, Mapping) and stored.get(_SAYS_PRIVATE_KEY)
+    kept = (mark_of(stored) | Mark(frozenset({COLLEAGUES}))).stored()
+    return {key: value for key, value in kept.items() if said or key != _SAYS_PRIVATE_KEY}
+
+
 async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
     """Commit what was noted, before a request calls the tool: a note holds the
     run's row, and whoever stops the run or answers it must not wait for a

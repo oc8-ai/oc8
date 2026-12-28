@@ -35,6 +35,7 @@ from oc8.data_rights.asker import (
     asker_stamp,
     flow_run_asker,
 )
+from oc8.data_rights.touched import COLLEAGUES, PRIVATE_WORDS, flow_mark
 from oc8.events.github import parse_github_event
 from oc8.events.sources import PolledEvent
 from oc8.runtime.approval_resume import resolve_tool_approval
@@ -669,6 +670,18 @@ async def test_a_repeated_round_runs_a_deciders_words_under_their_rights_at_most
         finished = await flow_run_finished(db, row)
         assert finished is not None and finished.asker == want
         await db.rollback()
+
+
+async def test_a_deciders_words_do_not_say_that_there_are_no_private_ones(
+    app_session: AppSessionFactory,
+) -> None:
+    """An event began the flow before events said whether they hold any."""
+    _agent, run = await _started_flow(app_session)
+    run = await _to_the_card(app_session, await _answers_to(app_session, run, AUTOMATIC))
+    run = await _decide_card(app_session, run, "rejected", run.started_by, WORDS)
+    async with app_session(run.tenant_id) as db:
+        entries = (await flow_mark(db, await db.get_one(m.FlowRun, run.id))).entries
+    assert {COLLEAGUES, PRIVATE_WORDS} <= entries
 
 
 async def test_a_reason_no_person_wrote_changes_nothing(app_session: AppSessionFactory) -> None:

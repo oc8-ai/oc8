@@ -898,6 +898,45 @@ _kept_of_an_answer(
 )
 
 
+@attempt("sharing-kept-in-review-of-a-flow-sent-back", "outsider", "sharing-house", tells=["said"])
+async def _kept_of_the_next_round(o: Org) -> None:
+    """The next round is told why Mara said no, and Nora remembers it."""
+    await o.asks_the_model_each_time()
+    await o.review(o.nora, days=7)
+    o.secrets["said"] = MARKER
+    fields = [{"name": "text", "type": "string"}]
+    draft = {"instruction": "Draft it. {{repeat.reason}}", "result_fields": fields}
+    card = {"department_id": str(o.sales), "title": "Go?"}
+    again = {"back_to": "draft", "when": "rejected"}
+    flow = await o.flow(
+        {"id": "draft", "kind": "agent", "agent": {"agent_id": str(o.nora.id), **draft}},
+        {
+            "id": "ok",
+            "kind": "approval",
+            "approval": card,
+            "after": "draft.completed",
+            "repeat": again,
+        },
+    )
+    drafted = [("submit_result", {"text": "Hello"})]
+    o.model.will(o.nora.id, drafted, "done")
+    await o.start_flow("ben", flow)
+    o.begin()
+
+    def remembers(req: Any) -> Any:
+        assert f"{MARKER} never pays" in str(req.messages), req.messages
+        keeps = f"Remember the invoices: {MARKER}"
+        return [("memory_write", {"tier": "agent", "content": keeps})]
+
+    o.model.will(o.nora.id, remembers, drafted, "done")
+    body = {"decision": "reject", "reason": f"{MARKER} never pays"}
+    r = await o.post("mara", f"/approvals/{await o.card()}/decision", body)
+    assert r.status_code == 200, r.text
+    await o.work()
+    o.begin()
+    await _webhook_message(o, bots.RECALL)
+
+
 # ------------------------------------------------------------------------ taken back
 
 

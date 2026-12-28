@@ -37,7 +37,7 @@ from oc8.collab.flow_engine import (
 )
 from oc8.collab.flow_for_each_stage import record_batch_end
 from oc8.config import get_settings
-from oc8.data_rights.touched import PRIVATE_WORDS, entries_of
+from oc8.data_rights.touched import COLLEAGUES, PRIVATE_WORDS, entries_of
 from oc8.runtime.states import RunState
 from tests.batches.test_driver import _runs
 from tests.batches.test_end_to_end import _says, _Scripted, _submits
@@ -737,13 +737,15 @@ async def test_decided_rejection_note_reaches_the_rerun_instruction(
     ("oscar", "reason", "private"),
     [(True, "They are broke", True), (False, "They are broke", False), (True, None, False)],
 )
-async def test_a_reason_oscar_wrote_makes_the_next_round_private(
+async def test_a_reason_marks_the_next_round_as_told_it(
     app_session: AppSessionFactory, oscar: bool, reason: str | None, private: bool
 ) -> None:
-    """He has it out of a conversation with whom he decides for."""
+    """It is a colleague's word. Oscar has his out of a conversation with whom he decides
+    for."""
     _agent, run = await _start(app_session, _offer)
     run = await _finish(app_session, run, "draft", {"amount": 1})
-    assert PRIVATE_WORDS not in entries_of((await _stage_run(app_session, run, "draft")).context)
+    first = entries_of((await _stage_run(app_session, run, "draft")).context)
+    assert not {PRIVATE_WORDS, COLLEAGUES} & first
     card = await _card(app_session, run, "finance")
     assert card.department_id is not None
     async with app_session(card.tenant_id) as db:
@@ -757,6 +759,7 @@ async def test_a_reason_oscar_wrote_makes_the_next_round_private(
     second = await _stage_run(app_session, await _reload(app_session, run), "draft")
     assert second.context[FLOW_STAGE_KEY]["round"] == 2
     assert (PRIVATE_WORDS in entries_of(second.context)) is private
+    assert (COLLEAGUES in entries_of(second.context)) is (reason is not None)
 
 
 async def test_expired_card_settles_rejected_without_repeat(
