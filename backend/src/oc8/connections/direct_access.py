@@ -23,6 +23,7 @@ from oc8.agent.harness.stages.b_direct_access import (
 )
 from oc8.audit import append_event
 from oc8.authz.pdp import Decision, ToolPolicy
+from oc8.chat.main import MAIN_SUGGEST_AGAIN_AFTER
 from oc8.connections.acting import ACTING_PERSON_WITHHELD
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
@@ -314,7 +315,8 @@ async def note_direct_action(
 ) -> bool:
     """Audit one call executed through a grant ("copilot on behalf of
     <member>"), count a successful one, and say whether this is the one
-    after which the Copilot suggests an agent: once per conversation."""
+    after which the Copilot suggests an agent: once per conversation, in the
+    main one at most once in 30 days (`MAIN_SUGGEST_AGAIN_AFTER`)."""
     ctx = run.context or {}
     direct_session = uuid_or_none(ctx.get("chat_session_id"))
     member = uuid_or_none(ctx.get("on_behalf_of"))
@@ -357,11 +359,15 @@ async def note_direct_action(
         .scalars()
         .all()
     )
-    if any(r.agent_suggested_at is not None for r in rows):
+    now = dt.datetime.now(dt.UTC)
+    last = max((r.agent_suggested_at for r in rows if r.agent_suggested_at), default=None)
+    if last is not None:
+        session = await db.get(m.ChatSession, direct_session)
+        if session is None or not session.main or last > now - MAIN_SUGGEST_AGAIN_AFTER:
+            return False
+    if sum(r.actions for r in rows if last is None or r.granted_at > last) < SUGGEST_AGENT_AFTER:
         return False
-    if sum(r.actions for r in rows) < SUGGEST_AGENT_AFTER:
-        return False
-    row.agent_suggested_at = dt.datetime.now(dt.UTC)
+    row.agent_suggested_at = now
     await db.flush()
     return True
 

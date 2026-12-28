@@ -3,6 +3,7 @@ what the Copilot is told it may offer, and the approval's effect."""
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import uuid
 from collections.abc import Mapping
@@ -23,7 +24,7 @@ from oc8.agent.harness.stages.b_direct_access import DirectAccessView, offers_di
 from oc8.approvals import AgentNotOffered, AgentNotRunnable, EffectRefused, raise_approval
 from oc8.audit import append_event
 from oc8.audit.chain import lock_tenant_audit
-from oc8.chat.main import MAIN_GRANT_TTL
+from oc8.chat.main import MAIN_DECLINE_TTL, MAIN_GRANT_TTL
 from oc8.connections.access import (
     ConnectionRequired,
     ToolAccess,
@@ -91,9 +92,12 @@ async def _waiting_offer(
     return row
 
 
-async def _declined_keys(db: AsyncSession, *, session_id: uuid.UUID) -> set[str]:
+async def _declined_keys(
+    db: AsyncSession, *, session_id: uuid.UUID, since: dt.datetime | None = None
+) -> set[str]:
     """Keys whose LATEST decided offer was rejected: one allowed afterwards
-    (and maybe revoked since) is not declined."""
+    (and maybe revoked since) is not declined. `since`: a "no" from before
+    counts no more."""
     rows = (
         await db.execute(
             select(m.ApprovalRequest)
@@ -107,6 +111,8 @@ async def _declined_keys(db: AsyncSession, *, session_id: uuid.UUID) -> set[str]
     ).scalars()
     latest: dict[str, str] = {}
     for r in rows:
+        if since is not None and (r.decided_at or r.created_at) < since:
+            continue
         latest[str(r.payload.get("direct_access", {}).get("tool_key") or "")] = r.status
     return {key for key, status in latest.items() if status == "rejected"}
 
@@ -427,8 +433,13 @@ async def direct_access_block(
     ]
     if not keys:
         return None
-    declined = await _declined_keys(db, session_id=direct.session_id)
     hours = await _grant_hours(db, session_id=direct.session_id)
+    declined = await _declined_keys(
+        db,
+        session_id=direct.session_id,
+        # The main conversation (it alone has hours) is never over.
+        since=None if hours is None else dt.datetime.now(dt.UTC) - MAIN_DECLINE_TTL,
+    )
     lasts = "the rest of this conversation" if hours is None else f"the next {hours} hours"
     lines = [
         "Direct access: when no agent in the roster fits the person's request, you "

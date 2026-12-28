@@ -22,6 +22,10 @@ from oc8.agent.assistant import OSCAR_NAME
 #: How long a direct-access grant given in it lasts. It is never deleted, so "for this
 #: conversation" would be for good.
 MAIN_GRANT_TTL: Final = dt.timedelta(hours=24)
+#: How long a "no" to an offered system counts in it, for the same reason.
+MAIN_DECLINE_TTL: Final = dt.timedelta(hours=24)
+#: How long after a hint to set up an agent it brings none.
+MAIN_SUGGEST_AGAIN_AFTER: Final = dt.timedelta(days=30)
 
 
 class MainSessionKept(ValueError):

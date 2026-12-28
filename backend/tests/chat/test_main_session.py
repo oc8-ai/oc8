@@ -29,7 +29,13 @@ from oc8.chat.service import (
     rename_session,
     send_message,
 )
-from oc8.connections.direct_access import active_grant, active_grants, load_direct_access
+from oc8.connections.direct_access import (
+    active_grant,
+    active_grants,
+    load_direct_access,
+    note_direct_action,
+)
+from oc8.copilot.direct_access import direct_access_block
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import (
@@ -414,6 +420,58 @@ async def test_one_without_an_end_never_counts_in_it(
         card = await _allow(db, office, row.id)
         (given,) = await active_grants(db, session_id=row.id)
         assert given.approval_id == card and given.expires_at is not None
+
+
+@pytest.mark.parametrize(
+    ("main", "days", "stands"),
+    [(True, 0.9, True), (True, 1.1, False), (False, 300, True)],
+)
+async def test_a_no_counts_for_a_day_in_it(
+    app_session: AppSessionFactory, main: bool, days: float, stands: bool
+) -> None:
+    """Elsewhere it counts for as long as the chat is there."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        session_id = (await _main(db, office)).id if main else office.session_id
+        offer = await approved_offer(db, office, status="rejected")
+        offer.payload = {
+            "direct_access": {**offer.payload["direct_access"], "session_id": str(session_id)}
+        }
+        offer.decided_at = dt.datetime.now(dt.UTC) - dt.timedelta(days=days)
+        await db.flush()
+        agent = await db.get(m.Agent, office.copilot_id)
+        assert agent is not None
+        run = await chat_run(db, office, extra={"chat_session_id": str(session_id)})
+        block = await direct_access_block(db, run=run, agent=agent)
+        assert block is not None and ("declined" in block) is stands
+
+
+@pytest.mark.parametrize(
+    ("main", "days", "again"), [(True, 29, False), (True, 31, True), (False, 300, False)]
+)
+async def test_an_agent_is_suggested_at_most_once_in_30_days_in_it(
+    app_session: AppSessionFactory, main: bool, days: int, again: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        session_id = (await _main(db, office)).id if main else office.session_id
+        then = dt.datetime.now(dt.UTC) - dt.timedelta(days=days)
+        old = await grant(db, office, session_id=session_id)
+        old.granted_at, old.agent_suggested_at, old.actions = then, then, 5
+        old.revoked_at = then + dt.timedelta(days=1)
+        await db.flush()
+        await grant(db, office, session_id=session_id)
+        run = await chat_run(db, office, extra={"chat_session_id": str(session_id)})
+        said = [
+            await note_direct_action(
+                db, run=run, tool_key="things", tool="search_records", succeeded=True
+            )
+            for _ in range(3)
+        ]
+        # After the second action, as the first time: those before the last hint are over.
+        assert said == [False, again, False]
 
 
 async def test_a_grant_elsewhere_stays(app_session: AppSessionFactory, redis_url: str) -> None:
