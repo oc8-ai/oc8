@@ -95,7 +95,7 @@ async def tick(tenant_id: uuid.UUID, stop: asyncio.Event | None = None) -> None:
             if time.monotonic() >= late or (stop is not None and stop.is_set()):
                 return
             async with _place(member_id) as taken:
-                if taken and await _some(look, member_id):
+                if taken and await _guarded(look, member_id):
                     more.append(member_id)
         members = more
     await _forget_old(tenant_id)
@@ -129,6 +129,15 @@ async def _who_waits(db: AsyncSession, look: _Look) -> list[uuid.UUID]:
         .limit(MEMBERS_AT_ONCE)
     )
     return list(found)
+
+
+async def _guarded(look: _Look, member_id: uuid.UUID) -> bool:
+    """What cannot be stored for one, as somebody else holds it, waits for the next look."""
+    try:
+        return await _some(look, member_id)
+    except Exception as exc:
+        logger.warning("watches: telling a member failed: %s", type(exc).__name__)
+        return False
 
 
 async def _some(look: _Look, member_id: uuid.UUID) -> bool:
@@ -236,7 +245,7 @@ async def _store(
                 else:
                     told.add(one.id)
                     seen += 1
-            if seen and not look.told[watch_id]:
+            if seen:
                 news.append(watch_id)
             look.told[watch_id] += seen
             if look.told[watch_id] >= store.MOST_TOLD:

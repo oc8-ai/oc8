@@ -206,6 +206,38 @@ async def test_whoever_ends_a_watch_waits_for_its_notice(chart: Chart) -> None:
     assert await _notices(chart) == [] and await _hits(chart) == []
 
 
+async def test_a_watch_that_is_being_ended_is_waited_for(chart: Chart) -> None:
+    tenant, anna = chart.acme.tenant, await _member(chart, "anna", "support")
+    watch = await _watch(chart, anna)
+    await _waits(chart, anna, watch, "T1")
+    async with chart.acme.app_session(tenant) as db:
+        assert await store.end(db, uuid.UUID(watch), tenant_id=tenant, member_id=anna)
+        looks = asyncio.create_task(_tick(chart))
+        await asyncio.wait({looks}, timeout=1)
+        assert not looks.done()
+    await looks
+    assert await _notices(chart) == []
+
+
+async def test_a_watch_that_ends_meanwhile_is_not_told_of(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    anna = await _member(chart, "anna", "support")
+    watch = await _watch(chart, anna)
+    await _waits(chart, anna, watch, "T1")
+
+    async def then_ended(*asked: Any) -> Any:
+        answers = await may_know(*asked)
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            await bind_member(db, anna)
+            await db.execute(update(m.WorldWatch).values(ended_at=func.now()))
+        return answers
+
+    monkeypatch.setattr(telling, "may_know", then_ended)
+    await _tick(chart)
+    assert (await _notices(chart), await _hits(chart)) == ([], [])
+
+
 async def test_a_watch_that_ended_is_not_told_of(chart: Chart) -> None:
     anna = await _member(chart, "anna", "support")
     ended, on = await _watch(chart, anna, ended_at=ago(hours=1)), await _watch(chart, anna)
@@ -376,7 +408,8 @@ async def test_one_notice_while_it_is_unread(chart: Chart, delivered: list[dict[
 
 
 async def _import(chart: Chart, who: uuid.UUID, watch: str, seen: int, hidden: int) -> None:
-    """`seen` tickets that arrived first, then `hidden` orders."""
+    """`seen` tickets that arrived first, then `hidden` orders. The ids end in their number."""
+    first = uuid.uuid4().int >> 16 << 16
     ids = [await chart.ref(name, of) for name, of in (("T", TICKET), ("S", "sale.order"))]
     tenant, event, hit = chart.acme.tenant, m.WorldEvent, m.WorldWatchHit
     wanted = [ids[0]] * seen + [ids[1]] * hidden
@@ -390,10 +423,27 @@ async def _import(chart: Chart, who: uuid.UUID, watch: str, seen: int, hidden: i
         await db.flush()
         await bind_member(db, who)
         of = {"tenant_id": tenant, "member_id": who, "watch_id": uuid.UUID(watch)}
-        db.add_all(hit(id=uuid.UUID(int=n), event_id=one.id, **of) for n, one in enumerate(events))
+        db.add_all(
+            hit(id=uuid.UUID(int=first + n), event_id=one.id, **of) for n, one in enumerate(events)
+        )
 
 
-async def test_an_import_is_one_notice(chart: Chart, delivered: list[dict[str, Any]]) -> None:
+@pytest.fixture
+def parts(monkeypatch: pytest.MonkeyPatch) -> list[list[uuid.UUID]]:
+    """The events that were asked about, question by question."""
+    asked: list[list[uuid.UUID]] = []
+
+    async def noted(db: Any, sight: Any, hits: Sequence[Any]) -> Any:
+        asked.append([event_id for _, event_id in hits])
+        return await may_know(db, sight, hits)
+
+    monkeypatch.setattr(telling, "may_know", noted)
+    return asked
+
+
+async def test_an_import_is_one_notice(
+    chart: Chart, delivered: list[dict[str, Any]], parts: list[list[uuid.UUID]]
+) -> None:
     anna = await _member(chart, "anna", "support")
     watch = await _watch(chart, anna)
     await _import(chart, anna, watch, 5000, 0)
@@ -406,7 +456,23 @@ async def test_an_import_is_one_notice(chart: Chart, delivered: list[dict[str, A
     # The newest of them, and of the others nothing waits.
     assert all(one.told_at is not None for one in left)
     assert store.MOST_TOLD <= len(left) <= telling.HITS_AT_ONCE
-    assert max(one.id.int for one in left) == 4999
+    assert max(one.id.int & 0xFFFF for one in left) == 4999
+    # Nor was more of them asked about than the page can show.
+    assert [len(part) for part in parts] == [telling.HITS_AT_ONCE]
+
+
+async def test_a_watch_with_much_leaves_room_for_the_others(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, parts: list[list[uuid.UUID]]
+) -> None:
+    monkeypatch.setattr(telling, "HITS_AT_ONCE", 3)
+    anna = await _member(chart, "anna", "support")
+    much, little = await _watch(chart, anna), await _watch(chart, anna)
+    first = await _event(chart, await chart.ref("first", TICKET))
+    await _tell(chart, anna, little, first, told_at=None, id=uuid.UUID(int=uuid.uuid4().int >> 8))
+    await _waits(chart, anna, much, *(f"T{n}" for n in range(5)))
+    await _tick(chart)
+    assert first in parts[0] and len(parts[0]) == 3
+    assert await _subjects(chart) == sorted([much, little])
 
 
 async def test_what_is_hidden_does_not_hide_what_is_seen(
@@ -479,6 +545,55 @@ async def test_two_schedulers_tell_once(
         await asyncio.gather(_tick(chart), _tick(chart))
     await _delivered()
     assert (len(await _notices(chart)), len(delivered)) == (1, 1)
+
+
+async def test_what_another_scheduler_told_meanwhile_is_not_told_again(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, delivered: list[dict[str, Any]]
+) -> None:
+    """Not even if the notice was read by then."""
+
+    @asynccontextmanager
+    async def without_redis(_: uuid.UUID) -> AsyncIterator[bool]:
+        yield True
+
+    async def first_the_other(*asked: Any) -> Any:
+        answers = await may_know(*asked)
+        monkeypatch.setattr(telling, "may_know", may_know)
+        await _tick(chart)
+        await _read_all(chart)
+        return answers
+
+    monkeypatch.setattr(telling, "_place", without_redis)
+    monkeypatch.setattr(telling, "may_know", first_the_other)
+    anna = await _member(chart, "anna", "support")
+    await _waits(chart, anna, await _watch(chart, anna), "T1")
+    await _tick(chart)
+    await _delivered()
+    assert (len(await _notices(chart)), len(delivered)) == (1, 1)
+
+
+async def test_what_cannot_be_stored_holds_up_nobody(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    anna, ben = [await _member(chart, name, "support") for name in ("anna", "ben")]
+    watches = [await _watch(chart, who) for who in (anna, ben)]
+    for who, watch, hours in zip((anna, ben), watches, (2, 1), strict=True):
+        await _waits(chart, who, watch, f"T{who}", created_at=ago(hours=hours))
+
+    async def fails(db: Any, tenant: uuid.UUID, member: uuid.UUID, watch: Any) -> None:
+        if member == anna:
+            raise ValueError("SECRET")
+        await on_watch_news(db, tenant, member, watch)
+
+    monkeypatch.setattr(telling, "on_watch_news", fails)
+    with caplog.at_level(logging.DEBUG, "oc8"):
+        await _tick(chart)
+    assert await _subjects(chart) == [watches[1]]
+    assert "ValueError" in caplog.text and "SECRET" not in caplog.text
+    # Nothing of it is taken for told.
+    monkeypatch.setattr(telling, "on_watch_news", on_watch_news)
+    await _tick(chart)
+    assert await _subjects(chart) == sorted(watches)
 
 
 async def test_one_at_a_time_asks_for_a_member(chart: Chart) -> None:
