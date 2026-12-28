@@ -58,6 +58,12 @@ async def documents_without_complete_access(
     return {sid: int(count) for sid, count in rows.tuples().all()}
 
 
+def passage_labelled(classification: str) -> ColumnElement[bool]:
+    """Whether the organisation has, or had, a passage with this label of its own: a
+    condition that tells nothing else of any passage."""
+    return exists().where(m.KbChunk.classification == classification)
+
+
 async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]]:
     """Which sources currently feed each base, one entry per (kb_id, source)
     pair with at least one live chunk. `KnowledgeBase.source_ids` itself is

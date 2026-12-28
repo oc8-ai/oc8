@@ -343,7 +343,10 @@ async def knowledge_there_is(db: AsyncSession) -> frozenset[str]:
     """The entries of what the organisation has of such knowledge: what older work may
     hold, as nobody can tell what it read. What is deleted counts too, and a remote index,
     as it may label its hits itself."""
-    base, source, chunk = m.KnowledgeBase, m.DataSource, m.KbChunk
+    # Deferred: the knowledge package imports this one.
+    from oc8.knowledge.chunks import passage_labelled
+
+    base, source = m.KnowledgeBase, m.DataSource
     there = select(
         or_(
             exists().where(
@@ -351,12 +354,12 @@ async def knowledge_there_is(db: AsyncSession) -> frozenset[str]:
             ),
             exists().where(source.classification == "confidential"),
             # By itself: it keeps its label when its base or source gets a lower one.
-            exists().where(chunk.classification == "confidential"),
+            passage_labelled("confidential"),
         ),
         or_(
             exists().where(or_(base.classification == "restricted", base.local_only)),
             exists().where(source.classification == "restricted"),
-            exists().where(chunk.classification == "restricted"),
+            passage_labelled("restricted"),
         ),
     )
     confidential, restricted = (await db.execute(there)).one()
