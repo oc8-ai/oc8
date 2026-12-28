@@ -108,7 +108,7 @@ def without_login(world: Org) -> None:
         return True
 
     world.monkeypatch.setattr(starting, "sight_while_away", with_it)
-    world.monkeypatch.setattr("oc8.api.v1.world_watch._is_without_own_login", yes)
+    world.monkeypatch.setattr("oc8.api.v1.world_watch.is_without_own_login", yes)
 
 
 def without_forged(world: Org) -> None:
@@ -169,7 +169,11 @@ def without_circle(world: Org) -> None:
         return None
 
     world.monkeypatch.setattr("oc8.world.watch.starting._is_of_agents", none)
-    world.monkeypatch.setattr("oc8.world.watch.starting._at_work_since", none)
+
+    async def nobody(*_: Any) -> list[Any]:
+        return []
+
+    world.monkeypatch.setattr("oc8.world.watch.starting._at_work", nobody)
 
 
 def without_room(world: Org) -> None:
