@@ -8,6 +8,9 @@ that breaks off changes nothing but when it is tried again.
 Fewer than half of the people known before look like a mistake there. They are not taken
 over until an administrator has said so (`source.accept`).
 
+The same job tells who manages the members that the list is another one now
+(`tell_changed_over`).
+
 No name, address or error text reaches a log line: of an error only its class.
 """
 
@@ -20,7 +23,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Final
 
-from sqlalchemy import Text, func, select
+from sqlalchemy import Text, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -32,10 +35,13 @@ from oc8.directory.hiding import one_at_a_time
 from oc8.directory.read import switched_on
 from oc8.directory.source import (
     Way,
+    anybody_hidden,
     fetched_people,
+    first_reading_ahead,
     forget,
     is_claimed,
     is_registered,
+    note_change_over,
     place_of,
     state_of,
     way,
@@ -55,6 +61,8 @@ CLAIM: Final = dt.timedelta(minutes=15)
 MOST_FETCHED = 500_000
 #: How long a directory may ask to be left alone.
 LONGEST_PAUSE_S: Final = 6 * 3600
+#: How long a notice waits for the first reading, so that it comes with the list one sees.
+LONGEST_WAIT: Final = dt.timedelta(hours=1)
 #: How many are read at once, and how often is looked for what is due.
 AT_ONCE: Final = 4
 TICK_S = 15.0
@@ -193,6 +201,7 @@ async def _take_over(claim: _Claim, persons: list[Person]) -> str | None:
                     for one in named
                 ],
             )
+            await note_change_over(db, claim.tenant_id, known_before=known)
         state = row.state
     left_out = len(persons) - len(named)
     logger.info(
@@ -273,6 +282,38 @@ async def _held(db: AsyncSession, claim: _Claim) -> m.DirectorySource:
     return row
 
 
+# ------------------------------------------------------- that it is another list now
+
+
+async def tell_changed_over(tenant_id: uuid.UUID, *, now: dt.datetime) -> None:
+    """Tell of the change that was noted (`source.note_change_over`), if there is one. Its
+    row goes with the notices, in one transaction: what breaks off is told the next time.
+    One that was noted meanwhile stays, and is told instead."""
+    from oc8.notifications.events import member_managers, on_directory_changed_over
+
+    row = m.DirectoryChangedOver
+    async with tenant_session(tenant_id) as db:
+        changed_at = await db.scalar(select(row.changed_at).where(row.tenant_id == tenant_id))
+        if changed_at is None:
+            return
+        if now - changed_at < LONGEST_WAIT and await first_reading_ahead(db, tenant_id):
+            return
+        managers = []
+        if await anybody_hidden(db, tenant_id):
+            # Takes long where there are many members. Nothing is held meanwhile.
+            managers = await member_managers(db, tenant_id)
+        # A restore replaces the members, whom a notice needs, before it notes the change:
+        # each would wait for the other.
+        await one_at_a_time(db, tenant_id)
+        mine = await db.scalar(
+            delete(row)
+            .where(row.tenant_id == tenant_id, row.changed_at == changed_at)
+            .returning(row.tenant_id)
+        )
+        if mine is not None:
+            await on_directory_changed_over(db, tenant_id, managers)
+
+
 # ------------------------------------------------------------------------ the runner
 
 
@@ -310,6 +351,10 @@ async def _guarded(tenant_id: uuid.UUID, places: asyncio.Semaphore) -> None:
         except Exception as exc:
             # The claim keeps it from being tried at once.
             logger.warning("directory: tenant %s failed: %s", tenant_id, type(exc).__name__)
+        try:
+            await tell_changed_over(tenant_id, now=dt.datetime.now(dt.UTC))
+        except Exception as exc:
+            logger.warning("directory: tenant %s was not told: %s", tenant_id, type(exc).__name__)
 
 
-__all__ = ["read_directory", "run_directory_sync"]
+__all__ = ["read_directory", "run_directory_sync", "tell_changed_over"]

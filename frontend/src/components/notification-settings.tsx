@@ -40,6 +40,10 @@ export function NotificationSettings() {
       "Your own accounts that are no longer read",
       "Eigene Konten, die nicht mehr gelesen werden",
     ),
+    "directory.changed_over": t(
+      "Changes of the list in “Who's who”",
+      "Wechsel der Liste in „Wer ist wer“",
+    ),
     "world.watch": t("News at your watches", "Neues bei deinen Beobachtungen"),
   };
 

@@ -19,6 +19,7 @@ export type NotificationKind =
   | "data_rights.review"
   | "world.source_stopped"
   | "world.own_stopped"
+  | "directory.changed_over"
   | "world.watch";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
@@ -37,6 +38,7 @@ export const NOTIFICATION_KINDS: NotificationKind[] = [
   "data_rights.review",
   "world.source_stopped",
   "world.own_stopped",
+  "directory.changed_over",
   "world.watch",
 ];
 

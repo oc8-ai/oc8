@@ -414,6 +414,15 @@ export function BackupPanel() {
               {t("Credentials restored:", "Wiederhergestellte Zugangsdaten:")}{" "}
               {restore.data.secrets_restored}
             </p>
+            {restore.data.directory_left_out > 0 && (
+              <p className="mt-1 text-muted-foreground">
+                {t(
+                  "Entries of “Who's who” left out because their name cannot be shown:",
+                  "Einträge aus „Wer ist wer“, die fehlen, weil ihr Name nicht gezeigt werden kann:",
+                )}{" "}
+                {restore.data.directory_left_out}
+              </p>
+            )}
             {restore.data.excluded.includes(OSCAR_CHATS) && (
               <p className="mt-1 text-muted-foreground">
                 {t(

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  BookUser,
   CheckCircle2,
   CircleQuestionMark,
   DatabaseZap,
@@ -54,6 +55,7 @@ const KIND_ICON = {
   "world.source_stopped": Unplug,
   // One of the person's own logins: links to their connections.
   "world.own_stopped": Unplug,
+  "directory.changed_over": BookUser,
   // Says only that something is new: links to the watch in the company overview.
   "world.watch": Eye,
 } as const;

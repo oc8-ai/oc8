@@ -26,6 +26,7 @@ from oc8.authz.permissions import (
     DELEGATABLE_PERMISSIONS,
     DEPARTMENT,
     MANAGE,
+    MEMBER,
     WORLD,
     perm,
     permissions_for,
@@ -351,6 +352,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 #: when its text is above what they may (`delivery.PUSH_CEILING`).
 _NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
 _NEUTRAL_QUESTION = "Neue Rückfrage an dich"
+_NEUTRAL_DIRECTORY = "In „Wer ist wer“ gibt es etwas zu prüfen."
 #: The app's sentence wherever content is left out for a reader (`ContentWithheld`).
 WITHHELD: Localized = (
     "This content isn't shared with you.",
@@ -700,6 +702,10 @@ async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> l
     return await _holders(db, tenant_id, perm(DEPARTMENT, MANAGE))
 
 
+async def member_managers(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
+    return await _holders(db, tenant_id, perm(MEMBER, MANAGE))
+
+
 async def _holders(db: AsyncSession, tenant_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
     """The live members who hold `permission` tenant-wide, as the gate of its
     routes decides it, by their stored row and last token."""
@@ -710,10 +716,16 @@ async def _holders(db: AsyncSession, tenant_id: uuid.UUID, permission: str) -> l
         .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
         .order_by(m.OrgMember.id)
     )
+    # Of a member it hangs on their role alone, assigned or else of the token
+    # (`authority_for_member`), so each is asked about once.
+    holds: dict[uuid.UUID | str | None, bool] = {}
     found = []
     for member in list(members):
-        authority = await authority_for_member(db, member, token_role=member.last_token_role)
-        if permission in authority.tenant_wide:
+        role = member.role_id or member.last_token_role
+        if role not in holds:
+            authority = await authority_for_member(db, member, token_role=member.last_token_role)
+            holds[role] = permission in authority.tenant_wide
+        if holds[role]:
             found.append(member.id)
     return found
 
@@ -777,6 +789,37 @@ async def on_own_source_stopped(
         )
 
     await _guarded(db, f"stopped own source {source_id}", _hook)
+
+
+async def on_directory_changed_over(
+    db: AsyncSession, tenant_id: uuid.UUID, managers: list[uuid.UUID]
+) -> None:
+    """Tell those who manage the members that "Who's who" is another list now. It says
+    neither who is hidden nor how many are. Not contained: the transaction is this
+    notice's own (`directory.sync`), and is repeated if it fails."""
+    await notify(
+        db,
+        tenant_id=tenant_id,
+        member_ids=managers,
+        kind="directory.changed_over",
+        # One unread row per person, however often it changes.
+        subject_id=tenant_id,
+        title=(
+            "The list in “Who's who” has changed",
+            "Die Liste in „Wer ist wer“ hat sich geändert",
+        ),
+        body=(
+            "People are hidden there: please check it.",
+            "Dort sind Personen ausgeblendet: Bitte prüfe sie.",
+        ),
+        link="/directory",
+        classification="internal",
+        # That people are hidden is for who manages the members: neither for a locked
+        # phone nor for the service behind a messenger.
+        messenger_text=_NEUTRAL_DIRECTORY,
+        neutral_text=_NEUTRAL_DIRECTORY,
+        quiet_push=True,
+    )
 
 
 async def on_agents_wait_for_a_decision(

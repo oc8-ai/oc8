@@ -41,7 +41,7 @@ from oc8.db.lists import one_of
 from oc8.db.savepoints import contained
 from oc8.db.session import bind_member
 from oc8.world.own import OWN_MARK
-from oc8.world.own.store import in_window
+from oc8.world.own.store import Kind, in_window
 from oc8.world.paging import Place
 from oc8.world.read import Marks, everything, visible_refs
 from oc8.world.sight import SeenRef, WorldSight, askable, confirmed, visible
@@ -137,7 +137,7 @@ async def entries(
         return OwnFound([], None, everything(sight))
     sight.asking.steps = 1 if ref_id is None else 2 + STEPS
     entry = m.WorldOwnEntry
-    fits = [not_(entry.cancelled), in_window(dt.datetime.now(dt.UTC))]
+    fits: list[ColumnElement[bool]] = []
     thing: list[SeenRef] = []
     if ref_id is not None:
         thing = await _thing(db, sight, ref_id) if with_map else []
@@ -187,7 +187,38 @@ async def entries(
     )
 
 
+async def shows_any(db: AsyncSession, sight: WorldSight, kind: Kind) -> bool:
+    """Whether the asker has an entry of this kind that `entries` would show them now: only
+    out of such a one they can share something. So a source that is paused will do as long
+    as it has some, and one that is read but has none will not."""
+    if not sight.themselves or sight.member_id is None:
+        return False
+    entry, source = m.WorldOwnEntry, m.WorldOwnSource
+    query = (
+        select(entry.id)
+        .join(source, source.id == entry.source_id)
+        .where(*_shown(sight, sight.member_id), entry.kind == kind)
+        .limit(1)
+    )
+    await bind_member(db, sight.member_id)
+    found = await db.scalar(query)
+    await bind_member(db, None)
+    return found is not None
+
+
 # ------------------------------------------------------------------ the member's rows
+
+
+def _shown(sight: WorldSight, member_id: uuid.UUID) -> list[ColumnElement[bool]]:
+    """Which entries, joined with their sources, the member is shown at all."""
+    entry, source = m.WorldOwnEntry, m.WorldOwnSource
+    return [
+        *_theirs(sight, member_id, entry),
+        *_theirs(sight, member_id, source),
+        source.state != "off",
+        not_(entry.cancelled),
+        in_window(dt.datetime.now(dt.UTC)),
+    ]
 
 
 async def _rows(
@@ -204,8 +235,7 @@ async def _rows(
     query = (
         select(entry, source.account)
         .join(source, source.id == entry.source_id)
-        .where(*_theirs(sight, member_id, entry), *_theirs(sight, member_id, source))
-        .where(source.state != "off", *fits)
+        .where(*_shown(sight, member_id), *fits)
         .order_by(*(by if order == "asc" else [one.desc() for one in by]))
         .limit(limit + 1)
     )
@@ -437,4 +467,5 @@ __all__ = [
     "ThingName",
     "TooBroad",
     "entries",
+    "shows_any",
 ]
