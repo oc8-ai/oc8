@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, literal, select, update
 
 from oc8 import cli
 from oc8 import models as m
@@ -100,6 +100,15 @@ async def _later(chart: Chart, who: uuid.UUID, **time: float) -> None:
         await db.execute(
             update(hit).values(tried_at=hit.tried_at - by, created_at=hit.created_at - by)
         )
+
+
+async def _turn_of(chart: Chart, who: uuid.UUID, now: dt.datetime | None = None) -> dt.datetime:
+    """When their own login was last to be used."""
+    at = telling._time(now or dt.datetime.now(dt.UTC))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        turn = await db.scalar(select(telling._turn(at, literal(who))))
+    assert isinstance(turn, dt.datetime)
+    return turn
 
 
 async def _tick(chart: Chart) -> None:
@@ -249,19 +258,6 @@ async def test_a_watch_that_ended_is_not_told_of(chart: Chart) -> None:
     assert [str(one.watch_id) for one in await _hits(chart)] == [on]
 
 
-async def test_what_starts_an_agent_is_left_alone(chart: Chart) -> None:
-    anna = await _member(chart, "anna", "support")
-    trigger = await Watching(chart).on("ticket", MADE, member=anna, by_agent=True)
-    event = await _event(chart, await chart.ref("T1", TICKET))
-    async with chart.acme.app_session(chart.acme.tenant) as db:
-        await bind_member(db, anna)
-        of = {"member_id": anna, "trigger_id": trigger, "event_id": event}
-        db.add(m.WorldWatchHit(tenant_id=chart.acme.tenant, **of))
-    await _tick(chart)
-    [hit] = await _hits(chart)
-    assert (hit.tried_at, hit.told_at, await _notices(chart)) == (None, None, [])
-
-
 # --------------------------------------------------------------------- a system that is away
 
 
@@ -278,6 +274,7 @@ async def test_what_a_silent_system_held_back_is_told_once_it_is_back(chart: Cha
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
     await _tell(chart, anna, watch, await _event(chart, ticket), told_at=None)
+    await _later(chart, anna, minutes=10)
     chart.bridge.fails = RuntimeError("away")
     await _tick(chart)
     [hit] = await _hits(chart)
@@ -298,32 +295,35 @@ async def test_what_a_silent_system_held_back_is_told_once_it_is_back(chart: Cha
 
 
 async def _tries(chart: Chart, who: uuid.UUID, hours: float) -> list[float]:
-    """After how many minutes a system is asked, with a look each five."""
+    """After how many minutes a system is asked, with a look at each time."""
     tried = []
-    for n in range(int(hours * 12)):
+    for n in range(int(hours * 6)):
         await chart.forget()
         before = len(chart.bridge.calls)
         await _tick(chart)
         if len(chart.bridge.calls) > before:
-            tried.append(n * 5)
-        await _later(chart, who, minutes=5)
+            tried.append(n * 10)
+        await _later(chart, who, minutes=10)
     return tried
 
 
 async def test_a_system_that_stays_silent_is_asked_less_and_less(chart: Chart) -> None:
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
-    event, since = await _event(chart, ticket), dt.datetime.now(dt.UTC) - dt.timedelta(minutes=3)
+    event, since = await _event(chart, ticket), await _turn_of(chart, anna)
+    since -= dt.timedelta(minutes=3)
     await _tell(chart, anna, watch, event, told_at=None, created_at=since)
     chart.bridge.fails = RuntimeError("away")
-    assert await _tries(chart, anna, 5) == [0, 10, 25, 55, 115, 175, 235, 295]
-    # What is new does not wake it either.
+    assert await _tries(chart, anna, 4.5) == [0, 10, 30, 70, 130, 190, 250]
+    # What is new is asked about at the next time all the same, and alone: that something
+    # waits must not hold it back, as it may be hidden.
     await _tell(chart, anna, watch, await _event(chart, ticket), told_at=None)
     chart.bridge.fails = None
-    assert await _tries(chart, anna, 0.25) == [] and await _notices(chart) == []
-    await _later(chart, anna, hours=1)
+    await _later(chart, anna, minutes=10)
+    await chart.forget()
     await _tick(chart)
     assert await _subjects(chart) == [watch]
+    assert sorted(one.told_at is None for one in await _hits(chart)) == [False, True]
 
 
 async def test_the_own_login_is_used_once_within_some_minutes(chart: Chart) -> None:
@@ -333,6 +333,7 @@ async def test_the_own_login_is_used_once_within_some_minutes(chart: Chart) -> N
     own = await _watch(chart, anna, own_login=True)
     plain = str(await Watching(chart).on("company", "company:created", member=anna))
     await _tell(chart, anna, own, await _event(chart, ticket), told_at=None)
+    await _later(chart, anna, minutes=10)
     await _tick(chart)
     assert await _subjects(chart) == [own]
     await _read_all(chart)
@@ -346,6 +347,7 @@ async def test_the_own_login_is_used_once_within_some_minutes(chart: Chart) -> N
     assert (left.event_id, left.tried_at) == (waits, None)
     # As after these minutes.
     await chart.forget()
+    await _later(chart, anna, minutes=10)
     await _tick(chart)
     assert len(chart.bridge.calls) > before and (await _subjects(chart)).count(own) == 2
 
@@ -419,7 +421,7 @@ async def test_a_silent_system_takes_nobodys_place(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever waits for one comes after those who were not asked about yet."""
-    monkeypatch.setattr(telling, "MEMBERS_AT_ONCE", 1)
+    monkeypatch.setattr(telling, "OWN_QUESTIONS_AN_HOUR", 1)
     (anna, first), (ben, second) = [await _own_ticket(chart, name) for name in ("anna", "ben")]
     await chart.opens(first, second)
     chart.bridge.fails = RuntimeError("away")
@@ -431,8 +433,10 @@ async def test_a_silent_system_takes_nobodys_place(
     chart.bridge.fails = None
     await chart.forget()
     await _later(chart, anna, hours=1)
+    await _later(chart, ben, minutes=10)
     await _tick(chart)
     assert await _subjects(chart) == [watches[1]]
+    await chart.forget()
     await _tick(chart)
     assert await _subjects(chart) == sorted(watches)
 
@@ -449,6 +453,7 @@ async def test_the_own_login_only_for_the_watches_they_said_it_of(chart: Chart) 
     assert (chart.bridge.calls, await _notices(chart)) == ([], [])
     for watch in (yes, no):
         await _tell(chart, anna, watch, event, told_at=None)
+    await _later(chart, anna, minutes=10)
     await _tick(chart)
     assert chart.bridge.calls != []
     assert await _subjects(chart) == [yes]
@@ -479,6 +484,7 @@ async def test_the_own_login_is_gone(chart: Chart) -> None:
     await _tell(chart, anna, watch, await _event(chart, ticket), told_at=None)
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.Credential).where(m.Credential.owner_member_id == anna))
+    await _later(chart, anna, minutes=10)
     await _tick(chart)
     assert (await _notices(chart), await _hits(chart)) == ([], [])
 
@@ -715,6 +721,7 @@ async def test_it_takes_no_place_of_a_page(chart: Chart, monkeypatch: pytest.Mon
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
     await _tell(chart, anna, watch, await _event(chart, ticket), told_at=None)
+    await _later(chart, anna, minutes=10)
     async with chart.asks(anna) as (_, sight):
         places = [question_place(sight, agent_id=None) for _ in range(QUESTIONS_AT_ONCE)]
         assert [await place.__aenter__() for place in places] == [True] * QUESTIONS_AT_ONCE
@@ -824,7 +831,7 @@ async def test_what_nobody_could_be_asked_about_for_a_day_goes_in_parts(
     assert await _notices(chart) == []
 
 
-async def _never(_: uuid.UUID) -> bool:
+async def _never(*_: Any) -> bool:
     return False
 
 

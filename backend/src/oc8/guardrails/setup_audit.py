@@ -155,6 +155,19 @@ async def take_within(
     return max(1, math.ceil(wait_ms / 1000))
 
 
+async def forget_taken(key: str, here: dict[uuid.UUID, deque[float]], whose: uuid.UUID) -> None:
+    """As if nothing had been taken of this budget (`take_within`)."""
+    here.pop(whose, None)
+    try:
+        client = _budget_client()
+        try:
+            await client.delete(key)
+        finally:
+            await client.aclose()
+    except Exception as exc:
+        logger.warning("a budget was not given back: %s", type(exc).__name__)
+
+
 @asynccontextmanager
 async def at_once(key: str, *, name: str, most: int, lasts_s: float) -> AsyncIterator[bool]:
     """Take one of the `most` places of `key` for as long as this is entered; False: all
