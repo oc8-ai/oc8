@@ -25,6 +25,7 @@ from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import direct_connection, member_departments_for, tool_key_connected
 from oc8.copilot.tools import uuid_or_none
+from oc8.models.direct_access import grant_counts
 from oc8.runtime.person import person_context
 
 #: Successful direct actions after which the Copilot suggests an agent (§11).
@@ -100,6 +101,7 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
 
 
 async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.DirectAccessGrant]:
+    """The conversation's grants that count now: not revoked, not ended."""
     return list(
         (
             await db.execute(
@@ -107,7 +109,7 @@ async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.Di
                 .execution_options(populate_existing=True)
                 .where(
                     m.DirectAccessGrant.chat_session_id == session_id,
-                    m.DirectAccessGrant.revoked_at.is_(None),
+                    grant_counts(),
                 )
                 .order_by(m.DirectAccessGrant.tool_key)
             )
@@ -124,7 +126,7 @@ async def active_grant(
         .where(
             m.DirectAccessGrant.chat_session_id == session_id,
             m.DirectAccessGrant.tool_key == tool_key,
-            m.DirectAccessGrant.revoked_at.is_(None),
+            grant_counts(),
         )
     )
     return row
@@ -138,7 +140,7 @@ async def _session_is_members(db: AsyncSession, direct: DirectAccessRun) -> bool
 async def load_direct_access(
     db: AsyncSession, *, run: m.AgentRun | None, agent: m.Agent
 ) -> DirectAccessView:
-    """Read fresh for every call: a revoked grant, a lost seat or a system
+    """Read fresh for every call: a grant revoked or ended, a lost seat or a system
     disconnected since the last call is gone from this view. Never cache it
     for the run."""
     direct = direct_access_run(run, agent)

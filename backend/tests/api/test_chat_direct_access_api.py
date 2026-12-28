@@ -3,6 +3,7 @@ decides and revokes -- no seat needed."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from unittest.mock import patch
 
@@ -141,6 +142,32 @@ async def test_only_the_member_sees_decides_and_revokes(
             assert (await c.post(revoke, headers=eve)).status_code == 404
             assert (await c.post(revoke, headers=anna)).status_code == 204
             assert (await c.get(grants_url, headers=anna)).json() == []
+            assert (await c.post(revoke, headers=anna)).status_code == 404
+
+
+async def test_a_grant_that_ended_is_shown_nowhere_and_cannot_be_revoked(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            anna = _h(tenant, "anna")
+            main = (await c.get("/api/v1/copilot/main-session", headers=anna)).json()
+            offer_id, _run_id = await _seed(app_session, tenant, main["id"], main["agentId"])
+            url = f"/api/v1/chat/direct-access/approvals/{offer_id}/decision"
+            with patch("oc8.api.v1.chat_direct_access.publish_run"):
+                assert (await c.post(url, json={"decision": "approve"}, headers=anna)).is_success
+            grants_url = f"/api/v1/chat/sessions/{main['id']}/direct-access"
+            (given,) = (await c.get(grants_url, headers=anna)).json()
+            assert given["expiresAt"] is not None
+            async with app_session(tenant) as db:
+                row = await db.get(m.DirectAccessGrant, uuid.UUID(given["id"]))
+                assert row is not None
+                row.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
+            assert (await c.get(grants_url, headers=anna)).json() == []
+            assert (await c.get("/api/v1/chat/direct-access/approvals", headers=anna)).json() == []
+            revoke = f"{grants_url}/{given['id']}/revoke"
             assert (await c.post(revoke, headers=anna)).status_code == 404
 
 

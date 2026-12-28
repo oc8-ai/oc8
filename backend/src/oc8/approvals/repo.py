@@ -515,7 +515,7 @@ async def member_direct_access_cards(
     list to one conversation. Never another member's, from any seat, and
     never the department's own card."""
     from oc8.models.chat import ChatSession
-    from oc8.models.direct_access import DirectAccessGrant
+    from oc8.models.direct_access import DirectAccessGrant, grant_counts
 
     card_session = ApprovalRequest.payload["direct_access"]["session_id"].astext
     own_live_chat = (
@@ -529,7 +529,7 @@ async def member_direct_access_cards(
 
     live_grants = select(DirectAccessGrant.approval_id).where(
         DirectAccessGrant.member_id == member_id,
-        DirectAccessGrant.revoked_at.is_(None),
+        grant_counts(),
     )
     decided_by_member = (
         func.coalesce(ApprovalRequest.payload["direct_access"]["decider"].astext, "") == "member"

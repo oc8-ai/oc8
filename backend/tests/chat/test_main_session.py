@@ -12,25 +12,31 @@ from contextlib import asynccontextmanager
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.approvals import decide_approval, member_direct_access_cards
 from oc8.auth import get_identity_provider
-from oc8.chat.main import MainSessionKept, get_or_create_main_session
+from oc8.auth.principal import Principal
+from oc8.authz.scope import HumanActor, scope_for_principal
+from oc8.chat.main import MAIN_GRANT_TTL, MainSessionKept, get_or_create_main_session
 from oc8.chat.service import (
     _title_seed,
     delete_session,
     list_sessions,
     rename_session,
+    send_message,
 )
-from oc8.connections.direct_access import active_grants
+from oc8.connections.direct_access import active_grant, active_grants, load_direct_access
 from oc8.copilot.profile import offboard_member
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import (
     DirectOffice,
+    approved_offer,
+    chat_run,
     direct_office,
     grant,
 )
@@ -257,4 +263,152 @@ async def test_offboarding_removes_it(app_session: AppSessionFactory) -> None:
             .where(m.ChatMessage.session_id == row.id)
         )
         assert words == 0
+        assert await active_grants(db, session_id=row.id) == []
+
+
+# --- a grant in it has an end ------------------------------------------------------------
+
+
+async def _anna(db: AsyncSession, office: DirectOffice) -> HumanActor:
+    principal = Principal(subject=office.subject, tenant_id=office.tenant, role="member")
+    member, scope = await scope_for_principal(db, principal, upsert=True)
+    assert member is not None and member.id == office.member_id
+    return HumanActor(principal=principal, member=member, scope=scope)
+
+
+async def _allow(db: AsyncSession, office: DirectOffice, session_id: uuid.UUID) -> uuid.UUID:
+    """The person's yes to an offer in that conversation; the card's id."""
+    offer = await approved_offer(db, office, status="pending")
+    payload = dict(offer.payload)
+    payload["direct_access"] = {**payload["direct_access"], "session_id": str(session_id)}
+    offer.payload = payload
+    await db.flush()
+    await decide_approval(
+        db, offer, decision="approve", tenant_id=office.tenant, actor=await _anna(db, office)
+    )
+    return offer.id
+
+
+async def _end(db: AsyncSession, session_id: uuid.UUID) -> None:
+    """Its 24 hours are over."""
+    await db.execute(
+        update(m.DirectAccessGrant)
+        .where(m.DirectAccessGrant.chat_session_id == session_id)
+        .values(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+    )
+
+
+async def test_a_grant_in_it_is_gone_after_24_hours(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        card = await _allow(db, office, row.id)
+        (given,) = await active_grants(db, session_id=row.id)
+        assert MAIN_GRANT_TTL == dt.timedelta(hours=24)
+        assert given.expires_at is not None
+        left = given.expires_at - dt.datetime.now(dt.UTC)
+        assert dt.timedelta(hours=23, minutes=55) < left <= dt.timedelta(hours=24, minutes=5)
+        _msg, run = await send_message(
+            db, session=row, tenant_id=tenant, message="find it", originating_operator="anna"
+        )
+        assert run is not None and run.context["chat_mode"] == "act"
+        agent = await db.get(m.Agent, office.copilot_id)
+        assert agent is not None
+        assert "things" in (await load_direct_access(db, run=run, agent=agent)).granted
+        assert card in [
+            c.id for c in await member_direct_access_cards(db, member_id=office.member_id)
+        ]
+
+        await _end(db, row.id)
+        # The run that is under way, and the next one.
+        assert (await load_direct_access(db, run=run, agent=agent)).granted == {}
+        assert await active_grant(db, session_id=row.id, tool_key="things") is None
+        cards = await member_direct_access_cards(db, member_id=office.member_id)
+        assert card not in [c.id for c in cards]
+        _msg, after = await send_message(
+            db, session=row, tenant_id=tenant, message="and now?", originating_operator="anna"
+        )
+        assert after is not None and "chat_mode" not in after.context
+
+
+async def test_an_end_reached_within_one_transaction_counts(app_session: AppSessionFactory) -> None:
+    """A turn works for minutes in one transaction, whose `now()` stands still."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await grant(db, office)
+        started = await db.scalar(select(func.now()))
+        assert started is not None
+        await asyncio.sleep(0.05)
+        row.expires_at = started + dt.timedelta(milliseconds=10)
+        await db.flush()
+        assert await active_grants(db, session_id=office.session_id) == []
+
+
+async def test_after_its_end_the_person_can_allow_it_again(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        first = await _allow(db, office, row.id)
+        await _end(db, row.id)
+        second = await _allow(db, office, row.id)
+        (given,) = await active_grants(db, session_id=row.id)
+        assert given.approval_id == second != first
+        assert given.expires_at is not None and given.expires_at > dt.datetime.now(dt.UTC)
+        old = (
+            await db.execute(
+                select(m.DirectAccessGrant)
+                .where(m.DirectAccessGrant.approval_id == first)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+        # Closed at the moment it ended, not when somebody noticed.
+        assert old.revoked_at == old.expires_at
+
+
+async def test_a_grant_elsewhere_stays(app_session: AppSessionFactory, redis_url: str) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await _main(db, office)
+        await _allow(db, office, office.session_id)
+        (given,) = await active_grants(db, session_id=office.session_id)
+        assert given.expires_at is None
+
+
+async def test_a_card_that_is_open_when_the_grant_ends_can_still_be_answered(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        await _allow(db, office, row.id)
+        run = await chat_run(
+            db, office, state="waiting_for_approval", extra={"chat_session_id": str(row.id)}
+        )
+        held = await approved_offer(db, office, status="pending")
+        held.action_type = "tool_send"
+        info = {**held.payload["direct_access"], "session_id": str(row.id)}
+        held.payload = {
+            "direct_access": info,
+            "run_id": str(run.id),
+            "tool": "update_record",
+            "arguments": {"id": 7},
+        }
+        await db.flush()
+        await _end(db, row.id)
+        mine = await member_direct_access_cards(db, member_id=office.member_id)
+        assert held.id in [c.id for c in mine]
+        done = await decide_approval(
+            db, held, decision="approve", tenant_id=tenant, actor=await _anna(db, office)
+        )
+        assert done.approval.status == "approved" and done.resumed_run_id == run.id
+        # The yes is to the card; it opens no system again.
         assert await active_grants(db, session_id=row.id) == []

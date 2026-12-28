@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, Final
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -23,6 +23,7 @@ from oc8.agent.harness.stages.b_direct_access import DirectAccessView, offers_di
 from oc8.approvals import AgentNotOffered, AgentNotRunnable, EffectRefused, raise_approval
 from oc8.audit import append_event
 from oc8.audit.chain import lock_tenant_audit
+from oc8.chat.main import MAIN_GRANT_TTL
 from oc8.connections.access import (
     ConnectionRequired,
     ToolAccess,
@@ -152,6 +153,12 @@ async def _own_request(db: AsyncSession, *, direct: DirectAccessRun, run: m.Agen
     ):
         return ""
     return message.content.strip()
+
+
+async def _grant_hours(db: AsyncSession, *, session_id: uuid.UUID) -> int | None:
+    """After how many hours a yes in this conversation ends; None: with it."""
+    main = await db.scalar(select(m.ChatSession.main).where(m.ChatSession.id == session_id))
+    return int(MAIN_GRANT_TTL.total_seconds() // 3600) if main else None
 
 
 def _request_text(purpose: str, request: str) -> str:
@@ -324,6 +331,7 @@ async def execute_direct_access_tool(
     # which grants direct access and starts no agent. Only the chat card, which
     # can start one, asks "run it?" -- built from `direct_access.agents`.
     title = f"Oscar on behalf of {name}: read {label}"
+    hours = await _grant_hours(db, session_id=direct.session_id)
     title_de = f"Oscar im Auftrag von {name}: {label} lesen"
     approval = await raise_approval(
         db,
@@ -355,6 +363,7 @@ async def execute_direct_access_tool(
                 # what the card shows it will be handed.
                 "request": request,
                 "login_name": await _login_name(db, access, key),
+                **({"grant_hours": hours} if hours is not None else {}),
                 "agents": [
                     {
                         "id": str(match.agent_id),
@@ -419,12 +428,14 @@ async def direct_access_block(
     if not keys:
         return None
     declined = await _declined_keys(db, session_id=direct.session_id)
+    hours = await _grant_hours(db, session_id=direct.session_id)
+    lasts = "the rest of this conversation" if hours is None else f"the next {hours} hours"
     lines = [
         "Direct access: when no agent in the roster fits the person's request, you "
         "may offer to do it yourself through one of these connections with "
         "offer_direct_access(connection, purpose). Never call a connection's tool "
-        "before the person allowed it. Reading is then allowed for the rest of this "
-        "conversation; every change asks them again.",
+        f"before the person allowed it. Reading is then allowed for {lasts}; "
+        "every change asks them again.",
         "Connections (key | name | status):",
     ]
     for key in keys:
@@ -526,6 +537,8 @@ async def resolve_direct_access_approval(
     is woken and told. Raises EffectRefused (the caller rolls back) when the
     grant can no longer be given or the agent no longer be started.
 
+    In the main conversation the grant ends by itself (`MAIN_GRANT_TTL`).
+
     One grant at most: `decide_approval` holds the approval row locked and
     refuses a second decision, the conversation's offers are serialised here
     as the offer serialises them (`_lock_offers`), and the partial unique
@@ -576,6 +589,17 @@ async def resolve_direct_access_approval(
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")
             if await active_grant(db, session_id=session.id, tool_key=key) is None:
+                # One that ended by itself still holds the unique index.
+                await db.execute(
+                    update(m.DirectAccessGrant)
+                    .where(
+                        m.DirectAccessGrant.chat_session_id == session.id,
+                        m.DirectAccessGrant.tool_key == key,
+                        m.DirectAccessGrant.revoked_at.is_(None),
+                    )
+                    .values(revoked_at=m.DirectAccessGrant.expires_at)
+                    .execution_options(synchronize_session=False)
+                )
                 db.add(
                     m.DirectAccessGrant(
                         tenant_id=approval.tenant_id,
@@ -583,6 +607,9 @@ async def resolve_direct_access_approval(
                         member_id=member_id,
                         tool_key=key,
                         approval_id=approval.id,
+                        expires_at=(
+                            func.clock_timestamp() + MAIN_GRANT_TTL if session.main else None
+                        ),
                     )
                 )
                 await db.flush()

@@ -144,7 +144,8 @@ async def list_sessions(
 ) -> list[m.ChatSession]:
     """The member's chats, most recently active first. `pinned_first` lifts
     the main conversation, then pinned chats to the top -- the member's own
-    list only; a caller asking "which chat is current" (a messenger's next message) wants recency alone.
+    list only; a caller asking "which chat is current" (a messenger's next
+    message) wants recency alone.
 
     Ordinary chats only: a Live session (`kind='live'`) is the Live tab's,
     reached through its own route, never a chat in the list nor the one a
