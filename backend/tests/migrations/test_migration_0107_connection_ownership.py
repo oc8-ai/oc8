@@ -51,6 +51,12 @@ def _oauth(
     )
 
 
+def _take_back(conn: sa.Connection) -> None:
+    # It refers to a trigger with its creator (0201), and is gone when this one is reached.
+    conn.execute(sa.text("DROP TABLE world_watch_hit"))
+    _module().remove_connection_ownership(conn)  # type: ignore[attr-defined]
+
+
 def test_the_revision_follows_0106() -> None:
     module = _module()
     assert module.revision == "0107"  # type: ignore[attr-defined]
@@ -61,7 +67,7 @@ def test_existing_rows_stay_organisation_owned(pg_url: str) -> None:
     tenant = uuid.uuid4()
     engine = sa.create_engine(pg_url)
     with engine.connect() as conn:
-        _module().remove_connection_ownership(conn)  # type: ignore[attr-defined]
+        _take_back(conn)
         conn.execute(
             sa.text(
                 "INSERT INTO oauth_connection (id, tenant_id, provider, account_label, scopes, "
@@ -149,7 +155,7 @@ def test_downgrade_drops_personal_rows_and_the_round_trip_works(pg_url: str) -> 
         _oauth(conn, tenant, "shared@acme.test", anna)
         _credential(conn, tenant, "Odoo")
         _credential(conn, tenant, "Odoo", anna)
-        _module().remove_connection_ownership(conn)  # type: ignore[attr-defined]
+        _take_back(conn)
         left = conn.execute(
             sa.text(
                 "SELECT count(*) FROM oauth_connection WHERE tenant_id = :t AND account_label = "

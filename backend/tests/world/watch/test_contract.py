@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import traceback
 import uuid
 from typing import Any
 
@@ -24,14 +25,14 @@ _THING: dict[str, Any] = {
     "target": "0",
     "entity": "partner",
     "record_id": "7",
-    "events": ["status_changed", "created", "created"],
+    "events": ["ticket:status_changed", "invoice:created", "ticket:created", "ticket:created"],
     "since": _SINCE.isoformat(),
 }
 _LIST: dict[str, Any] = {
     "kind": "list",
     "list_kind": "ticket",
     "open_only": True,
-    "events": ["created"],
+    "events": ["ticket:created"],
     "link_kind": "deal",
     "link_open": True,
     "since": _SINCE,
@@ -41,13 +42,13 @@ _LIST: dict[str, Any] = {
 def test_a_watch_on_a_thing_and_on_a_list() -> None:
     assert WatchOn.parse(_THING) == WatchOn(
         kind="thing",
-        events=("created", "status_changed"),
+        events=(("invoice", "created"), ("ticket", "created"), ("ticket", "status_changed")),
         since=_SINCE,
         record_ref=("x", "0", "partner", "7"),
     )
     assert WatchOn.parse(_LIST) == WatchOn(
         kind="list",
-        events=("created",),
+        events=(("ticket", "created"),),
         since=_SINCE,
         list_kind="ticket",
         open_only=True,
@@ -60,8 +61,9 @@ def test_a_watch_on_a_thing_and_on_a_list() -> None:
 def test_it_is_kept_in_a_trigger_and_read_again(given: dict[str, Any]) -> None:
     on = WatchOn.parse(given)
     assert WatchOn.parse(json.loads(json.dumps(on.as_config()))) == on
-    # A hit is compared and counted, so it can be a key.
-    assert len({Hit(on, uuid.UUID(int=1), ("x", "0", "partner", "7"), _SINCE)}) == 1
+    # Two watches on the same are told apart.
+    event, record = uuid.UUID(int=1), ("x", "0", "partner", "7")
+    assert len({Hit(uuid.UUID(int=of), on, event, record, _SINCE) for of in (2, 3)}) == 2
 
 
 @pytest.mark.parametrize(
@@ -75,9 +77,13 @@ def test_it_is_kept_in_a_trigger_and_read_again(given: dict[str, Any]) -> None:
         {**_THING, "list_kind": "ticket"},
         {**_THING, "open_only": True},
         {**_THING, "events": []},
-        {**_THING, "events": "created"},
-        {**_THING, "events": ["renamed"]},
-        {**_THING, "events": [["created"]]},
+        {**_THING, "events": "ticket:created"},
+        {**_THING, "events": ["created"]},
+        {**_THING, "events": ["ticket:renamed"]},
+        {**_THING, "events": ["No kind:created"]},
+        {**_THING, "events": ["ticket:created", None]},
+        {**_THING, "events": [["ticket", "created"]]},
+        {**_LIST, "events": ["ticket:created", "invoice:created"]},
         {**_THING, "since": None},
         {**_THING, "since": "2026-12-01T09:00:00"},
         {**_THING, "since": "soon"},
@@ -88,10 +94,33 @@ def test_it_is_kept_in_a_trigger_and_read_again(given: dict[str, Any]) -> None:
         {**_LIST, "link_kind": None},
     ],
 )
-def test_what_is_no_watch_is_refused_without_quoting_it(given: dict[str, Any]) -> None:
+def test_what_is_no_watch_is_refused(given: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        WatchOn.parse(given)
+
+
+_MARK = "MARK 77"
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {**_THING, "record_id": _MARK, "list_kind": "ticket"},
+        {**_THING, "record_id": _MARK, "events": []},
+        {**_THING, "record_id": [_MARK]},
+        {**_THING, "kind": _MARK},
+        {**_THING, "events": [_MARK]},
+        {**_THING, "since": _MARK},
+        {**_LIST, "record_id": _MARK},
+        {**_LIST, "list_kind": _MARK},
+        {**_LIST, "link_kind": _MARK},
+        {**_LIST, "link_open": _MARK},
+    ],
+)
+def test_a_refusal_quotes_nothing_of_it(given: dict[str, Any]) -> None:
     with pytest.raises(ValueError) as refused:
         WatchOn.parse(given)
-    assert "ticket" not in str(refused.value) and "renamed" not in str(refused.value)
+    assert _MARK not in "".join(traceback.format_exception(refused.value))
 
 
 def test_the_catalogue_has_the_event_in_both_languages() -> None:
@@ -126,7 +155,7 @@ def test_what_is_asked_for_when_making_one() -> None:
         {
             "listKind": "ticket",
             "openOnly": True,
-            "events": ["created"],
+            "events": [{"kind": "ticket", "what": "created"}],
             "link": {"kind": "deal", "open": True},
             "ownLogin": True,
         }
@@ -137,16 +166,22 @@ def test_what_is_asked_for_when_making_one() -> None:
         True,
         True,
     )
-    thing = {"refId": ref, "events": ["paid"]}
+    paid = {"kind": "invoice", "what": "paid"}
+    thing = {"refId": ref, "events": [paid]}
+    assert WorldWatchCreateDTO.model_validate(thing).model_dump(by_alias=True)["events"] == [paid]
     assert WorldWatchCreateDTO.model_validate(thing).own_login is False
     WorldWatchCreateDTO.model_validate({**thing, "agentId": agent, "task": "Look"})
     for wrong in (
-        {"events": ["paid"]},
+        {"events": [paid]},
+        {"listKind": "ticket", "events": [paid]},
+        {**thing, "events": ["paid"]},
+        {**thing, "events": [{"kind": "invoice"}]},
         {**thing, "listKind": "ticket"},
         {**thing, "openOnly": True},
         {**thing, "events": []},
-        {**thing, "events": ["renamed"]},
+        {**thing, "events": [{"kind": "invoice", "what": "renamed"}]},
         {**thing, "agentId": agent},
+        {**thing, "agentId": agent, "task": "Look", "ownLogin": True},
         {**thing, "task": "Look"},
         {**thing, "name": "n" * 201},
     ):

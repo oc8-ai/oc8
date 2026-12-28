@@ -77,7 +77,7 @@ _OVERRIDES: dict[tuple[str, str], Any] = {
     # On a list, and what fits it is of the watch, not of a trigger as well.
     ("world_watch", "kind"): "list",
     ("world_watch", "list_kind"): "company",
-    ("world_watch", "events"): ["created"],
+    ("world_watch", "events"): ["company:created"],
     ("world_watch_hit", "trigger_id"): None,
 }
 
@@ -114,7 +114,8 @@ async def _allowed_values(db: AsyncSession) -> dict[tuple[str, str], str]:
 
 
 async def _foreign_keys(db: AsyncSession) -> dict[tuple[str, str], str]:
-    """(child table, child column) -> parent table, for every FK column."""
+    """(child table, child column) -> parent table, for every FK column that
+    holds an id of the parent, and not what else a key of two columns compares."""
     rows = (
         await db.execute(
             text(
@@ -123,9 +124,11 @@ async def _foreign_keys(db: AsyncSession) -> dict[tuple[str, str], str]:
                 FROM pg_constraint c
                 JOIN pg_class child ON child.oid = c.conrelid
                 JOIN pg_class parent ON parent.oid = c.confrelid
-                JOIN LATERAL unnest(c.conkey) AS k(attnum) ON true
+                JOIN LATERAL unnest(c.conkey, c.confkey) AS k(attnum, there) ON true
                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
-                WHERE c.contype = 'f' AND c.connamespace = current_schema()::regnamespace
+                JOIN pg_attribute b ON b.attrelid = c.confrelid AND b.attnum = k.there
+                WHERE c.contype = 'f' AND b.attname = 'id'
+                  AND c.connamespace = current_schema()::regnamespace
                 """
             )
         )
