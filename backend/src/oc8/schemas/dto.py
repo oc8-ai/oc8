@@ -4321,6 +4321,8 @@ class WorldWatchCreateDTO(CamelModel):
             raise ValueError("an agent is started with a task")
         if self.own_login and self.agent_id is not None:
             raise ValueError("an agent is never started by what the own login shows")
+        if self.name is not None and ("\0" in self.name or not self.name.strip()):
+            raise ValueError("a name has words")
         return self
 
 

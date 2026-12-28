@@ -181,9 +181,11 @@ async def offboard_member(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: 
     await delete_member_skills(db, tenant_id=tenant_id, member_id=member_id)
     await delete_member_notes(db, tenant_id=tenant_id, member_id=member_id)
     await delete_member_projects(db, tenant_id=tenant_id, member_id=member_id)
-    from oc8.world.own.gone import forget_member
+    from oc8.world.own import gone
+    from oc8.world.watch import store as watches
 
-    await forget_member(db, tenant_id=tenant_id, member_id=member_id)
+    await gone.forget_member(db, tenant_id=tenant_id, member_id=member_id)
+    await watches.forget_member(db, tenant_id=tenant_id, member_id=member_id)
     from oc8.batches.driver import cancel_member_batches
 
     # Every row of a batch acts as its creator: none runs once they are gone.

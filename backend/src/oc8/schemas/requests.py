@@ -1683,6 +1683,14 @@ class WriteWorldNoteRequest(CamelModel):
     shared_from: Literal["appointment", "mail", "chat"] | None = None
 
 
+class ChangeWorldWatchRequest(CamelModel):
+    """Taking back that the own login may be asked for it. Allowed it is when it is made."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    own_login: Literal[False]
+
+
 class CorrectWorldRequest(CamelModel):
     """Two records of the map are the same thing, or are not."""
 

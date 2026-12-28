@@ -718,6 +718,17 @@ async def spot(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Spot |
     return Spot(ref, _named(sight, ref), _card(sight, ref), _marks(sight, [ref]))
 
 
+async def cards(db: AsyncSession, sight: WorldSight, names: Collection[Name]) -> dict[Name, Card]:
+    """Those of these records the asker sees: one that is hidden is missing, as one that is
+    gone is."""
+    await looked(db, sight)
+    refs = await _refs_named(db, sight, names)
+    seen = await visible_refs(db, sight, [ref.id for ref in refs])
+    # Two connections may read one record.
+    at = {_named(sight, seen[ref.id]): seen[ref.id] for ref in reversed(refs) if ref.id in seen}
+    return {name: _card(sight, ref) for name, ref in at.items()}
+
+
 async def as_note(db: AsyncSession, sight: WorldSight, row: m.WorldNote, at: Spot) -> Note:
     """A note at this record, as the asker sees it. Asks no system."""
     [told], _ = await _told_notes(db, sight, [row], [at.ref])
@@ -746,20 +757,14 @@ async def shared_notes(
     are told as if the map had nothing."""
     rows = await notes.own_shared(db, sight, after=after, limit=MOST_NOTES + 1)
     page = rows[:MOST_NOTES]
-    at: dict[Name, SeenRef] = {}
-    if with_map:
-        await looked(db, sight)
-        refs = await _refs_named(db, sight, [notes.record_of(one) for one in page])
-        seen = await visible_refs(db, sight, [ref.id for ref in refs])
-        # Two connections may read one record.
-        at = {_named(sight, seen[ref.id]): seen[ref.id] for ref in reversed(refs) if ref.id in seen}
+    at = await cards(db, sight, [notes.record_of(one) for one in page]) if with_map else {}
     told = [
         SharedNote(
             id=one.id,
             text=one.text,
             shared_from=one.shared_from or "",
             created_at=one.created_at,
-            thing=_card(sight, ref) if (ref := at.get(notes.record_of(one))) else None,
+            thing=at.get(notes.record_of(one)),
         )
         for one in page
     ]
@@ -1772,6 +1777,7 @@ __all__ = [
     "Thing",
     "Way",
     "as_note",
+    "cards",
     "changes",
     "history",
     "links",
