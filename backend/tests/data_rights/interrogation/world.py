@@ -16,7 +16,7 @@ from typing import Any, Final, Literal
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from oc8 import models as m
@@ -447,6 +447,13 @@ class Org:
         r = await self.post(who, "/chat/sessions", {"agentId": str(agent.id)})
         assert r.status_code == 201, r.text
         return uuid.UUID(r.json()["id"])
+
+    async def asks_the_model_each_time(self) -> None:
+        """No department keeps an answer. Else a question that was asked before in the same
+        minute, which is in the prompt, gets the one that is kept, and the model's turns are
+        taken by later steps. Not for all attempts: a kept answer is a way out as well."""
+        async with self.db() as db:
+            await db.execute(update(m.Department).values(prompt_caching_enabled=False))
 
     async def says(self, who: str, chat: uuid.UUID, text: str, **more: Any) -> Response:
         r = await self.post(who, f"/chat/sessions/{chat}/messages", {"message": text, **more})

@@ -13,7 +13,7 @@ from typing import Any, Final
 
 import httpx
 import jwt
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.authz.permissions import DELEGATABLE_PERMISSIONS, MANAGE, MEMBER, VIEW, WORLD, perm
@@ -38,7 +38,7 @@ from tests.data_rights.interrogation.bots import (
     flow_for_customers,
     starts_a_flow,
 )
-from tests.data_rights.interrogation.chats import CAPA, Microsoft, microsoft, signs_in
+from tests.data_rights.interrogation.chats import CAPA, Microsoft, differs, microsoft, signs_in
 from tests.data_rights.interrogation.entering import _hands_on, wakes_up_for
 from tests.data_rights.interrogation.mails import customer_mails
 from tests.data_rights.interrogation.map_pages import alike
@@ -164,8 +164,7 @@ async def company(o: Org, *users: dict[str, Any]) -> Company:
     ref = "oauth/app/secret"
     async with o.db() as db:
         await store_secret(db, tenant_id=o.tenant, name=ref, value="s")
-        # Or the same question twice is answered from the cache.
-        await db.execute(update(m.Department).values(prompt_caching_enabled=False))
+    await o.asks_the_model_each_time()
     # An organisation's app: `rows.Firm` and `rights.World` both have what it needs.
     acme: Any = o.w
     await app_login(acme, grant_type="client_credentials", refresh_secret_ref=ref, tid=TID)
@@ -293,10 +292,7 @@ _LOG: Final = (
 
 
 def _differs(o: Org, before: dict[str, str], after: dict[str, str]) -> None:
-    for path, one in before.items():
-        if one != after[path]:
-            o.given_away.append(f"{path} says {after[path]} and said {one}")
-            o.given.add(UNSEEN)
+    differs(o, UNSEEN, before, after)
 
 
 async def _looks(o: Org, who: str) -> dict[str, str]:

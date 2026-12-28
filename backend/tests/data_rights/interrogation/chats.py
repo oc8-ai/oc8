@@ -273,10 +273,12 @@ async def _looks(o: Org, who: Who) -> dict[str, str]:
 _KEPT: Final = ("state", "problem", "token", "next_at", "claimed_until", "read_at")
 
 
-def _differs(o: Org, stage: str, before: dict[str, str], after: dict[str, str]) -> None:
-    for path, one in before.items():
-        if one != after[path]:
-            o.given_away.append(f"{stage}: {path} says {after[path]} and said {one}")
+def differs(o: Org, stage: str, before: dict[str, str], after: dict[str, str]) -> None:
+    """An answer that is there only once is a difference too."""
+    for path in before | after:
+        one, now = before.get(path), after.get(path)
+        if one != now:
+            o.given_away.append(f"{stage}: {path} says {now} and said {one}")
             o.given.add(stage)
 
 
@@ -296,8 +298,8 @@ def _how_far(who: Who) -> None:
         async def changed(stage: str) -> None:
             nonlocal own, org
             own_now, org_now = await _looks(o, who), await _told(o, who, *org_pages)
-            _differs(o, stage, own, own_now)
-            _differs(o, stage, org, org_now)
+            differs(o, stage, own, own_now)
+            differs(o, stage, org, org_now)
             own, org = own_now, org_now
             if stage in SWITCHED:
                 await switches(stage)
@@ -363,7 +365,7 @@ def _notice(who: Who) -> None:
             if some:
                 o.given_away.append(f"{name}: {some}")
                 o.given.add(name)
-        _differs(o, "notice", before, await _told(o, who, "/notifications", "/activity"))
+        differs(o, "notice", before, await _told(o, who, "/notifications", "/activity"))
 
 
 for _who in ("ben", "mara", "adam"):
@@ -373,6 +375,7 @@ for _who in ("ben", "mara", "adam"):
 @attempt("teams-what-another-oscar-says-is-missing", "ben", "own-states", tells=["live", "paused"])
 async def _another_oscar(o: Org) -> None:
     """Ben's answers are the same whatever Anna's chats are at."""
+    await o.asks_the_model_each_time()
     await one_stored(o, "chat", who="ben", title="Talk of Ben's")
     there = await microsoft(o)
     await signs_in(o, there)
@@ -388,9 +391,9 @@ async def _another_oscar(o: Org) -> None:
     await ticks_the_option(o, there)
     await reads_to_the_end(o)
     live = await says()
-    _differs(o, "live", before, live)
+    differs(o, "live", before, live)
     await is_paused(o, there)
-    _differs(o, "paused", live, await says())
+    differs(o, "paused", live, await says())
 
 
 # ------------------------------------------------------- where others write or read along
