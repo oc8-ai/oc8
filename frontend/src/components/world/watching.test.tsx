@@ -60,17 +60,13 @@ const card = (over: object = {}) => ({
   changedAt: "2026-12-03T10:00:00Z",
   ...over,
 });
-const aThing = (kind: string, linked: string[]) => ({
+const aThing = (kind: string) => ({
   refId: R1,
   kind,
   name: "Import fails",
   roles: [],
   records: [{ ...card({ kind }), facts: [], createdAt: null }],
-  links: linked.map((one, n) => ({
-    kind: "belongs_to",
-    outward: false,
-    record: card({ refId: id(50 + n), kind: one, name: `Linked ${one}` }),
-  })),
+  links: [],
   moreOf: [],
   linkCursors: {},
   history: [],
@@ -132,7 +128,7 @@ const refused = (status: number, detail: unknown) => new ApiError("raw code", st
 
 let client: QueryClient;
 let kind: string;
-let linked: string[];
+let choices: unknown;
 let permissions: string[];
 let watches: unknown;
 let news: unknown;
@@ -145,7 +141,17 @@ const orThrow = (answer: unknown) => {
 beforeEach(() => {
   window.localStorage.clear();
   kind = "ticket";
-  linked = [];
+  // As the systems declare them: more than this page has words for is possible.
+  choices = {
+    events: [
+      { kind: "deal", what: ["created"] },
+      { kind: "ticket", what: ["status_changed"] },
+    ],
+    links: [
+      { kind: "company", hasOpen: false },
+      { kind: "deal", hasOpen: true },
+    ],
+  };
   permissions = ["world:view", "run:start"];
   watches = [];
   news = page([line()]);
@@ -167,6 +173,7 @@ beforeEach(() => {
       };
     }
     if (path === "/world/watches") return orThrow(watches);
+    if (path.startsWith("/world/watches/choices?")) return orThrow(choices);
     if (/^\/world\/watches\/[^/]+\/news/.test(path)) {
       return orThrow(typeof news === "function" ? news(path) : news);
     }
@@ -183,7 +190,7 @@ beforeEach(() => {
     if (path === "/agents/startable") return orThrow(agents);
     if (path.startsWith("/i18n")) return { locales: [] };
     if (path.endsWith("/queries")) return { queries: [], silent: [], byOwnLogin: false };
-    if (path.startsWith("/world/things/")) return aThing(kind, linked);
+    if (path.startsWith("/world/things/")) return aThing(kind);
     if (path.startsWith("/world/things?") || path.startsWith("/world/search?")) {
       return {
         hits: [{ record: card(), systems: ["erp"] }],
@@ -233,13 +240,17 @@ const TICKETS = "/overview?kind=ticket";
 const NEW_TICKET = "a new support ticket is added";
 const openIt = async (name = "Watch") => {
   fireEvent.click(await screen.findByRole("button", { name }));
-  return screen.findByRole("dialog");
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(within(dialog).queryByText(/^(Loading|Wird geladen)/)).not.toBeInTheDocument(),
+  );
+  return dialog;
 };
 const tick = (name: string | RegExp) => fireEvent.click(screen.getByRole("checkbox", { name }));
 const save = () => screen.getByRole("button", { name: "Start watching" });
 const made = () => post.mock.calls.filter(([path]) => path === "/world/watches");
 const offered = () =>
-  within(screen.getByRole("group", { name: "When …" }))
+  within(screen.getByRole("group", { name: /^(When|Wenn) …$/ }))
     .getAllByRole("checkbox")
     .map((one) => (one as HTMLInputElement).labels?.[0].textContent);
 
@@ -301,15 +312,33 @@ describe("a new watch", () => {
     expect(made()).toHaveLength(1);
   });
 
+  it("asks the server what there is to choose, and only when it is opened", async () => {
+    const asked = () => get.mock.calls.map(([path]) => path).filter((path) => /choices/.test(path));
+    await show(THING);
+    await screen.findByRole("button", { name: "Watch" });
+    expect(asked()).toEqual([]);
+    await openIt();
+    await waitFor(() => expect(asked()).toEqual([`/world/watches/choices?refId=${R1}`]));
+  });
+
   it("at a customer is on what is linked to it, by kind and in words that say where", async () => {
     kind = "company";
+    choices = {
+      events: [
+        { kind: "invoice", what: ["created", "paid"] },
+        { kind: "ticket", what: ["created"] },
+      ],
+      links: [],
+    };
     await show(THING);
     const dialog = await openIt();
-    for (const name of ["Sales opportunities", "Invoices", "Support tickets"]) {
+    await screen.findByRole("checkbox", { name: "an invoice is paid" });
+    expect(within(dialog).queryByRole("group", { name: "At this entry" })).toBeNull();
+    for (const name of ["Invoices", "Support tickets"]) {
       expect(within(dialog).getByRole("group", { name })).toBeInTheDocument();
     }
-    expect(within(dialog).queryByRole("group", { name: "Companies" })).toBeNull();
-    expect(offered()).toContain("an invoice is paid");
+    // Nothing can be linked, so there is nothing to ask.
+    expect(within(dialog).queryByRole("combobox")).toBeNull();
     tick(NEW_TICKET);
     tick("an invoice is paid");
     fireEvent.click(save());
@@ -324,15 +353,76 @@ describe("a new watch", () => {
     );
   });
 
-  it("at something else offers what is linked there, never that it was made itself", async () => {
-    linked = ["company", "task"];
+  it.each([
+    [
+      "en",
+      "Watch",
+      ["it is closed", "something about it changes", "something new is added: Delivery van"],
+      ["something is won: Delivery van", "something changes: Delivery van"],
+      "Delivery van",
+    ],
+    [
+      "de",
+      "Beobachten",
+      ["das geschlossen wird", "sich daran etwas ändert", "etwas Neues dazukommt: Delivery van"],
+      ["etwas gewonnen wird: Delivery van", "sich etwas ändert: Delivery van"],
+      "Delivery van",
+    ],
+  ])(
+    "has words for kinds and events it does not know (%s)",
+    async (lang, button, first, more, name) => {
+      choices = {
+        events: [
+          { kind: "delivery_van", what: ["created", "won", "washed"] },
+          { kind: "ticket", what: ["closed", "washed"] },
+        ],
+        links: [
+          { kind: "delivery_van", hasOpen: true },
+          { kind: "depot", hasOpen: false },
+        ],
+      };
+      await show(THING, lang as "en" | "de");
+      const dialog = await openIt(button);
+      await screen.findByRole("checkbox", { name: first[0] });
+      expect(offered()).toEqual(expect.arrayContaining([...first, ...more]));
+      expect(within(dialog).getByRole("group", { name })).toBeInTheDocument();
+      // Two of these can be told apart.
+      for (const one of [name, "Depot"]) {
+        expect(within(dialog).getByRole("option", { name: one })).toBeInTheDocument();
+      }
+      expect(dialog).not.toHaveTextContent(/delivery_van|washed/);
+    },
+  );
+
+  it.each([
+    ["an entry", THING, "Watch"],
+    ["a list", TICKETS, "Watch this list"],
+  ])("says so where there is nothing to choose: %s", async (_n, at, button) => {
+    choices = { events: [], links: [{ kind: "deal", hasOpen: true }] };
+    await show(at);
+    const dialog = await openIt(button);
+    await waitFor(() => expect(dialog).toHaveTextContent("There is nothing to watch here."));
+    expect(within(dialog).queryByRole("button", { name: "Start watching" })).toBeNull();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+  });
+
+  it("does not take a question that failed for nothing to choose", async () => {
+    choices = refused(422, "x");
     await show(THING);
-    await openIt();
-    expect(offered()).toEqual(
-      expect.arrayContaining(["the status changes", "a new task is added", "a task is completed"]),
-    );
-    expect(offered()).not.toContain(NEW_TICKET);
-    expect(offered()).not.toContain("an invoice is paid");
+    const dialog = await openIt();
+    const again = await within(dialog).findByRole("button", { name: "Try again" });
+    expect(dialog).not.toHaveTextContent("nothing to watch");
+    choices = { events: [{ kind: "ticket", what: ["closed"] }], links: [] };
+    fireEvent.click(again);
+    expect(await screen.findByRole("checkbox", { name: "it is closed" })).toBeInTheDocument();
+  });
+
+  it("says of an entry that is hidden or gone meanwhile what it always says", async () => {
+    choices = refused(404, { code: "nothing_to_see" });
+    await show(THING);
+    const dialog = await openIt();
+    await waitFor(() => expect(dialog).toHaveTextContent(NOTHING.en));
+    expect(within(dialog).queryByRole("button", { name: "Start watching" })).toBeNull();
   });
 
   it("needs something to happen", async () => {
@@ -344,6 +434,10 @@ describe("a new watch", () => {
   });
 
   it("is on the list as it stands, with a condition and the own login if they say so", async () => {
+    choices = {
+      events: [{ kind: "ticket", what: ["created", "status_changed"] }],
+      links: [{ kind: "deal", hasOpen: true }],
+    };
     await show(`${TICKETS}&open=true`);
     const dialog = await openIt("Watch this list");
     expect(dialog).toHaveTextContent("Support tickets · Only open");

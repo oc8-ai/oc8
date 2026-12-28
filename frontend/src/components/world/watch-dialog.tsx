@@ -21,23 +21,28 @@ import { useMaySomewhere } from "@/lib/governance-hooks";
 import { useStartableAgents } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { isUnclear } from "@/lib/world-map-api";
-import { useNewWatch, type WatchEvent, type WatchLink } from "@/lib/world-watch-api";
+import {
+  useNewWatch,
+  useWatchChoices,
+  type WatchChoices,
+  type WatchEvent,
+  type WatchLink,
+} from "@/lib/world-watch-api";
 import { NobodyToAsk, WhatToDo, WhichAgent } from "./commission-dialog";
 import { Note } from "./thing-parts";
 import {
   eventGroups,
   listText,
+  watchedKind,
+  watchedKinds,
   watchEventText,
   type EventGroup,
   type WatchTarget,
 } from "./watch-texts";
 import {
   busyText,
-  canBeOpen,
   heldUpText,
   inOrder,
-  kindName,
-  kindsLabel,
   nothingText,
   problemText,
   recordName,
@@ -91,21 +96,21 @@ function targetText(target: WatchTarget, t: T): string {
 
 export function WatchDialog({
   target,
-  kinds,
   open,
   onOpenChange,
 }: {
   target: WatchTarget;
-  /** Those the person may see. */
-  kinds: string[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const t = useT();
   const mayStart = useMaySomewhere()("run:start");
-  const groups = eventGroups(target, kinds);
+  const at = target.on === "thing" ? { refId: target.refId } : { listKind: target.listKind };
+  const choices = useWatchChoices(at, open);
+  const groups = choices.data ? eventGroups(target, choices.data) : [];
   const [chosen, setChosen] = useState<string[]>([]);
-  const [link, setLink] = useState<WatchLink | null>(null);
+  const [wished, setLink] = useState<WatchLink | null>(null);
+  const link = choices.data?.links.some((one) => one.kind === wished?.kind) ? wished : null;
   const [byAgent, setByAgent] = useState(false);
   const startsAgent = byAgent && mayStart;
   const [ownLogin, setOwnLogin] = useState(false);
@@ -185,10 +190,19 @@ export function WatchDialog({
         </DialogHeader>
         {madeId !== null ? (
           <Made id={madeId} onClose={close} />
+        ) : !choices.data || groups.length === 0 ? (
+          <NoChoice choices={choices} />
         ) : (
           <form onSubmit={(event) => void submit(event)} className="min-w-0 space-y-4">
             <When groups={groups} chosen={chosen} onChange={setChosen} />
-            <OnlyWhile target={target} kinds={kinds} link={link} onChange={setLink} />
+            {choices.data.links.length > 0 && (
+              <OnlyWhile
+                target={target}
+                links={choices.data.links}
+                link={link}
+                onChange={setLink}
+              />
+            )}
             {mayStart && (
               <Group legend={t("Then …", "Dann …")}>
                 <Tick
@@ -278,6 +292,33 @@ export function WatchDialog({
   );
 }
 
+/** While what there is to choose is read, when that failed, and where there is nothing. */
+function NoChoice({ choices }: { choices: ReturnType<typeof useWatchChoices> }) {
+  const t = useT();
+  if (choices.data) {
+    return (
+      <p className="text-sm">
+        {t(
+          "There is nothing to watch here. No connected system reports news of this.",
+          "Hier gibt es nichts zu beobachten. Kein angebundenes System meldet dazu Neues.",
+        )}
+      </p>
+    );
+  }
+  if (!choices.isError || choices.isFetching) {
+    return <LoadingLine text={heldUpText(choices, t) ?? undefined} />;
+  }
+  const silent = silentIn(choices.error);
+  return refusalCode(choices.error) === "nothing_to_see" && silent.length === 0 ? (
+    <p className="text-sm">{nothingText(t)}</p>
+  ) : (
+    <LoadFailed
+      onRetry={() => void choices.refetch()}
+      text={silent.length > 0 ? `${nothingText(t)} ${silentText(silent, t)}` : undefined}
+    />
+  );
+}
+
 function Group({ legend, children }: { legend: string; children: ReactNode }) {
   return (
     <fieldset className="min-w-0 space-y-1">
@@ -345,7 +386,7 @@ function When({
         : groups.map((group) => {
             const title = group.own
               ? t("At this entry", "Bei diesem Eintrag")
-              : kindsLabel(group.kind, t);
+              : watchedKinds(group.kind, t);
             return (
               <div key={group.kind} role="group" aria-label={title} className="pt-1">
                 <p className="text-xs text-muted-foreground">{title}</p>
@@ -359,17 +400,18 @@ function When({
 
 function OnlyWhile({
   target,
-  kinds,
+  links,
   link,
   onChange,
 }: {
   target: WatchTarget;
-  kinds: string[];
+  links: WatchChoices["links"];
   link: WatchLink | null;
   onChange: (link: WatchLink | null) => void;
 }) {
   const t = useT();
   const id = useId();
+  const canBeOpen = (kind: string) => links.some((one) => one.kind === kind && one.hasOpen);
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium">
@@ -392,9 +434,9 @@ function OnlyWhile({
         className="h-9 w-full min-w-0 rounded-md border border-input bg-panel px-2 text-base focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:text-sm"
       >
         <option value="">{t("No condition", "Keine Bedingung")}</option>
-        {inOrder(kinds).map((kind) => (
+        {inOrder(links.map((one) => one.kind)).map((kind) => (
           <option key={kind} value={kind}>
-            {kindName(kind, t)}
+            {watchedKind(kind, t)}
           </option>
         ))}
       </select>

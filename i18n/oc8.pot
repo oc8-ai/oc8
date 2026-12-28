@@ -584,6 +584,9 @@ msgstr ""
 msgid "A start data field…"
 msgstr ""
 
+msgid "a status changes: {kind}"
+msgstr ""
+
 msgid "A system cannot report amounts, so it cannot take an amount limit."
 msgstr ""
 
@@ -5222,6 +5225,9 @@ msgstr ""
 msgid "it is cancelled"
 msgstr ""
 
+msgid "it is closed"
+msgstr ""
+
 msgid "it is completed"
 msgstr ""
 
@@ -5247,6 +5253,9 @@ msgid "It is then gone for everybody. This cannot be taken back."
 msgstr ""
 
 msgid "It is then gone for everybody. This does not reach answers already given, what an agent has remembered, and older backups."
+msgstr ""
+
+msgid "it is won"
 msgstr ""
 
 msgid "it names a system or action this agent does not have."
@@ -9623,16 +9632,43 @@ msgstr ""
 msgid "something"
 msgstr ""
 
+msgid "something about it changes"
+msgstr ""
+
 msgid "Something changed"
 msgstr ""
 
 msgid "Something changed meanwhile. Please review again."
 msgstr ""
 
+msgid "something changes: {kind}"
+msgstr ""
+
+msgid "something is cancelled: {kind}"
+msgstr ""
+
+msgid "something is closed: {kind}"
+msgstr ""
+
+msgid "something is completed: {kind}"
+msgstr ""
+
+msgid "something is confirmed: {kind}"
+msgstr ""
+
 msgid "Something is missing in the login. Complete it under Connections."
 msgstr ""
 
+msgid "something is paid: {kind}"
+msgstr ""
+
+msgid "something is won: {kind}"
+msgstr ""
+
 msgid "Something may still be missing here."
+msgstr ""
+
+msgid "something new is added: {kind}"
 msgstr ""
 
 msgid "Something new since {when}"
@@ -11052,6 +11088,9 @@ msgid "There is no preview for this type of file."
 msgstr ""
 
 msgid "There is no system to connect here."
+msgstr ""
+
+msgid "There is nothing to watch here. No connected system reports news of this."
 msgstr ""
 
 msgid "There may be more in {system}."

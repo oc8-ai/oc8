@@ -580,6 +580,8 @@ test("sharing a sentence out of a mail fits the phone, also while an entry is se
   expect(await overflowing(tab)).toEqual([]);
 });
 
+/** As long as the word of a system for its kind can be. */
+const LONG_KIND = "maintenance_agreement_for_pumps";
 const WATCHES = [
   { on: { kind: "thing", record: WORLD_CARD, listKind: null }, state: "on", name: LONG },
   { on: { kind: "list", record: null, listKind: "ticket" }, state: "on", name: null },
@@ -609,7 +611,20 @@ const mayStart = (): Record<string, Fixture> => {
 test("making a watch at an entry fits the phone, and its button can be reached", async ({
   page: tab,
 }) => {
-  await signedInWithMockApi(tab, { ...mayStart(), "/agents/startable": [] });
+  await signedInWithMockApi(tab, {
+    ...mayStart(),
+    "/agents/startable": [],
+    "/world/watches/choices": {
+      events: [
+        { kind: "ticket", what: ["created", "status_changed"] },
+        { kind: LONG_KIND, what: ["created", "status_changed", "closed"] },
+      ],
+      links: [
+        { kind: "company", hasOpen: false },
+        { kind: LONG_KIND, hasOpen: true },
+      ],
+    },
+  });
   await tab.goto(`/overview/${WORLD_THING.refId}`);
   await tab.getByRole("button", { name: "Watch", exact: true }).click();
   const dialog = tab.getByRole("dialog");

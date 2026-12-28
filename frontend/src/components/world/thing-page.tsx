@@ -31,7 +31,6 @@ import { QueriesSection } from "./thing-queries";
 import { ReadersSection } from "./thing-readers";
 import { DetailsSection, HistorySection, LinkedSection, OpenSection } from "./thing-sections";
 import { WatchDialog } from "./watch-dialog";
-import { eventGroups } from "./watch-texts";
 import {
   heldUpText,
   inOrder,
@@ -51,12 +50,7 @@ export function ThingPage({ refId }: { refId: string }) {
         {(state) =>
           // Also open to who has only something of their own: no thing is theirs to see.
           state.on && isUuid(refId) ? (
-            <Loaded
-              refId={refId}
-              mayCorrect={state.mayCorrect}
-              own={state.own}
-              kinds={state.kinds}
-            />
+            <Loaded refId={refId} mayCorrect={state.mayCorrect} own={state.own} />
           ) : (
             <NothingHere />
           )
@@ -120,18 +114,7 @@ function NothingHere({
   );
 }
 
-function Loaded({
-  refId,
-  mayCorrect,
-  own,
-  kinds,
-}: {
-  refId: string;
-  mayCorrect: boolean;
-  own: boolean;
-  /** Those the person may see. */
-  kinds: string[];
-}) {
+function Loaded({ refId, mayCorrect, own }: { refId: string; mayCorrect: boolean; own: boolean }) {
   const t = useT();
   const query = useWorldThing(refId);
   // Also while it only waits to be read: there is no connection.
@@ -141,7 +124,6 @@ function Loaded({
   const [commissioning, setCommissioning] = useState(false);
   const [watching, setWatching] = useState(false);
   const target = query.data && ({ on: "thing", thing: query.data, refId } as const);
-  const canWatch = target !== undefined && eventGroups(target, kinds).length > 0;
   // Also when it was here a moment ago: what was read then is not theirs to see now.
   const gone = refusalCode(query.error) === "nothing_to_see";
   const failed = query.isError && !query.isFetching;
@@ -167,7 +149,7 @@ function Loaded({
             own={own}
             correcting={mayCorrect ? correcting : null}
             onCommission={mayStart ? () => setCommissioning(true) : null}
-            onWatch={canWatch ? () => setWatching(true) : null}
+            onWatch={() => setWatching(true)}
           />
         </>
       ) : (
@@ -177,13 +159,8 @@ function Loaded({
       )}
       {/* Here, so that they outlive a thing that is read anew. */}
       <CommissionDialog refId={refId} open={commissioning} onOpenChange={setCommissioning} />
-      {target && canWatch && (
-        <WatchDialog
-          target={target}
-          kinds={kinds}
-          open={watching && !gone}
-          onOpenChange={setWatching}
-        />
+      {target && (
+        <WatchDialog target={target} open={watching && !gone} onOpenChange={setWatching} />
       )}
       {correcting.dialog}
     </>
@@ -208,7 +185,7 @@ function Thing({
   own: boolean;
   correcting: ReturnType<typeof useCorrecting> | null;
   onCommission: (() => void) | null;
-  onWatch: (() => void) | null;
+  onWatch: () => void;
 }) {
   const { records } = thing;
   const kinds = inOrder([
@@ -282,7 +259,7 @@ function Head({
   refId: string;
   isFetching: boolean;
   onCommission: (() => void) | null;
-  onWatch: (() => void) | null;
+  onWatch: () => void;
 }) {
   const t = useT();
   const standing = useStanding();
@@ -355,12 +332,10 @@ function Head({
               {t("Commission an agent", "Agenten beauftragen")}
             </Button>
           )}
-          {onWatch && (
-            <Button type="button" variant="outline" onClick={onWatch}>
-              <Eye aria-hidden />
-              {t("Watch", "Beobachten")}
-            </Button>
-          )}
+          <Button type="button" variant="outline" onClick={onWatch}>
+            <Eye aria-hidden />
+            {t("Watch", "Beobachten")}
+          </Button>
         </div>
       </div>
     </Panel>

@@ -177,7 +177,6 @@ function Things({
         <WatchDialog
           key={`${listed} ${onlyOpen}`}
           target={{ on: "list", listKind: listed, openOnly: onlyOpen }}
-          kinds={kinds}
           open={watching}
           onOpenChange={setWatching}
         />

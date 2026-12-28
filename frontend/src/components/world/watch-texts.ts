@@ -1,21 +1,10 @@
-// What can be watched, and in which words: "tell me when an invoice is paid".
+// What can be watched the server says (`WatchChoices`); here are the words for it: "tell me when an invoice is paid".
 import { fill } from "@/components/connections/texts";
 import type { WorldThing } from "@/lib/world-map-api";
-import type { WatchEvent, WatchLink, WorldWatch } from "@/lib/world-watch-api";
-import { eventText, inOrder, kindName, kindsLabel } from "./world-texts";
+import type { WatchChoices, WatchEvent, WatchLink, WorldWatch } from "@/lib/world-watch-api";
+import { inOrder, kindName, kindsLabel } from "./world-texts";
 
 type T = (en: string, de: string) => string;
-
-/** What a system tells of a kind. Not more: what is offered here has to happen. */
-const EVENTS: Record<string, string[]> = {
-  deal: ["created", "status_changed"],
-  ticket: ["created", "status_changed"],
-  order: ["created", "confirmed", "cancelled"],
-  invoice: ["created", "confirmed", "paid", "cancelled"],
-  task: ["created", "status_changed", "done", "cancelled"],
-};
-const eventsOf = (kind: string): WatchEvent[] =>
-  (EVENTS[kind] ?? ["created"]).map((what) => ({ kind, what }));
 
 export type WatchTarget =
   | { on: "thing"; thing: WorldThing; refId: string }
@@ -28,32 +17,32 @@ export interface EventGroup {
   events: WatchEvent[];
 }
 
-/** Nearly everything belongs to one of these. */
-const HUBS = ["company", "person"];
-
-/** What can be told of, by kind: at a thing itself, and at what is linked to it. `kinds`:
- *  those the person may see. Nothing: there is nothing to watch. */
-export function eventGroups(target: WatchTarget, kinds: string[]): EventGroup[] {
-  if (target.on === "list") {
-    return [{ kind: target.listKind, own: false, events: eventsOf(target.listKind) }];
-  }
-  const { records, links, moreOf } = target.thing;
-  const own = new Set(records.map((one) => one.kind));
-  const linked = new Set([...links.map((one) => one.record.kind), ...moreOf]);
-  const may = (kind: string) => kinds.includes(kind) && !own.has(kind);
-  if (HUBS.some((kind) => own.has(kind))) kinds.filter(may).forEach((kind) => linked.add(kind));
-  if (own.has("project") && may("task")) linked.add("task");
-  const itself = [...own]
-    .filter((kind) => !linked.has(kind))
-    // It is there already.
-    .map((kind) => ({
+/** What there is to choose, by kind: at a thing itself first, then at what is linked. */
+export function eventGroups(target: WatchTarget, { events }: WatchChoices): EventGroup[] {
+  const own =
+    target.on === "thing" &&
+    (target.thing.records.find((one) => one.refId === target.refId)?.kind ?? target.thing.kind);
+  const kinds = inOrder(events.map((one) => one.kind));
+  return [...kinds.filter((kind) => kind === own), ...kinds.filter((kind) => kind !== own)].map(
+    (kind) => ({
       kind,
-      own: true,
-      events: eventsOf(kind).filter(({ what }) => what !== "created"),
-    }));
-  const around = inOrder([...linked]).map((kind) => ({ kind, own: false, events: eventsOf(kind) }));
-  return [...itself, ...around].filter(({ events }) => events.length > 0);
+      own: kind === own,
+      events: events
+        .filter((one) => one.kind === kind)
+        .flatMap(({ what }) => what.map((one) => ({ kind, what: one }))),
+    }),
+  );
 }
+
+/** A kind that a system brought along, in its own word: "delivery_van". */
+function ownWord(kind: string, t: T): string | null {
+  if (kindName(kind, t) !== kindName("", t)) return null;
+  const word = kind.replaceAll("_", " ");
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+/** Not "other records": two of these have to be told apart. */
+export const watchedKind = (kind: string, t: T) => ownWord(kind, t) ?? kindName(kind, t);
+export const watchedKinds = (kind: string, t: T) => ownWord(kind, t) ?? kindsLabel(kind, t);
 
 /** After "when". `own`: it happens to the entry itself. */
 export function watchEventText({ kind, what }: WatchEvent, own: boolean, t: T): string {
@@ -69,6 +58,12 @@ export function watchEventText({ kind, what }: WatchEvent, own: boolean, t: T): 
         return t("it is completed", "das abgeschlossen wird");
       case "cancelled":
         return t("it is cancelled", "das storniert wird");
+      case "won":
+        return t("it is won", "das gewonnen wird");
+      case "closed":
+        return t("it is closed", "das geschlossen wird");
+      default:
+        return t("something about it changes", "sich daran etwas ändert");
     }
   }
   switch (`${kind}.${what}`) {
@@ -121,8 +116,31 @@ export function watchEventText({ kind, what }: WatchEvent, own: boolean, t: T): 
     case "product.created":
       return t("a new product is added", "ein neues Produkt dazukommt");
     default:
-      // A kind or something that happens to it that this app does not know.
-      return `${kindName(kind, t)}: ${eventText(what, t)}`;
+      // A kind or an event of it that this app has no words for.
+      return fill(happensText(what, t), { kind: watchedKind(kind, t) });
+  }
+}
+
+function happensText(what: string, t: T): string {
+  switch (what) {
+    case "created":
+      return t("something new is added: {kind}", "etwas Neues dazukommt: {kind}");
+    case "status_changed":
+      return t("a status changes: {kind}", "sich ein Status ändert: {kind}");
+    case "confirmed":
+      return t("something is confirmed: {kind}", "etwas bestätigt wird: {kind}");
+    case "won":
+      return t("something is won: {kind}", "etwas gewonnen wird: {kind}");
+    case "paid":
+      return t("something is paid: {kind}", "etwas bezahlt wird: {kind}");
+    case "done":
+      return t("something is completed: {kind}", "etwas abgeschlossen wird: {kind}");
+    case "cancelled":
+      return t("something is cancelled: {kind}", "etwas storniert wird: {kind}");
+    case "closed":
+      return t("something is closed: {kind}", "etwas geschlossen wird: {kind}");
+    default:
+      return t("something changes: {kind}", "sich etwas ändert: {kind}");
   }
 }
 
@@ -138,9 +156,9 @@ export function whenText({ on, events }: WorldWatch, t: T): string {
 }
 
 export const listText = (kind: string, openOnly: boolean, t: T) =>
-  [kindsLabel(kind, t), openOnly && t("Only open", "Nur offene")].filter(Boolean).join(" · ");
+  [watchedKinds(kind, t), openOnly && t("Only open", "Nur offene")].filter(Boolean).join(" · ");
 
 export const linkText = ({ kind, open }: WatchLink, t: T) =>
   fill(t("Only while linked: {what}", "Nur solange verknüpft: {what}"), {
-    what: open ? `${kindName(kind, t)} (${t("open", "offen")})` : kindName(kind, t),
+    what: open ? `${watchedKind(kind, t)} (${t("open", "offen")})` : watchedKind(kind, t),
   });

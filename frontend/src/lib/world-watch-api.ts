@@ -57,6 +57,14 @@ export type NewWatch = ({ refId: string } | { listKind: string; openOnly: boolea
   link: WatchLink | null;
 } & ({ ownLogin: boolean } | { agentId: string; task: string });
 
+/** What can be watched there, as the connected systems declare it: of the kinds the person
+ *  may see, and never whether there is anything of these. */
+export interface WatchChoices {
+  events: { kind: string; what: string[] }[];
+  /** What can be linked. `hasOpen`: its records can be open. */
+  links: { kind: string; hasOpen: boolean }[];
+}
+
 const watchesKey = (person: string | null) => [...WORLD_MAP, person, "watches"] as const;
 const newsKey = (person: string | null) => [...WORLD_MAP, person, "watch-news"] as const;
 const watchPath = (id: string) => `/world/watches/${encodeURIComponent(id)}`;
@@ -69,6 +77,16 @@ export function useWorldWatches() {
     queryKey: watchesKey(person),
     queryFn: () => read<WorldWatch[]>("/world/watches"),
     enabled: person !== null,
+  });
+}
+
+export function useWatchChoices(at: { refId: string } | { listKind: string }, wanted: boolean) {
+  const person = usePerson();
+  return useQuery({
+    ...ANSWER,
+    queryKey: [...WORLD_MAP, person, "watch-choices", at],
+    queryFn: () => read<WatchChoices>(pathWith("/world/watches/choices", { ...at })),
+    enabled: person !== null && wanted,
   });
 }
 
