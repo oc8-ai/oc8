@@ -88,6 +88,8 @@ class RestoreResult:
     tables: dict[str, int]
     secrets_restored: int
     excluded: list[str]
+    #: Entries typed into the directory whose name nobody could be told by.
+    directory_left_out: int
 
 
 async def restore_from_archive(
@@ -140,6 +142,7 @@ async def restore_from_archive(
     # from elsewhere cannot collide, and the delete above means an archive of
     # THIS company cannot collide with its own older rows either.
     rows_written: dict[str, int] = {}
+    directory_left_out = 0
     for name in order:
         table = table_by_name(name)
         payload = []
@@ -159,6 +162,7 @@ async def restore_from_archive(
             elif name == "directory_person":
                 kept = as_kept(row)
                 if kept is None:
+                    directory_left_out += 1
                     continue
                 row = kept
             payload.append(row)
@@ -235,4 +239,9 @@ async def restore_from_archive(
         secrets_included=parsed.secrets_ciphertext is not None,
         oscar_chats_included=OSCAR_CHATS not in parsed.manifest.get("excluded", ()),
     )
-    return RestoreResult(tables=rows_written, secrets_restored=secrets_restored, excluded=excluded)
+    return RestoreResult(
+        tables=rows_written,
+        secrets_restored=secrets_restored,
+        excluded=excluded,
+        directory_left_out=directory_left_out,
+    )
