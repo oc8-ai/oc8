@@ -27,6 +27,11 @@ def not_fetched(name: str) -> list[ColumnElement[bool]]:
     return [table_by_name(name).c.source == HAND]
 
 
+def was_fetched(row: Mapping[str, Any]) -> bool:
+    """Of `directory_person`. No export has such a row, so none is restored."""
+    return row.get("source") != HAND
+
+
 def as_kept(row: Mapping[str, Any]) -> dict[str, Any] | None:
     """A row of `directory_person` as it is restored: the directory tells what stands there
     as it is, and an archive may have been written by anybody. None: nobody could be told
@@ -40,4 +45,4 @@ def as_kept(row: Mapping[str, Any]) -> dict[str, Any] | None:
     return {**row, **words} if words["name"] is not None else None
 
 
-__all__ = ["ADDED_TO", "as_kept", "not_fetched"]
+__all__ = ["ADDED_TO", "as_kept", "not_fetched", "was_fetched"]

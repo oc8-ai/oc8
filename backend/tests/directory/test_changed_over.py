@@ -9,11 +9,12 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, text
 
 from oc8 import models as m
 from oc8.authz.scope import subject_uuid_for
-from oc8.directory import source, sync
+from oc8.backup import service as backup
+from oc8.directory import hiding, source, sync
 from oc8.directory.hiding import entry_key, hide
 from oc8.notifications import delivery, events, service
 from oc8.world.own.contract import ScopeMissing
@@ -28,6 +29,7 @@ from tests.directory.test_source import (
     _restore,
     _switch,
 )
+from tests.directory.test_store import _with_rows
 from tests.directory.there import DAY, NOW, Fetching
 
 pytestmark = pytest.mark.asyncio
@@ -313,3 +315,112 @@ async def test_the_runner_tells(
         stop.set()
         await running
     assert len(ours()) == 1 and await _changed_at(fetching) is None
+
+
+async def test_a_reading_that_cannot_begin_keeps_nobody_from_being_told(
+    fetching: Fetching, admin: uuid.UUID, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(2)
+    await fetching.read()
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError
+
+    monkeypatch.setattr(sync, "read_directory", broken)
+    await sync._guarded(fetching.acme.tenant, asyncio.Semaphore(1))
+    await _delivered()
+    assert len(sent) == 1
+
+
+async def test_a_restore_and_the_telling_do_not_wait_for_one_another(
+    fetching: Fetching, admin: uuid.UUID, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    """A notice needs the rows of the members, which a restore replaces before it notes
+    the change."""
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    data = await _export(fetching.acme.app_session, fetching.acme.tenant)
+    changed = await _changed_at(fetching)
+    assert changed is not None
+    telling: list[asyncio.Task[None]] = []
+
+    async def waiting() -> bool:
+        async with fetching.acme.app_session(fetching.acme.tenant) as db:
+            found = await db.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+        return bool(found)
+
+    async def members_replaced(*asked: Any) -> None:
+        telling.append(
+            asyncio.create_task(sync.tell_changed_over(fetching.acme.tenant, now=changed + HOUR))
+        )
+        async with asyncio.timeout(20):
+            while not await waiting():  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        await hiding.settle(*asked)
+
+    monkeypatch.setattr(backup, "settle", members_replaced)
+    restored = await asyncio.gather(_restore(fetching, data), return_exceptions=True)
+    told = await asyncio.gather(*telling, return_exceptions=True)
+    assert [*restored, *told] == [None, None]
+    # Of the change that the restore was.
+    await _delivered()
+    assert sent == [] and len(await _told(fetching)) == len(sent) == 1
+
+
+async def test_a_restore_takes_nobody_who_was_fetched_from_an_archive(
+    fetching: Fetching, admin: uuid.UUID
+) -> None:
+    """No backup has them. By one that somebody wrote the list does not change over."""
+    acme = fetching.acme
+    await _hide_somebody(fetching)
+    await acme.entry("Carl", there="carl")
+    await acme.entry("Dora", there="dora")
+    data = _with_rows(
+        await _export(acme.app_session, acme.tenant),
+        "directory_person",
+        lambda row: {**row, "source": "microsoft"} if row["there"] == "dora" else row,
+    )
+    async with acme.app_session(acme.tenant) as db:
+        done = await backup.restore_from_archive(
+            db,
+            tenant_id=acme.tenant,
+            archive_bytes=data,
+            passphrase=None,
+            actor_type="operator",
+            actor_id=None,
+        )
+    assert (done.tables["directory_person"], done.directory_left_out) == (1, 0)
+    assert await _changed_at(fetching) is None
+
+
+async def test_that_people_are_hidden_is_told_only_in_the_app(
+    fetching: Fetching, admin: uuid.UUID, sent: list[dict[str, Any]]
+) -> None:
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    [told] = await _told(fetching)
+    assert "hidden" in told.body["en"] and "ausgeblendet" in told.body["de"]
+    [out] = sent
+    neutral = "In „Wer ist wer“ gibt es etwas zu prüfen."
+    assert out["quiet_push"] is True
+    assert out["neutral_text"] == out["messenger_text"] == neutral
+
+
+async def test_each_change_has_a_time_of_its_own(fetching: Fetching) -> None:
+    """Not the one its transaction began at: it may have waited for another change."""
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(2)
+    await fetching.read()
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        began = await db.scalar(select(func.now()))
+        await source.switch(db, _admin(fetching.acme.tenant), on=False)
+    changed = await _changed_at(fetching)
+    assert began is not None and changed is not None and changed > began

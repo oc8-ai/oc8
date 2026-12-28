@@ -302,6 +302,9 @@ async def tell_changed_over(tenant_id: uuid.UUID, *, now: dt.datetime) -> None:
         if await anybody_hidden(db, tenant_id):
             # Takes long where there are many members. Nothing is held meanwhile.
             managers = await member_managers(db, tenant_id)
+        # A restore replaces the members, whom a notice needs, before it notes the change:
+        # each would wait for the other.
+        await one_at_a_time(db, tenant_id)
         mine = await db.scalar(
             delete(row)
             .where(row.tenant_id == tenant_id, row.changed_at == changed_at)
@@ -345,10 +348,13 @@ async def _guarded(tenant_id: uuid.UUID, places: asyncio.Semaphore) -> None:
     async with places:
         try:
             await read_directory(tenant_id, now=dt.datetime.now(dt.UTC))
-            await tell_changed_over(tenant_id, now=dt.datetime.now(dt.UTC))
         except Exception as exc:
             # The claim keeps it from being tried at once.
             logger.warning("directory: tenant %s failed: %s", tenant_id, type(exc).__name__)
+        try:
+            await tell_changed_over(tenant_id, now=dt.datetime.now(dt.UTC))
+        except Exception as exc:
+            logger.warning("directory: tenant %s was not told: %s", tenant_id, type(exc).__name__)
 
 
 __all__ = ["read_directory", "run_directory_sync", "tell_changed_over"]

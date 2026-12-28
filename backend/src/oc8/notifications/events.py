@@ -352,6 +352,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 #: when its text is above what they may (`delivery.PUSH_CEILING`).
 _NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
 _NEUTRAL_QUESTION = "Neue Rückfrage an dich"
+_NEUTRAL_DIRECTORY = "In „Wer ist wer“ gibt es etwas zu prüfen."
 #: The app's sentence wherever content is left out for a reader (`ContentWithheld`).
 WITHHELD: Localized = (
     "This content isn't shared with you.",
@@ -813,6 +814,11 @@ async def on_directory_changed_over(
         ),
         link="/directory",
         classification="internal",
+        # That people are hidden is for who manages the members: neither for a locked
+        # phone nor for the service behind a messenger.
+        messenger_text=_NEUTRAL_DIRECTORY,
+        neutral_text=_NEUTRAL_DIRECTORY,
+        quiet_push=True,
     )
 
 

@@ -30,7 +30,7 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
-from oc8.backup.directory import ADDED_TO, as_kept
+from oc8.backup.directory import ADDED_TO, as_kept, was_fetched
 from oc8.backup.errors import BackupError
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
@@ -161,6 +161,8 @@ async def restore_from_archive(
                 # date from it would lift the data rights here.
                 row["data_rights_review_until"] = None
             elif name == "directory_person":
+                if was_fetched(row):
+                    continue
                 kept = as_kept(row)
                 if kept is None:
                     directory_left_out += 1
