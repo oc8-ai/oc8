@@ -170,10 +170,15 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
       )}
       {isOffer && (
         <p className="mt-2 text-xs text-muted-foreground">
-          {t(
-            "Reading is allowed for the rest of this chat. Every change asks you again.",
-            "Lesen ist für den Rest dieses Chats erlaubt. Jede Änderung fragt dich erneut.",
-          )}
+          {info.grantHours
+            ? t(
+                `Reading is allowed for ${info.grantHours} hours. Every change asks you again.`,
+                `Lesen ist für ${info.grantHours} Stunden erlaubt. Jede Änderung fragt dich erneut.`,
+              )
+            : t(
+                "Reading is allowed for the rest of this chat. Every change asks you again.",
+                "Lesen ist für den Rest dieses Chats erlaubt. Jede Änderung fragt dich erneut.",
+              )}
         </p>
       )}
       {isHttpUrl(approval.recordUrl) && (

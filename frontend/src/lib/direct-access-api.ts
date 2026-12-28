@@ -12,6 +12,8 @@ export interface DirectAccessGrant {
   label: string;
   approvalId: string;
   grantedAt: string;
+  /** When it ends by itself; null: with its chat. */
+  expiresAt?: string | null;
 }
 
 const ROOT = ["direct-access"] as const;

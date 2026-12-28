@@ -122,6 +122,8 @@ export interface DirectAccessInfo {
   agents?: { id: string; name: string; department: string; score: number }[];
   /** The name of the login the direct path would use. */
   loginName?: string;
+  /** After how many hours a yes to this offer ends by itself; null: with its chat. */
+  grantHours?: number | null;
   /** The person's own message that an agent would be handed. */
   request?: string;
   /** Set once the person chose an agent: the run it started. */

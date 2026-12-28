@@ -69,6 +69,15 @@ describe("direct access in the chat", () => {
     m.revoke.mockReset();
   });
 
+  it("says how long a yes lasts where it ends by itself", () => {
+    const { rerender } = render(<DirectAccessCard approval={offer} />);
+    expect(screen.getByText(/allowed for the rest of this chat/)).toBeInTheDocument();
+    const ends = { ...offer, directAccess: { ...offer.directAccess!, grantHours: 24 } };
+    rerender(<DirectAccessCard approval={ends} />);
+    expect(screen.getByText(/allowed for 24 hours/)).toBeInTheDocument();
+    expect(screen.queryByText(/rest of this chat/)).toBeNull();
+  });
+
   it("says that an approved write was not made, as its system changed since", () => {
     vi.spyOn(governance, "useMay").mockReturnValue(() => true);
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
