@@ -565,6 +565,63 @@ async def test_much_at_one_entry_is_one_start(o: Org) -> None:
     assert await _things(o) == [str(ticket)]
 
 
+async def _hidden(o: Org, made: dict[str, Any], ref: uuid.UUID, count: int) -> None:
+    """Hits that neither of the two may know of."""
+    async with o.db() as db:
+        source = (await db.get_one(m.WorldRef, ref)).source_id
+        ids = [uuid.uuid4() for _ in range(count)]
+        of = {"tenant_id": o.tenant, "ref_id": ref, "what": "created"}
+        now = dt.datetime.now(dt.UTC)
+        db.add_all(
+            m.WorldEvent(id=id_, origin=f"source:{source}:{id_}", happened_at=now, **of)
+            for id_ in ids
+        )
+        await db.flush()
+        await bind_member(db, o.people["adam"])
+        hit = {"tenant_id": o.tenant, "member_id": o.people["adam"]}
+        hit["trigger_id"] = uuid.UUID(made["id"])
+        db.add_all(m.WorldWatchHit(event_id=id_, **hit) for id_ in ids)
+
+
+@pytest.mark.parametrize("hidden", [0, 1, 101, 201])
+async def test_however_much_is_hidden_it_is_started_with_the_same_look(o: Org, hidden: int) -> None:
+    """At the first and at the last, and once for all that happened at one entry."""
+    chart = await _chart(o)
+    moved = {"kind": "ticket", "what": "status_changed"}
+    made = await _made(o, o.nora, events=[NEW, moved])
+    other = await chart.ref("S1", "sale.order")
+    first = await _happens(chart, "T1")
+    await match(o.tenant)
+    await _hidden(o, made, other, hidden)
+    await chart.event(first, "status_changed", at=dt.datetime.now(dt.UTC))
+    second = await _happens(chart, "T2")
+    await _looks(o)
+    assert sorted(await _things(o)) == sorted([str(first), str(second)])
+    assert all(one.told_at is not None for one in await _hits(o))
+
+
+async def test_much_at_one_watch_leaves_the_others_their_turn(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(starting, "HITS_AT_ONCE", 2)
+    chart = await _chart(o)
+    much, little = await _made(o, o.nora), await _made(o, o.nora)
+    await _hidden(o, much, await chart.ref("S1", "sale.order"), 4)
+    await _happens(chart)
+    await match(o.tenant)
+    judged: list[uuid.UUID] = []
+    real = starting._judged
+
+    async def one(db: Any, trigger: m.Trigger, *more: Any) -> Any:
+        judged.append(trigger.id)
+        return await real(db, trigger, *more)
+
+    monkeypatch.setattr(starting, "_judged", one)
+    await telling.tick(o.tenant)
+    assert set(judged[:2]) == {uuid.UUID(much["id"]), uuid.UUID(little["id"])}
+    assert judged.count(uuid.UUID(much["id"])) == 3 and len(await _runs(o)) == 2
+
+
 async def test_two_schedulers_start_it_once(o: Org) -> None:
     chart = await _chart(o)
     await _made(o, o.nora)
