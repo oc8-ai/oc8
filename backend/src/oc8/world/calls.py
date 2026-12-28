@@ -38,6 +38,8 @@ class Told:
     by_own_login: bool = False
     #: The most characters of the text.
     room: int = MOST_CHARS
+    #: What the person is shown with it (`ControlOutcome.rendered_component`).
+    card: dict[str, Any] | None = None
 
 
 class Refused(Exception):

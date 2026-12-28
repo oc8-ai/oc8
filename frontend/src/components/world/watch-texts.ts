@@ -1,6 +1,6 @@
 // What can be watched the server says (`WatchChoices`); here are the words for it: "tell me when an invoice is paid".
 import { fill } from "@/components/connections/texts";
-import type { WorldThing } from "@/lib/world-map-api";
+import type { WorldCard, WorldThing } from "@/lib/world-map-api";
 import type { WatchChoices, WatchEvent, WatchLink, WorldWatch } from "@/lib/world-watch-api";
 import { inOrder, kindName, kindsLabel } from "./world-texts";
 
@@ -157,8 +157,14 @@ function happensText(what: string, t: T): string {
   }
 }
 
+/** Also of one that there is not yet. */
+export interface Watched {
+  on: { kind: WorldWatch["on"]["kind"]; record: Pick<WorldCard, "kind"> | null };
+  events: WatchEvent[];
+}
+
 /** All of what a watch tells of, in one sentence that says where. */
-export function whenText({ on, events }: WorldWatch, t: T): string {
+export function whenText({ on, events }: Watched, t: T): string {
   const or = (texts: string[]) => {
     const last = texts.at(-1) ?? "";
     return texts.length > 1 ? `${texts.slice(0, -1).join(", ")} ${t("or", "oder")} ${last}` : last;

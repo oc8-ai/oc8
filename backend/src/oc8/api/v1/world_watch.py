@@ -3,12 +3,11 @@ there get one and the same answer."""
 
 from __future__ import annotations
 
-import datetime as dt
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from typing import Annotated, Final
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +17,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, holds, require_permission,
 from oc8.api.v1.world import Cursor, Kind, Paged, nothing
 from oc8.api.v1.world import _question as question
 from oc8.authz.permissions import VIEW, WORLD, perm
-from oc8.data_rights.asker import Asker, subject_asker
+from oc8.data_rights.asker import subject_asker
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly
 from oc8.schemas.dto import (
     WorldHistoryDTO,
@@ -27,18 +26,23 @@ from oc8.schemas.dto import (
     WorldWatchDTO,
 )
 from oc8.schemas.requests import ChangeWorldWatchRequest
-from oc8.world import read
-from oc8.world.sight import WorldSight, world_sight
-from oc8.world.watch import choices, store
-from oc8.world.watch.contract import WatchOn
+from oc8.world.sight import WorldSight
+from oc8.world.watch import store
 from oc8.world.watch.knows import is_login_refused
+from oc8.world.watch.wanted import (
+    Place,
+    Wanted,
+    is_offered,
+    is_without_own_login,
+    place_of,
+    watch_on,
+)
 from oc8.world.watch.whom import why_not
 
 router = APIRouter(prefix="/world/watches")
 _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
 #: Whoever may no longer look at the map still sees that they have watches, and ends them.
 _OWN = [Depends(unguarded("one's own watches; what they are on needs `world:view`, asked inside"))]
-_RECORD: Final = ("system_key", "target", "entity", "record_id")
 
 
 @router.get("/choices", response_model=WorldWatchChoicesDTO, dependencies=_VIEW)
@@ -52,8 +56,8 @@ async def list_choices(
     if (ref_id is None) == (list_kind is None):
         raise _refused("one_thing_or_one_list")
     async with _question(db, principal) as sight:
-        found, _ = await _offered(db, sight, ref_id, list_kind)
-    return WorldWatchChoicesDTO.model_validate(found)
+        place = await _place(db, sight, ref_id, list_kind)
+    return WorldWatchChoicesDTO.model_validate(place.choices)
 
 
 @router.get("", response_model=list[WorldWatchDTO], dependencies=_OWN)
@@ -89,12 +93,15 @@ async def add_watch(
         if agent is None or await why_not(db, member_id, agent) is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "agent_not_found"})
     async with _question(db, principal) as sight:
-        offered, spot = await _offered(db, sight, body.ref_id, body.list_kind)
-        if not _is_offered(body, offered, sight.can_be_open):
+        wanted = _wanted(body)
+        place = await _place(db, sight, body.ref_id, body.list_kind)
+        spot = place.spot
+        if not is_offered(wanted, place.choices, sight.can_be_open):
             raise _refused("not_offered")
-        if agent is not None and not await _is_without_own_login(db, sight, body, spot):
+        # An agent is never started by what only their own login shows.
+        if agent is not None and not await is_without_own_login(db, sight, wanted, spot):
             raise _refused("only_by_own_login")
-        on, card = _watch_on(body, spot), spot.card if spot is not None else None
+        on, card = watch_on(wanted, spot), spot.card if spot is not None else None
         tenant_id = principal.tenant_id
         try:
             if agent is not None:
@@ -183,59 +190,22 @@ async def _member(db: AsyncSession, principal: CurrentPrincipal) -> uuid.UUID | 
     return (await subject_asker(db, principal.tenant_id, principal.subject)).member_id
 
 
-async def _offered(
+async def _place(
     db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID | None, list_kind: str | None
-) -> tuple[choices.Choices, read.Spot | None]:
-    """Of a thing with its record."""
-    if list_kind is not None:
-        return await choices.on_list(db, sight, list_kind), None
-    assert ref_id is not None
-    spot = await read.spot(db, sight, ref_id)
-    if spot is None:
+) -> Place:
+    place = await place_of(db, sight, ref_id, list_kind)
+    if place is None:
         raise nothing(sight.silent)
-    return await choices.at_thing(db, sight, spot.ref), spot
+    return place
 
 
-async def _is_without_own_login(
-    db: AsyncSession, sight: WorldSight, body: WorldWatchCreateDTO, spot: read.Spot | None
-) -> bool:
-    """Whether they see it as well while they are away: an agent is never started by what
-    only their own login shows."""
-    if spot is not None:
-        return bool(await read.seen_without_asking(db, sight, {spot.ref.id}))
-    away = await world_sight(
-        db, asker=Asker("person", sight.member_id), agent=None, own_login=False
-    )
-    return body.list_kind in away.shows
-
-
-def _is_offered(
-    body: WorldWatchCreateDTO, offered: choices.Choices, open_kinds: frozenset[str]
-) -> bool:
-    events = {(one.kind, what) for one in offered.events for what in one.what}
-    if not {(one.kind, one.what) for one in body.events} <= events:
-        return False
-    if body.open_only and body.list_kind not in open_kinds:
-        return False
-    if body.link is None:
-        return True
-    can_be_open = {one.kind: one.has_open for one in offered.links}.get(body.link.kind)
-    return can_be_open is not None and (can_be_open or not body.link.open)
-
-
-def _watch_on(body: WorldWatchCreateDTO, spot: read.Spot | None) -> WatchOn:
-    link = body.link
-    return WatchOn.parse(
-        {
-            "kind": "thing" if spot is not None else "list",
-            **(dict(zip(_RECORD, spot.name, strict=True)) if spot is not None else {}),
-            "list_kind": body.list_kind,
-            "open_only": body.open_only,
-            "events": [f"{one.kind}:{one.what}" for one in body.events],
-            "link_kind": link.kind if link is not None else None,
-            "link_open": link.open if link is not None else None,
-            "since": dt.datetime.now(dt.UTC),
-        }
+def _wanted(body: WorldWatchCreateDTO) -> Wanted:
+    return Wanted(
+        body.ref_id,
+        body.list_kind,
+        tuple((one.kind, one.what) for one in body.events),
+        open_only=body.open_only,
+        link=(body.link.kind, body.link.open) if body.link is not None else None,
     )
 
 

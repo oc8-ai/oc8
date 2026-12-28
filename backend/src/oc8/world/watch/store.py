@@ -234,10 +234,16 @@ async def add(
 
 
 async def _room_for_one(db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID) -> None:
-    row, trigger = m.WorldWatch, m.Trigger
     # Two at once would both find a place for one.
     key = func.hashtextextended(f"world-watch\x1f{member_id}", 0)
     await db.execute(select(func.pg_advisory_xact_lock(key)))
+    if await has_no_room(db, tenant_id=tenant_id, member_id=member_id):
+        raise TooMany
+
+
+async def has_no_room(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> bool:
+    """Whether they have `MOST_WATCHES` that have not ended."""
+    row, trigger = m.WorldWatch, m.Trigger
     await bind_member(db, member_id)
     telling = select(func.count(row.id)).where(
         row.tenant_id == tenant_id, row.member_id == member_id, row.ended_at.is_(None)
@@ -246,8 +252,7 @@ async def _room_for_one(db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.
     await bind_member(db, None)
     starting = _starting(tenant_id, member_id)
     counted = select(func.count(trigger.id)).where(*starting, trigger.enabled.is_(True))
-    if there + (await db.scalar(counted) or 0) >= MOST_WATCHES:
-        raise TooMany
+    return there + (await db.scalar(counted) or 0) >= MOST_WATCHES
 
 
 async def add_starting(

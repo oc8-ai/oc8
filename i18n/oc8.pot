@@ -4154,7 +4154,13 @@ msgstr ""
 msgid "End"
 msgstr ""
 
+msgid "End a watch"
+msgstr ""
+
 msgid "End schedule"
+msgstr ""
+
+msgid "End this watch"
 msgstr ""
 
 msgid "End this watch?"
@@ -5348,6 +5354,9 @@ msgstr ""
 msgid "It then no longer starts the agent, and is gone from here."
 msgstr ""
 
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr ""
+
 msgid "It then no longer uses the personal accounts of {name}."
 msgstr ""
 
@@ -5795,6 +5804,9 @@ msgstr ""
 msgid "Look in the list"
 msgstr ""
 
+msgid "Looked at what you watch"
+msgstr ""
+
 msgid "Looked for a tool"
 msgstr ""
 
@@ -5805,6 +5817,9 @@ msgid "Looked through its notes"
 msgstr ""
 
 msgid "Looked up a colleague"
+msgstr ""
+
+msgid "Looking at what you watch"
 msgstr ""
 
 msgid "Looking for a tool"
@@ -6327,6 +6342,9 @@ msgid "New URL"
 msgstr ""
 
 msgid "New user"
+msgstr ""
+
+msgid "New watch"
 msgstr ""
 
 msgid "Newer"
@@ -7221,6 +7239,9 @@ msgid "oc8 stores subject or topic, people, time, place and link, never the text
 msgstr ""
 
 msgid "oc8 then also reads your colleagues from Microsoft."
+msgstr ""
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
 msgstr ""
 
 msgid "oc8 tries again by itself."
@@ -13224,6 +13245,9 @@ msgid "You are only told of what you may see then."
 msgstr ""
 
 msgid "You are then no longer told, and what it has found is gone from here."
+msgstr ""
+
+msgid "You are then no longer told, and what it has found is gone."
 msgstr ""
 
 msgid "You can also type the field:"
