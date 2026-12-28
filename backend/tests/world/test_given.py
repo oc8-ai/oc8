@@ -23,9 +23,9 @@ from oc8.world.asking import QUESTIONS_AT_ONCE, Asked
 from tests.api.test_internal_agent import _agent_token
 from tests.data_rights.interrogation.fakes import DORA, MARKER, sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
+from tests.data_rights.interrogation.trying import world  # noqa: F401
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import ALL_ODOO
-from tests.data_rights.test_interrogation import world  # noqa: F401
 from tests.world.source import Bridge, Pace
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]

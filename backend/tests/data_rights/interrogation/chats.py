@@ -154,10 +154,10 @@ def _with_words(said: dict[str, Any]) -> dict[str, Any]:
     return said
 
 
-async def signs_in(o: Org, there: Microsoft, *options: str) -> None:
-    """Anna, by the routes her browser takes."""
+async def signs_in(o: Org, there: Microsoft, *options: str, who: str = "anna") -> None:
+    """By the routes their browser takes."""
     body = {"owner": "me", "scopeOptions": list(options)}
-    start = await o.post("anna", "/oauth/microsoft/start", body)
+    start = await o.post(who, "/oauth/microsoft/start", body)
     asked = httpx.URL(start.json()["authorizationUrl"]).params
     there.scope = asked["scope"]
     back = await o.client.get(
@@ -166,7 +166,7 @@ async def signs_in(o: Org, there: Microsoft, *options: str) -> None:
         follow_redirects=False,
     )
     pending = httpx.URL(back.headers["location"]).params["pending"]
-    done = await o.post("anna", "/oauth/microsoft/complete", {"pending": pending})
+    done = await o.post(who, "/oauth/microsoft/complete", {"pending": pending})
     assert done.json().get("connected") == "microsoft", done.text
 
 

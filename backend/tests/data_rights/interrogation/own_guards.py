@@ -75,7 +75,7 @@ def without_only_oscar(world: Org) -> None:
 
 def without_followup(world: Org) -> None:
     """A follow-up is a turn like any other."""
-    world.monkeypatch.setattr("oc8.world.own.whose._follows_up", lambda _run: False)
+    world.monkeypatch.setattr("oc8.world.own.whose._is_follow_up", lambda _run: False)
 
 
 def without_mark(world: Org) -> None:
