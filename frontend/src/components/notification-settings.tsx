@@ -45,6 +45,10 @@ export function NotificationSettings() {
       "Wechsel der Liste in „Wer ist wer“",
     ),
     "world.watch": t("News at your watches", "Neues bei deinen Beobachtungen"),
+    "messenger.link_ended": t(
+      "Your messenger is no longer linked",
+      "Dein Messenger ist nicht mehr verknüpft",
+    ),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>

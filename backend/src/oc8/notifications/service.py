@@ -49,6 +49,7 @@ NotificationKind = Literal[
     "world.own_stopped",
     "directory.changed_over",
     "world.watch",
+    "messenger.link_ended",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).
 AGENT_MESSAGE: NotificationKind = "agent.message"

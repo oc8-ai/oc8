@@ -31,6 +31,7 @@ const settings = [
   { kind: "world.own_stopped", pushEnabled: true, messengerEnabled: true },
   { kind: "directory.changed_over", pushEnabled: true, messengerEnabled: true },
   { kind: "world.watch", pushEnabled: true, messengerEnabled: true },
+  { kind: "messenger.link_ended", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -68,6 +69,17 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Changes of the list in “Who's who”: Push")).toBeTruthy();
+  });
+
+  it("lists a messenger link that ended", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Your messenger is no longer linked: Push")).toBeTruthy();
   });
 
   it("lists news at the person's watches", async () => {

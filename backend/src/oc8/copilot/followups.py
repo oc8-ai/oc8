@@ -206,17 +206,9 @@ async def _session_busy(db: AsyncSession, *, tenant_id: uuid.UUID, session_id: u
 async def live_binding_external_id(
     db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
 ) -> str | None:
-    return await db.scalar(
-        select(m.ApprovalChannelBinding.external_id)
-        .where(
-            m.ApprovalChannelBinding.tenant_id == tenant_id,
-            m.ApprovalChannelBinding.channel == channel,
-            m.ApprovalChannelBinding.member_id == member_id,
-            m.ApprovalChannelBinding.revoked_at.is_(None),
-            m.ApprovalChannelBinding.external_id.is_not(None),
-        )
-        .limit(1)
-    )
+    from oc8.channels.binding import account_of
+
+    return await account_of(db, tenant_id=tenant_id, member_id=member_id, channel=channel)
 
 
 def _advance(trigger: m.Trigger, now: dt.datetime) -> None:

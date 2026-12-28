@@ -217,7 +217,17 @@ async def list_bindings(db: DbSession, principal: CurrentPrincipal) -> list[Bind
     dependencies=[Depends(require_permission(perm(CHANNEL, MANAGE)))],
 )
 async def revoke_binding(binding_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> None:
-    row = await revoke(db, tenant_id=principal.tenant_id, binding_id=binding_id)
+    try:
+        member, _scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    row = await revoke(
+        db,
+        tenant_id=principal.tenant_id,
+        binding_id=binding_id,
+        by=member,
+        principal=principal,
+    )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such binding")
     await db.commit()
