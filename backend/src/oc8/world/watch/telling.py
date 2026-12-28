@@ -164,6 +164,7 @@ async def _with_logins(look: _Look, is_over: Callable[[], bool]) -> None:
     async def one_by_one() -> None:
         nonlocal has_had_all
         while True:
+            goes_on = False
             async with AsyncExitStack() as place:
                 # What the organisation has left goes to those that waited longest.
                 async with in_turn:
@@ -173,17 +174,19 @@ async def _with_logins(look: _Look, is_over: Callable[[], bool]) -> None:
                     if not await place.enter_async_context(_place(member_id)):
                         continue
                     if is_first and not await _is_their_turn(member_id, turn):
-                        waiting.append((member_id, turn, False))
+                        goes_on = True
+                    elif not is_first and not await _is_left(look, member_id, turn):
                         continue
-                    if not is_first and not await _is_left(look, member_id, turn):
-                        continue
-                    if not await _may_ask_again(look.tenant_id):
+                    elif not await _may_ask_again(look.tenant_id):
                         has_had_all = True
                         if is_first:
                             await forget_taken(_turn_key(member_id, turn), _own_turns, member_id)
                         return
-                if await _guarded(look, member_id, turn):
-                    waiting.append((member_id, turn, False))
+                if not goes_on:
+                    goes_on = await _guarded(look, member_id, turn)
+            # Not before their place is free: whoever came to them would pass them over.
+            if goes_on:
+                waiting.append((member_id, turn, False))
 
     await asyncio.gather(*(one_by_one() for _ in range(OWN_AT_ONCE)))
 

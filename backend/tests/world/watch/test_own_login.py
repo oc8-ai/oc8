@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -306,6 +308,28 @@ async def test_whoever_much_waits_for_goes_on_after_the_others(
     # Whom nothing waits for any more is not asked about.
     await _tick(chart)
     assert len(asked) == 5
+    assert all(one.told_at is not None for one in await _hits(chart))
+
+
+async def test_whoever_goes_on_later_is_not_taken_for_somebody_at_work(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their place is given back before another can come to them."""
+    monkeypatch.setattr(telling, "HITS_AT_ONCE", 2)
+    members = [await _own_ticket(chart, name) for name in ("anna", "ben")]
+    await chart.opens(*(ticket for _, ticket in members))
+    for (who, ticket), count in zip(members, (5, 1), strict=True):
+        await _many(chart, who, await _watch(chart, who, own_login=True), ticket, count)
+    anna, real = members[0][0], telling._place
+
+    @asynccontextmanager
+    async def slowly(member_id: uuid.UUID) -> AsyncIterator[bool]:
+        async with real(member_id) as taken:
+            yield taken
+            await asyncio.sleep(1 if member_id == anna else 0.5)
+
+    monkeypatch.setattr(telling, "_place", slowly)
+    await _tick(chart)
     assert all(one.told_at is not None for one in await _hits(chart))
 
 
