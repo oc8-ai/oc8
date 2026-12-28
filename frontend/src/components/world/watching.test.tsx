@@ -1178,6 +1178,23 @@ describe("my watches", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith("/notifications/note-1/read"));
   });
 
+  it("are looked at also where the notice is not among the newest", async () => {
+    const answers = get.getMockImplementation()!;
+    get.mockImplementation(async (path: string) => {
+      if (!path.startsWith("/notifications?")) return answers(path);
+      const isRest = path.includes("cursor=c1");
+      return {
+        items: [{ id: isRest ? "old" : "new", kind: "world.watch", subjectId: isRest ? W1 : W2 }],
+        totalCount: 51,
+        nextCursor: isRest ? null : "c1",
+      };
+    });
+    watches = [watch({ newSince: NEW })];
+    await show(`/overview?watch=${W1}`);
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/notifications/old/read"));
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it("are not taken for looked at while the news cannot be read", async () => {
     watches = [watch({ newSince: "2026-12-27T10:00:00Z" })];
     news = refused(403, "x");

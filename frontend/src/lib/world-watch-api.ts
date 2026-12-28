@@ -164,14 +164,17 @@ export function useWatchLookedAt() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
-      const { items } = await api.get<NotificationPageDTO>(
-        // As many as somebody can have watches, each with one at most.
-        "/notifications?unread=true&kind=world.watch&limit=50",
-      );
-      const its = items.filter((one) => one.subjectId === id);
-      await Promise.all(
-        its.map((one) => api.post<void>(`/notifications/${encodeURIComponent(one.id)}/read`)),
-      );
+      const asked = { unread: "true", kind: "world.watch", limit: "50" };
+      let cursor: string | null = null;
+      do {
+        const page: NotificationPageDTO = await api.get(
+          pathWith("/notifications", { ...asked, cursor }),
+        );
+        // A watch has one at most.
+        const its = page.items.find((one) => one.subjectId === id);
+        if (its) return api.post<void>(`/notifications/${encodeURIComponent(its.id)}/read`);
+        cursor = page.nextCursor;
+      } while (cursor !== null);
     },
     onSuccess: (_, id) => {
       void qc.invalidateQueries({ queryKey: notificationKeys.all });
