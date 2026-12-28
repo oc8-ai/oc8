@@ -24,12 +24,13 @@ from oc8.world import read
 from oc8.world.looks import looked
 from oc8.world.sight import SeenRef, WorldSight, world_sight
 from oc8.world.things import judged
-from oc8.world.watch.around import FURTHER
+from oc8.world.watch.around import systems_of
 from oc8.world.watch.contract import WatchOn
 from oc8.world.watch.rights import Needed, OneThing, needed, shown_to
 
-#: "no": they may not, or it is gone. "unknown": a system that may show it is silent. Neither
-#: is told; only the latter is asked again. Else the record it happened to, as they see it.
+#: "no": they may not, or it is gone. "unknown": a system that may show it is silent, or shows
+#: more than was read. Neither is told; only the latter is asked again. Else the record it
+#: happened to, as they see it.
 Answer = SeenRef | Literal["no", "unknown"]
 
 
@@ -57,31 +58,14 @@ async def sight_while_away(
     return sight
 
 
-def _about(sight: WorldSight, on: WatchOn) -> set[uuid.UUID]:
-    """The sources of the asker's own logins that a watch is about: those with a kind of
-    record it names, or that may be between or one thing with such a one. That hangs on the
-    watch alone."""
-    kinds = {kind for kind, _ in on.events}
-    if on.link_kind is not None:
-        kinds.add(on.link_kind)
-    if on.link_kind is not None or on.record_ref is not None:
-        kinds.update(FURTHER)
-    return {
-        source_id
-        for source_id, own in sight.own.items()
-        if any(kinds & own.world.entities[entity].kinds for entity in own.kinds)
-        or (on.record_ref is not None and sight.places[source_id] == on.record_ref[:2])
-    }
-
-
 def seen_by(sight: WorldSight, ons: Collection[WatchOn]) -> WorldSight:
     """The sight for a question about these watches: no other system is asked."""
-    about = set[uuid.UUID]().union(*(_about(sight, on) for on in ons))
+    about = set[uuid.UUID]().union(*(systems_of(sight, on) for on in ons))
     return replace(sight, own={id_: own for id_, own in sight.own.items() if id_ in about})
 
 
 def is_login_refused(sight: WorldSight, on: WatchOn) -> bool:
-    return bool(_about(sight, on) & sight.refused)
+    return bool(systems_of(sight, on) & sight.refused)
 
 
 async def may_know(
@@ -97,22 +81,20 @@ async def may_know(
     question for all: `db` must not have written anything."""
     if sight.member_id is None and sight.department_id is None:
         return ["no"] * len(hits)
-    sight = seen_by(sight, ons)
     await looked(db, sight)
-    readable = await read.readable_events(db, sight, {id_ for _, id_ in hits})
     shown = await shown_to(db, sight, ons, hits)
+    sight = shown.sight
     # Never cut: what may be hidden of it are the records and the things themselves. Also of
     # what is not readable: to leave it out here would tell by the time that it is there.
     wanted = await needed(db, sight.tenant_id, hits, shown=shown)
     refs = {id_ for one in wanted if one is not None for id_ in one.refs()}
     seen = await read.visible_refs(db, sight, refs)
     one_thing = await _one_thing(db, sight, wanted, seen)
-    # Read last, when all is asked. Nothing is refused for good while a system is silent that
-    # the watch is about.
-    waits = {on: bool(_about(sight, on) & sight.asking.silent) for on, _ in hits}
+    # Read last, when all is asked. Nothing is refused for good while that is in doubt.
+    unsure = {on for on in ons if shown.is_unsure_of(on)}
     return [
-        (one is not None and id_ in readable and _shown(one, seen, one_thing))
-        or ("unknown" if waits[on] else "no")
+        (one is not None and id_ in shown.events and _shown(one, seen, one_thing))
+        or ("unknown" if on in unsure else "no")
         for one, (on, id_) in zip(wanted, hits, strict=True)
     ]
 
@@ -138,4 +120,4 @@ def _shown(asked: Needed, seen: Mapping[uuid.UUID, SeenRef], one_thing: OneThing
     return None
 
 
-__all__ = ["Answer", "may_know", "sight_while_away"]
+__all__ = ["Answer", "is_login_refused", "may_know", "seen_by", "sight_while_away"]

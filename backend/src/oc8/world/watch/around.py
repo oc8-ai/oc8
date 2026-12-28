@@ -9,11 +9,12 @@ member sees is looked at."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations, islice, pairwise
+from itertools import chain, combinations, islice, pairwise, zip_longest
 from typing import Any, Final, get_args
 
 from sqlalchemy import (
@@ -53,6 +54,9 @@ MOST_WAYS: Final = 100
 _JOINING: Final = {"vat": "company", "mail": "person"}
 #: Among more that share a mail address nobody compares the names.
 _MOST_NAMED: Final = 30
+
+#: So many are gone through before others have their turn (`in_parts`).
+_AT_ONCE: Final = 500
 
 _KINDS: Final = ", ".join(f"'{kind}'" for kind in get_args(LinkKind))
 #: The links of `{of}`, from either end. All kinds are named for the sake of the plan: an
@@ -191,6 +195,26 @@ class Met:
     name: Name
 
 
+def systems_of(sight: WorldSight, on: WatchOn) -> frozenset[uuid.UUID]:
+    """The sources of their own login that may know something a hit of the watch rests on:
+    they have records of its kinds. That hangs on what the watch says alone, never on what
+    there is: else it would tell of hidden records which systems are asked."""
+    kinds = {of for of, _ in on.events} | {on.list_kind, on.link_kind} - {None}
+    if on.record_ref is not None:
+        place, entity = on.record_ref[:2], on.record_ref[2]
+        own = [one for id_, one in sight.own.items() if sight.places[id_] == place]
+        decls = [one.world.entities[entity] for one in own if entity in one.world.entities]
+        # Of one that no login of theirs reads it is not known here what it is.
+        kinds |= decls[0].kinds if decls else {*FURTHER}
+    if on.list_kind is not None and on.link_kind is not None:
+        kinds |= {*FURTHER}
+    return frozenset(
+        id_
+        for id_, one in sight.own.items()
+        if any(one.world.entities[entity].kinds & kinds for entity in one.kinds)
+    )
+
+
 @dataclass(frozen=True)
 class Shown:
     """What a member sees: what releases show them, and `theirs`, which their own login
@@ -200,6 +224,19 @@ class Shown:
 
     sight: WorldSight
     theirs: frozenset[uuid.UUID] = frozenset()
+    #: All the watches asked about; of what fits them the events that may be read; and of
+    #: the things watched and the records of these events those that are seen.
+    ons: tuple[WatchOn, ...] = ()
+    events: frozenset[uuid.UUID] = frozenset()
+    records: frozenset[uuid.UUID] = frozenset()
+    #: Their own login shows more than was read, so that of a hit that does not hold nobody
+    #: knows whether it would: "unknown", as with a system that is silent.
+    is_cut: bool = False
+
+    def is_unsure_of(self, on: WatchOn) -> bool:
+        """Whether a hit of this watch that does not hold might, had all answered that may
+        know of it. Another system that is silent says nothing of it."""
+        return self.is_cut or not self.sight.asking.silent.isdisjoint(systems_of(self.sight, on))
 
     def where(self, ref: Any) -> ColumnElement[bool]:
         return or_(visible(self.sight, ref), one_of(ref.id, self.theirs))
@@ -210,6 +247,14 @@ class _Row:
     name: Name
     kind: str
     title: str
+
+
+async def in_parts[T](some: Iterable[T]) -> AsyncIterator[T]:
+    """These, and between some of them everything else in this process has its turn."""
+    for n, one in enumerate(some, 1):
+        yield one
+        if n % _AT_ONCE == 0:
+            await asyncio.sleep(0)
 
 
 class Things:
@@ -240,19 +285,19 @@ class Things:
             self._beside[group, place] = frozenset().union(*others)
         return self._beside[group, place] | self._solid[self._said.of(id_)]
 
-    def _unite(
+    async def _unite(
         self,
         same: Iterable[tuple[uuid.UUID, uuid.UUID]],
         carriers: Mapping[Key, Sequence[uuid.UUID]],
         once: bool,
     ) -> None:
         """`once`: no record is left out of `carriers` that whoever asks sees."""
-        for a, b in same:
+        async for a, b in in_parts(same):
             if a in self._rows and b in self._rows:
                 self._said.unite(a, b)
                 self._all.unite(a, b)
-        for (rule, _), ids in carriers.items():
-            some = [id_ for id_ in ids if id_ in self._rows]
+        async for (rule, _), ids in in_parts(carriers.items()):
+            some = [id_ async for id_ in in_parts(ids) if id_ in self._rows]
             names = {self._rows[id_].name for id_ in some}
             if once and len({name[1] for name in names}) < len(names):
                 continue
@@ -266,11 +311,11 @@ class Things:
                     if one.name[1] != other.name[1] and share_a_word(one.title, other.title):
                         self._all.unite(a, b)
             else:
-                for a, b in pairwise(of_kind):
+                async for a, b in in_parts(pairwise(of_kind)):
                     self._all.unite(a, b)
         solid: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
         groups: dict[uuid.UUID, dict[str, set[uuid.UUID]]] = defaultdict(lambda: defaultdict(set))
-        for id_, row in self._rows.items():
+        async for id_, row in in_parts(self._rows.items()):
             solid[self._said.of(id_)].add(id_)
             groups[self._all.of(id_)][row.name[1]].add(id_)
         self._solid, self._by_place = solid, groups
@@ -286,11 +331,10 @@ def condition_of(on: WatchOn, at: Mapping[Name, frozenset[uuid.UUID]]) -> Condit
 async def named(
     db: AsyncSession, tenant_id: uuid.UUID, names: Collection[Name]
 ) -> dict[Name, frozenset[uuid.UUID]]:
-    """The records that are called so, one of each connection that reads it."""
+    """The records that are called so, one of each connection that reads it. Asked also
+    about none: that there is none may be for want of something hidden."""
     asked = sorted(set(names))
-    if not asked:
-        return {}
-    systems, places, entities, records = zip(*asked, strict=True)
+    systems, places, entities, records = zip(*asked, strict=True) if asked else ((),) * 4
     parts = {"systems": systems, "places": places, "entities": entities, "records": records}
     rows = await db.execute(
         _NAMED, {"tenant": tenant_id, **{part: list(values) for part, values in parts.items()}}
@@ -333,10 +377,7 @@ async def things(
     same: list[tuple[uuid.UUID, uuid.UUID]] = []
     carriers: dict[Key, set[uuid.UUID]] = {}
     met_, new = set(ids), set(ids)
-    # A thing that is hidden is looked for as one that is gone.
-    first = shown is not None
-    while new or first:
-        first = False
+    while new:
         some = await _load(db, places, new, shown)
         rows |= some
         if not some:
@@ -356,7 +397,9 @@ async def things(
         new = beside - met_
         met_ |= new
     around = Things(rows)
-    around._unite(same, {key: sorted(held) for key, held in carriers.items()}, shown is not None)
+    await around._unite(
+        same, {key: sorted(held) for key, held in carriers.items()}, shown is not None
+    )
     return around
 
 
@@ -381,7 +424,7 @@ async def _load(
     rows = await db.execute(asked if shown is None else asked.where(shown.where(ref)))
     return {
         id_: _Row((*places[source_id], entity, record_id), kind, title)
-        for id_, source_id, entity, record_id, kind, title in rows.tuples()
+        async for id_, source_id, entity, record_id, kind, title in in_parts(rows.tuples())
         if source_id in places
     }
 
@@ -417,7 +460,7 @@ async def _keys(db: AsyncSession, some: Mapping[uuid.UUID, _Row]) -> set[Key]:
     )
     return {
         (rule, value)
-        for id_, rule, value in rows.tuples()
+        async for id_, rule, value in in_parts(rows.tuples())
         if some[id_].kind == _JOINING[rule]
         and not (rule == "mail" and (is_shared(value) or may_be_the_company(value)))
     }
@@ -451,7 +494,7 @@ async def _carriers(
         )
         rows = await db.execute(select(asked.c.rule, asked.c.value, held.c.id).join(held, true()))
     found: dict[Key, set[uuid.UUID]] = {key: set() for key in keys}
-    for rule, value, id_ in rows.tuples():
+    async for rule, value, id_ in in_parts(rows.tuples()):
         found[rule, value].add(id_)
     if shown is None:
         return found
@@ -475,9 +518,9 @@ async def met(
 ) -> dict[Condition, list[Met]]:
     """How each condition holds for somebody; those that do not are missing. By two records,
     as one of them may be what the event is about; or `every_way`, with `shown` of these
-    `MOST_WAYS` at most. The record itself never counts."""
+    `MOST_WAYS` at most (`_in_turns`). The record itself never counts."""
     asked = list(dict.fromkeys(conditions))
-    if not asked and shown is None:
+    if not asked:
         return {}
     begun = {id_ for one in asked for id_ in one.at}
     around = await things(db, tenant_id, begun, shown=shown)
@@ -510,12 +553,15 @@ async def met(
     )
     found: dict[Condition, list[Met]] = {}
     for one, some in places.items():
-        ways = (
-            Met(place, link, witness, name)
+        by_place = [
+            [
+                Met(place, link, witness, name)
+                for link, witness, name in witnesses.get((place.holder, one.kind, one.is_open), ())
+                if name not in itself[one]
+            ]
             for place in some
-            for link, witness, name in witnesses.get((place.holder, one.kind, one.is_open), ())
-            if name not in itself[one]
-        )
+        ]
+        ways = _in_turns(by_place) if shown is not None else chain.from_iterable(by_place)
         if every_way:
             kept = list(ways if shown is None else islice(ways, MOST_WAYS))
         else:
@@ -528,6 +574,13 @@ async def met(
         if kept:
             found[one] = kept
     return found
+
+
+def _in_turns(by_place: Sequence[Sequence[Met]]) -> Iterator[Met]:
+    """The first of each place, then the second: what hangs on a record that is told apart
+    from the thing after all takes no room from what hangs on the thing."""
+    for some in zip_longest(*by_place):
+        yield from (way for way in some if way is not None)
 
 
 async def _further(
@@ -613,8 +666,10 @@ __all__ = [
     "Shown",
     "Things",
     "condition_of",
+    "in_parts",
     "linked",
     "met",
     "named",
+    "systems_of",
     "things",
 ]

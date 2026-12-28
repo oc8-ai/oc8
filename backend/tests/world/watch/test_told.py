@@ -24,9 +24,9 @@ from tests.world.chart import ENTITIES, NOW, Chart, ago
 from tests.world.test_page_api import ANNA
 from tests.world.test_read import _call
 from tests.world.test_shared_notes import _loses_the_right
-from tests.world.watch.test_run import _statements
 from tests.world.watch.test_store import BEN, NOTHING, _asked, _made
 from tests.world.watch.watching import Watching
+from tests.world.watch.watching import statements as _statements
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 

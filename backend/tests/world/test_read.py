@@ -703,6 +703,9 @@ async def test_nothing_in_an_answer_tells_how_many_are_hidden(chart: Chart) -> N
             chart.bridge.calls.clear()
             async with chart.asks(anna) as (db, sight):
                 told = await ask(db, sight), chart.bridge.sent()
+                silent = sorted(sight.silent)
+            # A step has 5 s. A machine that stands still for longer tells nothing of a leak.
+            assert silent == [], f"the test ran out of time in {name!r} with {many} hidden"
             assert told == first.setdefault(name, told), (name, many)
     sizes = {name: (len(first[name][0].hits), first[name][0].more) for name in [*asks][:4]}
     assert sizes == {
@@ -2018,7 +2021,8 @@ USES_THE_DOOR = {
     "world/own/read.py",
     # The one place that says whether a member may know of a hit of their watch.
     "world/watch/knows.py",
-    # What it asks with: around a hit only what the member sees is looked at.
+    # What it asks about: looked up among what the member sees alone, so that neither a limit
+    # nor the time tells how much is hidden.
     "world/watch/around.py",
     "world/watch/rights.py",
     "api/v1/world.py",

@@ -1111,10 +1111,18 @@ class AllNaming:
     more_open: bool
 
 
-async def all_naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef]) -> AllNaming:
-    """As `naming`, and of a kind of which there are more than a page the newest open ones
-    too: these may be older. Only that takes one more step."""
-    questions = _naming(sight, refs)
+async def all_naming(
+    db: AsyncSession,
+    sight: WorldSight,
+    refs: Collection[SeenRef],
+    *,
+    kinds: Collection[str] | None = None,
+    most: int | None = None,
+) -> AllNaming:
+    """As `naming`, and of a kind of which there are more than a page or `most` the newest
+    open ones too: these may be older. Only that takes one more step. `kinds`: only what may
+    be one of these. They must not hang on anything that may be hidden."""
+    questions = _naming(sight, refs, most, kinds)
     answers = await _told_by(db, sight, questions)
     ids, _ = await _listed(db, sight, zip(questions, answers, strict=True))
     full = [one for one, shown in zip(questions, answers, strict=True) if shown and shown.more]
@@ -1134,11 +1142,16 @@ async def all_naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenR
 
 
 def _naming(
-    sight: WorldSight, refs: Collection[SeenRef], most: int | None = None
+    sight: WorldSight,
+    refs: Collection[SeenRef],
+    most: int | None = None,
+    kinds: Collection[str] | None = None,
 ) -> list[Question]:
     questions = []
     for own in sight.own.values():
         for entity in own.kinds:
+            if kinds is not None and not own.world.entities[entity].kinds & set(kinds):
+                continue
             pointing = _pointing_at(sight, own, entity, refs)
             if pointing and (own.source.id, entity) not in sight.asking.closed:
                 questions.append(_newest_of(own, entity, pointing, most))
