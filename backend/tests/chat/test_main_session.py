@@ -21,7 +21,7 @@ from oc8.approvals import decide_approval, member_direct_access_cards
 from oc8.auth import get_identity_provider
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_principal
-from oc8.chat.main import MAIN_GRANT_TTL, MainSessionKept, get_or_create_main_session
+from oc8.chat.main import MAIN_GRANT_TTL, MainSessionKept, MemberGone, get_or_create_main_session
 from oc8.chat.service import (
     _title_seed,
     delete_session,
@@ -292,6 +292,36 @@ async def test_offboarding_removes_it(
         )
         assert words == 0
         assert await active_grants(db, session_id=row.id) == []
+
+
+async def test_none_is_made_for_a_member_who_is_being_removed(
+    app_session: AppSessionFactory,
+) -> None:
+    """Their first request read them before the removal committed: the row would come after
+    `delete_main_conversation` looked, and nobody would ever reach it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+    removed, asked = asyncio.Event(), asyncio.Event()
+
+    async def remove() -> None:
+        async with app_session(tenant) as db:
+            member = await db.get(m.OrgMember, office.member_id)
+            assert member is not None
+            member.deleted_at = dt.datetime.now(dt.UTC)
+            await db.flush()
+            removed.set()
+            await asked.wait()
+            await asyncio.sleep(0.3)
+
+    async def first_visit() -> None:
+        async with app_session(tenant) as db:
+            await removed.wait()
+            asked.set()
+            with pytest.raises(MemberGone):
+                await _main(db, office)
+
+    await asyncio.gather(remove(), first_visit())
 
 
 # --- a grant in it has an end ------------------------------------------------------------

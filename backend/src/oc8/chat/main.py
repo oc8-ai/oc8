@@ -2,8 +2,9 @@
 their messengers.
 
 An ordinary chat (`kind="chat"`, with branches, files and pins) that is marked, not a Live
-timeline. It starts empty; no older chat becomes it. It is not deleted, renamed or made
-temporary while its member is here (`MainSessionKept`), and goes when they are offboarded
+timeline. It starts empty; no older chat becomes it. It is not deleted, renamed, pinned,
+moved into a project or made temporary while its member is here (`MainSessionKept`), and goes
+when they are offboarded
 (`copilot.profile.delete_main_conversation`)."""
 
 from __future__ import annotations
@@ -29,7 +30,11 @@ MAIN_SUGGEST_AGAIN_AFTER: Final = dt.timedelta(days=30)
 
 
 class MainSessionKept(ValueError):
-    """The main conversation cannot be deleted or renamed."""
+    """The main conversation stays as it is: not deleted, renamed, pinned or moved."""
+
+
+class MemberGone(LookupError):
+    """The member was removed meanwhile: nothing is made for them."""
 
 
 def refuse_if_main(session: m.ChatSession, what: str) -> None:
@@ -49,6 +54,12 @@ async def get_or_create_main_session(
     )
     session = (await db.execute(stmt)).scalar_one_or_none()
     if session is None:
+        # Against a removal under way, which deletes the one there is and must not miss this.
+        here = select(m.OrgMember.id).where(
+            m.OrgMember.id == member_id, m.OrgMember.deleted_at.is_(None)
+        )
+        if await db.scalar(here.with_for_update(read=True)) is None:
+            raise MemberGone("the member was removed")
         session = m.ChatSession(
             tenant_id=tenant_id,
             agent_id=assistant_id,
