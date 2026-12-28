@@ -1,5 +1,5 @@
 // Sentences that got no clear answer: they may be there for others to read. It is kept until
-// they were shared for sure or are seen, for this person, and only while the app is open.
+// they were shared for sure, are seen or put away, for this person, and only while the app is open.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
@@ -45,7 +45,8 @@ export function useMaybeShared() {
   };
 }
 
-/** The person has these before them. `refId` is unknown where they may not see the entry. */
+/** The person has these before them. Without a `refId` it is not known at which entry one
+ *  stands: the same words may stand at several, so it settles nothing. */
 export function useSeenShared(seen: { text: string; refId?: string }[]) {
   const person = usePerson();
   const qc = useQueryClient();
@@ -53,7 +54,7 @@ export function useSeenShared(seen: { text: string; refId?: string }[]) {
   const known = useMemo(() => JSON.parse(said) as [string, string | null][], [said]);
   useEffect(() => {
     const isSeen = (one: MaybeShared) =>
-      known.some(([text, refId]) => text === one.text && (refId === null || refId === one.refId));
+      known.some(([text, refId]) => text === one.text && refId === one.refId);
     const now = qc.getQueryData<MaybeShared[]>(keyOf(person));
     if (now?.some(isSeen)) change(qc, person, (all) => all.filter((one) => !isSeen(one)));
   }, [known, person, qc]);

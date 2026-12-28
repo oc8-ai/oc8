@@ -19,9 +19,7 @@ from tests.world.watch.fleet import FLEET, fleet
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
 PATH = "/watches/choices"
-NONE: dict[str, Any] = {"events": [], "links": [], "hasOpen": False}
-#: Of a kind whose records can be open, though no news of it comes.
-QUIET = NONE | {"hasOpen": True}
+NONE: dict[str, Any] = {"events": [], "links": []}
 VEHICLE = {"kind": "vehicle", "hasOpen": True}
 DEPOT = {"kind": "depot", "hasOpen": False}
 TRIP = {"kind": "trip", "hasOpen": False}
@@ -63,7 +61,6 @@ async def test_a_thing_offers_what_its_system_declares(vans: Chart) -> None:
             {"kind": "vehicle", "what": ["status_changed", "closed"]},
         ],
         "links": [FIRM, DEPOT, TRIP],
-        "hasOpen": True,
     }
 
 
@@ -88,13 +85,12 @@ async def test_a_list_offers_its_kind_only(vans: Chart) -> None:
             "events": [{"kind": "vehicle", "what": ["created", "status_changed", "closed"]}],
             # A permit is the firm's.
             "links": [FIRM, DEPOT, PERMIT, TRIP, VEHICLE],
-            "hasOpen": True,
         },
     )
     # The van between them is none of these.
     _, answer = await _get(vans, listKind="trip")
     trips = [{"kind": "trip", "what": ["done"]}]
-    assert answer == {"events": trips, "links": [VEHICLE], "hasOpen": False}
+    assert answer == {"events": trips, "links": [VEHICLE]}
     # Nothing happens to a firm here.
     assert (await _get(vans, listKind="company"))[1]["events"] == []
 
@@ -109,7 +105,6 @@ async def test_only_kinds_the_person_may_see_are_named(vans: Chart) -> None:
     assert hers == {
         "events": [{"kind": "vehicle", "what": ["status_changed", "closed"]}],
         "links": [],
-        "hasOpen": True,
     }
     _, his = await _get(vans, "ben", refId=str(van))
     assert (list(_events(his)), his["links"]) == (["trip", "vehicle"], [TRIP])
@@ -157,10 +152,27 @@ async def test_a_system_that_is_not_read_offers_nothing(vans: Chart, state: str)
     van = await vans.ref("V1", "van", system="fleet")
     await _person(vans, "anna", "projects", "support")
     await vans.acme.change(m.WorldSource, vans.sources["fleet"], state=state)
-    assert await _get(vans, refId=str(van)) == (200, QUIET)
-    assert await _get(vans, listKind="vehicle") == (200, QUIET)
+    assert await _get(vans, refId=str(van)) == (200, NONE)
+    assert await _get(vans, listKind="vehicle") == (200, NONE)
     await vans.acme.change(m.WorldSource, vans.sources["fleet"], state="filling")
     assert _events((await _get(vans, listKind="vehicle"))[1]) != {}
+
+
+@pytest.mark.parametrize("state", ["live", "paused", "failed"])
+async def test_which_kinds_can_be_open_is_told_of_those_the_person_may_see(
+    vans: Chart, state: str
+) -> None:
+    """Also while the system is not read: its records are listed all the same."""
+    await vans.acme.change(m.WorldSource, vans.sources["fleet"], state=state)
+    await _person(vans, "anna", "projects", "support")
+    await _person(vans, "ben", "accounting")
+    for who, kinds, can_be_open in (
+        ("anna", ["trip", "vehicle"], ["vehicle"]),
+        ("ben", ["permit"], ["permit"]),
+    ):
+        told = (await _call(vans, "GET", "/state", f"{who}@acme.test")).json()
+        assert (told["kinds"], told["openKinds"]) == (kinds, can_be_open)
+    assert vans.bridge.calls == []
 
 
 async def test_a_system_that_is_off_offers_nothing(vans: Chart) -> None:

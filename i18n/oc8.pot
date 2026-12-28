@@ -1214,6 +1214,9 @@ msgstr ""
 msgid "an earlier configuration"
 msgstr ""
 
+msgid "An earlier try may have been saved. Look under “My watches” in the company overview."
+msgstr ""
+
 msgid "An edge is selected."
 msgstr ""
 
@@ -3866,6 +3869,9 @@ msgstr ""
 msgid "Do a first test run and tell me briefly what you did."
 msgstr ""
 
+msgid "Do not show again"
+msgstr ""
+
 msgid "Do these belong together?"
 msgstr ""
 
@@ -5019,6 +5025,9 @@ msgid "I check it and tell you when it matters"
 msgstr ""
 
 msgid "I confirm: {tool} reads the same kind of record this action acts on (oc8 pairs them by argument name only)."
+msgstr ""
+
+msgid "I have looked"
 msgstr ""
 
 msgid "I've saved it"
@@ -6429,6 +6438,9 @@ msgid "No chats yet. Start one with New chat."
 msgstr ""
 
 msgid "No chunks found."
+msgstr ""
+
+msgid "No clear answer came back before, but “{text}” stands at {name}."
 msgstr ""
 
 msgid "No clear answer came back before: “{text}” may already stand at {name}. Look under “What you have shared” on “My day”."
