@@ -35,6 +35,14 @@ _TRIGGER = (
     "event_type, event_config) "
     "VALUES (:id, :t, :id, 'event', 'look', true, 'core', :type, CAST(:config AS jsonb))"
 )
+_NOTICE = (
+    "INSERT INTO member_notification (id, tenant_id, member_id, kind, subject_id, title, body, "
+    "link) VALUES (:id, :t, :m, :kind, :id, '{}', '{}', '/')"
+)
+_SETTING = (
+    "INSERT INTO member_notification_setting (id, tenant_id, member_id, kind) "
+    "VALUES (:id, :t, :m, :kind)"
+)
 
 
 def _module() -> Any:
@@ -184,6 +192,9 @@ def test_the_way_there_and_back_with_rows_of_every_kind(pg_url: str) -> None:
                 ids,
             )
             conn.execute(sa.text("INSERT INTO directory_changed_over (tenant_id) VALUES (:t)"), ids)
+            for kind in ("world.watch", "directory.changed_over", "board.shared"):
+                for insert in (_NOTICE, _SETTING):
+                    conn.execute(sa.text(insert), {**ids, "id": uuid.uuid4(), "kind": kind})
             conn.execute(sa.text("SET LOCAL session_replication_role = origin"))
             # As in a deployment: the owner of the tables, whom no policy holds.
             conn.execute(sa.text("SET LOCAL ROLE oc8_migrate"))
@@ -191,6 +202,10 @@ def test_the_way_there_and_back_with_rows_of_every_kind(pg_url: str) -> None:
             conn.execute(sa.text("SET LOCAL ROLE NONE"))
             left = conn.execute(sa.text("SELECT id FROM trigger WHERE tenant_id = :t"), ids)
             assert left.scalars().all() == [plain]
+            # The version before knows neither what these say nor where they lead.
+            for table in ("member_notification", "member_notification_setting"):
+                kinds = conn.execute(sa.text(f"SELECT kind FROM {table} WHERE tenant_id = :t"), ids)
+                assert kinds.scalars().all() == ["board.shared"], table
             # A sentence somebody shared stays theirs, without where it was from.
             assert _one(conn, notes, **ids) == 2
             conn.execute(sa.text("SET LOCAL ROLE oc8_migrate"))

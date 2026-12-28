@@ -42,8 +42,9 @@ others are done, as a stranger could be told what they hold. It can be run again
 No statistics on the tenant, as for the tables of the map (0195).
 
 A downgrade drops the tables, and deletes the triggers on `core/world.changed`: the version
-before would list them, and with them what somebody watches, and never start them. Shared
-notes stay, and so do the entries: without one, a stranger could be told.
+before would list them, and with them what somebody watches, and never start them. So go the
+notices of the kinds that it does not know, and what members set for these. Shared notes stay,
+and so do the entries: without one, a stranger could be told.
 
 Revision ID: 0201
 Revises: 0200
@@ -517,6 +518,8 @@ def downgrade() -> None:
         "DELETE FROM trigger "
         "WHERE kind = 'event' AND event_source = 'core' AND event_type = 'world.changed'"
     )
+    for name in ("member_notification", "member_notification_setting"):
+        op.execute(f"DELETE FROM {name} WHERE kind IN ('world.watch', 'directory.changed_over')")
     op.execute("ALTER TABLE world_note DROP CONSTRAINT IF EXISTS ck_world_note_shared_from")
     op.execute("ALTER TABLE world_note DROP COLUMN IF EXISTS shared_from")
     op.execute("DROP INDEX IF EXISTS ix_world_event_stored")
