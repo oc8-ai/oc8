@@ -4,10 +4,14 @@ mark of the directory.
 - `world_note.shared_from`: a person's note that is out of their own layer says from what
   kind of entry, and nothing else of it.
 - `world_event.stored_at`: when an event arrived here. `happened_at` is the system's time,
-  which may be days old then. What is there already arrived with this migration.
+  which may be days old then. What is there already arrived with this migration. A new one
+  has the clock's time, not that of its transaction, which may have begun long before it
+  wrote anything: `flow_finished._open_since` does not see it until then.
 - `world_watch`: what a member watches. Theirs alone, by the policy of 0197.
-- `world_watch_hit`: what happened at a watch, or at a trigger that is one, and is still to
-  be told. Ids and times only.
+- `world_watch_hit`: what happened at a watch, or at a trigger that is one, to be told and
+  told. Ids and times only. It is of the member whose watch it is or who made the trigger,
+  by the foreign keys (for the trigger `uq_trigger_creator`): nobody else can add one, and
+  is refused alike whether there is one or not.
 - `world_watch_cursor`: up to where the events of an organisation were matched.
 - `directory_changed_over`: the company's directory became another list and its
   administrators are still to be told (`oc8.directory`). At most one row of an organisation.
@@ -72,7 +76,9 @@ _TABLES = {
                 AND list_kind IS NOT NULL
             END
         ),
-        CONSTRAINT ck_world_watch_events CHECK (cardinality(events) > 0),
+        CONSTRAINT ck_world_watch_events CHECK (
+            cardinality(events) > 0 AND array_position(events, NULL) IS NULL
+        ),
         CONSTRAINT ck_world_watch_link CHECK ((link_kind IS NULL) = (link_open IS NULL)),
         CONSTRAINT ck_world_watch_name CHECK (char_length(name) BETWEEN 1 AND 200)
     """,
@@ -81,13 +87,17 @@ _TABLES = {
         tenant_id uuid NOT NULL,
         member_id uuid NOT NULL REFERENCES org_member(id) ON DELETE CASCADE,
         watch_id uuid,
-        trigger_id uuid REFERENCES trigger(id) ON DELETE CASCADE,
+        trigger_id uuid,
         event_id uuid NOT NULL REFERENCES world_event(id) ON DELETE CASCADE,
         created_at timestamptz NOT NULL DEFAULT now(),
+        tried_at timestamptz,
+        told_at timestamptz,
         CONSTRAINT fk_world_watch_hit_watch FOREIGN KEY (watch_id, member_id)
             REFERENCES world_watch (id, member_id) ON DELETE CASCADE,
-        CONSTRAINT uq_world_watch_hit_watch UNIQUE (watch_id, event_id),
-        CONSTRAINT uq_world_watch_hit_trigger UNIQUE (trigger_id, event_id),
+        CONSTRAINT fk_world_watch_hit_trigger FOREIGN KEY (trigger_id, member_id)
+            REFERENCES trigger (id, created_by_member_id) ON DELETE CASCADE,
+        CONSTRAINT uq_world_watch_hit_watch UNIQUE (watch_id, member_id, event_id),
+        CONSTRAINT uq_world_watch_hit_trigger UNIQUE (trigger_id, member_id, event_id),
         CONSTRAINT ck_world_watch_hit_one CHECK (num_nonnulls(watch_id, trigger_id) = 1)
     """,
     "world_watch_cursor": """
@@ -110,7 +120,9 @@ _INDEXES = {
     "ix_world_watch_list": "world_watch (tenant_id, list_kind) "
     "WHERE kind = 'list' AND ended_at IS NULL",
     "ix_world_watch_hit_tenant_id": "world_watch_hit (tenant_id)",
-    "ix_world_watch_hit_member_id": "world_watch_hit (member_id, created_at)",
+    "ix_world_watch_hit_member_id": "world_watch_hit (member_id, told_at)",
+    "ix_world_watch_hit_untold": "world_watch_hit "
+    "(tenant_id, tried_at NULLS FIRST, created_at) WHERE told_at IS NULL",
     "ix_world_watch_hit_event_id": "world_watch_hit (event_id)",
     "ix_world_watch_cursor_tenant_id": "world_watch_cursor (tenant_id)",
 }
@@ -145,6 +157,10 @@ def upgrade() -> None:
         "shared_from IS NULL "
         "OR (NOT by_agent AND shared_from IN ('appointment','mail','chat')))"
     )
+    # For the foreign key of a hit.
+    op.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_trigger_creator ON trigger (id, created_by_member_id)"
+    )
     for name, columns in _TABLES.items():
         op.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns})")
         op.execute(f"ALTER TABLE {name} ALTER COLUMN tenant_id SET STATISTICS 0")
@@ -170,6 +186,7 @@ def upgrade() -> None:
         "ALTER TABLE world_event "
         "ADD COLUMN IF NOT EXISTS stored_at timestamptz NOT NULL DEFAULT now()"
     )
+    op.execute("ALTER TABLE world_event ALTER COLUMN stored_at SET DEFAULT clock_timestamp()")
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_world_event_stored ON world_event (tenant_id, stored_at, id)"
     )
@@ -179,6 +196,7 @@ def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     for name in reversed(_TABLES):
         op.execute(f"DROP TABLE IF EXISTS {name}")
+    op.execute("DROP INDEX IF EXISTS uq_trigger_creator")
     op.execute(
         "DELETE FROM trigger "
         "WHERE kind = 'event' AND event_source = 'core' AND event_type = 'world.changed'"

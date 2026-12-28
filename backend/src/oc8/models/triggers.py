@@ -158,6 +158,8 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
         CheckConstraint(
             "NOT carries_messages OR kind = 'webhook'", name="ck_trigger_carries_messages"
         ),
+        # For the hits of one that is a watch: they are its creator's (`WorldWatchHit`).
+        Index("uq_trigger_creator", "id", "created_by_member_id", unique=True),
         # An agent's triggers on one polled event (oc8.events.sources); several
         # are allowed, the service caps them.
         Index(

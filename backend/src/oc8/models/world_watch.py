@@ -80,7 +80,10 @@ class WorldWatch(Base, PkMixin, TenantMixin):
             "AND list_kind IS NOT NULL END",
             name="ck_world_watch_on",
         ),
-        CheckConstraint("cardinality(events) > 0", name="ck_world_watch_events"),
+        CheckConstraint(
+            "cardinality(events) > 0 AND array_position(events, NULL) IS NULL",
+            name="ck_world_watch_events",
+        ),
         CheckConstraint("(link_kind IS NULL) = (link_open IS NULL)", name="ck_world_watch_link"),
         CheckConstraint("char_length(name) BETWEEN 1 AND 200", name="ck_world_watch_name"),
         # The watches on what an event is of.
@@ -103,8 +106,8 @@ class WorldWatch(Base, PkMixin, TenantMixin):
 
 
 class WorldWatchHit(Base, PkMixin, TenantMixin):
-    """An event that fits a watch and is still to be judged and told: deleted then, and
-    after a while when nothing could be found out. It says of neither what it is."""
+    """An event that fits a watch: to be judged and told, then told. It says of neither
+    what it is, and whoever shows it asks again whether the member may see it."""
 
     __tablename__ = "world_watch_hit"
 
@@ -114,29 +117,47 @@ class WorldWatchHit(Base, PkMixin, TenantMixin):
     )
     #: One of the two.
     watch_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
-    trigger_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("trigger.id", ondelete="CASCADE")
-    )
+    trigger_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     event_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("world_event.id", ondelete="CASCADE"), nullable=False, index=True
     )
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    #: When it was last asked whether they may know of it, without an answer.
+    tried_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: NULL: still to be told.
+    told_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        # With the member in all keys: nobody adds a hit to what somebody else watches, nor
+        # learns by trying that there is one.
         ForeignKeyConstraint(
             ["watch_id", "member_id"],
             ["world_watch.id", "world_watch.member_id"],
             ondelete="CASCADE",
             name="fk_world_watch_hit_watch",
         ),
+        ForeignKeyConstraint(
+            ["trigger_id", "member_id"],
+            ["trigger.id", "trigger.created_by_member_id"],
+            ondelete="CASCADE",
+            name="fk_world_watch_hit_trigger",
+        ),
         # Also the indexes on these ends.
-        UniqueConstraint("watch_id", "event_id", name="uq_world_watch_hit_watch"),
-        UniqueConstraint("trigger_id", "event_id", name="uq_world_watch_hit_trigger"),
+        UniqueConstraint("watch_id", "member_id", "event_id", name="uq_world_watch_hit_watch"),
+        UniqueConstraint("trigger_id", "member_id", "event_id", name="uq_world_watch_hit_trigger"),
         CheckConstraint("num_nonnulls(watch_id, trigger_id) = 1", name="ck_world_watch_hit_one"),
-        # A member's, the oldest first.
-        Index("ix_world_watch_hit_member_id", "member_id", "created_at"),
+        # What a member was told lately.
+        Index("ix_world_watch_hit_member_id", "member_id", "told_at"),
+        # What is still to be told, the longest untried first.
+        Index(
+            "ix_world_watch_hit_untold",
+            "tenant_id",
+            sql_text("tried_at NULLS FIRST"),
+            "created_at",
+            postgresql_where=sql_text("told_at IS NULL"),
+        ),
     )
 
 

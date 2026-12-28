@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import traceback
 import uuid
 from typing import Any
 
@@ -60,8 +61,9 @@ def test_a_watch_on_a_thing_and_on_a_list() -> None:
 def test_it_is_kept_in_a_trigger_and_read_again(given: dict[str, Any]) -> None:
     on = WatchOn.parse(given)
     assert WatchOn.parse(json.loads(json.dumps(on.as_config()))) == on
-    # A hit is compared and counted, so it can be a key.
-    assert len({Hit(on, uuid.UUID(int=1), ("x", "0", "partner", "7"), _SINCE)}) == 1
+    # Two watches on the same are told apart.
+    event, record = uuid.UUID(int=1), ("x", "0", "partner", "7")
+    assert len({Hit(uuid.UUID(int=of), on, event, record, _SINCE) for of in (2, 3)}) == 2
 
 
 @pytest.mark.parametrize(
@@ -88,10 +90,33 @@ def test_it_is_kept_in_a_trigger_and_read_again(given: dict[str, Any]) -> None:
         {**_LIST, "link_kind": None},
     ],
 )
-def test_what_is_no_watch_is_refused_without_quoting_it(given: dict[str, Any]) -> None:
+def test_what_is_no_watch_is_refused(given: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        WatchOn.parse(given)
+
+
+_MARK = "MARK 77"
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {**_THING, "record_id": _MARK, "list_kind": "ticket"},
+        {**_THING, "record_id": _MARK, "events": []},
+        {**_THING, "record_id": [_MARK]},
+        {**_THING, "kind": _MARK},
+        {**_THING, "events": [_MARK]},
+        {**_THING, "since": _MARK},
+        {**_LIST, "record_id": _MARK},
+        {**_LIST, "list_kind": _MARK},
+        {**_LIST, "link_kind": _MARK},
+        {**_LIST, "link_open": _MARK},
+    ],
+)
+def test_a_refusal_quotes_nothing_of_it(given: dict[str, Any]) -> None:
     with pytest.raises(ValueError) as refused:
         WatchOn.parse(given)
-    assert "ticket" not in str(refused.value) and "renamed" not in str(refused.value)
+    assert _MARK not in "".join(traceback.format_exception(refused.value))
 
 
 def test_the_catalogue_has_the_event_in_both_languages() -> None:
@@ -147,6 +172,7 @@ def test_what_is_asked_for_when_making_one() -> None:
         {**thing, "events": []},
         {**thing, "events": ["renamed"]},
         {**thing, "agentId": agent},
+        {**thing, "agentId": agent, "task": "Look", "ownLogin": True},
         {**thing, "task": "Look"},
         {**thing, "name": "n" * 201},
     ):

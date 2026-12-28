@@ -127,12 +127,18 @@ def test_the_way_there_and_back_with_rows_of_every_kind(pg_url: str) -> None:
             module.downgrade()
             conn.execute(sa.text(_EVENT), {**ids, "id": uuid.uuid4()})
             conn.execute(sa.text(_NOTE), {**ids, "id": own, "text": "before"})
+            file = "SELECT pg_relation_filenode('world_event')"
+            before = _one(conn, file)
             module.upgrade()
+            # A new file would be the whole table written again, locked for all.
+            assert _one(conn, file) == before
             # What was there arrived with the migration, and the older version still writes.
             now, of_it = _one(conn, "SELECT now()"), " FROM world_event WHERE tenant_id = :t"
             assert _one(conn, f"SELECT stored_at{of_it}", **ids) == now
             conn.execute(sa.text(_EVENT), {**ids, "id": uuid.uuid4()})
             assert _one(conn, f"SELECT count(stored_at){of_it}", **ids) == 2
+            # By the clock: the transaction may be old when it writes.
+            assert _one(conn, f"SELECT max(stored_at) > now(){of_it}", **ids)
             conn.execute(sa.text(_NOTE), {**ids, "id": shared, "text": "after"})
             notes = "SELECT count(*) FROM world_note WHERE tenant_id = :t"
             assert _one(conn, f"{notes} AND shared_from IS NULL", **ids) == 2

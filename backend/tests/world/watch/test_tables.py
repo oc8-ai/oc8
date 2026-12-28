@@ -10,7 +10,8 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import delete, func, insert, literal, select, text, tuple_, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,7 @@ from oc8 import models as m
 from oc8.backup.archive import export_archive
 from oc8.backup.service import restore_from_archive
 from oc8.backup.tables import EXCLUDED_TABLES
+from oc8.collab.flow_finished import _open_since
 from oc8.db.session import bind_member, bind_watch_matcher, tenant_session
 from tests.backup.test_restore_service import _kek, acme_tenant, actor  # noqa: F401
 from tests.conftest import AppSessionFactory
@@ -215,6 +217,7 @@ async def test_nobody_watches_for_another_member(
         ({"list_kind": "ticket"}, "ck_world_watch_on"),
         ({"kind": "list"}, "ck_world_watch_on"),
         ({"events": []}, "ck_world_watch_events"),
+        ({"events": ["created", None]}, "ck_world_watch_events"),
         ({"link_kind": "deal"}, "ck_world_watch_link"),
         ({"link_open": True}, "ck_world_watch_link"),
         ({"name": "n" * 201}, "ck_world_watch_name"),
@@ -260,6 +263,73 @@ async def test_a_hit_is_there_once_and_of_one_watch_or_trigger(
                 await bind_watch_matcher(db)
                 hit = {"tenant_id": tenant, "member_id": anna, "event_id": event, **of}
                 await db.execute(insert(m.WorldWatchHit).values(hit))
+
+
+@pytest.mark.parametrize("of", ["watch", "trigger"])
+@pytest.mark.parametrize("has_hit", [True, False])
+async def test_nobody_adds_a_hit_to_what_somebody_else_watches(
+    app_session: AppSessionFactory, of: str, has_hit: bool
+) -> None:
+    """Refused alike whether or not there is one: it would tell of theirs, and stand in the
+    way of it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        anna, ben = await _member(db, tenant), await _member(db, tenant)
+        await _fill(db, tenant, anna)
+        event = await _event(db, tenant)
+        await bind_member(db, anna)
+        ids = {
+            "watch": await db.scalar(select(m.WorldWatch.id)),
+            "trigger": await _trigger(db, tenant, anna),
+        }
+        theirs = {"tenant_id": tenant, "event_id": event, f"{of}_id": ids[of]}
+        if has_hit:
+            await db.execute(insert(m.WorldWatchHit).values(member_id=anna, **theirs))
+    hit = pg_insert(m.WorldWatchHit).values(member_id=ben, **theirs)
+    for tried in (hit, hit.on_conflict_do_nothing()):
+        for bind in (lambda db: bind_member(db, ben), bind_watch_matcher):
+            with pytest.raises(IntegrityError, match=f"fk_world_watch_hit_{of}"):
+                async with app_session(tenant) as db:
+                    await bind(db)
+                    await db.execute(tried)
+    # Hers still gets there.
+    async with app_session(tenant) as db:
+        await bind_watch_matcher(db)
+        hers = pg_insert(m.WorldWatchHit).values(member_id=anna, **theirs)
+        added = await db.execute(hers.on_conflict_do_nothing().returning(m.WorldWatchHit.id))
+        assert len(added.all()) == (0 if has_hit else 1)
+
+
+async def test_an_event_that_is_stored_late_is_behind_what_was_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """Its transaction began first and had written nothing when another one was read."""
+    tenant, event = uuid.uuid4(), m.WorldEvent
+    order = tuple_(event.stored_at, event.id)
+    async with app_session(tenant) as late:
+        assert await late.scalar(select(func.now())) is not None
+        async with app_session(tenant) as db:
+            first = await _event(db, tenant)
+        async with app_session(tenant) as db:
+            before = await _open_since(db) or await db.scalar(select(func.clock_timestamp()))
+            query = select(event.stored_at, event.id).order_by(order)
+            [cursor] = (await db.execute(query.where(event.stored_at < before))).all()
+            assert cursor.id == first
+        second = await _event(late, tenant)
+    async with app_session(tenant) as db:
+        after = tuple_(literal(cursor.stored_at), literal(cursor.id))
+        assert list(await db.scalars(select(event.id).where(order > after))) == [second]
+
+
+async def test_a_hit_is_to_be_told_then_told(app_session: AppSessionFactory) -> None:
+    tenant, hit = uuid.uuid4(), m.WorldWatchHit
+    async with app_session(tenant) as db:
+        anna = await _member(db, tenant)
+        await _fill(db, tenant, anna)
+        await bind_member(db, anna)
+        assert (await db.execute(select(hit.told_at, hit.tried_at))).one() == (None, None)
+        told = update(hit).values(told_at=func.now(), tried_at=func.now()).returning(hit.id)
+        assert len((await db.execute(told)).all()) == 1
 
 
 @pytest.mark.parametrize("gone", ["member", "watch", "trigger", "event"])

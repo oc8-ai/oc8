@@ -1954,6 +1954,8 @@ NAMES_THE_TABLES = {
     # The tables themselves, and what of them goes into a backup.
     "models/__init__.py",
     "models/world.py",
+    # Its hits go with the event.
+    "models/world_watch.py",
     "backup/oscar.py",
     "backup/tables.py",
 }

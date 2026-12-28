@@ -92,6 +92,8 @@ class Hit:
     """An event that fits a watch. Whether whoever watches may know of it is still to be
     asked."""
 
+    #: The watch or the trigger it is of.
+    of: uuid.UUID
     watch_on: WatchOn
     event_id: uuid.UUID
     #: Of what it happened to: for a thing one of its records.

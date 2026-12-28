@@ -4286,6 +4286,8 @@ class WorldWatchCreateDTO(CamelModel):
             raise ValueError("only a list can be of the open ones")
         if (self.agent_id is None) != (self.task is None):
             raise ValueError("an agent is started with a task")
+        if self.own_login and self.agent_id is not None:
+            raise ValueError("an agent is never started by what the own login shows")
         return self
 
 
