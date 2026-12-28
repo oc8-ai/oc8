@@ -1440,6 +1440,18 @@ async def _call_tool(
                 },
             )
         if outcome.rendered_component is not None:
+            # Durable copy first, as in `internal_agent`: the event below reaches only
+            # whoever looks right now, and the reply takes its cards from the run.
+            await merge_context(
+                db,
+                run,
+                {
+                    "rendered_components": [
+                        *run.context.get("rendered_components", []),
+                        outcome.rendered_component,
+                    ]
+                },
+            )
             # Unlike pending_run above, this event carries its whole payload
             # inline (run_id + props) -- no consumer needs to look up a row
             # that isn't committed yet, so publishing before the request's
