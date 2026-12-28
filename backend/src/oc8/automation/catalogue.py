@@ -136,6 +136,14 @@ _BUILTIN_EVENTS: tuple[AutomationEventDescriptor, ...] = (
             ),
         ),
     ),
+    # Its settings are those of a watch (`world.watch.contract.WatchOn`), and it is made as
+    # one: the ordinary trigger routes refuse it, so no editor is told of settings.
+    AutomationEventDescriptor(
+        source="core",
+        type="world.changed",
+        label="Something happened in the company overview",
+        description="Start when something happens at an entry or in a list that is watched.",
+    ),
 )
 
 
@@ -143,6 +151,11 @@ _BUILTIN_EVENTS: tuple[AutomationEventDescriptor, ...] = (
 #: (`{locale: {msgid: msgstr}}`, `capas.i18n.translations_for`).
 CORE_I18N: dict[str, dict[str, str]] = {
     "de": {
+        "Something happened in the company overview": ("In der Firmenübersicht ist etwas passiert"),
+        "Start when something happens at an entry or in a list that is watched.": (
+            "Starten, wenn an einem beobachteten Eintrag oder in einer beobachteten Liste "
+            "etwas passiert."
+        ),
         "Agent run finished": "Agentenlauf beendet",
         "Start when a run of an agent ends, completed or failed.": (
             "Starten, wenn ein Lauf eines Agenten endet, abgeschlossen oder fehlgeschlagen."

@@ -497,10 +497,14 @@ async def create_trigger(
         if event_source is None or event_type is None:
             raise InvalidTriggerConfig("event_source and event_type are required for kind='event'")
         from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+        from oc8.world.watch.contract import WORLD_CHANGED
 
         if event_source == CORE_SOURCE and event_type in FINISHED_EVENT_TYPES:
             # Only a flow listens on another run's end (`collab.flow_finished`).
             raise InvalidTriggerConfig("only a flow's trigger can start when a run finishes")
+        if event_source == CORE_SOURCE and event_type == WORLD_CHANGED:
+            # Whoever makes one has to see what it is on (`world.watch`).
+            raise InvalidTriggerConfig("a watch on the company overview is made there")
         if declared_events is not None and (event_source, event_type) not in declared_events:
             raise InvalidTriggerConfig("event_source and event_type must name a declared event")
         spec = await _check_polled_target(
