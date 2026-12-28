@@ -12,19 +12,21 @@ fitted somebody's watch, and reads the task in its maker's words. Not what it wa
 watches.
 
 What agents did after such a start starts none: neither the agent itself again, nor two each
-other. A run is known by the record it touched and the time, so in doubt a change that a
-person made right then does not start one either."""
+other. A run is known by the record it touched and the time (`touches.runs_behind`). In doubt
+nothing is started: a person's change goes unnoticed if it was the nearest to one an agent
+made within the interval a source is read in, as where the agent changed what makes no news."""
 
 from __future__ import annotations
 
 import datetime as dt
 import logging
 import uuid
+from collections import deque
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
-from sqlalchemy import ColumnElement, delete, func, select, update
+from sqlalchemy import ColumnElement, and_, delete, false, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -34,17 +36,18 @@ from oc8.db.session import bind_member, bind_watch_matcher, tenant_session
 from oc8.notifications.events import on_watch_news
 from oc8.runtime.states import RunState
 from oc8.triggers.scheduler import fire_trigger
-from oc8.triggers.world import FINDS_NOTHING, is_watch
+from oc8.triggers.world import FINDS_NOTHING
 from oc8.world.given import THING_KEY
 from oc8.world.sight import SeenRef, world_sight
-from oc8.world.touches import touching_runs, with_all_behind
+from oc8.world.touches import runs_behind, with_all_behind
 from oc8.world.watch import store
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
 from oc8.world.watch.whom import why_not
 
 logger = logging.getLogger(__name__)
 
-#: How many watches are looked at in one go, and how many hits of each.
+#: How many watches are looked at in one go, and how many hits of each at once. The others
+#: have their turn before the next ones of the same watch.
 WATCHES_AT_ONCE: Final = 50
 HITS_AT_ONCE: Final = 100
 #: The most starts of one watch within an hour. What is more waits for its turn.
@@ -62,14 +65,51 @@ _DROPPED_AT_ONCE: Final = 5000
 class _Waiting:
     id: uuid.UUID
     event_id: uuid.UUID
-    ref_id: uuid.UUID
-    happened_at: dt.datetime
     stored_at: dt.datetime
     created_at: dt.datetime
 
 
+@dataclass(frozen=True, slots=True)
+class _AtWork:
+    """A run at work."""
+
+    since: dt.datetime
+    #: Whose work it is, however it was handed on.
+    agents: frozenset[uuid.UUID]
+    #: A watch started it, or one it works for.
+    by_watch: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Look:
+    began: dt.datetime
+    #: As the look began.
+    at_work: Sequence[_AtWork]
+
+    def at_work_since(self, agent_id: uuid.UUID) -> dt.datetime:
+        """Since when the agent, or one that a watch started, is: what was stored later may
+        be its doing. Who began to work during the look is not known."""
+        mine = [one.since for one in self.at_work if one.by_watch or agent_id in one.agents]
+        return min([self.began, *mine])
+
+
+@dataclass
+class _Watch:
+    """One look at a watch. Its agent is started when all is judged that waits: else the
+    number and the time of the starts would tell how much of it is hidden."""
+
+    trigger_id: uuid.UUID
+    member_id: uuid.UUID
+    #: By entry what to start the agent at.
+    starts: dict[uuid.UUID, list[_Waiting]] = field(default_factory=dict)
+
+    def oldest_first(self) -> list[tuple[uuid.UUID, list[uuid.UUID]]]:
+        rows = sorted(self.starts.items(), key=lambda row: min(one.stored_at for one in row[1]))
+        return [(ref_id, [one.id for one in waiting]) for ref_id, waiting in rows]
+
+
 async def start_agents(tenant_id: uuid.UUID, is_over: Callable[[], bool]) -> None:
-    """One part of what waits at each watch, those that were never looked at first."""
+    """What waits at each watch, in parts, those that were never looked at first."""
     hit = m.WorldWatchHit
     async with tenant_session(tenant_id) as db:
         await bind_watch_matcher(db)
@@ -80,13 +120,19 @@ async def start_agents(tenant_id: uuid.UUID, is_over: Callable[[], bool]) -> Non
             .order_by(func.max(hit.tried_at).nulls_first(), func.min(hit.created_at))
             .limit(WATCHES_AT_ONCE)
         )
-        waiting = rows.tuples().all()
-    for trigger_id, member_id in waiting:
-        if is_over():
-            return
-        assert trigger_id is not None
+        waiting = deque(_Watch(id_, member_id) for id_, member_id in rows.tuples() if id_)
+    if not waiting:
+        return
+    async with tenant_session(tenant_id) as db:
+        look = _Look(await _now(db), await _at_work(db))
+    while waiting:
+        one, is_late = waiting.popleft(), is_over()
         try:
-            await _at_one(tenant_id, trigger_id, member_id)
+            if not is_late and await _judge_some(tenant_id, one, look):
+                waiting.append(one)
+                continue
+            for ref_id, hits in one.oldest_first()[:MOST_AN_HOUR]:
+                await _start(tenant_id, one.trigger_id, one.member_id, ref_id, hits)
         except Exception as exc:
             # Only its type: the text of one may quote what somebody watches.
             logger.warning("watches: starting an agent failed: %s", type(exc).__name__)
@@ -95,38 +141,53 @@ async def start_agents(tenant_id: uuid.UUID, is_over: Callable[[], bool]) -> Non
 async def forget_started(tenant_id: uuid.UUID) -> None:
     """What was started long ago: nobody is shown it."""
     hit = m.WorldWatchHit
-    is_old = hit.trigger_id.is_not(None), hit.created_at < func.now() - _KEPT_FOR
     async with tenant_session(tenant_id) as db:
         await bind_watch_matcher(db)
-        of = select(hit.trigger_id, hit.member_id).where(hit.tenant_id == tenant_id, *is_old)
-        found = (await db.execute(of.distinct())).tuples().all()
+        of = select(hit.trigger_id, hit.member_id).where(hit.tenant_id == tenant_id, _is_old())
+        found = (await db.execute(of.where(hit.trigger_id.is_not(None)).distinct())).tuples().all()
     for trigger_id, member_id in found:
         assert trigger_id is not None
         async with tenant_session(tenant_id) as db:
-            await _drop(db, trigger_id, member_id, is_old[1])
+            await _drop(db, trigger_id, member_id, _is_old())
 
 
-async def _at_one(tenant_id: uuid.UUID, trigger_id: uuid.UUID, member_id: uuid.UUID) -> None:
+def _is_old() -> ColumnElement[bool]:
+    """But for what still counts for the hour (`_room`)."""
     hit = m.WorldWatchHit
+    counts = func.coalesce(hit.told_at > func.now() - _HOUR, false())
+    return and_(hit.created_at < func.now() - _KEPT_FOR, not_(counts))
+
+
+async def _now(db: AsyncSession) -> dt.datetime:
+    """The database's, as all times here are."""
+    return (await db.execute(select(func.now()))).scalar_one()
+
+
+async def _judge_some(tenant_id: uuid.UUID, one: _Watch, look: _Look) -> bool:
+    """Whether there may be more to start it at."""
+    hit, trigger_id, member_id = m.WorldWatchHit, one.trigger_id, one.member_id
     async with tenant_session(tenant_id) as db:
-        await _drop(db, trigger_id, member_id, hit.created_at < func.now() - _KEPT_FOR)
+        await _drop(db, trigger_id, member_id, _is_old())
+        if await _held(db, trigger_id) is None:
+            return False
+        waiting = await _next(db, one, look)
     async with tenant_session(tenant_id) as db:
         trigger = await db.get(m.Trigger, trigger_id)
         agent = await _startable(db, trigger, member_id)
         if trigger is None or agent is None:
             # Nothing is caught up later, as with other triggers of an agent that is paused.
             await _drop(db, trigger_id, member_id, hit.told_at.is_(None))
-            return
+            return False
         await bind_member(db, member_id)
-        waiting = await _waiting(db, trigger_id)
         room = await _room(db, trigger_id)
         await bind_member(db, None)
-        starts, unseen, dropped = (
-            await _judged(db, trigger, agent, member_id, waiting) if room > 0 else ({}, False, [])
-        )
-    await _store(tenant_id, trigger_id, member_id, waiting, dropped, unseen=unseen)
-    for ref_id, hits in list(starts.items())[:room]:
-        await _start(tenant_id, trigger_id, member_id, ref_id, hits)
+        if room <= 0 or not waiting:
+            return False
+        starts, unseen, dropped = await _judged(db, trigger, agent, member_id, waiting, look)
+    await _store(tenant_id, trigger_id, member_id, dropped, unseen=unseen)
+    for ref_id, hits in starts.items():
+        one.starts.setdefault(ref_id, []).extend(hits)
+    return len(waiting) >= HITS_AT_ONCE
 
 
 async def _startable(
@@ -141,19 +202,26 @@ async def _startable(
     return agent
 
 
-async def _waiting(db: AsyncSession, trigger_id: uuid.UUID) -> list[_Waiting]:
-    """The oldest first."""
+async def _next(db: AsyncSession, one: _Watch, look: _Look) -> list[_Waiting]:
+    """Those that had no turn in this look yet, the oldest of those that never had one first.
+    That is their turn, also if it fails: else they would stay in front, and so would the
+    watch."""
     hit, event = m.WorldWatchHit, m.WorldEvent
+    await bind_member(db, one.member_id)
     rows = await db.execute(
-        select(hit.id, event.id, event.ref_id, event.happened_at, event.stored_at, hit.created_at)
+        select(hit.id, event.id, event.stored_at, hit.created_at)
         .join(event, event.id == hit.event_id)
-        .where(hit.trigger_id == trigger_id, hit.told_at.is_(None))
-        .order_by(hit.id)
+        .where(hit.trigger_id == one.trigger_id, hit.told_at.is_(None))
+        .where(or_(hit.tried_at.is_(None), hit.tried_at <= look.began))
+        .order_by(hit.tried_at.nulls_first(), event.stored_at, hit.id)
         .limit(HITS_AT_ONCE)
     )
-    # Those that were left together have ids in no order.
     found = [_Waiting(*row) for row in rows.tuples()]
-    return sorted(found, key=lambda one: (one.stored_at, one.event_id))
+    ids = {waiting.id for waiting in found}
+    now = func.clock_timestamp()
+    await db.execute(update(hit).where(one_of(hit.id, ids)).values(tried_at=now))
+    await bind_member(db, None)
+    return found
 
 
 async def _room(db: AsyncSession, trigger_id: uuid.UUID) -> int:
@@ -171,8 +239,9 @@ async def _judged(
     agent: m.Agent,
     member_id: uuid.UUID,
     waiting: Sequence[_Waiting],
-) -> tuple[dict[uuid.UUID, list[uuid.UUID]], bool, list[uuid.UUID]]:
-    """By entry the hits to start the agent at; whether the creator alone sees one; and the
+    look: _Look,
+) -> tuple[dict[uuid.UUID, list[_Waiting]], bool, list[uuid.UUID]]:
+    """By entry what to start the agent at; whether the creator alone sees one; and the
     hits to forget. The rest waits."""
     on = store.watch_of(trigger)
     asked = [(on, one.event_id) for one in waiting]
@@ -182,9 +251,8 @@ async def _judged(
         theirs = await may_know(db, sight, [on], asked)
     sight = await world_sight(db, asker=AUTOMATIC, agent=agent, own_login=False)
     its = await may_know(db, sight, [on], asked)
-    now = await db.scalar(select(func.now())) or dt.datetime.now(dt.UTC)
-    at_work = await _at_work_since(db, agent.id)
-    starts: dict[uuid.UUID, list[uuid.UUID]] = {}
+    at_work = look.at_work_since(agent.id)
+    starts: dict[uuid.UUID, list[_Waiting]] = {}
     unseen, dropped = False, list[uuid.UUID]()
     for one, sees, found in zip(waiting, theirs, its, strict=True):
         if sees == "no" or found == "no":
@@ -193,46 +261,37 @@ async def _judged(
         elif isinstance(sees, SeenRef) and isinstance(found, SeenRef):
             if await _is_of_agents(db, one, agent.id):
                 dropped.append(one.id)
-            elif (
-                at_work is None or at_work >= one.stored_at or one.created_at < now - WAITS_FOR_WORK
-            ):
-                starts.setdefault(found.id, []).append(one.id)
+            elif at_work >= one.stored_at or one.created_at < look.began - WAITS_FOR_WORK:
+                starts.setdefault(found.id, []).append(one)
     return starts, unseen, dropped
 
 
 async def _is_of_agents(db: AsyncSession, one: _Waiting, agent_id: uuid.UUID) -> bool:
-    for run in await touching_runs(db, one.ref_id, one.happened_at):
-        if await _is_in_the_circle(db, run, agent_id):
+    for run in await runs_behind(db, one.event_id):
+        work = await _work(db, run)
+        if work.by_watch or agent_id in work.agents:
             return True
     return False
 
 
-async def _is_in_the_circle(db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID) -> bool:
-    """Whether it is work of the agent, or of one that a watch started, itself or by others
-    it had work for it."""
-    return any(
-        one.agent_id == agent_id or (one.source == "event" and THING_KEY in (one.context or {}))
-        for one in await with_all_behind(db, run)
-    )
+async def _work(db: AsyncSession, run: m.AgentRun) -> _AtWork:
+    behind = await with_all_behind(db, run)
+    by_watch = any(one.source == "event" and THING_KEY in (one.context or {}) for one in behind)
+    return _AtWork(run.created_at, frozenset(one.agent_id for one in behind), by_watch)
 
 
-async def _at_work_since(db: AsyncSession, agent_id: uuid.UUID) -> dt.datetime | None:
-    """Since when one of these is. In one process with the scheduler a run that works still
-    reads as queued."""
+async def _at_work(db: AsyncSession) -> list[_AtWork]:
+    """In one process with the scheduler a run that works still reads as queued."""
     run = m.AgentRun
     at_work = run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value))
-    runs = await db.scalars(select(run).where(at_work).order_by(run.created_at))
-    for one in runs.all():
-        if await _is_in_the_circle(db, one, agent_id):
-            return one.created_at
-    return None
+    runs = await db.scalars(select(run).where(at_work))
+    return [await _work(db, one) for one in runs.all()]
 
 
 async def _store(
     tenant_id: uuid.UUID,
     trigger_id: uuid.UUID,
     member_id: uuid.UUID,
-    waiting: Sequence[_Waiting],
     dropped: Collection[uuid.UUID],
     *,
     unseen: bool,
@@ -243,9 +302,6 @@ async def _store(
         if trigger is None:
             return
         await bind_member(db, member_id)
-        # The others have their turn first the next time.
-        ids = {one.id for one in waiting}
-        await db.execute(update(hit).where(one_of(hit.id, ids)).values(tried_at=func.now()))
         await db.execute(delete(hit).where(one_of(hit.id, dropped), hit.told_at.is_(None)))
         await bind_member(db, None)
         if not unseen:
@@ -274,6 +330,10 @@ async def _start(
         trigger = await _held(db, trigger_id)
         if trigger is None:
             return
+        if await _startable(db, trigger, member_id) is None:
+            # Since it was judged.
+            await _drop(db, trigger_id, member_id, one_of(hit.id, hits))
+            return
         await bind_member(db, member_id)
         if await _room(db, trigger_id) <= 0:
             return
@@ -297,8 +357,8 @@ async def _start(
 async def _held(db: AsyncSession, trigger_id: uuid.UUID) -> m.Trigger | None:
     """Until the transaction ends, but for the matcher, which adds hits meanwhile."""
     row = select(m.Trigger).where(m.Trigger.id == trigger_id).with_for_update(key_share=True)
-    trigger = await db.scalar(row.execution_options(populate_existing=True))
-    return trigger if trigger is not None and trigger.enabled and is_watch(trigger) else None
+    trigger: m.Trigger | None = await db.scalar(row.execution_options(populate_existing=True))
+    return trigger
 
 
 async def _drop(

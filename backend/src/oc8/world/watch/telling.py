@@ -72,13 +72,17 @@ GIVEN_UP_AFTER: Final = dt.timedelta(days=1)
 #: anything hidden came before it: else the time of a notice would tell of that.
 #: A question with it is some 50 to its systems, however many watches it is about. So many
 #: are asked at once in an organisation, each for another member, and so many within an
-#: hour: at more, the news come later, those that waited longest first.
+#: hour: at more, the news come later, those that waited longest first. If more waits for a
+#: member than goes into one question, the next ones follow when all others had theirs, at
+#: the same time of theirs: else the time of a notice would tell how much is hidden.
 #: Without redis each process counts for itself, and from the start when it begins anew. Two
 #: schedulers then may ask twice, and still tell once.
 OWN_AT_ONCE: Final = 5
 OWN_QUESTIONS_AN_HOUR: Final = 600
 _own_turns: dict[uuid.UUID, deque[float]] = {}
 _own_questions: dict[uuid.UUID, deque[float]] = {}
+#: For whom something went wrong, and at which of their times: not again before the next.
+_failed: dict[uuid.UUID, dt.datetime] = {}
 #: The notices of a member within a day. Then one more says that there is more.
 MOST_A_DAY: Final = 20
 _DAY: Final = dt.timedelta(days=1)
@@ -151,8 +155,9 @@ async def _without_logins(look: _Look, is_over: Callable[[], bool]) -> bool:
 
 
 async def _with_logins(look: _Look, is_over: Callable[[], bool]) -> None:
-    """Some at once: they have no login in common."""
-    waiting = iter(await _whose_login(look))
+    """Some at once: they have no login in common. Whoever had a question at this time of
+    theirs already, with this look or an earlier one, comes after those who had none."""
+    waiting = deque((*one, True) for one in await _whose_login(look))
     in_turn = asyncio.Lock()
     has_had_all = False
 
@@ -162,18 +167,23 @@ async def _with_logins(look: _Look, is_over: Callable[[], bool]) -> None:
             async with AsyncExitStack() as place:
                 # What the organisation has left goes to those that waited longest.
                 async with in_turn:
-                    one = next(waiting, None)
-                    if one is None or has_had_all or is_over():
+                    if not waiting or has_had_all or is_over():
                         return
-                    if not await place.enter_async_context(_place(one[0])):
+                    member_id, turn, is_first = waiting.popleft()
+                    if not await place.enter_async_context(_place(member_id)):
                         continue
-                    if not await _is_their_turn(*one):
+                    if is_first and not await _is_their_turn(member_id, turn):
+                        waiting.append((member_id, turn, False))
+                        continue
+                    if not is_first and not await _is_left(look, member_id, turn):
                         continue
                     if not await _may_ask_again(look.tenant_id):
                         has_had_all = True
-                        await forget_taken(_turn_key(*one), _own_turns, one[0])
+                        if is_first:
+                            await forget_taken(_turn_key(member_id, turn), _own_turns, member_id)
                         return
-                await _guarded(look, *one)
+                if await _guarded(look, member_id, turn):
+                    waiting.append((member_id, turn, False))
 
     await asyncio.gather(*(one_by_one() for _ in range(OWN_AT_ONCE)))
 
@@ -194,7 +204,7 @@ def _turn_key(member_id: uuid.UUID, turn: dt.datetime) -> str:
 
 
 async def _is_their_turn(member_id: uuid.UUID, turn: dt.datetime) -> bool:
-    """Once at each of their times."""
+    """Whether they had no question at this time of theirs."""
     # No longer than until the next: without redis all of them count as one.
     window_s = (turn + AGAIN_AFTER - dt.datetime.now(dt.UTC)).total_seconds()
     wait = await take_within(
@@ -206,6 +216,13 @@ async def _is_their_turn(member_id: uuid.UUID, turn: dt.datetime) -> bool:
         window_s=max(window_s, 1),
     )
     return wait is None
+
+
+async def _is_left(look: _Look, member_id: uuid.UUID, turn: dt.datetime) -> bool:
+    if _failed.get(member_id) == turn:
+        return False
+    waiting, _ = await _part(look, member_id, turn)
+    return bool(waiting)
 
 
 async def _may_ask_again(tenant_id: uuid.UUID) -> bool:
@@ -293,6 +310,8 @@ async def _guarded(look: _Look, member_id: uuid.UUID, turn: dt.datetime | None =
         return await _some(look, member_id, turn)
     except Exception as exc:
         logger.warning("watches: telling a member failed: %s", type(exc).__name__)
+        if turn is not None:
+            _failed[member_id] = turn
         return False
 
 

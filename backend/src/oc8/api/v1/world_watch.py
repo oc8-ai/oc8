@@ -18,7 +18,6 @@ from oc8.api.v1.world import Cursor, Kind, Paged, nothing
 from oc8.api.v1.world import _question as question
 from oc8.authz.permissions import VIEW, WORLD, perm
 from oc8.data_rights.asker import subject_asker
-from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly
 from oc8.schemas.dto import (
     WorldHistoryDTO,
     WorldWatchChoicesDTO,
@@ -90,7 +89,10 @@ async def add_watch(
     if body.agent_id is not None:
         agent = await db.get(m.Agent, body.agent_id)
         # One answer for whatever is missing, as asked again at every start.
-        if agent is None or await why_not(db, member_id, agent) is not None:
+        rests = await why_not(db, member_id, agent) if agent is not None else "not_allowed"
+        if rests == "only_by_hand":
+            raise _refused("agent_not_by_itself")
+        if rests is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "agent_not_found"})
     async with _question(db, principal) as sight:
         wanted = _wanted(body)
@@ -126,8 +128,6 @@ async def add_watch(
                     name=body.name,
                     own_login=body.own_login,
                 )
-        except SubscriptionModelNotManualOnly:
-            raise _refused("agent_not_by_itself") from None
         except store.TooMany:
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "too_many_watches"}) from None
         made = replace(made, own_login_refused=made.own_login and is_login_refused(sight, on))

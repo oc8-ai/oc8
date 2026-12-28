@@ -48,7 +48,9 @@ from sqlalchemy import (
     Select,
     and_,
     bindparam,
+    case,
     event,
+    exists,
     func,
     literal,
     not_,
@@ -744,19 +746,35 @@ async def _changes(
     ]
 
 
-async def touching_runs(
-    db: AsyncSession, ref_id: uuid.UUID, at: dt.datetime
-) -> Sequence[m.AgentRun]:
-    """The runs that made or changed the record about then, whichever connection read it.
-    The clock of its system may differ, and it is read only so often."""
+async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.AgentRun]:
+    """The runs that may be why the source told of this: they made the record, or changed
+    it, about then, whichever connection they used. The clock of its system may differ, and
+    it is read only so often. Of what the source told of after a run began, each change of
+    the run accounts for the nearest only."""
     from oc8.world.sync import INTERVAL
 
     touch, ref, source = m.WorldTouch, m.WorldRef, m.WorldSource
-    through = aliased(m.WorldSource)
+    through, run = aliased(m.WorldSource), aliased(m.AgentRun)
+    told, other = m.WorldEvent, aliased(m.WorldEvent)
+
+    def away(happened: Any) -> ColumnElement[dt.timedelta]:
+        return func.greatest(happened - touch.at, touch.at - happened)
+
+    is_new = told.what == "created"
+    nearer = exists().where(
+        other.ref_id == told.ref_id,
+        other.origin.startswith("source:"),
+        (other.what == "created") == is_new,
+        other.stored_at > run.created_at,
+        other.happened_at.between(touch.at - INTERVAL, touch.at + INTERVAL),
+        away(other.happened_at) < away(told.happened_at),
+    )
     runs = (
         select(touch.run_id)
+        .join(run, run.id == touch.run_id)
         .join(source, source.tenant_id == touch.tenant_id)
-        .join(ref, and_(ref.source_id == source.id, ref.id == ref_id))
+        .join(ref, ref.source_id == source.id)
+        .join(told, and_(told.ref_id == ref.id, told.id == event_id))
         .join(
             through,
             and_(
@@ -769,8 +787,10 @@ async def touching_runs(
             touch.target == source.target,
             touch.entity == ref.entity,
             touch.record_id == ref.record_id,
-            touch.action != "read",
-            touch.at.between(at - INTERVAL, at + INTERVAL),
+            touch.action == case((is_new, "created"), else_="changed"),
+            touch.at.between(told.happened_at - INTERVAL, told.happened_at + INTERVAL),
+            run.created_at < told.stored_at,
+            not_(nearer),
         )
     )
     return (await db.scalars(select(m.AgentRun).where(m.AgentRun.id.in_(runs)))).all()

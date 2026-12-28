@@ -6,6 +6,7 @@ enough."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Literal
 
@@ -17,8 +18,11 @@ from oc8.agents.repo import RunReach, agent_runnable_in, start_reach
 from oc8.authz.authority import Authority, authority_for_member
 from oc8.authz.permissions import MANAGE, TRIGGER, VIEW, WORLD, perm
 from oc8.authz.scope import DepartmentScope, holds_in_department, scope_for_member
+from oc8.modelrouter.subscription_guard import models_on_subscription
 
-Rests = Literal["not_allowed", "paused"]
+#: `only_by_hand`: its model may serve only what a person starts
+#: (`modelrouter.subscription_guard`).
+Rests = Literal["not_allowed", "only_by_hand", "paused"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +34,8 @@ class Starter:
     scope: DepartmentScope
     #: Without the personal agents of others, whoever asks.
     reach: RunReach
+    #: The models that may serve only what a person starts.
+    by_hand: Collection[uuid.UUID]
 
     def why_not(self, agent: m.Agent) -> Rests | None:
         """None: a watch of theirs may start it now."""
@@ -43,6 +49,8 @@ class Starter:
         )
         if not may:
             return "not_allowed"
+        if agent.model_config_id in self.by_hand:
+            return "only_by_hand"
         return "paused" if is_paused(agent) else None
 
 
@@ -53,7 +61,8 @@ async def starter(db: AsyncSession, member_id: uuid.UUID) -> Starter | None:
         return None
     authority = await authority_for_member(db, member)
     scope = await scope_for_member(db, member)
-    return Starter(authority, scope, await start_reach(db, authority=authority, scope=scope))
+    reach = await start_reach(db, authority=authority, scope=scope)
+    return Starter(authority, scope, reach, await models_on_subscription(db))
 
 
 async def why_not(db: AsyncSession, member_id: uuid.UUID, agent: m.Agent) -> Rests | None:

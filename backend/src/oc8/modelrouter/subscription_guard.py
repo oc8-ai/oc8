@@ -174,13 +174,17 @@ async def _agent_has_enabled_trigger(db: AsyncSession, agent_id: uuid.UUID) -> b
     # Tenant scoping comes from RLS on the `trigger` table, the same way every
     # other agent-scoped query in this package gets it. A flow listening
     # through the agent names it too, but only as its login: what it runs
-    # counts below.
+    # counts below. A watch of a member's on the map does not count, as this would tell others
+    # of it: such a model keeps it from starting the agent (`world.watch.whom`).
+    from oc8.triggers.world import not_a_watch
+
     stmt = (
         select(m.Trigger.id)
         .where(
             m.Trigger.agent_id == agent_id,
             m.Trigger.flow_id.is_(None),
             m.Trigger.enabled.is_(True),
+            not_a_watch(),
         )
         .limit(1)
     )
@@ -195,6 +199,26 @@ async def agent_on_subscription(db: AsyncSession, agent: m.Agent) -> bool:
     if agent.model_config_id is None:
         return False
     return await _uses_subscription_credential(db, await _chain_configs(db, agent.model_config_id))
+
+
+async def models_on_subscription(db: AsyncSession) -> set[uuid.UUID]:
+    """The models for which `agent_on_subscription` says yes, all at once."""
+    config, credential = m.ModelConfig, m.Credential
+    signed_in = set(
+        await db.scalars(
+            select(config.id)
+            .join(credential, credential.id == config.credential_id)
+            .where(credential.credential_type == SUBSCRIPTION_CREDENTIAL_TYPE)
+        )
+    )
+    if not signed_in:
+        return signed_in
+    chains = await db.execute(select(config.id, config.fallbacks))
+    return signed_in | {
+        id_
+        for id_, fallbacks in chains.tuples()
+        if any(_as_uuid(one) in signed_in for one in fallbacks or [])
+    }
 
 
 async def flow_has_enabled_trigger(db: AsyncSession, flow_id: uuid.UUID) -> bool:
@@ -318,8 +342,10 @@ async def assert_credential_bind_safe(
 
     Cheap for the overwhelmingly common case: unbinding (`credential_id`
     None) and any non-subscription credential return before a single agent or
-    trigger row is read.
+    trigger row is read. Watches do not count here either.
     """
+    from oc8.triggers.world import not_a_watch
+
     if credential_id is None:
         return
     if not await _is_subscription_credential(db, credential_id):
@@ -331,6 +357,7 @@ async def assert_credential_bind_safe(
         .where(
             m.Trigger.enabled.is_(True),
             m.Trigger.flow_id.is_(None),
+            not_a_watch(),
             m.Agent.model_config_id.in_(reaching),
         )
         .limit(1)

@@ -21,7 +21,6 @@ from oc8.data_rights.asker import AUTOMATIC
 from oc8.data_rights.private_work import holds_private_words
 from oc8.db.lists import one_of
 from oc8.db.session import bind_member
-from oc8.modelrouter.subscription_guard import assert_manual_only_compatible
 from oc8.notifications.service import NotificationKind
 from oc8.triggers.world import FINDS_NOTHING, not_a_watch
 from oc8.world import read
@@ -269,7 +268,7 @@ async def add_starting(
 ) -> Watch:
     """As `add`, but it starts `agent`, which a watch of the member's may start (`whom`).
     The agent's department reads the task, so none is made in a run (`made_in`) that holds
-    private words (`PrivateWords`). Raises `SubscriptionModelNotManualOnly` too."""
+    private words (`PrivateWords`)."""
     if made_in is not None and await holds_private_words(db, made_in):
         raise PrivateWords
     sight = await world_sight(db, asker=AUTOMATIC, agent=agent, own_login=False)
@@ -292,9 +291,6 @@ async def add_starting(
     )
     db.add(made)
     await db.flush()
-    await assert_manual_only_compatible(
-        db, agent_id=agent.id, model_config_id=agent.model_config_id
-    )
     return _told(made, on, record, "on", agent=agent)
 
 

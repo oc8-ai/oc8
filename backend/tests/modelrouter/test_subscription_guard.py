@@ -22,6 +22,7 @@ from oc8.modelrouter.subscription_guard import (
     assert_flow_manual_only_compatible,
     assert_manual_only_compatible,
 )
+from oc8.world.watch.contract import WORLD_CHANGED
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -690,3 +691,32 @@ async def test_creating_or_switching_on_a_flow_trigger_is_refused_for_a_subscrip
                     tenant_id=tenant, flow_id=flow.id, kind="cron", cron_expression="0 * * * *"
                 ),
             )
+
+
+async def test_what_a_member_watches_does_not_count(app_session: AppSessionFactory) -> None:
+    """Refused for it, others would learn of it, and only its creator can end it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        model = await _subscription_model(db, tenant)
+        agent = await _agent(db, tenant, model_config_id=model.id)
+        watch = m.Trigger(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            kind="event",
+            event_source="core",
+            event_type=WORLD_CHANGED,
+            task_text="x",
+            enabled=True,
+        )
+        db.add(watch)
+        await db.flush()
+        await assert_manual_only_compatible(db, agent_id=agent.id, model_config_id=model.id)
+        bound = {"model_config_id": model.id, "credential_id": model.credential_id}
+        await assert_credential_bind_safe(db, **bound)
+        # What else happens in the organisation does.
+        watch.event_type = "agent_run.finished"
+        await db.flush()
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await assert_manual_only_compatible(db, agent_id=agent.id, model_config_id=model.id)
+        with pytest.raises(SubscriptionModelNotManualOnly):
+            await assert_credential_bind_safe(db, **bound)
