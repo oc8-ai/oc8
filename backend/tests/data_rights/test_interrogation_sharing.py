@@ -8,11 +8,14 @@ from tests.data_rights.interrogation.attempt import Attempt
 from tests.data_rights.interrogation.fakes import MARKER
 from tests.data_rights.interrogation.places import Places, places, redis_was_sent, spans
 from tests.data_rights.interrogation.sharing import (
+    KEEPING,
     MINE,
     READING,
     WORDS,
     at_a_customer,
+    before_a_customer,
     customer,
+    finds_what_was_kept,
     has,
     is_there,
     shares,
@@ -39,6 +42,22 @@ async def test_whoever_sees_the_customer_reads_the_sentence_and_its_kind(
     assert world.leaks(), await world.story()
     told = world.everything_the_person_saw() + world.everything_the_model_saw()
     assert ("sharedFrom" if how == "on-the-page" else "a mail of their own") in told
+
+
+@pytest.mark.parametrize("in_review", [False, True])
+@pytest.mark.parametrize("how", KEEPING)
+async def test_whoever_is_inside_is_told_what_was_kept_of_it(
+    how: str, in_review: bool, world: Org
+) -> None:
+    firm = await before_a_customer(world)
+    if in_review:
+        await world.review(world.nora, days=7)
+    await KEEPING[how](world, firm)
+    asks = await finds_what_was_kept(world, how)
+    for asked in (lambda: world.asks("dora", *asks), lambda: world.scheduled(*asks)):
+        world.begin()
+        await asked()
+        assert MARKER in world.everything_the_model_saw(), await world.story()
 
 
 async def test_the_author_has_a_list_and_takes_it_back(world: Org) -> None:

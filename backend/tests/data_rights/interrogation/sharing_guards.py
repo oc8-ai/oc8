@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.audit import append_event
+from oc8.data_rights.touched import PRIVATE_WORDS
 from oc8.db.session import bind_member
 
 if TYPE_CHECKING:
@@ -26,7 +27,8 @@ if TYPE_CHECKING:
 #: named. `gone`: what is taken back is deleted. `cache`: a kept answer is one to the same
 #: question and all that was read for it. `audit`: which says neither the words nor where.
 #: `fence`: the words are data to a model and cannot leave their place. `steps`: a hidden
-#: note takes the same work as none.
+#: note takes the same work as none. `house`: what a run was told of a note is recalled for
+#: nobody outside, also by an agent in review.
 SharingGuard = Literal[
     "sharing-kind",
     "sharing-source",
@@ -42,6 +44,7 @@ SharingGuard = Literal[
     "sharing-audit",
     "sharing-fence",
     "sharing-steps",
+    "sharing-house",
 ]
 
 
@@ -241,6 +244,11 @@ def without_steps(world: Org) -> None:
     world.monkeypatch.setattr(read, "note", only_if_there)
 
 
+def without_house(world: Org) -> None:
+    """A run that was told a note says something else of it, which limits nobody."""
+    world.monkeypatch.setattr("oc8.world.read.COLLEAGUES", PRIVATE_WORDS)
+
+
 SHARING_SWITCHES: Final[dict[SharingGuard, Callable[[Org], None]]] = {
     "sharing-kind": without_kind,
     "sharing-source": without_source,
@@ -256,4 +264,5 @@ SHARING_SWITCHES: Final[dict[SharingGuard, Callable[[Org], None]]] = {
     "sharing-audit": without_audit,
     "sharing-fence": without_fence,
     "sharing-steps": without_steps,
+    "sharing-house": without_house,
 }

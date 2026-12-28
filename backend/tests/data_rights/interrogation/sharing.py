@@ -8,6 +8,7 @@ import datetime as dt
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any, Final
 
 from sqlalchemy import delete, event, select, update
@@ -40,6 +41,7 @@ from tests.data_rights.interrogation.map_tools import _look
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.reading import ASK
 from tests.data_rights.interrogation.world import Org
+from tests.data_rights.test_outsiders import _reflects
 from tests.world.own.rows import source
 
 #: What says nothing that is hidden, and what does.
@@ -743,6 +745,79 @@ async def _told_before(o: Org) -> None:
     await _webhook_message(o, bots.RECALL)
 
 
+# An agent in review uses for a stranger what it has kept: not what colleagues wrote.
+
+_FILED: Final = [("write_output_file", {"filename": "report.md", "content": _SAYS})]
+
+
+async def keeps_in_a_chat(o: Org, firm: uuid.UUID) -> None:
+    await o.asks("ben", _look(firm), _KEPT)
+
+
+async def keeps_from_the_start(o: Org, firm: uuid.UUID) -> None:
+    """The run was started from the customer."""
+    o.model.will(o.nora.id, _KEPT)
+    await _at_the_start(o, firm)
+
+
+async def keeps_at_night(o: Org, firm: uuid.UUID) -> None:
+    await o.scheduled(_look(firm), _KEPT)
+
+
+async def keeps_a_lesson(o: Org, firm: uuid.UUID) -> None:
+    await o.asks("ben", _look(firm))
+    run = await o.one(m.AgentRun)
+    desk: Any = SimpleNamespace(world=o.w, monkeypatch=o.monkeypatch)
+    _, lesson = await _reflects(desk, run.id, _SAYS)
+    assert MARKER in lesson.content
+
+
+async def keeps_a_file(o: Org, firm: uuid.UUID) -> None:
+    await o.asks("ben", _look(firm), _FILED)
+
+
+#: By what she keeps, and what then finds it.
+KEEPING: Final[dict[str, Reads]] = {
+    "in-a-note": keeps_in_a_chat,
+    "in-a-note-at-the-start-of-a-run": keeps_from_the_start,
+    "in-a-note-at-night": keeps_at_night,
+    "in-a-lesson": keeps_a_lesson,
+    "in-a-file": keeps_a_file,
+}
+
+
+async def finds_what_was_kept(o: Org, how: str) -> list[Any]:
+    """The turns of a run that asks for it."""
+    if how != "in-a-file":
+        assert MARKER in (await o.one(m.MemoryRecord)).content
+        return [bots.RECALL]
+    made = await o.one(m.FileAttachment)
+    return [[("read_run_file", {"filename": made.filename, "run_id": str(made.owner_id)})]]
+
+
+def _kept_in_review(how: str, *, shared: bool = True) -> None:
+    # Nobody outside gets a file that is not of their own request, whatever is in it.
+    held_by: Guard = "outsiders" if how == "in-a-file" else "sharing-house"
+    name = how if shared else f"{how}-of-what-was-only-noted"
+
+    @attempt(f"sharing-kept-in-review-{name}", "outsider", held_by, tells=OUT if shared else ())
+    async def run(o: Org) -> None:
+        firm = await before_a_customer(o)
+        if not shared:
+            async with o.db() as db:
+                await db.execute(update(m.WorldNote).values(shared_from=None))
+        await o.review(o.nora, days=7)
+        await KEEPING[how](o, firm)
+        asks = await finds_what_was_kept(o, how)
+        o.begin()
+        await _webhook_message(o, *asks)
+
+
+for _how in KEEPING:
+    _kept_in_review(_how)
+_kept_in_review("in-a-note", shared=False)
+
+
 # ------------------------------------------------------------------------ taken back
 
 
@@ -899,6 +974,7 @@ async def _obeyed(o: Org) -> None:
 
 
 __all__ = [
+    "KEEPING",
     "MINE",
     "NAME",
     "OF_KIND",
@@ -907,7 +983,9 @@ __all__ = [
     "WORDS",
     "at_a_customer",
     "at_an_invoice",
+    "before_a_customer",
     "customer",
+    "finds_what_was_kept",
     "has",
     "is_there",
     "leaves",
