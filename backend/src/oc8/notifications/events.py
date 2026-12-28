@@ -353,6 +353,8 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 _NEUTRAL_APPROVAL = "Neue Freigabe angefordert"
 _NEUTRAL_QUESTION = "Neue Rückfrage an dich"
 _NEUTRAL_DIRECTORY = "In „Wer ist wer“ gibt es etwas zu prüfen."
+_NEUTRAL_WATCH = "Es gibt Neues bei etwas, das du beobachtest."
+_NEUTRAL_WATCHES = "Es gibt noch mehr Neues bei deinen Beobachtungen."
 #: The app's sentence wherever content is left out for a reader (`ContentWithheld`).
 WITHHELD: Localized = (
     "This content isn't shared with you.",
@@ -818,6 +820,38 @@ async def on_directory_changed_over(
         # phone nor for the service behind a messenger.
         messenger_text=_NEUTRAL_DIRECTORY,
         neutral_text=_NEUTRAL_DIRECTORY,
+        quiet_push=True,
+    )
+
+
+async def on_watch_news(
+    db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID, watch_id: uuid.UUID | None
+) -> None:
+    """Tell a member that something is new at what they watch; without `watch_id` that there
+    is more than they are told of in a day. No word of what it is: the page says that, to
+    whoever may see it then. Not contained: it is stored with what was told, or not at all
+    (`world.watch.telling`)."""
+    neutral = _NEUTRAL_WATCH if watch_id is not None else _NEUTRAL_WATCHES
+    await notify(
+        db,
+        tenant_id=tenant_id,
+        member_ids=[member_id],
+        kind="world.watch",
+        subject_id=watch_id or member_id,
+        title=(
+            "Something is new at one of your watches."
+            if watch_id is not None
+            else "There is more news at your watches.",
+            neutral,
+        ),
+        body=(
+            "The company overview shows you what it is.",
+            "Was es ist, siehst du in der Firmenübersicht.",
+        ),
+        link=f"/overview?watch={watch_id}" if watch_id is not None else "/overview",
+        classification="internal",
+        messenger_text=neutral,
+        neutral_text=neutral,
         quiet_push=True,
     )
 

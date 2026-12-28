@@ -1977,9 +1977,19 @@ NAMES_THE_TABLES = {
     "world/sync.py",
     "world/touches.py",
     "world/write.py",
+    # Leave ids of what fits a watch, and say what has to be asked before it is told.
+    "world/watch/arrivals.py",
+    "world/watch/around.py",
+    "world/watch/match.py",
+    "world/watch/rights.py",
+    "world/watch/run.py",
     # Whether a source holds anything, and its state, for whoever set it up.
     "world/preview.py",
     "api/v1/world.py",
+    # Which sources are read just now: of others nobody would hear.
+    "world/watch/choices.py",
+    # Whether a system is read anew: what is watched there may come back.
+    "world/watch/store.py",
     # Told of a source that stopped.
     "notifications/events.py",
     # The tables themselves, and what of them goes into a backup.
@@ -1990,7 +2000,12 @@ NAMES_THE_TABLES = {
     "backup/oscar.py",
     "backup/tables.py",
 }
-OF_SOURCES_ONLY = {"api/v1/world.py", "notifications/events.py"}
+OF_SOURCES_ONLY = {
+    "api/v1/world.py",
+    "notifications/events.py",
+    "world/watch/choices.py",
+    "world/watch/store.py",
+}
 
 
 _OF_RECORDS = ("Ref", "Key", "Link", "Join", "Correction", "Event", "Touch")
@@ -2031,6 +2046,11 @@ USES_THE_DOOR = {
     "world/things.py",
     "world/ways.py",
     "world/own/read.py",
+    # The one place that says whether a member may know of a hit of their watch.
+    "world/watch/knows.py",
+    # What it asks with: around a hit only what the member sees is looked at.
+    "world/watch/around.py",
+    "world/watch/rights.py",
     "api/v1/world.py",
 }
 

@@ -22,7 +22,6 @@ import {
   type WorldState,
 } from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
-import { useWatchChoices } from "@/lib/world-watch-api";
 import { MyWatches } from "./my-watches";
 import { NotOn, Notice, OverviewGate } from "./overview-gate";
 import type { OverviewSearch, OverviewTab } from "./overview-search";
@@ -86,7 +85,12 @@ function Overview({
   const t = useT();
   const may = useMay();
   const company = state.on ? (
-    <Things kinds={inOrder(state.kinds)} search={search} onChange={onChange} />
+    <Things
+      kinds={inOrder(state.kinds)}
+      openKinds={state.openKinds}
+      search={search}
+      onChange={onChange}
+    />
   ) : (
     may("world:view") && may("world:manage") && <NotOn />
   );
@@ -110,7 +114,8 @@ function Overview({
   }
   return (
     <Tabs
-      value={search.tab ?? (state.on ? "company" : "mine")}
+      // A notice leads to the watches, which stand there.
+      value={search.tab ?? (state.on || search.watch ? "company" : "mine")}
       onValueChange={(tab) => onChange((now) => ({ ...now, tab: tab as OverviewTab }))}
     >
       <TabsList aria-label={t("Company overview", "Firmenübersicht")}>
@@ -133,10 +138,12 @@ function Overview({
 
 function Things({
   kinds,
+  openKinds,
   search,
   onChange,
 }: {
   kinds: string[];
+  openKinds: string[];
   search: OverviewSearch;
   onChange: Change;
 }) {
@@ -145,10 +152,8 @@ function Things({
   const chosen = search.kind && kinds.includes(search.kind) ? search.kind : undefined;
   const kind = chosen ?? (word ? undefined : kinds[0]);
   // Of a kind that is never open the switch would only empty the list.
-  const choices = useWatchChoices({ listKind: kind ?? "" }, kind !== undefined);
-  const switchable = kind === undefined || (choices.data ? choices.data.hasOpen : choices.isError);
-  // While that is not known, the address is believed.
-  const onlyOpen = (switchable || !choices.data) && search.open === true;
+  const switchable = kind === undefined || openKinds.includes(kind);
+  const onlyOpen = switchable && search.open === true;
   const [said, say] = useState<Said | null>(null);
   const [watching, setWatching] = useState(false);
   const { openedBy, onCloseAutoFocus } = useReturnFocus();

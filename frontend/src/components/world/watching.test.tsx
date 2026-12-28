@@ -152,7 +152,6 @@ beforeEach(() => {
       { kind: "company", hasOpen: false },
       { kind: "deal", hasOpen: true },
     ],
-    hasOpen: true,
   };
   permissions = ["world:view", "run:start"];
   watches = [];
@@ -171,6 +170,7 @@ beforeEach(() => {
         own: false,
         mayCorrect: false,
         kinds: ["company", "deal", "invoice", "ticket"],
+        openKinds: ["deal", "invoice", "ticket"],
         directory: false,
       };
     }
@@ -316,7 +316,7 @@ describe("a new watch", () => {
 
   it("says that something linked is meant, also of a single kind", async () => {
     kind = "company";
-    choices = { events: [{ kind: "ticket", what: ["created"] }], links: [], hasOpen: false };
+    choices = { events: [{ kind: "ticket", what: ["created"] }], links: [] };
     await show(THING);
     const dialog = await openIt();
     const group = { name: "Linked to this entry: Support tickets" };
@@ -327,7 +327,6 @@ describe("a new watch", () => {
     choices = {
       events: [{ kind: "ticket", what: ["done"] }],
       links: [{ kind: "ticket", hasOpen: true }],
-      hasOpen: true,
     };
     await show(THING);
     const dialog = await openIt();
@@ -356,7 +355,6 @@ describe("a new watch", () => {
           { kind: "address", what: ["created"] },
         ],
         links: [{ kind: "credit_note", hasOpen: true }],
-        hasOpen: false,
       };
       await show(THING, lang);
       const dialog = await openIt(button);
@@ -509,10 +507,14 @@ describe("a new watch", () => {
     choices = {
       events: [{ kind: "ticket", what: ["created", "status_changed"] }],
       links: [{ kind: "deal", hasOpen: true }],
-      hasOpen: true,
     };
     await show(`${TICKETS}&open=true`);
+    // What there is to choose is asked for by the dialog alone, and the list once.
+    const asked = () => get.mock.calls.map(([path]) => String(path));
+    await screen.findByRole("button", { name: "Watch this list" });
+    expect(asked().filter((path) => path.includes("/choices"))).toEqual([]);
     const dialog = await openIt("Watch this list");
+    expect(asked().filter((path) => path.startsWith("/world/things?"))).toHaveLength(1);
     expect(dialog).toHaveTextContent("Support tickets · Only open");
     expect(offered()).toEqual([NEW_TICKET, "the status of a support ticket changes"]);
     expect(dialog).toHaveTextContent(
@@ -599,12 +601,34 @@ describe("a new watch", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("My watches");
   });
 
+  it.each([
+    ["anything", refused(422, "x"), /That did not work/],
+    ["too much at once", refused(429, { code: "x" }), /Many requests/],
+    ["a hidden entry", refused(404, { code: "nothing_to_see" }), /I can't find anything/],
+  ])("still names the earlier one that may be there: %s", async (_n, error, text) => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    post.mockRejectedValue(error);
+    fireEvent.click(save());
+    const alert = () => screen.getByRole("alert");
+    await waitFor(() => expect(alert()).toHaveTextContent(text));
+    expect(alert()).not.toHaveTextContent("My watches");
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    fireEvent.click(save());
+    await waitFor(() => expect(alert()).toHaveTextContent("No clear answer came back"));
+    post.mockRejectedValue(error);
+    fireEvent.click(save());
+    await waitFor(() => expect(alert()).toHaveTextContent(text));
+    expect(alert()).toHaveTextContent(/earlier try may have been saved.*“My watches”/);
+  });
+
   it("reads the choices anew when one of them was refused", async () => {
     post.mockRejectedValue(refused(422, "x"));
     await show(THING);
     await openIt();
     tick("the status changes");
-    choices = { events: [{ kind: "ticket", what: ["closed"] }], links: [], hasOpen: true };
+    choices = { events: [{ kind: "ticket", what: ["closed"] }], links: [] };
     fireEvent.click(save());
     expect(await screen.findByRole("checkbox", { name: "it is closed" })).toBeInTheDocument();
     expect(save()).toHaveAttribute("aria-disabled", "true");

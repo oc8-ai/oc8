@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { useConfirm } from "@/hooks/use-confirm";
+import { ApiError } from "@/lib/api";
 import { useLang, useT } from "@/lib/i18n";
 import { useSharedByMe, useTakeBack, type SharedByMe as Shared } from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
@@ -27,7 +28,8 @@ export function SharedByMe({ always }: { always: boolean }) {
   const notes = query.data?.pages.flatMap((page) => page.notes) ?? [];
   useSeenShared(notes.map(({ text, thing }) => ({ text, refId: thing?.refId })));
   const failed = query.isError && !query.isFetching;
-  if (notes.length === 0 && !always && !failed) return null;
+  const isRefused = query.error instanceof ApiError && query.error.status === 403;
+  if (notes.length === 0 && !always && (isRefused || !failed)) return null;
 
   const remove = async (id: string) => {
     if (!(await confirm(takeBackQuestion(t)))) return;

@@ -53,9 +53,21 @@ import {
 
 type T = (en: string, de: string) => string;
 
+const mayBeThereText = (t: T) =>
+  t(
+    "An earlier try may have been saved. Look under “My watches” in the company overview.",
+    "Ein früherer Versuch wurde vielleicht gespeichert. Sieh in der Firmenübersicht unter „Meine Beobachtungen“ nach.",
+  );
+
 /** What stood in the way, and what to do. Never the server's own words. `startsAgent`: only
- *  then a refusal can be about the agent. */
-function refusalText(error: unknown, startsAgent: boolean, t: T): string {
+ *  then a refusal can be about the agent. `mayBeThere`: an earlier try may have been saved,
+ *  so that nobody makes a second one unawares. */
+function refusalText(error: unknown, startsAgent: boolean, mayBeThere: boolean, t: T): string {
+  const why = reasonText(error, startsAgent, t);
+  return mayBeThere && !isUnclear(error) ? `${why} ${mayBeThereText(t)}` : why;
+}
+
+function reasonText(error: unknown, startsAgent: boolean, t: T): string {
   if (isUnclear(error)) {
     return t(
       "No clear answer came back. Look under “My watches” in the company overview whether it is there before you try again.",
@@ -168,7 +180,7 @@ export function WatchDialog({
       setTask("");
     } catch (error) {
       // Said below, or here if nobody would see it there.
-      if (!isSeen.current) toast.error(refusalText(error, startsAgent, t));
+      if (!isSeen.current) toast.error(refusalText(error, startsAgent, mayBeThere, t));
       if (isUnclear(error)) setMayBeThere(true);
       // What was chosen may no longer be offered.
       else if ((error as ApiError).status === 422) void choices.refetch();
@@ -290,7 +302,7 @@ export function WatchDialog({
                         "There is no connection. Nothing was saved. Try again once it is back.",
                         "Es gibt keine Verbindung. Es wurde nichts gespeichert. Versuch es noch einmal, sobald sie wieder da ist.",
                       )
-                  : refusalText(make.error, startsAgent, t)}
+                  : refusalText(make.error, startsAgent, mayBeThere, t)}
               </p>
             )}
             <DialogFooter>

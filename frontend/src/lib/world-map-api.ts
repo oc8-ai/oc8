@@ -30,6 +30,8 @@ export interface WorldState {
   own: boolean;
   /** The kinds they may see, not those there are any of. */
   kinds: string[];
+  /** Those of them whose records are open or closed. */
+  openKinds: string[];
   /** "Who's who" is switched on, and they may see it. */
   directory: boolean;
 }

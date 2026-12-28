@@ -1138,6 +1138,7 @@ async def test_an_older_answer_does_not_undo_a_newer_one(erp: Erp) -> None:
                 [(PARTNER, t)],
                 entities=world.entities,
                 areas=declared.data_areas,
+                filled_to={},
                 asked_at=asked_at,
                 now=NOW,
             )

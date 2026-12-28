@@ -1,0 +1,313 @@
+"""What has to be asked before anybody is told of a hit.
+
+The matcher looks among all there is. That something fits may rest on records, links and
+joins that whoever watches may not see, and to tell them would tell of these; or it may fit
+for somebody else alone. So each of the following has to hold as they see the map
+(`Needed.holds`), which is as their own page of the thing shows it (`world.read.history`):
+
+- the record it happened to, the field that changed, and with "only open ones" whether it is
+  open;
+- of a watch on a thing: the thing, and the link that connects the record with it, or that
+  the two are one thing. If it was made, that they are not: a thing's own `created` is none;
+- of a link condition: the linked record, the link, that it is open if that is asked for,
+  and on a list the company, person or project on the way with its link. And that it is
+  neither the record it happened to nor the thing.
+
+Often there are several ways, and one is enough. They are looked up as they are now: what is
+no longer so is not told.
+
+Of what `needed` finds nothing is ever to be cut without `shown`: how much of it is hidden
+would decide whether they are told. First `shown_to`, the one place here that asks systems,
+then `needed` with it: that looks only among what they see, and a limit counts only this."""
+
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.db.lists import one_of
+from oc8.world import read
+from oc8.world.joins import Name
+from oc8.world.sight import SeenRef, WorldSight, all_naming
+from oc8.world.things import STEPS, judged
+from oc8.world.watch.around import (
+    FURTHER,
+    Condition,
+    Link,
+    Met,
+    Shown,
+    Things,
+    condition_of,
+    met,
+    named,
+    things,
+)
+from oc8.world.watch.contract import WatchOn
+
+#: Whether two records that are both seen are one thing for the asker (`world.things.judged`).
+OneThing = Callable[[uuid.UUID, uuid.UUID], bool]
+
+_BETWEEN: Final = text("""
+    SELECT from_ref_id, to_ref_id FROM world_link
+    WHERE from_ref_id = ANY (CAST(:some AS uuid[])) AND to_ref_id = ANY (CAST(:others AS uuid[]))
+    UNION
+    SELECT from_ref_id, to_ref_id FROM world_link
+    WHERE from_ref_id = ANY (CAST(:others AS uuid[])) AND to_ref_id = ANY (CAST(:some AS uuid[]))
+""")
+
+
+@dataclass(frozen=True, slots=True)
+class Way:
+    """All of this together."""
+
+    sees: frozenset[uuid.UUID] = frozenset()
+    #: Known from the record that names the other.
+    links: tuple[Link, ...] = ()
+    one_thing: tuple[tuple[uuid.UUID, uuid.UUID], ...] = ()
+    is_open: frozenset[uuid.UUID] = frozenset()
+    #: Of a condition the linked record.
+    witness: uuid.UUID | None = None
+    #: These are not one thing.
+    apart: tuple[tuple[uuid.UUID, uuid.UUID], ...] = ()
+
+    def holds(self, seen: Mapping[uuid.UUID, SeenRef], one_thing: OneThing) -> bool:
+        return (
+            self.sees <= seen.keys()
+            and all(not seen[link.names].bare for link in self.links)
+            and all(seen[id_].is_open is True for id_ in self.is_open)
+            and all(a == b or one_thing(a, b) for a, b in self.one_thing)
+            and not any(a == b or one_thing(a, b) for a, b in self.apart)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Needed:
+    """What whoever watches has to see to be told of one event."""
+
+    #: The record it happened to, as each connection that reads it has it: one is enough.
+    record: tuple[uuid.UUID, ...]
+    #: The field that changed.
+    field: str | None
+    #: Told only as the record is open, or was.
+    tells_open: bool
+    #: How each of `record` belongs to the watched thing. None: the watch is on a list.
+    belongs: Mapping[uuid.UUID, tuple[Way, ...]] | None
+    #: How the link condition holds. None: there is none.
+    condition: tuple[Way, ...] | None
+
+    def refs(self) -> frozenset[uuid.UUID]:
+        """All to ask about, in one question: `needed` was told what they see (`shown`), or
+        this may be thousands."""
+        return frozenset(self.record).union(*(way.sees for way in self._ways()))
+
+    def judged(self) -> frozenset[uuid.UUID]:
+        """Those of `refs` of which `holds` asks what is one thing with them: `one_thing(a, b)`
+        always with one of these as `a`."""
+        pairs = (pair for way in self._ways() for pair in (*way.one_thing, *way.apart))
+        return frozenset({*self.record, *(a for a, _ in pairs)})
+
+    def holds(self, seen: Mapping[uuid.UUID, SeenRef], one_thing: OneThing) -> bool:
+        """`seen`: those of `refs` that the asker sees, and nothing else."""
+        return any(self._of(id_, seen, one_thing) for id_ in self.record if id_ in seen)
+
+    def _of(self, id_: uuid.UUID, seen: Mapping[uuid.UUID, SeenRef], one_thing: OneThing) -> bool:
+        if not self._is_told(seen[id_]):
+            return False
+        if self.belongs is not None and not any(
+            way.holds(seen, one_thing) for way in self.belongs[id_]
+        ):
+            return False
+        return self.condition is None or any(
+            way.holds(seen, one_thing)
+            and way.witness != id_
+            and not (way.witness is not None and one_thing(id_, way.witness))
+            for way in self.condition
+        )
+
+    def _is_told(self, ref: SeenRef) -> bool:
+        if ref.bare or (self.field is not None and self.field in ref.lacks):
+            return False
+        return not self.tells_open or ref.is_open is not None
+
+    def _ways(self) -> Iterator[Way]:
+        yield from self.condition or ()
+        for ways in (self.belongs or {}).values():
+            yield from ways
+
+
+async def shown_to(
+    db: AsyncSession,
+    sight: WorldSight,
+    ons: Collection[WatchOn],
+    hits: Sequence[tuple[WatchOn, uuid.UUID]],
+) -> Shown:
+    """What the member sees around `hits`, for `needed`. `ons`: all the watches that are
+    asked about, whether anything fits them or not. How often the systems are asked hangs on
+    these alone, and without a login of their own none is. `db` must not have written
+    anything."""
+    if not sight.own:
+        return Shown(sight)
+    conditions = [on for on in ons if on.link_kind is not None]
+    lists = any(on.list_kind is not None for on in conditions)
+    # Seen, what is one thing, what they name and what names them; the same once more for a
+    # list; and of whoever asks with it what is seen and what is one thing.
+    a_round = 1 + STEPS + 3
+    sight.asking.steps = 1 + STEPS + (2 * a_round if lists else a_round)
+    event = m.WorldEvent
+    of_lists = {id_ for on, id_ in hits if on.link_kind is not None and on.list_kind is not None}
+    begun = set(await db.scalars(select(event.ref_id).where(one_of(event.id, of_lists))))
+    at = await named(db, sight.tenant_id, {on.record_ref for on in ons if on.record_ref})
+    begun |= {id_ for ids in at.values() for id_ in ids}
+    theirs, beside = await _around(db, sight, begun, named_too=bool(conditions))
+    if lists:
+        on_way = {id_ for id_, ref in beside.items() if ref.kind in FURTHER}
+        theirs |= (await _around(db, sight, on_way, named_too=True))[0]
+    return Shown(sight, frozenset(theirs))
+
+
+async def _around(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID], *, named_too: bool
+) -> tuple[set[uuid.UUID], dict[uuid.UUID, SeenRef]]:
+    """What the member sees of these, of what is one thing with them, and `named_too` of what
+    is linked to that. The latter once more by itself. As `read.history`: what names a
+    record the systems say, as a list of all there is would tell them of hidden ones."""
+    seen = await read.visible_refs(db, sight, ids)
+    around = await judged(db, sight, list(seen.values()))
+    if not named_too:
+        return set(around.seen), {}
+    whole = {one.id: one for id_ in seen for one in around.thing(id_)}
+    link = m.WorldLink
+    telling = [id_ for id_, ref in whole.items() if not ref.bare]
+    names = await db.scalars(select(link.to_ref_id).where(one_of(link.from_ref_id, telling)))
+    beside = {id_ for id_ in names if id_ is not None}
+    beside |= (await all_naming(db, sight, list(whole.values()))).ids
+    linked = await read.visible_refs(db, sight, beside)
+    return {*around.seen, *linked}, linked
+
+
+async def needed(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    hits: Sequence[tuple[WatchOn, uuid.UUID]],
+    *,
+    shown: Shown | None = None,
+) -> list[Needed | None]:
+    """For each hit, of its watch and the id of its event. None: the event is gone. `shown`:
+    what the member sees (`shown_to`); then nothing hidden is in the answer but the record and
+    the thing themselves, and of the ways to a condition so many that all may be asked about.
+    Without it a customer may have thousands, such as to "has an invoice"."""
+    event, ref, source = m.WorldEvent, m.WorldRef, m.WorldSource
+    rows = await db.execute(
+        select(
+            event.id,
+            source.system_key,
+            source.target,
+            ref.entity,
+            ref.record_id,
+            event.params["field"].astext,
+            event.what,
+        )
+        .join(ref, ref.id == event.ref_id)
+        .join(source, source.id == ref.source_id)
+        .where(event.tenant_id == tenant_id, one_of(event.id, {id_ for _, id_ in hits}))
+    )
+    events: dict[uuid.UUID, tuple[Name, str | None, bool]] = {
+        id_: ((system, target, entity, record), field, what == "created")
+        for id_, system, target, entity, record, field, what in rows.tuples()
+    }
+    on_things = {on.record_ref for on, _ in hits if on.record_ref is not None}
+    at = await named(db, tenant_id, on_things | {name for name, _, _ in events.values()})
+    begun = {id_ for name in on_things for id_ in at[name]}
+    whole = await things(db, tenant_id, begun, shown=shown)
+    records = {id_ for name, _, _ in events.values() for id_ in at[name]}
+    links = await _between(db, records, {x for id_ in begun for x in whole.of(id_)})
+    conditions = {
+        n: condition
+        for n, (on, id_) in enumerate(hits)
+        if id_ in events and (condition := _condition(on, at, events[id_][0])) is not None
+    }
+    ways = {
+        condition: tuple(way for one in found for way in _ways_of(condition, one))
+        for condition, found in (
+            await met(db, tenant_id, conditions.values(), every_way=True, shown=shown)
+        ).items()
+    }
+    found: list[Needed | None] = []
+    for n, (on, id_) in enumerate(hits):
+        if id_ not in events:
+            found.append(None)
+            continue
+        name, field, is_made = events[id_]
+        record = tuple(sorted(at[name]))
+        belongs = None
+        if on.record_ref is not None:
+            starts = sorted(at[on.record_ref])
+            belongs = {one: tuple(_belonging(one, starts, whole, links, is_made)) for one in record}
+        held = ways.get(conditions[n], ()) if n in conditions else None
+        found.append(Needed(record, field, on.open_only, belongs, held))
+    return found
+
+
+def _condition(
+    on: WatchOn, at: Mapping[Name, frozenset[uuid.UUID]], record: Name
+) -> Condition | None:
+    if on.link_kind is None or on.record_ref is not None:
+        return condition_of(on, at)
+    return Condition(at[record], True, on.link_kind, bool(on.link_open))
+
+
+def _belonging(
+    one: uuid.UUID,
+    starts: Sequence[uuid.UUID],
+    whole: Things,
+    links: Mapping[uuid.UUID, Sequence[tuple[Link, uuid.UUID]]],
+    is_made: bool,
+) -> Iterator[Way]:
+    for start in starts:
+        around = whole.of(start)
+        if one in around and not is_made:
+            yield Way(frozenset({one, start}), one_thing=((start, one),))
+        apart = ((start, one),) if is_made else ()
+        for link, holder in links.get(one, ()):
+            if holder in around:
+                sees = frozenset({one, start, holder})
+                yield Way(sees, (link,), ((start, holder),), apart=apart)
+
+
+def _ways_of(condition: Condition, one: Met) -> Iterator[Way]:
+    place = one.place
+    is_open = frozenset({one.witness} if condition.is_open else ())
+    for start in sorted(condition.at):
+        sees = {start, place.holder, one.witness}
+        if place.link is None:
+            same, apart = ((start, place.holder),), ((start, one.witness),)
+            yield Way(frozenset(sees), (one.link,), same, is_open, one.witness, apart)
+        elif place.start is not None and place.beyond is not None:
+            sees |= {place.start, place.beyond}
+            both = (start, place.start), (place.beyond, place.holder)
+            # That it is not the record itself `Needed.holds` asks.
+            yield Way(frozenset(sees), (place.link, one.link), both, is_open, one.witness)
+
+
+async def _between(
+    db: AsyncSession, some: set[uuid.UUID], others: set[uuid.UUID]
+) -> Mapping[uuid.UUID, Sequence[tuple[Link, uuid.UUID]]]:
+    """The links between them, by the one of `some`, with the other end."""
+    found: dict[uuid.UUID, list[tuple[Link, uuid.UUID]]] = defaultdict(list)
+    for names, to in (
+        await db.execute(_BETWEEN, {"some": list(some), "others": list(others)})
+    ).tuples():
+        for one, other in ((names, to), (to, names)):
+            if one in some and other in others:
+                found[one].append((Link(names, to), other))
+    return found
+
+
+__all__ = ["Needed", "OneThing", "Way", "needed", "shown_to"]
