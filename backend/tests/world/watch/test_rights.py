@@ -636,6 +636,22 @@ async def test_a_hidden_one_is_looked_for_as_one_that_is_gone(
     assert (await _asks(chart, anna, on, [event]))[:3] == hidden
 
 
+@pytest.mark.usefixtures("redis_url")
+async def test_what_was_said_of_a_hidden_one_changes_no_question(
+    watching: Watching, chart: Chart
+) -> None:
+    """Somebody called it the same as the customer, which has no key to look for."""
+    company, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    await chart.link(ticket, company, "concerns")
+    on = await watching.on(company, MADE)
+    event = await watching.happens(ticket, "created")
+    anna = await chart.person("anna", "contacts", "support")
+    watch, _ = await _watch((watching, on, event))
+    before = (await _asks(chart, anna, watch, [event]))[:3]
+    await chart.said(company, await chart.ref("Solar 21", entry=chart.entry("hidden")))
+    assert (await _asks(chart, anna, watch, [event]))[:3] == before
+
+
 async def test_hits_of_one_thing_share_what_is_looked_up(
     watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:

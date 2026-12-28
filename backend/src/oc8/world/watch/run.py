@@ -15,6 +15,7 @@ import random
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from itertools import batched
 from typing import Final
 
 from sqlalchemy import ARRAY, Uuid, exists, func, literal, or_, select
@@ -35,6 +36,8 @@ logger = logging.getLogger(__name__)
 #: waits for the next ones: something that everybody watches makes many.
 EVENTS_AT_ONCE: Final = 500
 MOST_HITS: Final = 20_000
+#: So many hits are stored before others have their turn in this process.
+_KEPT_AT_ONCE: Final = 2000
 #: The longest an organisation keeps its place. What is left goes on with the next look.
 MOST_S: Final = 20.0
 #: How often is looked at all organisations, and at how many at once.
@@ -86,6 +89,7 @@ async def _some(tenant_id: uuid.UUID, many: int) -> int:
             done += 1
             if len(hits) >= MOST_HITS:
                 break
+            await asyncio.sleep(0)
         await _keep(db, tenant_id, [(found.watches[hit.of], hit) for hit in hits])
         if done < len(events):
             # The rest is looked up again: no more of it than is likely to be used.
@@ -113,6 +117,11 @@ async def _keep(db: AsyncSession, tenant_id: uuid.UUID, hits: Sequence[tuple[Wat
     # Held in one go or not at all: a record that is being removed takes its events along.
     held = select(event.id).where(one_of(event.id, {hit.event_id for _, hit in hits}))
     await db.execute(held.with_for_update(read=True, key_share=True, nowait=True))
+    for some in batched(hits, _KEPT_AT_ONCE):
+        await _store(db, tenant_id, some)
+
+
+async def _store(db: AsyncSession, tenant_id: uuid.UUID, hits: Sequence[tuple[Watch, Hit]]) -> None:
     ids = ARRAY(Uuid)
     rows = func.unnest(
         literal([uuid7() for _ in hits], ids),

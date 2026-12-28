@@ -477,7 +477,7 @@ async def met(
     as one of them may be what the event is about; or `every_way`, with `shown` of these
     `MOST_WAYS` at most. The record itself never counts."""
     asked = list(dict.fromkeys(conditions))
-    if not asked and shown is None:
+    if not asked:
         return {}
     begun = {id_ for one in asked for id_ in one.at}
     around = await things(db, tenant_id, begun, shown=shown)
