@@ -79,7 +79,7 @@ async def add_watch(
         raise _refused("agents_not_yet")
     async with question(db, principal) as sight:
         offered, spot = await _offered(db, sight, body.ref_id, body.list_kind)
-        if not _is_offered(body, offered):
+        if not _is_offered(body, offered, sight.can_be_open):
             raise _refused("not_offered")
         try:
             made = await store.add(
@@ -156,11 +156,13 @@ async def _offered(
     return await choices.at_thing(db, sight, spot.ref), spot
 
 
-def _is_offered(body: WorldWatchCreateDTO, offered: choices.Choices) -> bool:
+def _is_offered(
+    body: WorldWatchCreateDTO, offered: choices.Choices, open_kinds: frozenset[str]
+) -> bool:
     events = {(one.kind, what) for one in offered.events for what in one.what}
     if not {(one.kind, one.what) for one in body.events} <= events:
         return False
-    if body.open_only and not offered.has_open:
+    if body.open_only and body.list_kind not in open_kinds:
         return False
     if body.link is None:
         return True
