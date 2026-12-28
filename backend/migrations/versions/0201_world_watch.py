@@ -30,10 +30,11 @@ runs were marked for that (`oc8.data_rights.touched.COLLEAGUES`). It must not be
 strangers either. Which runs looked at the map is known, by the audit or by what a run was
 started from, but not what they were told: all of them get the entry. So do the runs that were
 told directly why somebody decided so, whoever heard it from one of them along a link that is
-stored (`_told`), and the memories, lessons, files and board rows made in any of them. A few
-rows at a time, as in 0189, and what has the entry already is not written again. Rows that
-somebody holds are tried again for a while. If any are left, the migration fails when all
-others are done, as a stranger could be told what they hold. It can be run again.
+stored (`_told`), the flows any of them is of, as what comes next in a flow asks the flow, and
+the memories, lessons, files and board rows made in any of them. A few rows at a time, as in
+0189, and what has the entry already is not written again. Rows that somebody holds are tried
+again for a while. If any are left, the migration fails when all others are done, as a
+stranger could be told what they hold. It can be run again.
 
 No statistics on the tenant, as for the tables of the map (0195).
 
@@ -179,6 +180,8 @@ _POLICIES = {
 #: names is of anything, and of any organisation: a model wrote it.
 _RUNS = r"""
     SELECT r.id::text AS id, r.tenant_id, r.created_at, r.source, r.task_id,
+        CASE WHEN r.idempotency_key LIKE 'batch:%'
+            THEN split_part(r.idempotency_key, ':', 2) END AS batch,
         c->>'parent_run_id' AS parent, c->>'wake_of_run_id' AS wake_of,
         CASE r.source WHEN 'decision' THEN c->>'decision_of_run_id' END AS decision_of,
         c->>'chat_session_id' AS chat, c->>'__flow_run_root' AS flow,
@@ -194,6 +197,15 @@ _RUNS = r"""
             @.decision == "reject" && (exists(@.edited_to) || @.reason like_regex "[^ ]"))') IS TRUE
             AS told
     FROM agent_run r CROSS JOIN LATERAL (SELECT r.context || '{}' AS c OFFSET 0) AS unpacked
+"""
+#: Runs of a flow that do not say so, as those from before they did (`__flow_run_root`): the
+#: stages it names (`oc8.data_rights.touched.named_runs`), and its items, by the batch.
+_OF_FLOWS = """
+    SELECT tenant_id, id::text AS flow, named #>> '{}' AS run, NULL AS batch FROM flow_run
+    CROSS JOIN LATERAL jsonb_path_query(context, '$.**.run_id') AS named
+    UNION
+    SELECT tenant_id, flow_run_id::text, NULL, id::text FROM agent_batch
+    WHERE flow_run_id IS NOT NULL
 """
 #: Beside those that say so themselves: by the audit, and what a decision's run was made of.
 _TOLD_THEMSELVES = """
@@ -231,13 +243,21 @@ _MEMORIES = """
     ) SELECT id FROM kept
 """
 _FILES = "SELECT id FROM file_attachment WHERE owner_type = 'agent_run' AND owner_id = ANY(:runs)"
+#: Of the places those that are a flow: what comes next in it asks the flow itself
+#: (`oc8.data_rights.touched.flow_mark`).
+_FLOWS = """
+    SELECT f.id FROM flow_run f
+    JOIN unnest(CAST(:tenants AS uuid[]), CAST(:ids AS text[])) AS place (tenant_id, id)
+      ON f.tenant_id = place.tenant_id AND f.id::text = place.id
+"""
 _BOARD_ROWS = "SELECT id FROM data_board_batch WHERE run_id = ANY(:runs)"
 _EVER = dt.datetime.min.replace(tzinfo=dt.UTC)
 
 
-def _told() -> list[uuid.UUID]:
+def _told() -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """The runs that were told a colleague's words, or may have been, and whoever heard it from
-    one of them: as `oc8.data_rights.touched.inherit_areas` and `hand_up` pass on an entry. Of a
+    one of them: as `oc8.data_rights.touched.inherit_areas` and `hand_up` pass on an entry. And
+    the flows that were, or that such a run is of. Of a
     chat, a messenger conversation or a flow (a place) that is every run begun later. Rather one
     too many: a run may have read the map after it handed something on."""
     bind = op.get_bind()
@@ -269,6 +289,16 @@ def _told() -> list[uuid.UUID]:
             of_place[run.tenant_id, named].add(run.id)
             named_by[run.tenant_id, named].append(run)
         by_task[run.tenant_id, run.task_id].append(run)
+
+    by_batch: defaultdict[Any, list[Any]] = defaultdict(list)
+    for run in runs.values():
+        by_batch[run.tenant_id, run.batch].append(run)
+    for tenant, flow, named, batch in bind.execute(sa.text(_OF_FLOWS)):
+        one = runs.get(named)
+        for run in by_batch.get((tenant, batch), ()) if batch else (one,):
+            if run is not None and run.tenant_id == tenant:
+                of_place[tenant, flow].add(run.id)
+                places[run.id].add((tenant, flow))
 
     ids = list({named for _tenant, named in named_by})
     for one in bind.execute(sa.text(_NAMED), {"named": ids}):
@@ -324,7 +354,12 @@ def _told() -> list[uuid.UUID]:
         for run_id in of_place[who]:
             if runs[run_id].created_at >= since[who]:
                 hears(run_id, runs[run_id].created_at)
-    return [uuid.UUID(who) for who in since if who in runs]
+    marked = [who for who in since if who not in runs]
+    flows = bind.execute(
+        sa.text(_FLOWS),
+        {"tenants": [tenant for tenant, _place in marked], "ids": [place for _t, place in marked]},
+    )
+    return [uuid.UUID(who) for who in since if who in runs], list(flows.scalars())
 
 
 def _mark_what_was_kept() -> None:
@@ -339,9 +374,12 @@ def _mark_what_was_kept() -> None:
 
 def _mark_told_by_the_map() -> None:
     bind = op.get_bind()
-    runs = _told()
+    runs, flows = _told()
     # The runs first: what one keeps from then on has the entry of itself.
     held = _add_entry("agent_run", "context", runs, seen="coalesce(data_mark, context)")
+    held += _add_entry(
+        "flow_run", "context", flows, seen="context->'__data_areas'", at="__data_areas"
+    )
     for table, column, query in (
         ("memory_record", "metadata", _MEMORIES),
         ("file_attachment", "data_rights", _FILES),
@@ -358,20 +396,27 @@ def _mark_told_by_the_map() -> None:
         )
 
 
-def _add_entry(table: str, column: str, ids: list[uuid.UUID], *, seen: str) -> list[str]:
-    """`seen`: where a row is asked whether it has the entry. Those somebody holds are left."""
+def _add_entry(
+    table: str, column: str, ids: list[uuid.UUID], *, seen: str, at: str = ""
+) -> list[str]:
+    """`seen`: where a row is asked whether it has the entry. `at`: the key of the column that
+    holds the mark, if not the column itself. Those somebody holds are left."""
     bind = op.get_bind()
     mark = json.dumps({"data_areas": [_COLLEAGUES]})
     lacks = f"id = ANY(:ids) AND NOT coalesce({seen}, '{{}}') @> :mark"
     without = sa.text(f"SELECT id FROM {table} WHERE {lacks}")
-    add = sa.text(f"""
-        UPDATE {table} SET {column} = coalesce({column}, '{{}}') || jsonb_build_object(
+    old = f"coalesce({column}->'{at}', '{{}}')" if at else f"coalesce({column}, '{{}}')"
+    new = f"""{old} || jsonb_build_object(
             'data_areas', (
                 SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")
                 FROM jsonb_array_elements_text(
-                    CASE WHEN jsonb_typeof({column}->'data_areas') = 'array'
-                    THEN {column}->'data_areas' ELSE '[]' END || to_jsonb(CAST(:entry AS text))
-                ) AS e))
+                    CASE WHEN jsonb_typeof({old}->'data_areas') = 'array'
+                    THEN {old}->'data_areas' ELSE '[]' END || to_jsonb(CAST(:entry AS text))
+                ) AS e))"""
+    if at:
+        new = f"{column} || jsonb_build_object('{at}', {new})"
+    add = sa.text(f"""
+        UPDATE {table} SET {column} = {new}
         WHERE id IN (SELECT id FROM {table} WHERE {lacks} FOR UPDATE SKIP LOCKED)
     """)
     until = time.monotonic() + _PATIENCE

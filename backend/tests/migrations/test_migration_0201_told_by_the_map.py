@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import importlib.util
 import json
@@ -16,8 +17,10 @@ from alembic import command
 from alembic.config import Config
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from oc8.data_rights.touched import COLLEAGUES
+from oc8 import models as m
+from oc8.data_rights.touched import COLLEAGUES, flow_mark, handed_to, with_colleagues_words
 from oc8.world.given import GIVEN_KEY
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +31,7 @@ _MARKS = {
     "memory_record": "metadata",
     "file_attachment": "data_rights",
     "data_board_batch": "data_rights",
+    "flow_run": "context->'__data_areas'",
 }
 
 _RUN: dict[str, Any] = {"state": "done", "cursor": {}, "messages": "[]"}
@@ -135,6 +139,10 @@ class Kept:
             **({"id": id} if id is not None else {}),
         )
 
+    def batch(self, flow: uuid.UUID | None) -> uuid.UUID:
+        of = {"agent_id": uuid.uuid4(), "created_by": uuid.uuid4(), "name": "a", "columns": "[]"}
+        return self._add("agent_batch", flow_run_id=flow, token_cap=1, **of)
+
     def handoff(self, source: uuid.UUID | None, target: uuid.UUID, flow: Any = None) -> None:
         ids = ("handoff_type_id", "source_department_id", "target_department_id", "created_by")
         self._add(
@@ -190,8 +198,8 @@ def kept(pg_url: str) -> Iterator[Kept]:
             *_MARKS,
             "audit_event",
             "approval_request",
-            "flow_run",
             "handoff",
+            "agent_batch",
             "run_outcome",
         ):
             conn.execute(sa.text(f"DELETE FROM {table} WHERE tenant_id = :t"), {"t": one.tenant})
@@ -307,8 +315,25 @@ def test_nor_does_it_leave_a_flow_or_a_conversation_out(kept: Kept) -> None:
     again = kept.run(source="event", conversation=dict(reversed(talk.items())))
     kept.run(source="event", conversation={**talk, "key": "+43"})
     _mark(kept)
-    assert kept.marked() == {looked, *later, handed, last, of_it, said, again}
+    flows = {flow, after, by_run}
+    assert kept.marked() == {*flows, looked, *later, handed, last, of_it, said, again}
     assert early not in kept.marked()
+
+
+def test_a_flow_knows_its_runs_from_before_they_named_it(kept: Kept) -> None:
+    """Its stages by what it keeps of them, its items by their keys, every try of one."""
+    first, looked, last = kept.run(source="flow"), kept.run(read="world.read"), kept.run()
+    ids = [{"run_id": str(run)} for run in (first, looked, last)]
+    flow = kept.flow(first=ids[0], __history={"a": [ids[1]]}, last=ids[2])
+    items = kept.batch(flow)
+    tries = [kept.run(source="batch", key=f"batch:{items}:{uuid.uuid4()}:{n}") for n in (1, 2)]
+    kept.run(source="batch", key=f"batch:{kept.batch(None)}:{uuid.uuid4()}:1")
+
+    other = kept.flow()
+    key = f"batch:{kept.batch(other)}:{uuid.uuid4()}:1"
+    read = kept.run(source="batch", key=key, read="world.read")
+    _mark(kept)
+    assert kept.marked() == {looked, last, flow, *tries, read, other}
 
 
 def test_who_was_told_why_somebody_decided_so_is_marked(kept: Kept) -> None:
@@ -335,23 +360,77 @@ def test_who_was_told_why_somebody_decided_so_is_marked(kept: Kept) -> None:
         id=failed_id, __history={"ok": [{**entry, "approval_id": None, "reason_source": "error"}]}
     )
     _mark(kept)
-    assert kept.marked() == {*told, second}
+    assert kept.marked() == {*told, second, flow_id}
     assert first not in kept.marked()
+
+
+def test_a_flow_that_goes_on_tells_its_next_round(kept: Kept, pg_url: str) -> None:
+    """All that is there of the round is a handoff nobody has taken yet."""
+    entry = {"approval_id": None, "reason": "Not this one", "reason_source": "approval"}
+    known = {"data_areas": [_AREA], "data_areas_read_by": [_READ], "data_areas_unasked": True}
+    before: list[Any] = [None, known, {**known, "says_private_words": True}]
+    flows = [
+        kept.flow(__history={"ok": [entry]}, kept="x", **({"__data_areas": b} if b else {}))
+        for b in before
+    ]
+    kept.flow(__history={"ok": [{**entry, "reason": ""}]})
+    tasks = [uuid.uuid4() for _ in flows]
+    for flow, task in zip(flows, tasks, strict=True):
+        kept.handoff(None, task, flow)
+    _mark(kept)
+    assert kept.marked() == set(flows)
+    # As the engine writes it, but for an empty list of agents.
+    for flow, was in zip(flows, before, strict=True):
+        now = {key: value for key, value in with_colleagues_words(was).items() if value != []}
+        assert kept.says("flow_run", flow) == now
+    versions = kept.versions()
+    _mark(kept)
+    assert kept.versions() == versions
+
+    # Taken after the upgrade.
+    runs = [kept.run(source="handoff", task=task) for task in tasks]
+
+    async def told(run_id: uuid.UUID) -> bool:
+        engine = create_async_engine(pg_url)
+        async with AsyncSession(engine) as db:
+            _runs, (flow_id,) = await handed_to(db, await db.get_one(m.AgentRun, run_id))
+            mark = await flow_mark(db, await db.get_one(m.FlowRun, flow_id))
+        await engine.dispose()
+        return COLLEAGUES in mark.entries
+
+    assert [asyncio.run(told(run)) for run in runs] == [True] * 3
+
+
+def test_a_flow_somebody_holds_makes_it_fail_too(kept: Kept, pg_url: str) -> None:
+    held = kept.flow()
+    run = kept.run(source="flow", read="world.read", __flow_run_root=held)
+    engine = sa.create_engine(pg_url)
+    with engine.connect() as other:
+        other.execute(sa.text("SELECT 1 FROM flow_run WHERE id = :id FOR UPDATE"), {"id": held})
+        with pytest.raises(RuntimeError, match=f"flow_run {held}.*again"):
+            _mark(kept, _PATIENCE=0.0)
+        other.rollback()
+    engine.dispose()
+    assert kept.marked() == {run}
+    _mark(kept)
+    assert kept.marked() == {run, held}
 
 
 def test_a_link_leads_to_no_other_organisation(kept: Kept) -> None:
     """A model may name any id in a call."""
     ours, chat = kept.tenant, uuid.uuid4()
     looked = kept.run(read="world.read", chat_session_id=chat)
-    file = kept.file(looked)
+    file, flow = kept.file(looked), kept.flow()
     kept.tenant = uuid.uuid4()
     calls = [{"arguments": {"run_id": str(looked), "file": str(file)}}]
     theirs = kept.run(parent_run_id=looked, chat_session_id=chat, toolCalls=calls)
+    reads = kept.run(read="world.read", __flow_run_root=flow)
     try:
         _mark(kept)
-        assert kept.marked() == set()
+        assert kept.marked() == {reads}
     finally:
-        kept.conn.execute(sa.text("DELETE FROM agent_run WHERE id = :id"), {"id": theirs})
+        gone = {"ids": [theirs, reads]}
+        kept.conn.execute(sa.text("DELETE FROM agent_run WHERE id = ANY(:ids)"), gone)
         kept.tenant = ours
     assert kept.marked() == {looked, file}
 
