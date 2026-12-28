@@ -1583,8 +1583,9 @@ async def _answers(
     there = [n for n, q in enumerate(questions) if (q.source.id, q.entity) not in asking.closed]
     answers: list[Shown | None] = [None] * len(questions)
     refused: set[uuid.UUID] = set()
+    before = _as_of(sight)
     found = await look(db, [questions[n] for n in there], deadline=until, refused=refused)
-    await _note_refused(sight, refused)
+    await _note_refused(sight, refused, before)
     # It ended the transaction.
     await _plain_plans(db)
     for n, shown in zip(there, found, strict=True):
@@ -1597,12 +1598,18 @@ async def _answers(
     return answers
 
 
-async def _note_refused(sight: WorldSight, found: Collection[uuid.UUID]) -> None:
+def _as_of(sight: WorldSight) -> dict[uuid.UUID, dt.datetime]:
+    return {id_: own.login.updated_at for id_, own in sight.own.items()}
+
+
+async def _note_refused(
+    sight: WorldSight, found: Collection[uuid.UUID], before: Mapping[uuid.UUID, dt.datetime]
+) -> None:
     if not sight.asking.spares_refused:
         return
     for source_id in found:
         sight.asking.refused.add(source_id)
-        await note_refused(sight.own[source_id].login)
+        await note_refused(sight.own[source_id].login, before[source_id])
 
 
 def _no_later(at: float, asking: _Asking) -> float:
@@ -1620,8 +1627,10 @@ async def _open(db: AsyncSession, sight: WorldSight) -> None:
         if id_ not in spared
     }
     until = _no_later(time.monotonic() + OPENS_WITHIN_S, asking)
+    before = _as_of(sight)
     failed = await open_sessions(db, logins, deadline=until, checks_login=asking.spares_refused)
-    await _note_refused(sight, {id_ for id_, why in failed.items() if why == "login_refused"})
+    refused = {id_ for id_, why in failed.items() if why == "login_refused"}
+    await _note_refused(sight, refused, before)
     for source_id in {*spared, *failed}:
         asking.silent.add(source_id)
         asking.closed |= {(source_id, kind) for kind in sight.own[source_id].kinds}

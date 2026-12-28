@@ -64,6 +64,8 @@ TICK_S: Final = 30.0
 #: it is as long as the silence has lasted, up to an hour. After a day it is given up.
 AGAIN_AFTER: Final = dt.timedelta(minutes=10)
 LONGEST_PAUSE: Final = dt.timedelta(hours=1)
+#: A hit has the time at which storing it began. By then it is there.
+STORED_WITHIN: Final = dt.timedelta(minutes=1)
 GIVEN_UP_AFTER: Final = dt.timedelta(days=1)
 #: The own login of a member is used at fixed times, one in each `AGAIN_AFTER`, for what had
 #: come by then (`_turn`). Whatever comes later waits for the next one, whether or not
@@ -275,7 +277,10 @@ def _is_due(turn: ColumnElement[Any]) -> ColumnElement[bool]:
     # However late in it that was.
     tried = _turn(hit.tried_at, hit.member_id)
     pause = func.least(func.greatest(tried - hit.created_at, AGAIN_AFTER), LONGEST_PAUSE)
-    return and_(hit.created_at < turn, or_(hit.tried_at.is_(None), tried + pause <= turn))
+    # What is stored a little after it came is not to be told at once or later by whether
+    # something else was asked about meanwhile.
+    came = hit.created_at < turn - STORED_WITHIN
+    return and_(came, or_(hit.tried_at.is_(None), tried + pause <= turn))
 
 
 def _time(at: dt.datetime) -> ColumnElement[Any]:

@@ -540,6 +540,19 @@ async def test_so_many_starts_within_an_hour(o: Org) -> None:
     assert made["id"] in {one["id"] for one in await _mine(o)}
 
 
+async def test_what_was_started_long_ago_is_forgotten(o: Org) -> None:
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    await _happens(chart)
+    await _looks(o)
+    async with o.db() as db:
+        await bind_member(db, o.people["adam"])
+        await db.execute(update(m.WorldWatchHit).values(created_at=func.now() - dt.timedelta(1)))
+    telling._cleaned[o.tenant] = time.monotonic() - 3601
+    await telling.tick(o.tenant)
+    assert len(await _runs(o)) == 1 and await _hits(o) == []
+
+
 async def test_much_at_one_entry_is_one_start(o: Org) -> None:
     chart = await _chart(o)
     moved = {"kind": "ticket", "what": "status_changed"}

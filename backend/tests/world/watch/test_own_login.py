@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import time
 import uuid
 from typing import Any
 
@@ -18,6 +17,7 @@ from oc8.credentials.service import test_credential as check_login
 from oc8.credentials.service import update_credential
 from oc8.db.session import bind_member
 from oc8.world import sight as sight_module
+from oc8.world.fetch import LoginCheck
 from oc8.world.own.refused import note_refused
 from oc8.world.watch import store, telling
 from tests.world.chart import Chart, ago
@@ -57,7 +57,7 @@ async def _new(chart: Chart, who: uuid.UUID, watch: str, *refs: uuid.UUID, **at:
 
 async def _next_time(chart: Chart, who: uuid.UUID) -> None:
     await chart.forget()
-    await _later(chart, who, minutes=10)
+    await _later(chart, who, minutes=11)
     await _tick(chart)
 
 
@@ -127,7 +127,16 @@ async def test_the_page_of_a_watch_does_not_try_it_either(chart: Chart) -> None:
     assert (len(chart.bridge.calls), chart.bridge.checks) == before
 
 
-async def test_a_system_that_is_away_refused_nobody(chart: Chart) -> None:
+@pytest.mark.parametrize("is_open", [False, True])
+async def test_a_system_that_is_away_refused_nobody(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, is_open: bool
+) -> None:
+    """Neither while its session opens nor when it is open."""
+
+    async def warm(*_: Any, **__: Any) -> bool:
+        return not is_open
+
+    monkeypatch.setattr(mcp_pool, "warm", warm)
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
     await _new(chart, anna, watch, ticket)
@@ -144,19 +153,51 @@ async def test_a_check_that_goes_well_lifts_it(chart: Chart) -> None:
     """As after a lock that ended by itself."""
     anna, _ = await _own_ticket(chart)
     login = await _login(chart, anna)
-    await note_refused(login)
+    await note_refused(login, login.updated_at)
     assert (await _login(chart, anna)).refused_at is not None
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await check_login(db, tenant_id=chart.acme.tenant, credential_id=login.id)
     assert (await _login(chart, anna)).refused_at is None
 
 
-async def test_a_login_changed_meanwhile_was_not_refused(chart: Chart) -> None:
-    anna, _ = await _own_ticket(chart)
-    asked_with = await _login(chart, anna)
-    await _with_new_password(chart, asked_with.id)
-    await note_refused(asked_with)
+@pytest.mark.parametrize("is_open", [False, True])
+async def test_a_login_changed_meanwhile_was_not_refused(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch, is_open: bool
+) -> None:
+    """While the old one is checked, their new password is saved."""
+
+    async def warm(*_: Any, **__: Any) -> bool:
+        return not is_open
+
+    anna, ticket = await _own_ticket(chart)
+    login = (await _login(chart, anna)).id
+    check = LoginCheck.require
+
+    async def slowly(*asked: Any, **more: Any) -> None:
+        await _with_new_password(chart, login)
+        await check(*asked, **more)
+
+    monkeypatch.setattr(mcp_pool, "warm", warm)
+    monkeypatch.setattr(LoginCheck, "require", slowly)
+    watch = await _watch(chart, anna, own_login=True)
+    await _new(chart, anna, watch, ticket)
+    chart.bridge.login_problem = "auth"
+    await _tick(chart)
+    assert chart.bridge.checks == 1
     assert (await _login(chart, anna)).refused_at is None
+
+
+async def test_what_is_stored_just_after_the_time_waits_for_the_next(chart: Chart) -> None:
+    """It came just before it: whether there was a question by then tells of other hits."""
+    anna, ticket = await _own_ticket(chart)
+    watch = await _watch(chart, anna, own_login=True)
+    event, just_before = await _event(chart, ticket), await _turn_of(chart, anna)
+    just_before -= dt.timedelta(seconds=30)
+    await _tell(chart, anna, watch, event, told_at=None, created_at=just_before)
+    await _tick(chart)
+    assert (chart.bridge.calls, await _notices(chart)) == ([], [])
+    await _next_time(chart, anna)
+    assert await _subjects(chart) == [watch]
 
 
 # --------------------------------------------------------------------------- at fixed times
@@ -353,11 +394,10 @@ async def test_what_needs_no_login_leaves_time_for_the_others(
         return True
 
     monkeypatch.setattr(telling, "_guarded", always_more)
-    began = time.monotonic()
-    await _tick(chart)
-    assert await _subjects(chart) == [own]
     # And no look takes much longer than it may.
-    assert time.monotonic() - began < 10
+    async with asyncio.timeout(10):
+        await _tick(chart)
+    assert await _subjects(chart) == [own]
 
 
 async def test_a_look_takes_no_longer_than_it_may(
