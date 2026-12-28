@@ -1168,6 +1168,20 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.1:** what Oscar sends to a messenger goes only to the account its
+  member has linked at that moment, and says no more than the channel is cleared for. No
+  migration, no new environment variables, Helm chart 0.40.1.
+  - **Expect more hints instead of answers** on channels whose *Highest allowed
+    confidentiality* is "internal": answers that rest on data of connected systems, on
+    somebody's own login or on confidential knowledge now need "confidential". Raise it in
+    the capa's setup if you want them there. Answers, questions and notices that rest on
+    restricted or local-only content are never sent any more, also with "restricted";
+    approval cards still follow the setting alone. See
+    [Approval channels](user/governance-and-approvals.md#approval-channels).
+  - **A channel capa of your own or of a third party** needs the method `is_direct`, or
+    nothing is sent on it any more. The log names it: "has no `is_direct`". The shipped
+    ones for Telegram, Teams and WhatsApp have it. See
+    [plugin types](developer/plugin-types.md#an-approval-channel-says-which-messages-are-direct).
 - **Upgrading to 0.91.0:** members can share a sentence out of their own mails,
   appointments and chats, and can watch entries of the company overview, to be told or
   to have an agent start. The guides are
