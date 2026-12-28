@@ -249,7 +249,7 @@ _NAMED = """
     WHERE id::text = ANY(:named)
 """
 #: And lessons worded from a colleague's note or reason, or from a correction by somebody
-#: else than whose turn it was, whatever their run was told
+#: else than whose turn it was or where the chat is gone, whatever their run was told
 #: (`oc8.learning.outcomes.of_a_colleague`). One put in other words says which it was
 #: before (`oc8.learning.proposals`).
 _MEMORIES = """
@@ -267,10 +267,11 @@ _MEMORIES = """
                LEFT JOIN chat_message c ON c.id::text = r.context->>'reply_to_message_id'
                    AND c.session_id = s.id
                WHERE o.kind = 'chat_correction' AND o.lesson_record_id IS NOT NULL
-                 AND coalesce(o.actor_member_id, s.member_id)::text IS DISTINCT FROM coalesce(
-                     c.author_member_id::text,
-                     CASE WHEN c.id IS NULL THEN r.context->>'for_member' END,
-                     s.member_id::text))
+                 AND (s.id IS NULL
+                     OR coalesce(o.actor_member_id, s.member_id)::text IS DISTINCT FROM coalesce(
+                         c.author_member_id::text,
+                         CASE WHEN c.id IS NULL THEN r.context->>'for_member' END,
+                         s.member_id::text)))
         UNION
         SELECT n.id FROM memory_record n
         JOIN kept ON n.metadata->>'previous_record_id' = kept.id::text

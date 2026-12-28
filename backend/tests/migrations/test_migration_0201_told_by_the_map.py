@@ -431,10 +431,14 @@ def test_a_correction_in_a_chat_is_marked_if_somebody_else_wrote_it(kept: Kept) 
     run = kept.run(chat_session_id=chat, for_member=other)
     kept.outcome(run, kept.memory(run), "chat_correction", "No, net", other)
     # Nobody can tell any more whose turn it was.
-    gone = kept.memory(None)
-    kept.outcome(uuid.uuid4(), gone, "chat_correction", "No, net", owner)
+    no_chat = kept.run(chat_session_id=uuid.uuid4())
+    for by in (owner, None):
+        for run in (uuid.uuid4(), no_chat):
+            lesson = kept.memory(None)
+            kept.outcome(run, lesson, "chat_correction", "No, net", by)
+            marked.add(lesson)
     _mark(kept)
-    assert kept.marked() == {*marked, gone}
+    assert kept.marked() == marked
 
 
 def test_a_flow_that_goes_on_tells_its_next_round(kept: Kept, pg_url: str) -> None:
