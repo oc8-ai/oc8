@@ -245,6 +245,14 @@ async def test_only_the_systems_a_watch_is_about_count(chart: Chart, desk: list[
     assert desk != [] and len(await _hits(chart)) == 1
 
 
+async def test_a_list_of_watches_asks_no_other_system(chart: Chart, desk: list[uuid.UUID]) -> None:
+    anna, ticket = await _own_ticket(chart)
+    await _at_the_desk(chart, anna)
+    await _watch(chart, anna, ticket, own_login=True)
+    [one] = await _mine(chart)
+    assert (one["state"], desk) == ("on", [])
+
+
 async def test_the_page_too_asks_no_other_system(chart: Chart, desk: list[uuid.UUID]) -> None:
     anna, ticket = await _own_ticket(chart)
     await _at_the_desk(chart, anna)
@@ -331,6 +339,24 @@ async def test_what_needs_no_login_leaves_time_for_the_others(
     assert await _subjects(chart) == [own]
     # And no look takes much longer than it may.
     assert time.monotonic() - began < 10
+
+
+async def test_a_look_takes_no_longer_than_it_may(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is left is told with the next."""
+    monkeypatch.setattr(telling, "MOST_S", 0.0)
+    ben = await _member(chart, "ben", "support")
+    plain = await _watch(chart, ben)
+    await _new(chart, ben, plain, await chart.ref("T1", TICKET))
+    anna, ticket = await _own_ticket(chart)
+    own = await _watch(chart, anna, own_login=True)
+    await _new(chart, anna, own, ticket)
+    await _tick(chart)
+    assert (await _notices(chart), chart.bridge.calls) == ([], [])
+    monkeypatch.setattr(telling, "MOST_S", 20.0)
+    await _tick(chart)
+    assert await _subjects(chart) == sorted([plain, own])
 
 
 async def test_a_look_ends_when_it_is_told_to(chart: Chart) -> None:
