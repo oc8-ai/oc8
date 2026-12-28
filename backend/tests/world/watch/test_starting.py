@@ -18,6 +18,7 @@ from oc8.capas.export import build_agent_export
 from oc8.connections.acting import resolve_acting_person
 from oc8.copilot.capabilities import also_active_trigger_kinds
 from oc8.copilot.profile import offboard_member
+from oc8.data_rights.touched import run_entries, told_from_outside
 from oc8.db.session import bind_member, bind_watch_matcher
 from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_trigger
@@ -163,6 +164,26 @@ async def test_the_run_is_read_with_the_rights_of_the_agent(o: Org) -> None:
     # Finance has the tickets, neither the customers nor the orders.
     seen = sent_text(o.model.requests[-1])
     assert "Roof leaks" in seen and "Solar21" not in seen and "S1" not in seen
+
+
+async def test_it_is_marked_as_a_run_that_a_person_started_at_the_entry(o: Org) -> None:
+    """With what it read, and as work of the organisation, not of somebody outside."""
+    chart = await _chart(o)
+    ticket = await _happens(chart, "Roof leaks")
+    await _made(o, o.nora, events=[{"kind": "ticket", "what": "status_changed"}])
+    body = {"task": TASK, "thingRefId": str(ticket)}
+    await o.post("adam", f"/agents/{o.nora.id}/run", body)
+    await o.work()
+    await chart.event(ticket, "status_changed", at=dt.datetime.now(dt.UTC))
+    await _looks(o)
+    await o.work()
+    by_hand, by_watch = await _runs(o)
+    assert (by_hand.source, by_watch.source) == ("manual", "event")
+    assert THING_KEY in by_hand.context and THING_KEY in by_watch.context
+    async with o.db() as db:
+        marks = [await run_entries(db, [one.id]) for one in (by_hand, by_watch)]
+        assert not await told_from_outside(db, await db.get_one(m.AgentRun, by_watch.id))
+    assert marks[0] == marks[1] != frozenset()
 
 
 async def test_what_the_department_reads_names_nothing(o: Org) -> None:
