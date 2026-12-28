@@ -25,6 +25,7 @@ from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_trigger
 from oc8.world.given import THING_KEY, given_text
 from oc8.world.watch import arrivals, starting, store, telling
+from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
 from tests.data_rights.interrogation.fakes import sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
@@ -268,6 +269,26 @@ async def test_what_only_the_agent_sees_starts_nothing_and_nobody_hears_of_it(o:
     assert (await _runs(o), await _hits(o), await _notices(o)) == ([], [], [])
     [one] = await _mine(o)
     assert (one["state"], one["agentFinds"], one["newSince"]) == ("nothing_found", True, None)
+
+
+@pytest.mark.parametrize("of_agent", [True, False])
+async def test_in_doubt_it_waits(o: Org, monkeypatch: pytest.MonkeyPatch, of_agent: bool) -> None:
+    """Of either of the two: it is neither started nor forgotten."""
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    ticket = await _happens(chart)
+
+    async def unsure(db: Any, sight: Any, ons: Any, hits: Any) -> Any:
+        if (sight.member_id is None) == of_agent:
+            return ["unknown"] * len(hits)
+        return await may_know(db, sight, ons, hits)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(starting, "may_know", unsure)
+        await _looks(o)
+        assert await _runs(o) == [] and len(await _hits(o)) == 1
+    await telling.tick(o.tenant)
+    assert await _things(o) == [str(ticket)]
 
 
 async def test_a_condition_only_the_creator_sees_starts_nothing(o: Org) -> None:
