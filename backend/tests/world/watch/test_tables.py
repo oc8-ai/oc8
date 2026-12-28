@@ -377,7 +377,7 @@ async def test_what_somebody_watches_is_in_no_archive(
     async with app_session(acme_tenant) as db:
         anna = await _member(db, acme_tenant)
         await _fill(db, acme_tenant, anna)
-        await _trigger(db, acme_tenant, anna)
+        watched = await _trigger(db, acme_tenant, anna)
         kept = m.Trigger(
             tenant_id=acme_tenant,
             agent_id=uuid.uuid4(),
@@ -421,7 +421,7 @@ async def test_what_somebody_watches_is_in_no_archive(
         )
     async with app_session(acme_tenant) as db:
         ids = set(await db.scalars(select(m.Trigger.id)))
-        assert {kept.id, schedule.id} <= ids
+        assert {kept.id, schedule.id} <= ids and watched not in ids
         assert await db.scalar(select(m.WorldNote.shared_from)) == "mail"
         await bind_watch_matcher(db)
         assert await _counts(db) == [0, 0]
