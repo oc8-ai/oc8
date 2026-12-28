@@ -4285,6 +4285,9 @@ class WorldWatchDTO(CamelModel):
     name: str | None
     #: Their own login may be asked while they are away.
     own_login: bool
+    #: A system it is about does not take that login, which is not tried again until it is
+    #: changed or checked: until then they are told nothing that only it shows.
+    own_login_refused: bool = False
     state: Literal["on", "nothing_found", "ended"]
     #: Something they were told of and have not looked at yet, and since when.
     new_since: datetime | None

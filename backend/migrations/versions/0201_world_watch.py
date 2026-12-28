@@ -14,6 +14,8 @@ mark of the directory.
   by the foreign keys (for the trigger `uq_trigger_creator`): nobody else can add one, and
   is refused alike whether there is one or not.
 - `world_watch_cursor`: up to where the events of an organisation were matched.
+- `credential.refused_at`: since when its system refuses a member's own login. A watch does
+  not try it again then.
 - `directory_changed_over`: the company's directory became another list and its
   administrators are still to be told (`oc8.directory`). At most one row of an organisation.
 
@@ -158,6 +160,7 @@ def upgrade() -> None:
         "shared_from IS NULL "
         "OR (NOT by_agent AND shared_from IN ('appointment','mail','chat')))"
     )
+    op.execute("ALTER TABLE credential ADD COLUMN IF NOT EXISTS refused_at timestamptz")
     # For the foreign key of a hit.
     op.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_trigger_creator ON trigger (id, created_by_member_id)"
@@ -198,6 +201,7 @@ def downgrade() -> None:
     for name in reversed(_TABLES):
         op.execute(f"DROP TABLE IF EXISTS {name}")
     op.execute("DROP INDEX IF EXISTS uq_trigger_creator")
+    op.execute("ALTER TABLE credential DROP COLUMN IF EXISTS refused_at")
     op.execute(
         "DELETE FROM trigger "
         "WHERE kind = 'event' AND event_source = 'core' AND event_type = 'world.changed'"

@@ -30,7 +30,7 @@ from oc8.world.joins import Name
 from oc8.world.paging import Place
 from oc8.world.sight import SeenRef, WorldSight, world_sight
 from oc8.world.watch.contract import WORLD_CHANGED, WatchOn
-from oc8.world.watch.knows import may_know
+from oc8.world.watch.knows import is_login_refused, may_know, seen_by
 
 NOTICE: Final[NotificationKind] = "world.watch"
 #: The most a member can have that have not ended.
@@ -84,6 +84,8 @@ class Watch:
     link: Link | None
     name: str | None
     own_login: bool
+    #: The systems it is about do not all take that login (`own.refused`).
+    own_login_refused: bool
     state: State
     #: Since when a notice of it is unread.
     new_since: dt.datetime | None
@@ -123,6 +125,7 @@ async def listed(
     ons = {one.id: watch_of(one) if isinstance(one, m.Trigger) else watched(one) for one in rows}
     cards: dict[Name, read.Card] = {}
     if sight is not None:
+        sight = seen_by(sight, ons.values())
         names = {on.record_ref for on in ons.values() if on.record_ref is not None}
         cards = await read.cards(db, sight, names)
     not_all_read = await _not_all_read(db, tenant_id)
@@ -132,7 +135,8 @@ async def listed(
         record = cards.get(on.record_ref) if on.record_ref is not None else None
         ended = not one.enabled if isinstance(one, m.Trigger) else one.ended_at is not None
         state = "ended" if ended else _state(sight, on, record, not_all_read)
-        told.append(_told(one, on, record, state, unread.get(one.id), agents.get(one.id)))
+        refused = sight is not None and is_login_refused(sight, on)
+        told.append(_told(one, on, record, state, refused, unread.get(one.id), agents.get(one.id)))
     return told
 
 
@@ -153,7 +157,8 @@ def _state(
         return "on" if on.list_kind in sight.shows else "nothing_found"
     assert on.record_ref is not None
     # A system that did not answer may have it all the same, and so may one read anew.
-    may_be_there = bool(sight.silent) or on.record_ref[0] in not_all_read
+    silent = {sight.places[source_id] for source_id in sight.asking.silent}
+    may_be_there = on.record_ref[:2] in silent or on.record_ref[0] in not_all_read
     return "on" if record is not None or may_be_there else "nothing_found"
 
 
@@ -162,12 +167,14 @@ def _told(
     on: WatchOn,
     record: read.Card | None,
     state: State,
+    refused: bool = False,
     new_since: dt.datetime | None = None,
     agent: m.Agent | None = None,
 ) -> Watch:
     link = None
     if on.link_kind is not None and on.link_open is not None:
         link = Link(on.link_kind, on.link_open)
+    own_login = isinstance(row, m.WorldWatch) and row.own_login
     return Watch(
         id=row.id,
         on=On(on.kind, record, on.list_kind),
@@ -175,7 +182,8 @@ def _told(
         open_only=on.open_only,
         link=link,
         name=row.name,
-        own_login=isinstance(row, m.WorldWatch) and row.own_login,
+        own_login=own_login,
+        own_login_refused=own_login and refused,
         state=state,
         new_since=new_since,
         agent=Named(agent.id, agent.name) if agent is not None else None,
@@ -323,13 +331,22 @@ async def _remove(
         starting = starting.where(one_of(m.Trigger.id, only))
     # Their hits go with them, which are the member's too.
     gone += await db.scalars(starting.returning(m.Trigger.id))
+    left = await db.scalar(
+        select(row.id).where(row.tenant_id == tenant_id, row.member_id == member_id).limit(1)
+    )
     await bind_member(db, None)
+    if left is None:
+        left = await db.scalar(
+            select(m.Trigger.id).where(*_starting(tenant_id, member_id)).limit(1)
+        )
+    # With the last one also that there is more (`on_watch_news`).
+    of = gone if left is not None else [*gone, member_id]
     await db.execute(
         delete(notice).where(
             notice.tenant_id == tenant_id,
             notice.member_id == member_id,
             notice.kind == NOTICE,
-            notice.subject_id.in_(gone),
+            notice.subject_id.in_(of),
             notice.read_at.is_(None),
         )
     )
@@ -362,6 +379,8 @@ async def news(
     if watch is None:
         return None
     on = watched(watch)
+    # What is told of it is asked of no other system either.
+    sight = seen_by(sight, [on])
     answers = await may_know(db, sight, [on], [(on, id_) for id_ in ids])
     seen = {id_: ref for id_, ref in zip(ids, answers, strict=True) if isinstance(ref, SeenRef)}
     return await read.happened(db, sight, seen, after=after)

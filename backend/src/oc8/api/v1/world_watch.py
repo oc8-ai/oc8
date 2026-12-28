@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -29,6 +32,7 @@ from oc8.world import read
 from oc8.world.sight import WorldSight, world_sight
 from oc8.world.watch import choices, store
 from oc8.world.watch.contract import WatchOn
+from oc8.world.watch.knows import is_login_refused
 
 router = APIRouter(prefix="/world/watches")
 _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
@@ -47,7 +51,7 @@ async def list_choices(
     """What can be watched at the thing of `refId` or on the list of `listKind`."""
     if (ref_id is None) == (list_kind is None):
         raise _refused("one_thing_or_one_list")
-    async with question(db, principal) as sight:
+    async with _question(db, principal) as sight:
         found, _ = await _offered(db, sight, ref_id, list_kind)
     return WorldWatchChoicesDTO.model_validate(found)
 
@@ -61,7 +65,7 @@ async def list_watches(
         return []
     whose = {"tenant_id": principal.tenant_id, "member_id": member_id}
     if await holds(request, db, principal, perm(WORLD, VIEW)):
-        async with question(db, principal) as sight:
+        async with _question(db, principal) as sight:
             found = await store.listed(db, sight, **whose)
     else:
         found = await store.listed(db, None, **whose)
@@ -84,7 +88,7 @@ async def add_watch(
         # By the role they have here: there is no token when it starts the agent.
         if agent is None or not await member_may_run_agent(db, member_id=member_id, agent=agent):
             raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "agent_not_found"})
-    async with question(db, principal) as sight:
+    async with _question(db, principal) as sight:
         offered, spot = await _offered(db, sight, body.ref_id, body.list_kind)
         if not _is_offered(body, offered, sight.can_be_open):
             raise _refused("not_offered")
@@ -119,6 +123,7 @@ async def add_watch(
             raise _refused("agent_not_by_itself") from None
         except store.TooMany:
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "too_many_watches"}) from None
+        made = replace(made, own_login_refused=made.own_login and is_login_refused(sight, on))
     return WorldWatchDTO.model_validate(made)
 
 
@@ -154,12 +159,21 @@ async def list_news(
     member_id = await _member(db, principal)
     if member_id is None:
         raise nothing()
-    async with question(db, principal, heavy=True) as sight:
+    async with _question(db, principal, heavy=True) as sight:
         found = await store.news(db, sight, watch_id, member_id=member_id, after=after)
     if found is None:
         raise nothing()
     answer = WorldHistoryDTO.model_validate(found)
     return answer.model_copy(update={"cursor": paged.cursor(found.next)})
+
+
+@asynccontextmanager
+async def _question(
+    db: AsyncSession, principal: CurrentPrincipal, *, heavy: bool = False
+) -> AsyncIterator[WorldSight]:
+    async with question(db, principal, heavy=heavy) as sight:
+        sight.asking.spares_refused = True
+        yield sight
 
 
 async def _member(db: AsyncSession, principal: CurrentPrincipal) -> uuid.UUID | None:

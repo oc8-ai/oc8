@@ -32,6 +32,10 @@ class Credential(Base, PkMixin, TenantMixin, TimestampMixin):
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_test_ok: Mapped[bool | None] = mapped_column(Boolean)
 
+    #: Since when its system refuses it, of a member's own login that was asked with while
+    #: they were away (`world.own.refused`). Changing it, or a check that goes well, ends it.
+    refused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     #: NULL: the organisation's credential (every row before migration 0107).
     #: Otherwise one member's own login ("Nur für mich").
     owner_member_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
