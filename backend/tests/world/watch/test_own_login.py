@@ -193,6 +193,20 @@ async def test_what_comes_after_the_time_waits_for_the_next(chart: Chart) -> Non
     assert await _subjects(chart) == [watch]
 
 
+async def test_one_question_at_each_time_however_much_waits(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telling, "HITS_AT_ONCE", 1)
+    anna, ticket = await _own_ticket(chart)
+    watch = await _watch(chart, anna, own_login=True)
+    await _new(chart, anna, watch, ticket, ticket)
+    await _tick(chart)
+    calls = len(chart.bridge.calls)
+    await _tick(chart)
+    assert len(chart.bridge.calls) == calls > 0
+    assert sorted(one.told_at is None for one in await _hits(chart)) == [False, True]
+
+
 async def test_the_times_of_members_are_spread(chart: Chart) -> None:
     now = dt.datetime.now(dt.UTC)
     turns = [await _turn_of(chart, uuid.uuid4(), now) for _ in range(40)]
@@ -240,9 +254,11 @@ async def test_only_the_systems_a_watch_is_about_count(chart: Chart, desk: list[
     # It may be dropped, though the desk is away: that has no tickets.
     assert (desk, await _hits(chart)) == ([], [])
     of_orders = await _watch(chart, anna, own_login=True, link_kind="order", link_open=False)
-    await _new(chart, anna, of_orders, hidden)
+    for one in (watch, of_orders):
+        await _new(chart, anna, one, hidden)
     await _next_time(chart, anna)
-    assert desk != [] and len(await _hits(chart)) == 1
+    # Asked in one question, and in doubt is only the watch the desk may know of.
+    assert desk != [] and [str(one.watch_id) for one in await _hits(chart)] == [of_orders]
 
 
 async def test_a_list_of_watches_asks_no_other_system(chart: Chart, desk: list[uuid.UUID]) -> None:
@@ -277,8 +293,11 @@ async def test_a_visible_one_below_many_hidden_ones_is_told(
         return ["unknown" if one == "no" else one for one in await real(*asked)]
 
     monkeypatch.setattr(telling, "may_know", silent)
-    for _ in range(2):
-        await _next_time(chart, anna)
+    await _tick(chart)
+    assert await _subjects(chart) == []
+    # Then those that were tried may be asked about again too.
+    await _later(chart, anna, hours=2)
+    await _next_time(chart, anna)
     assert await _subjects(chart) == [watch]
 
 
@@ -311,7 +330,7 @@ async def test_some_members_are_asked_for_side_by_side(chart: Chart) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(telling, "_guarded", one)
         await asyncio.gather(_tick(chart), _tick(chart))
-    assert telling.OWN_AT_ONCE <= most <= 2 * telling.OWN_AT_ONCE
+    assert 5 <= most <= 2 * telling.OWN_AT_ONCE
     assert len(await _subjects(chart)) == len(members)
 
 

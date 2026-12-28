@@ -58,13 +58,15 @@ async def sight_while_away(
     return sight
 
 
-def seen_by(sight: WorldSight, ons: Collection[WatchOn]) -> WorldSight:
+async def seen_by(db: AsyncSession, sight: WorldSight, ons: Collection[WatchOn]) -> WorldSight:
     """The sight for a question about these watches: no other system is asked."""
+    await looked(db, sight)
     about = set[uuid.UUID]().union(*(systems_of(sight, on) for on in ons))
     return replace(sight, own={id_: own for id_, own in sight.own.items() if id_ in about})
 
 
 def is_login_refused(sight: WorldSight, on: WatchOn) -> bool:
+    """`sight`: of `seen_by`, or one a record was read with."""
     return bool(systems_of(sight, on) & sight.refused)
 
 
@@ -81,7 +83,6 @@ async def may_know(
     question for all: `db` must not have written anything."""
     if sight.member_id is None and sight.department_id is None:
         return ["no"] * len(hits)
-    await looked(db, sight)
     shown = await shown_to(db, sight, ons, hits)
     sight = shown.sight
     # Never cut: what may be hidden of it are the records and the things themselves. Also of

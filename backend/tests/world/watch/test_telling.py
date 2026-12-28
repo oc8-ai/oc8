@@ -465,6 +465,7 @@ async def test_the_yes_is_taken_back_while_it_is_asked(
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
     await _tell(chart, anna, watch, await _event(chart, ticket), told_at=None)
+    await _later(chart, anna, minutes=10)
 
     async def then_no(*asked: Any) -> Any:
         answers = await may_know(*asked)
@@ -475,7 +476,7 @@ async def test_the_yes_is_taken_back_while_it_is_asked(
 
     monkeypatch.setattr(telling, "may_know", then_no)
     await _tick(chart)
-    assert await _notices(chart) == []
+    assert chart.bridge.calls != [] and await _notices(chart) == []
 
 
 async def test_the_own_login_is_gone(chart: Chart) -> None:
@@ -793,8 +794,11 @@ async def test_a_question_with_the_own_login_that_fails_holds_up_no_other_watch(
         return await may_know(db, sight, ons, hits)
 
     monkeypatch.setattr(telling, "may_know", fails)
+    await _later(chart, anna, minutes=10)
     await _tick(chart)
     assert await _subjects(chart) == [plain]
+    [left] = [one for one in await _hits(chart) if one.told_at is None]
+    assert left.tried_at is not None
 
 
 def _an_hour_later(chart: Chart) -> None:
