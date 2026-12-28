@@ -35,6 +35,7 @@ from oc8 import models as m
 from oc8.db.lists import one_of
 from oc8.world import read
 from oc8.world.joins import Name
+from oc8.world.looks import looked
 from oc8.world.sight import SeenRef, WorldSight, all_naming, askable, known, persons_named
 from oc8.world.things import STEPS, judged
 from oc8.world.watch.around import (
@@ -169,6 +170,7 @@ async def shown_to(
     sight.asking.steps = 1 + (rounds * (STEPS + 2) or STEPS) + 1 + STEPS
     # As a path, and for the same reason.
     sight.asking.within_s = read.PATH_WITHIN_S
+    await looked(db, sight)
     asks = frozenset[uuid.UUID]().union(*(systems_of(sight, on) for on in ons))
     readable = await read.readable_events(db, sight, {id_ for _, id_ in hits})
     sight = replace(sight, own={id_: own for id_, own in sight.own.items() if id_ in asks})
