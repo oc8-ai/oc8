@@ -735,8 +735,11 @@ async def _note(
 ) -> None:
     """The query in the audit, as any call of a tool."""
     from oc8.audit.tool_calls import run_link
+    from oc8.data_rights.asker import resolve_asker
 
     agent = asking.caller.agent
+    if run is not None and (await resolve_asker(db, run)).kind == "automatic":
+        member_id = None  # nobody asked for it, whoever's sight it has (`watch.whom`)
     member = await db.get(m.OrgMember, member_id) if member_id is not None else None
     # Not which record it was about: whoever reads the audit may not see it.
     resource = {

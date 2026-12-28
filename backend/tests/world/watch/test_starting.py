@@ -7,7 +7,8 @@ import asyncio
 import datetime as dt
 import time
 import uuid
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import delete, func, select, update
@@ -20,17 +21,19 @@ from oc8.connections.acting import resolve_acting_person
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.copilot.capabilities import also_active_trigger_kinds
 from oc8.copilot.profile import offboard_member
-from oc8.data_rights.asker import AUTOMATIC
-from oc8.data_rights.touched import run_entries, told_from_outside
+from oc8.data_rights.asker import AUTOMATIC, resolve_asker
+from oc8.data_rights.touched import entries_of, is_unasked, run_entries, told_from_outside
 from oc8.db.session import bind_member, bind_watch_matcher
 from oc8.modelrouter.subscription_guard import SUBSCRIPTION_CREDENTIAL_TYPE
 from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_trigger
+from oc8.world import ways
 from oc8.world.given import THING_KEY, given_text
+from oc8.world.tools import world_tools_for
 from oc8.world.watch import arrivals, starting, store, telling
 from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
-from oc8.world.watch.whom import why_not
+from oc8.world.watch.whom import sight_of_run, why_not
 from tests.data_rights.interrogation.fakes import sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.trying import world  # noqa: F401
@@ -669,6 +672,28 @@ async def test_only_what_may_come_of_a_run_at_work_waits_for_it(
     assert [run.context[THING_KEY] for run in started] == ([] if waits else [str(ticket)])
 
 
+@pytest.mark.parametrize(("owner", "counts"), [("adam", True), ("anna", False)])
+async def test_work_of_a_personal_agent_counts_for_its_owner_alone(
+    o: Org, owner: str, counts: bool
+) -> None:
+    """Adam watches. Neither the time of a start nor its absence tells him of a run he does
+    not find; his own agent and Nora do not start each other."""
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    pia = await _own_agent(o, owner)
+    context = {"task": "x", THING_KEY: str(uuid.uuid4())}
+    run = await _run_of(o, pia, "running", source="event", context=context)
+    first = await _happens(chart)
+    await _looks(o)
+    assert (str(first) in await _things(o)) is not counts
+    async with o.db() as db:
+        await db.execute(update(m.AgentRun).values(state="done"))
+    second = await _happens(chart, "T2")
+    await _touch(o, chart, second, run, "created")
+    await _looks(o)
+    assert (str(second) in await _things(o)) is not counts
+
+
 async def test_who_is_at_work_is_looked_up_once_for_all(
     o: Org, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1124,6 +1149,174 @@ async def test_a_creator_who_may_not_start_nothing(o: Org, lost: str) -> None:
         await telling.tick(o.tenant)
         assert await _runs(o) == []
         assert [one["agentRests"] for one in await _mine(o)] == [None]
+
+
+# ------------------------------------------------------------ an agent of the maker's own
+
+
+async def _with_the_system(o: Org, who: str) -> m.Agent:
+    """Their own agent, which may use Odoo."""
+    pia = await _own_agent(o, who)
+    policy = {"enabled": True, "read": True, "modify": True}
+    frame = {"closed": True, "tools": {"odoo": policy}}
+    await _change(o, m.Department, pia.department_id, frame=frame)
+    return pia
+
+
+def _looks_up(ref: uuid.UUID) -> list[Any]:
+    return [("world_look", {"ref": str(ref)})]
+
+
+async def _bens(o: Org) -> tuple[Map, m.Agent, dict[str, Any]]:
+    chart = await _chart(o)
+    pia = await _with_the_system(o, "ben")
+    await _is(o, "ben", "operator")
+    o.roles["ben"] = "operator"
+    return chart, pia, await _made(o, pia, "ben")
+
+
+async def test_an_agent_of_ones_own_sees_what_its_owner_sees(o: Org) -> None:
+    chart, pia, made = await _bens(o)
+    assert (made["agentFinds"], made["agentRests"]) == (True, None)
+    ticket = await _happens(chart, "Roof leaks")
+    order = await chart.ref("S1", "sale.order", is_open=True)
+    await chart.link(order, ticket, "concerns")
+    o.model.will(pia.id, _looks_up(ticket))
+    await _looks(o)
+    await o.work()
+    [run] = await _runs(o)
+    assert (run.agent_id, run.context[THING_KEY]) == (pia.id, str(ticket))
+    first, second = [sent_text(one) for one in o.model.requests]
+    assert "Roof leaks" in first and second.count("Roof leaks") > first.count("Roof leaks")
+    # Sales has the tickets and not the orders.
+    assert "S1" not in second
+    offered = {tool.name for tool in o.model.requests[0].tools}
+    assert "world_look" in offered
+    # It is nobody's word all the same: no notes for others, nothing of what is theirs alone.
+    assert not offered & {"world_note", "world_watch", "own_find", "colleague_find"}
+    assert run.context["asker"]["kind"] == "automatic"
+    assert is_unasked(run.context) and await _notices(o) == []
+    async with o.db() as db:
+        assert (await resolve_acting_person(db, run)).member_id is None
+        assert await resolve_asker(db, run) == AUTOMATIC
+
+
+async def test_nor_does_an_agent_of_ones_own_see_what_only_the_login_shows(o: Org) -> None:
+    chart, pia, _ = await _bens(o)
+    await o.login("ben@odoo", o.people["ben"])
+    ticket = await _happens(chart)
+    order = await chart.ref("S1", "sale.order", is_open=True)
+    await chart.link(order, ticket, "concerns")
+    bridge = await chart.shows("ben@odoo", ticket, order)
+    o.model.will(pia.id, _looks_up(ticket), _looks_up(order))
+    await _looks(o)
+    await o.work()
+    assert len(await _runs(o)) == 1
+    assert "S1" not in sent_text(o.model.requests[-1])
+    async with o.db() as db:
+        await db.execute(delete(m.DataAreaRelease).where(m.DataAreaRelease.area == "support"))
+    await _happens(chart, "T2")
+    await _looks(o)
+    assert len(await _runs(o)) == 1 and bridge.calls == []
+
+
+async def test_a_schedule_of_an_agent_of_ones_own_sees_no_map(o: Org) -> None:
+    """As before: only what a watch of its owner's started does."""
+    chart, pia, _ = await _bens(o)
+    ticket = await _happens(chart, "Roof leaks")
+    async with o.db() as db:
+        of = {"kind": "cron", "cron_expression": "0 5 * * *", "timezone": "UTC", "task_text": TASK}
+        by = {"tenant_id": o.tenant, "created_by_member_id": o.people["ben"]}
+        cron = m.Trigger(agent_id=pia.id, **of, **by)
+        db.add(cron)
+        await db.flush()
+        assert await fire_trigger(db, cron, tenant_id=o.tenant)
+    o.model.will(pia.id, _looks_up(ticket))
+    await o.work()
+    assert not {t.name for t in o.model.requests[0].tools} & {"world_look", "world_find"}
+    assert "Roof leaks" not in sent_text(o.model.requests[-1])
+
+
+@pytest.mark.parametrize(
+    "lost", ["the right", "the owner", "the watch", "the agent", "the release", "its beginning"]
+)
+async def test_the_owners_sight_is_asked_for_again_in_the_run(o: Org, lost: str) -> None:
+    chart, pia, made = await _bens(o)
+    ticket = await _happens(chart, "Roof leaks")
+    await _looks(o)
+    [run] = await _runs(o)
+    if lost == "the right":
+        await _is(o, "ben", "viewer")
+    elif lost == "the owner":
+        await _change(o, m.OrgMember, o.people["ben"], deleted_at=func.now())
+    elif lost == "the watch":
+        await o.call("ben", "DELETE", f"/world/watches/{made['id']}")
+    elif lost == "the agent":
+        own = await _own_agent(o, "anna")
+        await _change(o, m.Agent, pia.id, department_id=own.department_id)
+    elif lost == "the release":
+        async with o.db() as db:
+            await db.execute(delete(m.DataAreaRelease).where(m.DataAreaRelease.area == "support"))
+    else:
+        # What a run says of its trigger is a copy: the server kept what began it.
+        await _change(o, m.AgentRun, run.id, idempotency_key=f"world:{uuid.uuid4()}:x")
+    o.model.will(pia.id, _looks_up(ticket))
+    await o.work()
+    assert o.model.requests or lost == "the owner"
+    assert not any("Roof leaks" in sent_text(one) for one in o.model.requests)
+
+
+@pytest.mark.parametrize("source", ["delegation", "event", "decision"])
+async def test_what_it_hands_on_sees_no_more_than_before(o: Org, source: str) -> None:
+    """Not even another agent of the same owner."""
+    chart, pia, _ = await _bens(o)
+    async with o.db() as db:
+        team = (await db.get_one(m.Agent, pia.id)).department_id
+    other = await o.agent("Ole", team)
+    await _happens(chart, "Roof leaks")
+    await _looks(o)
+    [run] = await _runs(o)
+    link = {"parent_run_id": str(run.id)} if source != "event" else {}
+    context = {**run.context, **link}
+    handed = await _run_of(o, other, "queued", source=source, context=context)
+    async with o.db() as db:
+        row, agent = await db.get_one(m.AgentRun, handed), await db.get_one(m.Agent, other.id)
+        assert not await world_tools_for(db, run=row, agent=agent)
+        assert await sight_of_run(db, row, agent, AUTOMATIC) == AUTOMATIC
+
+
+async def test_a_query_of_such_a_run_is_said_to_be_nobodys(o: Org) -> None:
+    chart, pia, _ = await _bens(o)
+    await _happens(chart, "Roof leaks")
+    await _looks(o)
+    [run] = await _runs(o)
+    async with o.db() as db:
+        asking = SimpleNamespace(
+            source=SimpleNamespace(tenant_id=o.tenant),
+            caller=SimpleNamespace(agent=pia, conn=o.odoo),
+            login=SimpleNamespace(owner_member_id=None),
+        )
+        query: Any = SimpleNamespace(tool="search_records", key="orders")
+        row = await db.get_one(m.AgentRun, run.id)
+        await ways._note(db, o.people["ben"], cast(Any, asking), query, row, "ok")
+    async with o.db() as db:
+        said = await db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "world.query"))
+        assert said is not None and said.actor_id == pia.id
+        assert "on_behalf_of" not in said.resource and said.originating_operator is None
+
+
+async def test_who_reads_what_an_agent_of_ones_own_did(o: Org) -> None:
+    """Its owner alone, not an administrator; and nobody once they left."""
+    chart, _, _ = await _bens(o)
+    await _happens(chart, "Roof leaks")
+    await _looks(o)
+    await o.work()
+    [run] = await _runs(o)
+    assert "odoo_mcp/primary:support" in entries_of(run.context)
+    assert (await o.get("ben", f"/runs/{run.id}")).status_code == 200
+    for who in ("adam", "mara"):
+        r = await o.client.get(f"/api/v1/runs/{run.id}", headers=o.token(who))
+        assert r.status_code in (403, 404)
 
 
 # ----------------------------------------------------------------------------- making one

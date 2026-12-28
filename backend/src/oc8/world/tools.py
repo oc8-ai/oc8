@@ -61,6 +61,7 @@ from oc8.world.tool_schemas import (
     WORLD_WATCH,
 )
 from oc8.world.watch import tools as watch_tools
+from oc8.world.watch.whom import sight_of_run
 
 if TYPE_CHECKING:
     from oc8.agent.harness.stages.b_direct_access import DirectAccessView
@@ -136,7 +137,8 @@ async def _of_the_map(
     if not await ways.has_systems(db, run.tenant_id):
         return frozenset()
     if asker.kind == "automatic":
-        sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
+        sees = await sight_of_run(db, run, agent, asker)
+        sight = await world_sight(db, asker=sees, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
     tools = await _open_to(db, run, asker)

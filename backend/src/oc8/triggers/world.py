@@ -3,6 +3,7 @@ alone, who makes and ends them at `/world/watches`. No list of triggers has them
 
 from __future__ import annotations
 
+import uuid
 from typing import Final
 
 from sqlalchemy import ColumnElement, or_
@@ -27,4 +28,10 @@ def not_a_watch() -> ColumnElement[bool]:
     )
 
 
-__all__ = ["FINDS_NOTHING", "is_watch", "not_a_watch"]
+def start_key(trigger_id: uuid.UUID, hit_id: uuid.UUID | str) -> str:
+    """The `AgentRun.idempotency_key` of a run that a watch started, which nothing else that
+    begins one writes: the run's context is no proof, others copy it."""
+    return f"world:{trigger_id}:{hit_id}"
+
+
+__all__ = ["FINDS_NOTHING", "is_watch", "not_a_watch", "start_key"]

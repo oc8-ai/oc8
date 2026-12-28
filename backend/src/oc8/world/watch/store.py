@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.collab.flow_finished import CORE_SOURCE
-from oc8.data_rights.asker import AUTOMATIC
 from oc8.data_rights.private_work import holds_private_words
 from oc8.db.lists import one_of
 from oc8.db.session import bind_member
@@ -30,7 +29,7 @@ from oc8.world.paging import Place
 from oc8.world.sight import SeenRef, WorldSight, world_sight
 from oc8.world.watch.contract import WORLD_CHANGED, WatchOn
 from oc8.world.watch.knows import is_login_refused, may_know, seen_by
-from oc8.world.watch.whom import Rests, starter
+from oc8.world.watch.whom import Rests, sight_of, starter
 
 NOTICE: Final[NotificationKind] = "world.watch"
 #: The most a member can have that have not ended.
@@ -271,7 +270,8 @@ async def add_starting(
     that holds private words (`PrivateWords`)."""
     if made_in is not None and await holds_private_words(db, made_in):
         raise PrivateWords
-    sight = await world_sight(db, asker=AUTOMATIC, agent=agent, own_login=False)
+    sees = await sight_of(db, member_id, agent)
+    sight = await world_sight(db, asker=sees, agent=agent, own_login=False)
     finds = on.list_kind in sight.shows
     if on.record_ref is not None:
         finds = on.record_ref in await read.cards(db, sight, {on.record_ref})

@@ -25,7 +25,9 @@ if TYPE_CHECKING:
 #: none. `room`: there are only so many starts an hour. `places`: nothing hidden takes one of
 #: them. `parts`: nor puts off the others. `model`: no change to its agent is refused for such
 #: a watch, which nobody else finds. `words`: the run says neither whose watch it was nor at
-#: what. `said`: nor does the notice that the agent finds nothing.
+#: what. `said`: nor does the notice that the agent finds nothing. `owner`: somebody's own
+#: agent has their sight only in what their watch started, while they may have it started.
+#: `private`: what a colleague's own agent does neither puts off a start nor prevents one.
 StartGuard = Literal[
     "start-may",
     "start-rests",
@@ -46,6 +48,8 @@ StartGuard = Literal[
     "start-model",
     "start-words",
     "start-said",
+    "start-owner",
+    "start-private",
 ]
 
 
@@ -80,7 +84,8 @@ def _knows_everything(world: Org, *, maker: bool) -> None:
     may_know = starting.may_know
 
     async def knows(db: Any, sight: Any, ons: Any, hits: Any) -> Any:
-        if (sight.member_id is not None) == maker:
+        # The sight of an agent, also of somebody's own, is of its department.
+        if (sight.member_id is not None and sight.department_id is None) == maker:
             return await _whatever_happened(db, sight, ons, hits)
         return await may_know(db, sight, ons, hits)
 
@@ -96,18 +101,22 @@ def without_agent(world: Org) -> None:
 
 
 def without_login(world: Org) -> None:
-    """The login of its maker is as good as a release."""
+    """The login of its maker is as good as a release, for them and for their own agent."""
     from oc8.world.watch import starting
 
-    sight = starting.sight_while_away
+    sight, its = starting.sight_while_away, starting.world_sight
 
     async def with_it(db: Any, member_id: Any, **_: Any) -> Any:
         return await sight(db, member_id, own_login=True)
+
+    async def its_too(db: Any, **more: Any) -> Any:
+        return await its(db, **{**more, "own_login": True})
 
     async def yes(*_: Any) -> bool:
         return True
 
     world.monkeypatch.setattr(starting, "sight_while_away", with_it)
+    world.monkeypatch.setattr(starting, "world_sight", its_too)
     world.monkeypatch.setattr("oc8.api.v1.world_watch.is_without_own_login", yes)
 
 
@@ -260,6 +269,31 @@ def without_said(world: Org) -> None:
     world.monkeypatch.setattr("oc8.world.watch.starting.on_watch_news", in_plain_words)
 
 
+def without_owner(world: Org) -> None:
+    """Whatever an agent does in a department of somebody's own, it does with their sight."""
+    from oc8.data_rights.asker import Asker
+
+    async def the_owners(db: Any, run: Any, agent: m.Agent, asker: Any) -> Any:
+        team = await db.get_one(m.Department, agent.department_id)
+        return asker if team.owner_member_id is None else Asker("person", team.owner_member_id)
+
+    async def yes(*_: Any) -> bool:
+        return True
+
+    for where in ("oc8.world.watch.whom", "oc8.world.tools"):
+        world.monkeypatch.setattr(f"{where}.sight_of_run", the_owners)
+    world.monkeypatch.setattr("oc8.world.given._may_open", yes)
+
+
+def without_private(world: Org) -> None:
+    """The work of somebody's own agent counts as that of any other."""
+
+    async def nobody(*_: Any) -> None:
+        return None
+
+    world.monkeypatch.setattr("oc8.world.watch.starting._owner_of", nobody, raising=False)
+
+
 START_SWITCHES: Final[dict[StartGuard, Callable[[Org], None]]] = {
     "start-may": without_may,
     "start-rests": without_rests,
@@ -280,4 +314,6 @@ START_SWITCHES: Final[dict[StartGuard, Callable[[Org], None]]] = {
     "start-model": without_model,
     "start-words": without_words,
     "start-said": without_said,
+    "start-owner": without_owner,
+    "start-private": without_private,
 }

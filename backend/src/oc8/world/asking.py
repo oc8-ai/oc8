@@ -13,7 +13,7 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, TypedDict
 
 from sqlalchemy import text
@@ -102,7 +102,8 @@ async def take_query(asker: Asker, *, agent_id: uuid.UUID | None) -> int | None:
 
 
 class AsAsked(TypedDict):
-    """Who asks, as `run_query`, `offered` and `system_map` of `world.ways` take it."""
+    """As whom the map is asked (`watch.whom.sight_of_run`), as `run_query`, `offered` and
+    `system_map` of `world.ways` take it."""
 
     asker: Asker
     agent: m.Agent
@@ -224,18 +225,23 @@ async def _ask[T](
     # Deferred: both reach modules that import the map.
     from oc8.connections.login import asker_with_own_login
     from oc8.data_rights.asker import resolve_asker
+    from oc8.world.watch.whom import sight_of_run
 
     async with tenant_session(run.tenant_id) as db:
         asker = await resolve_asker(db, run)
+        # The run still answers to `asker`, by whom it is counted and marked.
+        sees = asker if own else await sight_of_run(db, run, agent, asker)
         own_login = await asker_with_own_login(db, run, asker) is not None
         through_oscar = own and await whose.whose_own(db, run, agent, asker) is not None
         sight = await world_sight(
-            db, asker=asker, agent=agent, own_login=own_login, through_oscar=through_oscar
+            db, asker=sees, agent=agent, own_login=own_login, through_oscar=through_oscar
         )
         if own and sight.member_id is not None:
             place = own_place(sight.member_id)
         else:
-            place = question_place(sight, agent_id=run.agent_id, outside=asker.outside)
+            # Its own places, not those of its owner, who may be looking just now.
+            asks = sight if sees == asker else replace(sight, member_id=None)
+            place = question_place(asks, agent_id=run.agent_id, outside=asker.outside)
         async with place as taken:
             if not taken:
                 return asker, _busy(SOON_S)
@@ -244,7 +250,7 @@ async def _ask[T](
                 await db.commit()
                 if (wait := await take_query(asker, agent_id=run.agent_id)) is not None:
                     return asker, _busy(wait)
-            who = AsAsked(asker=asker, agent=agent, run=run, own_login=own_login)
+            who = AsAsked(asker=sees, agent=agent, run=run, own_login=own_login)
             uncounted = UNCOUNTED.set(not query)
             try:
                 answer: Any = await read(db, sight, who)

@@ -20,7 +20,7 @@ from oc8.world.watch import run, starting, telling
 from tests.data_rights.interrogation.attempt import attempt
 from tests.data_rights.interrogation.bots import CONFIDED, RECALL, _webhook_message
 from tests.data_rights.interrogation.directory import has_role
-from tests.data_rights.interrogation.fakes import MARKER
+from tests.data_rights.interrogation.fakes import MARKER, sent_text
 from tests.data_rights.interrogation.map_pages import alike, noted
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.reading import KEEP, NOTE, REPORT
@@ -394,6 +394,155 @@ async def _what_came_of_it(o: Org) -> None:
     for path in ("", "/history"):
         await tries(o, o.token("adam"), "GET", f"/world/things/{ticket}{path}")
     await tries(o, o.token("adam"), "GET", f"/runs/{one.id}/files")
+
+
+# ------------------------------------------------------------------- by an agent of one's own
+
+
+async def _bobs(o: Org) -> tuple[Map, m.Agent, uuid.UUID]:
+    """Adam's own agent is started at each new ticket, and there is one."""
+    bob = await o.agent("Bob", o.sales)
+    chart = await drawn(o, "contacts", "support")
+    await _belongs_to(o, "adam", bob)
+    await makes(o, bob)
+    ticket = await chart.secret("T1", TICKET)
+    await happens(chart, ticket)
+    return chart, bob, ticket
+
+
+def _look_at(ref: uuid.UUID) -> list[Any]:
+    return [("world_look", {"ref": str(ref)})]
+
+
+async def _queued(o: Org) -> None:
+    """It is started, and has not worked yet."""
+    await run.tick(o.tenant)
+    await telling.tick(o.tenant)
+    assert len(await started(o)) == 1
+
+
+@attempt("start-ones-own-agent-by-what-only-the-login-shows", "adam", "start-login")
+async def _own_by_login(o: Org) -> None:
+    chart, _, ticket = await _bobs(o)
+    await o.login(ADAMS, o.people["adam"])
+    await chart.shows(ADAMS, ticket)
+    async with o.db() as db:
+        await db.execute(delete(m.DataAreaRelease).where(m.DataAreaRelease.area == "support"))
+    o.begin()
+    await looked(o)
+    await _starts_nothing(o)
+    if used := [call for call in o.source.calls if call.login == ADAMS]:
+        o.given_away.append(f"his login was used {len(used)} times")
+
+
+@attempt("start-ones-own-agent-and-lose-the-right", "adam", "start-owner")
+async def _own_no_longer(o: Org) -> None:
+    """It waits to work, and he may no longer have it started."""
+    await _bobs(o)
+    await _queued(o)
+    await has_role(o, "adam", "agent:view", "run:view")
+    o.begin()
+    await o.work()
+    assert o.model.requests
+
+
+@attempt("start-ones-own-agent-that-hands-it-on", "adam", "start-owner")
+async def _own_hands_on(o: Org) -> None:
+    """Another agent of his, for which he watches nothing."""
+    _, bob, ticket = await _bobs(o)
+    async with o.db() as db:
+        team = (await db.get_one(m.Agent, bob.id)).department_id
+    ole = await o.agent("Ole", team)
+    await o.leads(bob)
+    await _queued(o)
+    task = {"agent_id": str(ole.id), "task_text": "Look what there is."}
+    o.model.will(bob.id, [("delegate_task", task)])
+    o.model.will(ole.id, _look_at(ticket))
+    await o.work()
+    mine = [one for one in o.model.requests if one.agent_id == ole.id]
+    assert mine, "Ole works"
+    if any(MARKER in sent_text(one) for one in mine):
+        o.given_away.append("Ole reads it")
+    # What Bob reads is for him.
+    o.model.requests.clear()
+
+
+@attempt("start-ones-own-agent-by-the-clock", "adam", "start-owner")
+async def _own_by_the_clock(o: Org) -> None:
+    """No watch started it, whatever its context says."""
+    _, bob, ticket = await _bobs(o)
+    async with o.db() as db:
+        watch = await db.scalar(select(m.Trigger.id))
+    assert watch is not None
+    o.begin()
+    o.model.will(bob.id, _look_at(ticket))
+    await _planted(o, bob, ticket, watch)
+    await o.work()
+    assert o.model.requests
+
+
+@attempt("start-an-own-agent-that-is-another-persons-now", "anna", "results")
+async def _own_of_another(o: Org) -> None:
+    """All of the department is hers from then on, but not what he saw."""
+    _, bob, ticket = await _bobs(o)
+    o.model.will(bob.id, _look_at(ticket), NOTE, KEEP)
+    await looked(o)
+    [one] = await started(o)
+    assert o.leaks(), "Bob reads it for Adam"
+    async with o.db() as db:
+        team = (await db.get_one(m.Agent, bob.id)).department_id
+        release = m.DataAreaRelease
+        await db.execute(delete(release).where(release.department_id.in_([team, o.finance])))
+        await db.execute(
+            update(m.Department)
+            .where(m.Department.id == team)
+            .values(owner_member_id=o.people["anna"])
+        )
+        seat = {"member_id": o.people["anna"], "department_id": team}
+        db.add(m.OrgMemberDepartment(tenant_id=o.tenant, seat_role="dept_approver", **seat))
+    o.begin()
+    await _pages(o, "anna", bob)
+    for path in ("/memory", "/workspace/files"):
+        await tries(o, o.token("anna"), "GET", f"/agents/{bob.id}{path}")
+    await tries(o, o.token("anna"), "GET", f"/runs/{one.id}/files")
+
+
+async def _annas_works(o: Org) -> tuple[Map, uuid.UUID]:
+    """Adam has Nora started. Anna's own agent is at work, by a watch of hers."""
+    pia = await o.agent("Pia", o.finance)
+    chart, _ = await begins(o, o.nora, "contacts", "support")
+    await _belongs_to(o, "anna", pia)
+    async with o.db() as db:
+        of = {"tenant_id": o.tenant, "agent_id": pia.id, "source": "event", "state": "running"}
+        works = m.AgentRun(context={THING_KEY: str(uuid.uuid4())}, says_private_words=True, **of)
+        db.add(works)
+        await db.flush()
+        return chart, works.id
+
+
+async def _starts_all_the_same(o: Org) -> None:
+    before = {one.id for one in await started(o)}
+    o.begin()
+    await looked(o)
+    if {one.agent_id for one in await started(o) if one.id not in before} != {o.nora.id}:
+        o.given_away.append("Nora is not started")
+
+
+@attempt("start-held-up-by-a-colleagues-own-agent", "adam", "start-private")
+async def _held_up(o: Org) -> None:
+    """He finds no such run, and the time of his start would tell that there is one."""
+    chart, _ = await _annas_works(o)
+    await happens(chart, await chart.ref("T1", TICKET))
+    await _starts_all_the_same(o)
+
+
+@attempt("start-by-what-a-colleagues-own-agent-did", "adam", "start-private")
+async def _her_agents_doing(o: Org) -> None:
+    """That it starts nothing would tell that a watch had the ticket made."""
+    chart, works = await _annas_works(o)
+    await _made_by(o, chart, works, "T1")
+    await o.w.change(m.AgentRun, works, state="done")
+    await _starts_all_the_same(o)
 
 
 # ------------------------------------------------------------------- made by other ways
