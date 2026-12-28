@@ -201,6 +201,7 @@ def without_turn(world: Org) -> None:
 
     world.monkeypatch.setattr(telling, "_turn", lambda at, _member_id: at)
     world.monkeypatch.setattr(telling, "_turn_key", key)
+    world.monkeypatch.setattr(telling, "STORED_WITHIN", dt.timedelta(0))
 
 
 def without_yes(world: Org) -> None:

@@ -76,6 +76,15 @@ async def happens(chart: Map, ref: uuid.UUID, what: str = "created", **more: Any
     return found
 
 
+def _before_all_others() -> uuid.UUID:
+    """In the order of ids. Another one each time, as tests share the database."""
+    return uuid.UUID(int=uuid.uuid4().int >> 32)
+
+
+def _after_all_others() -> uuid.UUID:
+    return uuid.UUID(int=2**128 - 1 - _before_all_others().int)
+
+
 async def waiting(o: Org) -> list[m.WorldWatchHit]:
     """What the matcher left that nobody was told of yet."""
     hit = m.WorldWatchHit
@@ -98,7 +107,7 @@ async def looks(o: Org, *, waits: bool | None = True, chart: Map | None = None) 
 
 async def later(o: Org, chart: Map) -> None:
     """All that waits came, and was tried, ten minutes earlier."""
-    hit, by = m.WorldWatchHit, telling.AGAIN_AFTER
+    hit, by = m.WorldWatchHit, telling.AGAIN_AFTER + telling.STORED_WITHIN
     await chart.forget()
     for member_id in o.people.values():
         async with o.db() as db:
@@ -561,9 +570,9 @@ async def _many(o: Org) -> None:
     chart = await drawn(o, "contacts", "support")
     firm = await chart.ref("Solar21")
     for n in range(8):
-        hidden = await chart.secret(f"S{n}", ORDER, id=uuid.UUID(int=n + 1), is_open=True)
+        hidden = await chart.secret(f"S{n}", ORDER, id=_before_all_others(), is_open=True)
         await chart.link(hidden, firm)
-    hers = await chart.ref("S9", ORDER, id=uuid.UUID(int=2**128 - 1), is_open=True)
+    hers = await chart.ref("S9", ORDER, id=_after_all_others(), is_open=True)
     await chart.link(hers, firm)
     await chart.shows(DORA, hers)
     watch = await watches(o, "dora", "ticket", **OPEN_ORDER, **AWAY)
@@ -636,7 +645,7 @@ async def _came_before_the_last_turn(o: Org) -> None:
         await db.execute(
             update(hit)
             .where(hit.told_at.is_(None))
-            .values(created_at=hit.created_at - telling.AGAIN_AFTER)
+            .values(created_at=hit.created_at - telling.AGAIN_AFTER - telling.STORED_WITHIN)
         )
 
 
@@ -894,7 +903,7 @@ async def _refused(o: Org) -> None:
     chart, watch = await _hers(o, **AWAY)
     async with o.db() as db:
         login = await db.get_one(m.Credential, o.logins["dora"])
-    await note_refused(login)
+    await note_refused(login, login.updated_at)
     for _ in range(2):
         await _asks_with_it(o, chart, watch)
     o.source.calls.clear()
