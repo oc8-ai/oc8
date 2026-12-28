@@ -8,6 +8,8 @@ const m = vi.hoisted(() => ({
   linked: undefined as { id: string; agentId: string } | undefined,
   sent: [] as string[],
   workCount: 0,
+  main: undefined as { id: string; agentId: string; main: boolean } | undefined,
+  mainFailed: false,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -45,7 +47,10 @@ vi.mock("@/lib/governance-hooks", () => ({
   useCallerCapabilities: () => null,
   useMay: () => () => true,
 }));
-vi.mock("@/lib/hooks-chat", () => ({ useChatSessions: () => ({ data: m.sessions }) }));
+vi.mock("@/lib/hooks-chat", () => ({
+  useChatSessions: () => ({ data: m.sessions }),
+  useMainSession: () => ({ data: m.main, isError: m.mainFailed }),
+}));
 vi.mock("@/lib/hooks-copilot", () => ({
   useCopilotProfile: () => ({
     data: {
@@ -64,17 +69,24 @@ vi.mock("@/components/conversation", () => ({
   Conversation: ({
     sessionId,
     isOscar,
+    opening,
     onSessionChange,
     emptyState,
     promptStarters = [],
   }: {
+    opening?: boolean;
     sessionId: string | null;
     isOscar?: boolean;
     onSessionChange: (id: string) => void;
     emptyState?: React.ReactNode | ((send: (text: string) => void) => React.ReactNode);
     promptStarters?: { title: string; subtitle: string; prompt?: string }[];
   }) => (
-    <div data-testid="chat" data-session={sessionId ?? ""} data-is-oscar={String(isOscar)}>
+    <div
+      data-testid="chat"
+      data-session={sessionId ?? ""}
+      data-is-oscar={String(isOscar)}
+      data-opening={String(opening)}
+    >
       <button type="button" onClick={() => onSessionChange("s-8")}>
         switch
       </button>
@@ -123,6 +135,8 @@ beforeEach(() => {
   m.linked = undefined;
   m.sent = [];
   m.workCount = 0;
+  m.main = undefined;
+  m.mainFailed = false;
 });
 
 describe("CopilotPage", () => {
@@ -155,6 +169,70 @@ describe("CopilotPage", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByTestId("chat")).toHaveAttribute("data-session", "s-7");
+  });
+
+  describe("without a chat in the address", () => {
+    const main = { id: "s-main", agentId: "agent-1", main: true };
+    const opened = vi.fn();
+    const page = (props: React.ComponentProps<typeof CopilotPage> = {}) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <CopilotPage navKey="k1" onSessionOpened={opened} {...props} />
+      </QueryClientProvider>
+    );
+    const chat = () => screen.getByTestId("chat");
+    beforeEach(() => opened.mockClear());
+
+    it("opens the main conversation, and sends nothing before it is there", () => {
+      const { rerender } = render(page());
+      // Typed now, it would start another chat.
+      expect(chat()).toHaveAttribute("data-opening", "true");
+      m.main = main;
+      rerender(page());
+      expect(chat()).toHaveAttribute("data-session", "s-main");
+      expect(chat()).toHaveAttribute("data-opening", "false");
+      expect(opened).toHaveBeenLastCalledWith("s-main");
+    });
+
+    it("is a new chat when the main conversation does not load", () => {
+      m.mainFailed = true;
+      render(page());
+      expect(chat()).toHaveAttribute("data-session", "");
+      expect(chat()).toHaveAttribute("data-opening", "false");
+    });
+
+    it("leaves New chat a new chat", () => {
+      m.main = main;
+      const { rerender } = render(page());
+      rerender(page({ initialSessionId: "s-main", navKey: "k2" }));
+      fireEvent.click(screen.getByRole("button", { name: "new chat" }));
+      // The new key before the new address, then both.
+      rerender(page({ initialSessionId: "s-main", navKey: "k3" }));
+      rerender(page({ navKey: "k3" }));
+      expect(chat()).toHaveAttribute("data-session", "");
+      expect(chat()).toHaveAttribute("data-opening", "false");
+    });
+
+    it("does not take over once another chat was chosen meanwhile", () => {
+      const { rerender } = render(page());
+      fireEvent.click(screen.getByRole("button", { name: "sidebar pick" }));
+      m.main = main;
+      rerender(page({ initialSessionId: "s-sidebar", navKey: "k2" }));
+      expect(chat()).toHaveAttribute("data-session", "s-sidebar");
+    });
+
+    it("leaves a chat named in the address, and a refused pin, alone", () => {
+      m.main = main;
+      m.sessions = [{ id: "s-7", agentId: "agent-1" }];
+      const { unmount } = render(page({ initialSessionId: "s-7" }));
+      expect(chat()).toHaveAttribute("data-session", "s-7");
+      unmount();
+      const handled = vi.fn();
+      const { rerender } = render(page({ pin: "nonsense", onPinHandled: handled }));
+      expect(handled).toHaveBeenCalledWith(null);
+      rerender(page({ navKey: "k2", onPinHandled: handled }));
+      expect(screen.getByText(/so this is a new chat/)).toBeInTheDocument();
+      expect(chat()).toHaveAttribute("data-session", "");
+    });
   });
 
   it("does not open another agent's conversation and links to that agent instead", () => {

@@ -29,7 +29,7 @@ import { useGovernance, useMay } from "@/lib/governance-hooks";
 import { onboardingRedirect, useFrontendEdition } from "@/edition/composition";
 import { useChatSession } from "@/lib/conversation-api";
 import { useAgent, useAuth } from "@/lib/hooks";
-import { useChatSessions } from "@/lib/hooks-chat";
+import { useChatSessions, useMainSession } from "@/lib/hooks-chat";
 import { useAgentIdeas } from "@/lib/agent-builder-api";
 import { useCopilotProfile } from "@/lib/hooks-copilot";
 import { useCopilotWorkCount } from "@/lib/copilot-work-count";
@@ -222,17 +222,26 @@ export function CopilotPage({
   // render "Neuer Chat" looked like the old link followed again and reopened
   // the chat just left.
   const openedHere = useRef<string | null | undefined>(undefined);
+  // No chat was named: the main conversation is opened, once it is known.
+  const [wantsMain, setWantsMain] = useState(false);
   useEffect(() => {
+    let byThisPage = false;
     if (openedHere.current !== undefined) {
       if ((initialSessionId ?? null) !== openedHere.current) return;
       openedHere.current = undefined;
+      byThisPage = true;
     }
+    if (initialSessionId || pin) setWantsMain(false);
     if (ownLink && initialSessionId) setSessionId(initialSessionId);
     // The address dropped the chat still open here (the nav's "Oscar"
     // link, a handled `?work=` link): name it again, or Back from the flow
     // editor or a reload would open the greeting instead of this chat. A
     // `?pin=` or `?work=` link is left to its own effect first.
-    else if (!initialSessionId && !pin && !workTab && sessionId) onSessionOpened?.(sessionId);
+    else if (!initialSessionId && !pin && !workTab) {
+      if (sessionId) onSessionOpened?.(sessionId);
+      // "New chat" and a pin that was refused lead here too, and stay new.
+      else if (!byThisPage) setWantsMain(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per address, not per pick
   }, [ownLink, initialSessionId, navKey]);
   // A `?pin=` link: one new chat per link, however often this effect runs
@@ -252,6 +261,9 @@ export function CopilotPage({
     opening.current = null;
     setIsOpening(false);
     setPinNote(null);
+  };
+  const stayNew = () => {
+    if (onPinHandled) openedHere.current = initialSessionId ?? null;
   };
   const mayUse = may("copilot:use");
   // Once the member has left, a late reply must not select, note or navigate
@@ -281,6 +293,7 @@ export function CopilotPage({
           "Dieser Link nennt kein Objekt, das ich anheften kann. Das hier ist ein neuer Chat.",
         ),
       );
+      stayNew();
       onPinHandled?.(null);
       return;
     }
@@ -318,6 +331,7 @@ export function CopilotPage({
             "Der neue Chat konnte nicht angelegt werden. Versuch es noch einmal.",
           ),
         );
+        stayNew();
         onPinHandled?.(null);
       },
     );
@@ -333,11 +347,19 @@ export function CopilotPage({
   const [temporaryNew, setTemporaryNew] = useState(false);
   const openSession = (id: string | null) => {
     leaveOpening();
+    setWantsMain(false);
     setTemporaryNew(false);
     setSessionId(id);
     openedHere.current = id !== (initialSessionId ?? null) ? id : undefined;
     onSessionOpened?.(id);
   };
+  const mainSession = useMainSession(mayUse);
+  const mainId = mainSession.data?.id;
+  const opensMain = wantsMain && !mainSession.isError;
+  useEffect(() => {
+    if (opensMain && mainId) openSession(mainId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once it is known
+  }, [opensMain, mainId]);
   const startTemporary = () => {
     openSession(null);
     setTemporaryNew(true);
@@ -396,7 +418,7 @@ export function CopilotPage({
       variant="full"
       agentMode
       autoFocus={pinOpened}
-      opening={isOpening}
+      opening={isOpening || opensMain}
       promptStarters={starters}
       emptyState={
         <CopilotGreeting

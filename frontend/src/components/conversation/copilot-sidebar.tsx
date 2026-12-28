@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 
+import { OSCAR_NAME } from "@/components/copilot-persona";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -59,11 +60,13 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { ChatTitleText } from "./chat-title";
-import { useNewChatLabel, useTemporaryChatText } from "./new-chat-label";
+import { useChatLabel, useNewChatLabel, useTemporaryChatText } from "./new-chat-label";
 
 import { ProjectSheet } from "./project-sheet";
 
 export interface SessionGroups {
+  /** The main conversation, on its own above everything else. */
+  main: ChatSessionDTO[];
   pinned: ChatSessionDTO[];
   byProject: Map<string, ChatSessionDTO[]>;
   today: ChatSessionDTO[];
@@ -73,12 +76,13 @@ export interface SessionGroups {
 
 const activityAt = (s: ChatSessionDTO) => new Date(s.lastMessageAt ?? s.createdAt).getTime() || 0;
 
-/** Pinned first, then a project, then by date. "Today" is the member's local
+/** The main conversation, pinned, then a project, then by date. "Today" is the member's local
  *  calendar day, "Previous 7 days" the six calendar days before it. Every
  *  group is newest first. */
 // eslint-disable-next-line react-refresh/only-export-components -- the grouping is the sidebar's contract and is tested with it
 export function groupSessions(sessions: ChatSessionDTO[], now: Date): SessionGroups {
   const groups: SessionGroups = {
+    main: [],
     pinned: [],
     byProject: new Map(),
     today: [],
@@ -88,7 +92,9 @@ export function groupSessions(sessions: ChatSessionDTO[], now: Date): SessionGro
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   for (const s of [...sessions].sort((a, b) => activityAt(b) - activityAt(a))) {
-    if (s.pinned) {
+    if (s.main) {
+      groups.main.push(s);
+    } else if (s.pinned) {
       groups.pinned.push(s);
     } else if (s.projectId) {
       const inProject = groups.byProject.get(s.projectId);
@@ -132,7 +138,7 @@ function Row({
 }) {
   const t = useT();
   const newChat = useNewChatLabel();
-  const title = s.title || newChat;
+  const title = useChatLabel()(s);
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(s.title);
   // Escape ends the edit, and the blur that follows must not save it.
@@ -218,54 +224,62 @@ function Row({
               setEditing(true);
             }}
           >
-            <DropdownMenuItem
-              className={itemClass}
-              onSelect={() => {
-                renameNext.current = true;
-              }}
-            >
-              {t("Rename", "Umbenennen")}
-            </DropdownMenuItem>
-            <DropdownMenuItem className={itemClass} onSelect={() => actions.pin(s)}>
-              {s.pinned ? t("Unpin", "Lösen") : t("Pin", "Anheften")}
-            </DropdownMenuItem>
-            {(actions.projects.length > 0 || s.projectId) && <DropdownMenuSeparator />}
-            {actions.projects.length > 0 && (
-              <DropdownMenuLabel className="text-micro px-2 py-1">
-                {t("Move to project", "In Projekt verschieben")}
-              </DropdownMenuLabel>
+            {!s.main && (
+              <>
+                <DropdownMenuItem
+                  className={itemClass}
+                  onSelect={() => {
+                    renameNext.current = true;
+                  }}
+                >
+                  {t("Rename", "Umbenennen")}
+                </DropdownMenuItem>
+                <DropdownMenuItem className={itemClass} onSelect={() => actions.pin(s)}>
+                  {s.pinned ? t("Unpin", "Lösen") : t("Pin", "Anheften")}
+                </DropdownMenuItem>
+                {(actions.projects.length > 0 || s.projectId) && <DropdownMenuSeparator />}
+                {actions.projects.length > 0 && (
+                  <DropdownMenuLabel className="text-micro px-2 py-1">
+                    {t("Move to project", "In Projekt verschieben")}
+                  </DropdownMenuLabel>
+                )}
+                {actions.projects.map((p) => (
+                  <DropdownMenuItem
+                    key={p.id}
+                    className={itemClass}
+                    disabled={p.id === s.projectId}
+                    onSelect={() => actions.move(s, p.id)}
+                  >
+                    <span className="truncate">
+                      {t(`Move to ${p.name}`, `Nach ${p.name} verschieben`)}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+                {s.projectId && (
+                  <DropdownMenuItem className={itemClass} onSelect={() => actions.move(s, null)}>
+                    {t("Remove from project", "Aus dem Projekt nehmen")}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+              </>
             )}
-            {actions.projects.map((p) => (
-              <DropdownMenuItem
-                key={p.id}
-                className={itemClass}
-                disabled={p.id === s.projectId}
-                onSelect={() => actions.move(s, p.id)}
-              >
-                <span className="truncate">
-                  {t(`Move to ${p.name}`, `Nach ${p.name} verschieben`)}
-                </span>
-              </DropdownMenuItem>
-            ))}
-            {s.projectId && (
-              <DropdownMenuItem className={itemClass} onSelect={() => actions.move(s, null)}>
-                {t("Remove from project", "Aus dem Projekt nehmen")}
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuSeparator />
             <DropdownMenuItem className={itemClass} onSelect={() => actions.exportAs(s, "md")}>
               {t("Export as Markdown", "Als Markdown exportieren")}
             </DropdownMenuItem>
             <DropdownMenuItem className={itemClass} onSelect={() => actions.exportAs(s, "json")}>
               {t("Export as JSON", "Als JSON exportieren")}
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className={cn(itemClass, "text-destructive focus:text-destructive")}
-              onSelect={() => actions.remove(s)}
-            >
-              {t("Delete", "Löschen")}
-            </DropdownMenuItem>
+            {!s.main && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  className={cn(itemClass, "text-destructive focus:text-destructive")}
+                  onSelect={() => actions.remove(s)}
+                >
+                  {t("Delete", "Löschen")}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -352,7 +366,7 @@ export function CopilotSidebar({
   onToggle,
 }: SidebarProps) {
   const t = useT();
-  const newChatLabel = useNewChatLabel();
+  const labelOf = useChatLabel();
   const temporaryText = useTemporaryChatText();
   const projectsHeadingId = useId();
   const phone = useIsMobile();
@@ -412,7 +426,7 @@ export function CopilotSidebar({
   const [actionError, setActionError] = useState<string | null>(null);
 
   async function removeSession(s: ChatSessionDTO) {
-    const title = s.title || newChatLabel;
+    const title = labelOf(s);
     const ok = await confirm({
       title: t("Delete chat?", "Chat löschen?"),
       description: t(
@@ -547,6 +561,7 @@ export function CopilotSidebar({
               )}
             </p>
           )}
+          <Group title={OSCAR_NAME} sessions={groups.main} {...shared} />
           <Group title={t("Pinned", "Angeheftet")} sessions={groups.pinned} {...shared} />
           <section aria-labelledby={projectsHeadingId} className="space-y-1">
             <h2 id={projectsHeadingId} className="text-micro px-2">
