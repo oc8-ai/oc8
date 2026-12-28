@@ -72,9 +72,10 @@ async def may_know(
     refs = {id_ for one in wanted if one is not None for id_ in one.refs()}
     seen = await read.visible_refs(db, sight, refs)
     one_thing = await _one_thing(db, sight, wanted, seen)
+    # Read last, when all is asked. Nothing is refused for good while a system is silent.
     otherwise: Answer = "unknown" if sight.silent else "no"
     return [
-        (_shown(one, seen, one_thing) or otherwise) if one is not None and id_ in readable else "no"
+        (one is not None and id_ in readable and _shown(one, seen, one_thing)) or otherwise
         for one, (_, id_) in zip(wanted, hits, strict=True)
     ]
 
