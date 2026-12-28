@@ -195,6 +195,26 @@ class Note:
     agent: str | None
     #: The asker wrote it.
     mine: bool
+    #: A person shared it out of what is their own: the kind of entry, all that is known.
+    shared_from: str | None = None
+
+
+@dataclass(frozen=True)
+class SharedNote:
+    """What the asker shared, for themselves."""
+
+    id: uuid.UUID
+    text: str
+    shared_from: str
+    created_at: dt.datetime
+    #: None: hidden from them, or gone. Which of them is not said.
+    thing: Card | None
+
+
+@dataclass(frozen=True)
+class SharedNotes:
+    notes: list[SharedNote]
+    next: Place | None
 
 
 @dataclass(frozen=True)
@@ -718,6 +738,35 @@ async def note(
     return found, told
 
 
+async def shared_notes(
+    db: AsyncSession, sight: WorldSight, *, after: Place | None = None, with_map: bool = True
+) -> SharedNotes:
+    """What the asker shared out of their own. Of a note whose record is hidden or gone
+    only that it has none: the words are theirs, the record is not. `with_map`: off, they
+    are told as if the map had nothing."""
+    rows = await notes.own_shared(db, sight, after=after, limit=MOST_NOTES + 1)
+    page = rows[:MOST_NOTES]
+    at: dict[Name, SeenRef] = {}
+    if with_map:
+        await looked(db, sight)
+        refs = await _refs_named(db, sight, [notes.record_of(one) for one in page])
+        seen = await visible_refs(db, sight, [ref.id for ref in refs])
+        # Two connections may read one record.
+        at = {_named(sight, seen[ref.id]): seen[ref.id] for ref in reversed(refs) if ref.id in seen}
+    told = [
+        SharedNote(
+            id=one.id,
+            text=one.text,
+            shared_from=one.shared_from or "",
+            created_at=one.created_at,
+            thing=_card(sight, ref) if (ref := at.get(notes.record_of(one))) else None,
+        )
+        for one in page
+    ]
+    last = page[-1] if len(rows) > MOST_NOTES else None
+    return SharedNotes(told, Place(last.created_at, last.id) if last is not None else None)
+
+
 async def _notes(
     db: AsyncSession, sight: WorldSight, records: Sequence[SeenRef]
 ) -> tuple[list[Note], bool, Marks]:
@@ -746,6 +795,7 @@ async def _told_notes(
             person=names.get(row.member_id) if row.member_id is not None else None,
             agent=names.get(row.agent_id) if row.agent_id is not None else None,
             mine=row.member_id is not None and row.member_id == sight.member_id,
+            shared_from=row.shared_from,
         )
         for row in rows
     ]

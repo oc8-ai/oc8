@@ -4095,6 +4095,24 @@ class WorldNoteDTO(CamelModel):
     may_delete: bool = False
 
 
+class WorldSharedNoteDTO(CamelModel):
+    """Taken back by `DELETE /world/notes/{id}`."""
+
+    id: uuid.UUID
+    text: str
+    shared_from: Literal["appointment", "mail", "chat"]
+    created_at: datetime
+    #: None: hidden from the person now, or gone. Which of them is not said.
+    thing: WorldCardDTO | None
+
+
+class WorldSharedNotesDTO(CamelModel):
+    """What the person shared out of their own, for them alone."""
+
+    notes: list[WorldSharedNoteDTO]
+    cursor: str | None = None
+
+
 class WorldCorrectionDTO(CamelModel):
     """Can be taken back: `DELETE /world/corrections` with `ref_id` and the other."""
 
