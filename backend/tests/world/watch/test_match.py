@@ -241,13 +241,15 @@ async def test_a_record_is_not_linked_to_itself(watching: Watching, chart: Chart
     # By more than one link.
     await chart.link(first, company, "belongs_to")
     on = await watching.on("ticket", MADE, link_kind="ticket", link_open=True)
+    # On the customer it is no other than on the list.
+    of_thing = await watching.on(company, MADE, link_kind="ticket", link_open=True)
     itself = await watching.on("ticket", MADE, link_kind="company", link_open=False)
     alone = await watching.happens(first, "created")
     assert await watching.told() == {(itself, alone)}
     second = await chart.ref("T2", TICKET, is_open=True)
     await chart.link(second, company, "concerns")
     made = await watching.happens(second, "created")
-    assert await watching.told() == {(itself, made), (on, made)}
+    assert await watching.told() == {(itself, made), (on, made), (of_thing, made)}
     # One that is linked itself, not only by way of another.
     third = await chart.ref("T3", TICKET, is_open=True)
     person = await chart.ref("Ina", kind="person")

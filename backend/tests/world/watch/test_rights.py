@@ -20,7 +20,7 @@ from oc8.world.watch import around
 from oc8.world.watch.contract import WatchOn
 from oc8.world.watch.rights import Needed, needed, shown_to
 from tests.world.chart import Chart
-from tests.world.watch.watching import Watching
+from tests.world.watch.watching import Watching, statements
 
 pytestmark = pytest.mark.asyncio
 
@@ -479,3 +479,194 @@ async def test_what_only_the_own_login_shows(watching: Watching, chart: Chart) -
     await chart.opens(company, ticket)
     await chart.forget()
     assert not await _may_know(chart, anna, (watching, on[0], event))
+
+
+async def _asks(
+    chart: Chart, who: uuid.UUID, on: WatchOn, events: list[uuid.UUID]
+) -> tuple[int, int, int, list[Needed | None]]:
+    """All that whoever tells of these hits asks: how many statements, and questions to the
+    systems; how many of the hits may be told; and what was needed."""
+    await chart.forget()
+    before = len(chart.bridge.calls)
+    hits = [(on, event) for event in events]
+    async with chart.asks(who) as (db, sight):
+        with statements() as sent:
+            shown = await shown_to(db, sight, [on], hits)
+            asked = await needed(db, sight.tenant_id, hits, shown=shown)
+            seen = await visible_refs(
+                db, sight, {id_ for one in asked if one for id_ in one.refs()}
+            )
+            ids = {id_ for one in asked if one for id_ in one.judged() if id_ in seen}
+            things = await judged(db, sight, [seen[id_] for id_ in ids])
+            whole = {id_: {one.id for one in things.thing(id_)} for id_ in ids}
+        told = [one for one in asked if one and one.holds(seen, lambda a, b: b in whole.get(a, ()))]
+    return len(sent), len(chart.bridge.calls) - before, len(told), asked
+
+
+async def _orders(chart: Chart, company: uuid.UUID, count: int, **fields: Any) -> None:
+    row = m.WorldRef
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        place = (await db.get_one(row, company)).source_id
+        to = await db.get_one(row, company)
+        orders = [
+            row(
+                id=uuid.uuid4(),
+                tenant_id=chart.acme.tenant,
+                source_id=place,
+                record_id=str(uuid.uuid4().int % 10**12),
+                name="S",
+                changed_there=NOW,
+                is_open=True,
+                entry=chart.entry("sales"),
+                **{"entity": ORDER, "kind": "order", **fields},
+            )
+            for _ in range(count)
+        ]
+        db.add_all(orders)
+        await db.flush()
+        db.add_all(
+            m.WorldLink(
+                tenant_id=chart.acme.tenant,
+                from_ref_id=one.id,
+                kind="concerns",
+                to_entity=to.entity,
+                to_record_id=to.record_id,
+                to_ref_id=company,
+            )
+            for one in orders
+        )
+
+
+async def _namesakes(chart: Chart, company: uuid.UUID, count: int) -> None:
+    """Hidden ones with its VAT number."""
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        place = (await db.get_one(m.WorldRef, company)).source_id
+        some = [
+            m.WorldRef(
+                id=uuid.uuid4(),
+                tenant_id=chart.acme.tenant,
+                source_id=place,
+                entity="res.partner",
+                record_id=str(uuid.uuid4().int % 10**12),
+                kind="company",
+                name="Solar21",
+                changed_there=NOW,
+                entry=chart.entry("hidden"),
+            )
+            for _ in range(count)
+        ]
+        db.add_all(some)
+        await db.flush()
+        key = {"tenant_id": chart.acme.tenant, "rule": "vat", "value": "DE1"}
+        db.add_all(m.WorldKey(ref_id=one.id, **key) for one in some)
+
+
+@pytest.mark.usefixtures("redis_url")
+@pytest.mark.parametrize("own_login", [False, True])
+@pytest.mark.parametrize("sees_one", [False, True])
+async def test_how_much_is_hidden_changes_no_question(
+    watching: Watching, chart: Chart, own_login: bool, sees_one: bool
+) -> None:
+    """Among what a condition holds by, on the way there and beside the customer: any
+    difference in how often is asked would tell of it."""
+    company = await chart.ref("Solar21")
+    await chart.key(company, "vat", "DE1")
+    tickets = [await chart.ref(f"T{n}", TICKET) for n in range(3)]
+    for ticket in tickets:
+        await chart.link(ticket, company, "concerns")
+    hers = [company, *tickets]
+    if sees_one:
+        # A release shows a whole area: hers is of another one.
+        entity = ORDER if own_login else TICKET
+        hers.append(await chart.ref("S", entity, kind="order", is_open=True))
+        await chart.link(hers[-1], company, "concerns")
+    anna = await chart.person("anna", *(() if own_login else ("contacts", "support")))
+    if own_login:
+        await chart.acme.credential(owner=anna)
+    asked: dict[str, Any] = {"link_kind": "order", "link_open": True}
+    on = [await watching.on(what, MADE, **asked) for what in (company, "ticket")]
+    events = [await watching.happens(ticket, "created") for ticket in tickets]
+    await chart.opens(*hers)
+
+    async def counted() -> list[tuple[int, int, int]]:
+        found = []
+        for one in on:
+            watch, _ = await _watch((watching, one, events[0]))
+            *counts, needs = await _asks(chart, anna, watch, events)
+            assert all(need and len(need.condition or ()) == sees_one for need in needs)
+            found.append((counts[0], counts[1], counts[2]))
+        return found
+
+    first = await counted()
+    for _, questions, told in first:
+        assert (questions > 0) is own_login and told == 3 * sees_one
+    projects = {"entity": "project.task", "kind": "project"}
+    for where in ("witness", "way", "number"):
+        there = 0
+        for many in (1, 6, 301, 3000):
+            if where == "witness":
+                await _orders(chart, company, many - there)
+            elif where == "way":
+                await _orders(chart, tickets[0], many - there, **projects)
+                await _orders(chart, company, many - there, **projects)
+            else:
+                await _namesakes(chart, company, many - there)
+            there = many
+            assert await counted() == first, (where, many)
+
+
+@pytest.mark.parametrize("own_login", [False, True])
+@pytest.mark.usefixtures("redis_url")
+async def test_a_hidden_one_is_looked_for_as_one_that_is_gone(
+    watching: Watching, chart: Chart, own_login: bool
+) -> None:
+    company, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    await chart.link(ticket, company, "concerns")
+    anna = await chart.person("anna", *(() if own_login else ("support",)))
+    if own_login:
+        await chart.acme.credential(owner=anna)
+    await chart.opens(ticket)
+    asked: dict[str, Any] = {"link_kind": "order", "link_open": True}
+    watch = await watching.on(company, MADE, **asked)
+    event = await watching.happens(ticket, "created")
+    on, _ = await _watch((watching, watch, event))
+    hidden = (await _asks(chart, anna, on, [event]))[:3]
+    async with chart.acme.app_session(watching.tenant) as db:
+        await db.delete(await db.get_one(m.WorldRef, company))
+    assert (await _asks(chart, anna, on, [event]))[:3] == hidden
+
+
+async def test_hits_of_one_thing_share_what_is_looked_up(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """3,000 open orders and 200 hits: once and not for each, and no more than are used."""
+    company = await chart.ref("Solar21")
+    tickets = [await chart.ref(f"T{n}", TICKET) for n in range(200)]
+    for ticket in tickets:
+        await chart.link(ticket, company, "concerns")
+    await _orders(chart, company, 3000)
+    asked: dict[str, Any] = {"link_kind": "order", "link_open": True}
+    on = [await watching.on(what, MADE, **asked) for what in (company, "ticket")]
+    events = [await watching.happens(ticket, "created") for ticket in tickets]
+    anna = await chart.person("anna", *ALL)
+    loaded, real = list[int](), around._linked
+
+    async def noted(*args: Any) -> Any:
+        found = await real(*args)
+        loaded.extend(len(some) for some in found.values())
+        return found
+
+    monkeypatch.setattr(around, "_linked", noted)
+    for one in on:
+        watch, _ = await _watch((watching, one, events[0]))
+        few = await _asks(chart, anna, watch, events[:1])
+        many = await _asks(chart, anna, watch, events)
+        assert few[2] == 1 and many[2] == 200
+        assert many[0] == few[0]
+        assert all(need and len(need.condition or ()) <= around.MOST_WAYS for need in many[3])
+        # The customer, 200 tickets and the same orders for all of them.
+        assert len({id_ for need in many[3] if need for id_ in need.refs()}) <= 301
+    of_thing = await _asks(chart, anna, (await _watch((watching, on[0], events[0])))[0], events)
+    assert len({id(need.condition) for need in of_thing[3] if need}) == 1
+    # The database hands over no more, and that hangs on nothing hidden.
+    assert max(loaded) <= around.MOST_WAYS + 2 * around._MOST_LINKS

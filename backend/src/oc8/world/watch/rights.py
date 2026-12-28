@@ -300,8 +300,6 @@ async def _between(
     db: AsyncSession, some: set[uuid.UUID], others: set[uuid.UUID]
 ) -> Mapping[uuid.UUID, Sequence[tuple[Link, uuid.UUID]]]:
     """The links between them, by the one of `some`, with the other end."""
-    if not some or not others:
-        return {}
     found: dict[uuid.UUID, list[tuple[Link, uuid.UUID]]] = defaultdict(list)
     for names, to in (
         await db.execute(_BETWEEN, {"some": list(some), "others": list(others)})

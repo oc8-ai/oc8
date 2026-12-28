@@ -16,8 +16,24 @@ from dataclasses import dataclass
 from itertools import combinations, islice, pairwise
 from typing import Any, Final, get_args
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import (
+    ARRAY,
+    Boolean,
+    ColumnElement,
+    Text,
+    Uuid,
+    column,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    text,
+    true,
+    union_all,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.db.lists import one_of
@@ -178,17 +194,15 @@ class Met:
 @dataclass(frozen=True)
 class Shown:
     """What a member sees: what releases show them, and `theirs`, which their own login
-    shows (`rights.shown_to`)."""
+    shows (`rights.shown_to`). Sorted out within each question to the database, and none is
+    left out for want of something hidden: neither how many there are nor what comes back
+    says how much is."""
 
     sight: WorldSight
     theirs: frozenset[uuid.UUID] = frozenset()
 
-    async def of(self, db: AsyncSession, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
-        some, ref = set(ids), m.WorldRef
-        if not some:
-            return some
-        seen = or_(visible(self.sight, ref), one_of(ref.id, self.theirs))
-        return set(await db.scalars(select(ref.id).where(one_of(ref.id, some), seen)))
+    def where(self, ref: Any) -> ColumnElement[bool]:
+        return or_(visible(self.sight, ref), one_of(ref.id, self.theirs))
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,7 +244,6 @@ class Things:
         self,
         same: Iterable[tuple[uuid.UUID, uuid.UUID]],
         carriers: Mapping[Key, Sequence[uuid.UUID]],
-        *,
         once: bool,
     ) -> None:
         """`once`: no record is left out of `carriers` that whoever asks sees."""
@@ -313,37 +326,37 @@ async def things(
     by a limit a hidden record could take the place of another."""
     places = await _places(db, tenant_id)
     said = m.WorldCorrection
-    is_said = await db.scalar(
+    is_said = shown is not None or await db.scalar(
         select(said.id).where(said.tenant_id == tenant_id, said.verdict == "same").limit(1)
     )
     rows: dict[uuid.UUID, _Row] = {}
     same: list[tuple[uuid.UUID, uuid.UUID]] = []
-    carriers: dict[Key, list[uuid.UUID]] = {}
+    carriers: dict[Key, set[uuid.UUID]] = {}
     met_, new = set(ids), set(ids)
-    while new:
-        if shown is not None:
-            new = await shown.of(db, new)
-        some = await _load(db, places, new)
+    # A thing that is hidden is looked for as one that is gone.
+    first = shown is not None
+    while new or first:
+        first = False
+        some = await _load(db, places, new, shown)
         rows |= some
+        if not some:
+            break
         found = await _twins(db, tenant_id, places, some)
-        if is_said is not None and some:
+        if is_said:
             asked = {"tenant": tenant_id, "ids": list(some)}
             found += (await db.execute(_SAID, asked)).tuples()
         same += found
         beside = {other for _, other in found}
-        for key, held in (await _keyed(db, tenant_id, some, carriers.keys())).items():
-            if shown is not None:
-                held &= await shown.of(db, held)
-            carriers[key] = sorted(held)
-            # On more than one of a system it joins nothing they see.
-            if shown is None or len(held) <= len(places):
-                beside |= held
+        keys = await _keys(db, some) - carriers.keys()
+        for key, held in (await _carriers(db, tenant_id, keys, len(places), shown)).items():
+            carriers[key] = held
+            beside |= held
+        if shown is not None:
+            beside = await _seen(db, beside, shown)
         new = beside - met_
         met_ |= new
     around = Things(rows)
-    if shown is not None:
-        carriers = {key: held for key, held in carriers.items() if len(held) <= len(places)}
-    around._unite(same, carriers, once=shown is not None)
+    around._unite(same, {key: sorted(held) for key, held in carriers.items()}, shown is not None)
     return around
 
 
@@ -360,16 +373,22 @@ async def _places(db: AsyncSession, tenant_id: uuid.UUID) -> dict[uuid.UUID, tup
 
 
 async def _load(
-    db: AsyncSession, places: _Places, ids: Collection[uuid.UUID]
+    db: AsyncSession, places: _Places, ids: Collection[uuid.UUID], shown: Shown | None
 ) -> dict[uuid.UUID, _Row]:
     ref = m.WorldRef
     asked = select(ref.id, ref.source_id, ref.entity, ref.record_id, ref.kind, ref.name)
-    rows = await db.execute(asked.where(one_of(ref.id, ids))) if ids else None
+    asked = asked.where(one_of(ref.id, ids))
+    rows = await db.execute(asked if shown is None else asked.where(shown.where(ref)))
     return {
         id_: _Row((*places[source_id], entity, record_id), kind, title)
-        for id_, source_id, entity, record_id, kind, title in (rows.tuples() if rows else ())
+        for id_, source_id, entity, record_id, kind, title in rows.tuples()
         if source_id in places
     }
+
+
+async def _seen(db: AsyncSession, ids: Collection[uuid.UUID], shown: Shown) -> set[uuid.UUID]:
+    ref = m.WorldRef
+    return set(await db.scalars(select(ref.id).where(one_of(ref.id, ids), shown.where(ref))))
 
 
 async def _twins(
@@ -385,33 +404,65 @@ async def _twins(
     return [(id_, other) for name, id_ in names.items() for other in found[name] if other != id_]
 
 
-async def _keyed(
-    db: AsyncSession, tenant_id: uuid.UUID, some: Mapping[uuid.UUID, _Row], known: Collection[Key]
-) -> dict[Key, set[uuid.UUID]]:
-    """What carries a key of these that may join them, for keys that are not `known`."""
+async def _keys(db: AsyncSession, some: Mapping[uuid.UUID, _Row]) -> set[Key]:
+    """Those of their keys that may join them."""
     ids = [id_ for id_, row in some.items() if row.kind in _JOINING.values()]
     if not ids:
-        return {}
+        return set()
     key = m.WorldKey
     rows = await db.execute(
         select(key.ref_id, key.rule, key.value).where(
             one_of(key.ref_id, ids), key.rule.in_(_JOINING)
         )
     )
-    asked = {
+    return {
         (rule, value)
         for id_, rule, value in rows.tuples()
         if some[id_].kind == _JOINING[rule]
         and not (rule == "mail" and (is_shared(value) or may_be_the_company(value)))
-    } - set(known)
-    if not asked:
+    }
+
+
+async def _carriers(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    keys: Collection[Key],
+    systems: int,
+    shown: Shown | None,
+) -> dict[Key, set[uuid.UUID]]:
+    """What has each. With `shown` of what they see, and nothing of a key that more records
+    have than there are `systems`: on two of one system it joins nothing."""
+    if not keys:
         return {}
-    rules, values = zip(*sorted(asked), strict=True)
-    given: dict[str, Any] = {"tenant": tenant_id, "rules": list(rules), "values": list(values)}
-    found: dict[Key, set[uuid.UUID]] = defaultdict(set)
-    for rule, value, id_ in (await db.execute(_CARRIERS, given)).tuples():
+    rules, values = [rule for rule, _ in keys], [value for _, value in keys]
+    if shown is None:
+        given = {"tenant": tenant_id, "rules": rules, "values": values}
+        rows = await db.execute(_CARRIERS, given)
+    else:
+        key, ref = m.WorldKey, m.WorldRef
+        asked = _listed(rule=(rules, Text()), value=(values, Text()))
+        held = (
+            select(ref.id)
+            .join(key, key.ref_id == ref.id)
+            .where(key.tenant_id == tenant_id, key.rule == asked.c.rule)
+            .where(key.value == asked.c.value, shown.where(ref))
+            .limit(systems + 1)
+            .lateral()
+        )
+        rows = await db.execute(select(asked.c.rule, asked.c.value, held.c.id).join(held, true()))
+    found: dict[Key, set[uuid.UUID]] = {key: set() for key in keys}
+    for rule, value, id_ in rows.tuples():
         found[rule, value].add(id_)
-    return found
+    if shown is None:
+        return found
+    return {key: ids if len(ids) <= systems else set() for key, ids in found.items()}
+
+
+def _listed(**columns: tuple[Sequence[Any], Any]) -> Any:
+    """Lists as a table."""
+    lists = [literal(list(values), ARRAY(of)) for values, of in columns.values()]
+    names = [column(name, of) for name, (_, of) in columns.items()]
+    return func.unnest(*lists).table_valued(*names).render_derived()
 
 
 async def met(
@@ -426,15 +477,17 @@ async def met(
     as one of them may be what the event is about; or `every_way`, with `shown` of these
     `MOST_WAYS` at most. The record itself never counts."""
     asked = list(dict.fromkeys(conditions))
-    if not asked:
+    if not asked and shown is None:
         return {}
     begun = {id_ for one in asked for id_ in one.at}
     around = await things(db, tenant_id, begun, shown=shown)
     own = {one: sorted({x for id_ in one.at for x in around.of(id_)}) for one in asked}
-    links = await _further(db, tenant_id, {x for one in asked if one.on_list for x in own[one]})
-    far = {other for some in links.values() for _, other in some}
     if shown is not None:
-        far = await shown.of(db, far)
+        own = {one: [id_ for id_ in some if id_ in around] for one, some in own.items()}
+    links = await _further(
+        db, tenant_id, {x for one in asked if one.on_list for x in own[one]}, shown
+    )
+    far = {other for some in links.values() for _, other in some}
     beyond = await things(db, tenant_id, far, shown=shown)
     itself = {one: {around.name(id_) for id_ in one.at if id_ in around} for one in asked}
     places: dict[Condition, list[Place]] = {}
@@ -447,11 +500,12 @@ async def met(
     # Two records may come first that do not count, each read by several connections and
     # linked in several ways: the one asked about and that of the event.
     several = max(Counter((await _places(db, tenant_id)).values()).values(), default=1)
+    before = 2 * several * _MOST_LINKS
     witnesses = await _linked(
         db,
         tenant_id,
         {(place.holder, one.kind, one.is_open) for one, some in places.items() for place in some},
-        None if every_way else 1 + 2 * several * _MOST_LINKS,
+        before + MOST_WAYS if shown is not None else None if every_way else before + 1,
         shown,
     )
     found: dict[Condition, list[Met]] = {}
@@ -477,13 +531,21 @@ async def met(
 
 
 async def _further(
-    db: AsyncSession, tenant_id: uuid.UUID, ids: Collection[uuid.UUID]
+    db: AsyncSession, tenant_id: uuid.UUID, ids: Collection[uuid.UUID], shown: Shown | None
 ) -> Mapping[uuid.UUID, Sequence[tuple[Link, uuid.UUID]]]:
+    """The companies, persons and projects linked to each; with `shown` `MOST_WAYS` of a
+    kind."""
     if not ids:
         return {}
-    asked = {"tenant": tenant_id, "ids": list(ids), "kinds": list(FURTHER)}
     found: dict[uuid.UUID, list[tuple[Link, uuid.UUID]]] = defaultdict(list)
-    for id_, names, named_, other in (await db.execute(_FURTHER, asked)).tuples():
+    if shown is not None:
+        asked = {(id_, kind, False) for id_ in ids for kind in FURTHER}
+        some = await _linked(db, tenant_id, asked, MOST_WAYS, shown)
+        for (id_, _, _), ways in some.items():
+            found[id_] += [(link, other) for link, other, _ in ways]
+        return found
+    given = {"tenant": tenant_id, "ids": list(ids), "kinds": list(FURTHER)}
+    for id_, names, named_, other in (await db.execute(_FURTHER, given)).tuples():
         found[id_].append((Link(names, named_), other))
     return found
 
@@ -495,21 +557,51 @@ async def _linked(
     most: int | None,
     shown: Shown | None,
 ) -> Mapping[tuple[uuid.UUID, str, bool], Sequence[tuple[Link, uuid.UUID, Name]]]:
+    """`most` for each that is asked; with `shown` of those they see."""
     if not asked:
         return {}
     ids, kinds, opens = zip(*asked, strict=True)
-    given = {"ids": list(ids), "kinds": list(kinds), "opens": list(opens), "most": most}
-    rows = (await db.execute(_LINKED, {"tenant": tenant_id, **given})).tuples().all()
-    if shown is not None:
-        seen = await shown.of(db, {row[5] for row in rows})
-        # Always the same ones, where there are more than are told of.
-        rows = sorted((row for row in rows if row[5] in seen), key=lambda row: row[5])
+    if shown is None:
+        given = {"ids": list(ids), "kinds": list(kinds), "opens": list(opens), "most": most}
+        rows = await db.execute(_LINKED, {"tenant": tenant_id, **given})
+    else:
+        listed = _listed(id=(ids, Uuid()), kind=(kinds, Text()), is_open=(opens, Boolean()))
+        some = _seen_beside(listed, tenant_id, shown).limit(most).lateral()
+        rows = await db.execute(select(*listed.c, *some.c).join(some, true()))
     places = await _places(db, tenant_id)
     found: dict[tuple[uuid.UUID, str, bool], list[tuple[Link, uuid.UUID, Name]]] = defaultdict(list)
-    for id_, kind, is_open, names, named_, other, source_id, entity, record_id in rows:
+    for id_, kind, is_open, names, named_, other, source_id, entity, record_id in rows.tuples():
         name = (*places[source_id], entity, record_id)
         found[id_, kind, is_open].append((Link(names, named_), other, name))
     return found
+
+
+def _seen_beside(asked: Any, tenant_id: uuid.UUID, shown: Shown) -> Any:
+    """`_LINKED` for one of `asked`, of what they see: always the same ones first. With
+    `OFFSET 0` as there, or all records of the organisation would be read for each."""
+    ends = []
+    for outward in (True, False):
+        link = m.WorldLink
+        both: tuple[Any, Any] = (link.from_ref_id, link.to_ref_id)
+        near, far = both if outward else both[::-1]
+        ends.append(
+            select(link.from_ref_id, link.to_ref_id, far.label("other"))
+            .where(near == asked.c.id, link.tenant_id == tenant_id, far.is_not(None))
+            .where(link.kind.in_(get_args(LinkKind)))
+            .correlate(asked)
+        )
+    links = union_all(*ends).offset(0).subquery()
+    row = m.WorldRef
+    found = select(row).where(row.id == links.c.other).correlate(links).offset(0).lateral()
+    ref = aliased(row, found)
+    return (
+        select(*links.c, ref.source_id, ref.entity, ref.record_id)
+        .join(found, true())
+        .where(ref.kind == asked.c.kind, or_(ref.is_open.is_(True), not_(asked.c.is_open)))
+        .where(shown.where(ref))
+        .correlate(asked)
+        .order_by(links.c.other)
+    )
 
 
 __all__ = [
