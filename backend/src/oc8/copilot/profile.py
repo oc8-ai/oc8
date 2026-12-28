@@ -151,6 +151,18 @@ async def offboard_member(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: 
 
     # First, so nothing the member's departments run wakes before the rest goes.
     await stop_departments_owned_by(db, tenant_id=tenant_id, member_id=member_id)
+    # Before the rest: it locks the conversation's open cards first (`chat.tree`).
+    main = await db.scalar(
+        select(m.ChatSession).where(
+            m.ChatSession.tenant_id == tenant_id,
+            m.ChatSession.member_id == member_id,
+            m.ChatSession.main.is_(True),
+        )
+    )
+    if main is not None:
+        from oc8.chat.service import delete_session
+
+        await delete_session(db, tenant_id=tenant_id, session=main, offboarding=True)
     now = dt.datetime.now(tz=dt.UTC)
     owned = select(m.Responsibility.id).where(
         m.Responsibility.tenant_id == tenant_id, m.Responsibility.member_id == member_id

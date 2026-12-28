@@ -1,0 +1,260 @@
+"""The main conversation (`oc8.chat.main`): one for each member, never deleted while they are
+here, and what they allow in it ends by itself."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.agent.assistant import get_or_create_assistant
+from oc8.auth import get_identity_provider
+from oc8.chat.main import MainSessionKept, get_or_create_main_session
+from oc8.chat.service import (
+    _title_seed,
+    delete_session,
+    list_sessions,
+    rename_session,
+)
+from oc8.connections.direct_access import active_grants
+from oc8.copilot.profile import offboard_member
+from oc8.main import create_app
+from tests.conftest import AppSessionFactory
+from tests.copilot.direct_access_helpers import (
+    DirectOffice,
+    direct_office,
+    grant,
+)
+from tests.copilot.helpers import copilot_seat
+
+pytestmark = pytest.mark.asyncio
+
+
+@asynccontextmanager
+async def _client() -> AsyncIterator[AsyncClient]:
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            yield c
+
+
+def _h(tenant: uuid.UUID, subject: str, role: str = "member") -> dict[str, str]:
+    token = get_identity_provider().mint(tenant_id=tenant, subject=subject, role=role)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _main(db: AsyncSession, office: DirectOffice) -> m.ChatSession:
+    return await get_or_create_main_session(
+        db, tenant_id=office.tenant, member_id=office.member_id, assistant_id=office.copilot_id
+    )
+
+
+# --- one for each member -----------------------------------------------------------------
+
+
+async def test_web_and_messenger_first_at_once_make_one(app_session: AppSessionFactory) -> None:
+    """Two transactions, neither of which sees the other's row when it looks."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+    first_wrote, second_waits = asyncio.Event(), asyncio.Event()
+
+    async def web() -> uuid.UUID:
+        async with app_session(tenant) as db:
+            row = await _main(db, office)
+            first_wrote.set()
+            await second_waits.wait()
+            # Long enough for the second to stand at the index.
+            await asyncio.sleep(0.3)
+            return row.id
+
+    async def messenger() -> uuid.UUID:
+        async with app_session(tenant) as db:
+            await first_wrote.wait()
+            second_waits.set()
+            row = await _main(db, office)
+            # Its transaction, and the tenant bound to it, survived the lost race.
+            assert await db.get(m.OrgMember, office.member_id) is not None
+            return row.id
+
+    one, other = await asyncio.gather(web(), messenger())
+    assert one == other
+    async with app_session(tenant) as db:
+        count = await db.scalar(
+            select(func.count()).select_from(m.ChatSession).where(m.ChatSession.main.is_(True))
+        )
+    assert count == 1
+
+
+async def test_it_starts_empty_and_no_old_chat_becomes_it(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        assert row.id != office.session_id
+        assert (row.main, row.kind, row.temporary) == (True, "chat", False)
+        assert row.last_message_at is None and row.task_id is None
+        assert (await _main(db, office)).id == row.id
+        old = await db.get(m.ChatSession, office.session_id)
+        assert old is not None and old.main is False
+
+
+async def test_a_message_does_not_name_it(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        assert _title_seed(row, [], "Where is my parcel?") is None
+
+
+async def test_it_follows_the_tenants_assistant(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        old = await db.get(m.Agent, office.copilot_id)
+        assert old is not None
+        old.deleted_at = dt.datetime.now(dt.UTC)
+        old.is_tenant_assistant = False
+        await db.flush()
+        new = await get_or_create_assistant(db, tenant_id=tenant)
+        assert new.id != office.copilot_id
+        again = await get_or_create_main_session(
+            db, tenant_id=tenant, member_id=office.member_id, assistant_id=new.id
+        )
+        assert (again.id, again.agent_id) == (row.id, new.id)
+
+
+async def test_the_route_answers_with_the_same_one_and_the_list_has_it_first(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with _client() as c:
+        r = await c.get("/api/v1/copilot/main-session", headers=_h(tenant, "anna"))
+        assert r.status_code == 200, r.text
+        main = r.json()
+        assert main["main"] is True and main["temporary"] is False
+        again = await c.get("/api/v1/copilot/main-session", headers=_h(tenant, "anna"))
+        assert again.json()["id"] == main["id"]
+        for pinned in (False, True):
+            made = await c.post(
+                "/api/v1/chat/sessions",
+                json={"agentId": main["agentId"]},
+                headers=_h(tenant, "anna"),
+            )
+            assert made.status_code == 201 and made.json()["main"] is False
+            if pinned:
+                put = await c.put(
+                    f"/api/v1/chat/sessions/{made.json()['id']}/pinned",
+                    json={"pinned": True},
+                    headers=_h(tenant, "anna"),
+                )
+                assert put.status_code == 200, put.text
+        listed = (await c.get("/api/v1/chat/sessions", headers=_h(tenant, "anna"))).json()
+        assert [s["main"] for s in listed] == [True, False, False]
+
+
+async def test_the_messengers_latest_chat_stays_by_recency(app_session: AppSessionFactory) -> None:
+    """The main conversation is first in the person's own list only."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await _main(db, office)
+        used = await db.get(m.ChatSession, office.session_id)
+        assert used is not None
+        used.last_message_at = dt.datetime.now(dt.UTC)
+        await db.flush()
+        rows = await list_sessions(db, tenant_id=tenant, member_id=office.member_id)
+        assert rows[0].id == office.session_id
+
+
+# --- it stays, and it is theirs alone ----------------------------------------------------
+
+
+@pytest.mark.parametrize("role", ["member", "org_admin"])
+async def test_the_main_conversation_cannot_be_deleted(
+    app_session: AppSessionFactory, role: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with _client() as c:
+        mine = (
+            await c.get("/api/v1/copilot/main-session", headers=_h(tenant, "anna", role))
+        ).json()
+        url = f"/api/v1/chat/sessions/{mine['id']}"
+        gone = await c.delete(url, headers=_h(tenant, "anna", role))
+        assert gone.status_code == 409, gone.text
+        named = await c.patch(url, json={"title": "Mine"}, headers=_h(tenant, "anna", role))
+        assert named.status_code == 409, named.text
+        # Not an administrator's to delete either, nor to learn that it exists.
+        other = await c.delete(url, headers=_h(tenant, "boss", "org_admin"))
+        assert other.status_code == 404
+        still = await c.get(url, headers=_h(tenant, "anna", role))
+        assert still.status_code == 200 and still.json()["title"] == mine["title"]
+
+
+async def test_the_service_refuses_too(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        await grant(db, office, session_id=row.id)
+        with pytest.raises(MainSessionKept):
+            await delete_session(db, tenant_id=tenant, session=row)
+        with pytest.raises(MainSessionKept):
+            await rename_session(db, session=row, title="Mine")
+        # Refused before anything of it went.
+        assert len(await active_grants(db, session_id=row.id)) == 1
+
+
+async def test_a_colleague_gets_404_on_it(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with _client() as c:
+        mine = (await c.get("/api/v1/copilot/main-session", headers=_h(tenant, "anna"))).json()
+        for subject, role in (("tom", "member"), ("boss", "org_admin")):
+            who = _h(tenant, subject, role)
+            for path in ("", "/messages", "/export?format=md", "/direct-access"):
+                r = await c.get(f"/api/v1/chat/sessions/{mine['id']}{path}", headers=who)
+                assert r.status_code == 404, (path, r.text)
+            sent = await c.post(
+                f"/api/v1/chat/sessions/{mine['id']}/messages", json={"message": "hi"}, headers=who
+            )
+            assert sent.status_code == 404
+            theirs = (await c.get("/api/v1/copilot/main-session", headers=who)).json()
+            assert theirs["id"] != mine["id"]
+            listed = (await c.get("/api/v1/chat/sessions", headers=who)).json()
+            assert mine["id"] not in [s["id"] for s in listed]
+
+
+async def test_offboarding_removes_it(app_session: AppSessionFactory) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        db.add(m.ChatMessage(tenant_id=tenant, session_id=row.id, role="user", content="private"))
+        await grant(db, office, session_id=row.id)
+        tom = await copilot_seat(db, tenant, "tom@example.com")
+        toms = await get_or_create_main_session(
+            db, tenant_id=tenant, member_id=tom.member_id, assistant_id=office.copilot_id
+        )
+        await offboard_member(db, tenant_id=tenant, member_id=office.member_id)
+        await db.flush()
+        main = (
+            await db.execute(select(m.ChatSession.id).where(m.ChatSession.main.is_(True)))
+        ).scalars()
+        assert list(main) == [toms.id]
+        words = await db.scalar(
+            select(func.count())
+            .select_from(m.ChatMessage)
+            .where(m.ChatMessage.session_id == row.id)
+        )
+        assert words == 0
+        assert await active_grants(db, session_id=row.id) == []

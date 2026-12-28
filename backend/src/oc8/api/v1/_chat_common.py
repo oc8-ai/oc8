@@ -59,6 +59,7 @@ def session_dto(
         effort=as_level(session.effort),
         current_leaf_id=str(session.current_leaf_id) if session.current_leaf_id else None,
         temporary=bool(session.temporary),
+        main=bool(session.main),
     )
 
 

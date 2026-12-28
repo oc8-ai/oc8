@@ -49,6 +49,7 @@ from oc8.chat.context.manifest import (
 from oc8.chat.context.registry import RESOLVERS
 from oc8.chat.digest import build_work_digest
 from oc8.chat.files_kb import attachment_chars, attachment_turn_text, drop_chat_kb
+from oc8.chat.main import refuse_if_main
 from oc8.chat.modes import (
     ACT,
     ASSISTANT_ONLY_REFUSAL,
@@ -142,8 +143,8 @@ async def list_sessions(
     pinned_first: bool = False,
 ) -> list[m.ChatSession]:
     """The member's chats, most recently active first. `pinned_first` lifts
-    pinned chats to the top -- the member's own list only; a caller asking
-    "which chat is current" (a messenger's next message) wants recency alone.
+    the main conversation, then pinned chats to the top -- the member's own
+    list only; a caller asking "which chat is current" (a messenger's next message) wants recency alone.
 
     Ordinary chats only: a Live session (`kind='live'`) is the Live tab's,
     reached through its own route, never a chat in the list nor the one a
@@ -159,7 +160,7 @@ async def list_sessions(
         stmt = stmt.where(m.ChatSession.agent_id == agent_id)
     recency = (m.ChatSession.last_message_at.desc().nulls_last(), m.ChatSession.id.desc())
     stmt = (
-        stmt.order_by(m.ChatSession.pinned.desc(), *recency)
+        stmt.order_by(m.ChatSession.main.desc(), m.ChatSession.pinned.desc(), *recency)
         if pinned_first
         else stmt.order_by(*recency)
     )
@@ -168,7 +169,9 @@ async def list_sessions(
 
 async def rename_session(db: AsyncSession, *, session: m.ChatSession, title: str) -> None:
     """The member names the chat. Marked as theirs, so a generated title
-    (`chat.titles`) never replaces it -- not even one still being generated."""
+    (`chat.titles`) never replaces it -- not even one still being generated.
+    The main conversation keeps its fixed name (`MainSessionKept`)."""
+    refuse_if_main(session, "be renamed")
     session.title = title
     session.title_source = "user"
     await db.flush()
@@ -183,6 +186,7 @@ async def delete_session(
     session: m.ChatSession,
     actor_id: uuid.UUID | None = None,
     principal: Principal | None = None,
+    offboarding: bool = False,
 ) -> None:
     """`ChatMessage` carries no DB-level foreign key to `ChatSession` (this
     codebase's tables generally don't use them) -- its transcript has to be
@@ -209,7 +213,12 @@ async def delete_session(
     stops at its next step and its reply finds no chat to land in, and its
     queued messages end as cancelled. `actor_id`/`principal` name who left it
     (None: the purge).
+
+    The main conversation is refused (`MainSessionKept`), whoever asks, unless
+    its member leaves the organisation (`offboarding`).
     """
+    if not offboarding:
+        refuse_if_main(session, "be deleted")
     from oc8.chat.temporary import cancel_queued_inputs, stop_chat_runs
 
     # A deleted conversation can no longer receive the responsibilities opened
