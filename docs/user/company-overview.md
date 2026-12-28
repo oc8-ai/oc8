@@ -538,8 +538,10 @@ Instead of telling you, a watch can start an agent with a task you write.
   come only from your sign-in do not count, because nobody is signed in when the agent
   starts. If you have none, an administrator can give you one there.
 - **Both you and the agent must be allowed to see what happened.** Your own login does not
-  count for this, not even with a tick. If the agent may not see it, it does not start: you
-  get one notice, and the watch says that the agent finds nothing.
+  count for this, not even with a tick. Your own personal agent, started this way, sees
+  what you see without your own login, as far as its own rules allow. If the agent may not
+  see what happened, it does not start: you get one notice, and the watch says that the
+  agent finds nothing.
 - **Whoever may read the agent's runs reads your task in your own words**, and sees that
   the agent was started. The run does not say who watches. Whoever may read it and see
   the entry as well can find the entry in what the agent did.
@@ -548,7 +550,8 @@ Instead of telling you, a watch can start an agent with a task you write.
 - What the agent changes does not start it again, and neither does what another agent does
   that a watch started. While such an agent works, a start can wait for up to half an hour.
   If a person changes the same entry within about five minutes after such an agent, oc8
-  can take that for the agent's doing and start nothing.
+  can take that for the agent's doing and start nothing. With your own personal agent
+  that also goes for everything that happens at the entry while the agent works on it.
 - Your rights are asked again at every start. **If the agent is paused, you may no longer
   start it, or its model now runs on a subscription that only a person may start**, only
   you are told, at the watch. What happens meanwhile is not caught up.

@@ -26,8 +26,21 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, delete, false, func, not_, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    cast,
+    delete,
+    false,
+    func,
+    not_,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC
@@ -39,7 +52,8 @@ from oc8.triggers.scheduler import fire_trigger
 from oc8.triggers.world import FINDS_NOTHING, start_key
 from oc8.world.given import THING_KEY
 from oc8.world.sight import SeenRef, world_sight
-from oc8.world.touches import runs_behind, with_all_behind
+from oc8.world.sync import INTERVAL
+from oc8.world.touches import CLOCKS_DIFFER, own_runs_behind, runs_behind, with_all_behind
 from oc8.world.watch import store
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
 from oc8.world.watch.whom import sight_of, why_not
@@ -269,6 +283,7 @@ async def _judged(
     whose = await sight_of(db, member_id, agent)
     sight = await world_sight(db, asker=whose, agent=agent, own_login=False)
     its = await may_know(db, sight, [on], asked)
+    is_own = whose != AUTOMATIC
     at_work = look.at_work_since(agent.id, member_id)
     starts: dict[uuid.UUID, list[_Waiting]] = {}
     unseen, dropped = False, list[uuid.UUID]()
@@ -277,7 +292,9 @@ async def _judged(
             unseen |= isinstance(sees, SeenRef)
             dropped.append(one.id)
         elif isinstance(sees, SeenRef) and isinstance(found, SeenRef):
-            if await _is_of_agents(db, one, agent.id, member_id):
+            if await _is_of_agents(db, one, agent.id, member_id) or (
+                is_own and await _is_of_a_start(db, one, agent.id, member_id)
+            ):
                 dropped.append(one.id)
             elif at_work >= one.stored_at or one.created_at < look.began - WAITS_FOR_WORK:
                 starts.setdefault(found.id, []).append(one)
@@ -287,10 +304,51 @@ async def _judged(
 async def _is_of_agents(
     db: AsyncSession, one: _Waiting, agent_id: uuid.UUID, maker_id: uuid.UUID
 ) -> bool:
-    for run in await runs_behind(db, one.event_id):
+    runs = await runs_behind(db, one.event_id)
+    for run in [*runs, *await own_runs_behind(db, one.event_id, maker_id)]:
         if (await _work(db, run)).is_of(agent_id, maker_id):
             return True
     return False
+
+
+async def _is_of_a_start(
+    db: AsyncSession, one: _Waiting, agent_id: uuid.UUID, maker_id: uuid.UUID
+) -> bool:
+    """For the maker's own agent, whose work leaves no touch: whether it happened at an entry
+    while a watch of theirs had the agent work there. Also what a person did then: nobody can
+    tell. While the run waits for its owner the agent does nothing."""
+    run, trigger, ended = m.AgentRun, m.Trigger, m.RunStateTransition
+    event, ref, of = m.WorldEvent, m.WorldRef, m.WorldSource
+    begun_at, begun_of = aliased(m.WorldRef), aliased(m.WorldSource)
+    is_working = run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value))
+    end = select(func.max(ended.at)).where(ended.run_id == run.id).scalar_subquery()
+    worked = (
+        select(run.id)
+        .join(trigger, cast(trigger.id, Text) == run.context["trigger_id"].astext)
+        .join(event, event.id == one.event_id)
+        .join(ref, ref.id == event.ref_id)
+        .join(of, of.id == ref.source_id)
+        .join(begun_at, cast(begun_at.id, Text) == run.context[THING_KEY].astext)
+        .join(begun_of, begun_of.id == begun_at.source_id)
+        .where(
+            run.agent_id == agent_id,
+            run.source == "event",
+            # As `start_key`: the context is no proof.
+            run.idempotency_key.startswith(func.concat("world:", trigger.id, ":")),
+            trigger.agent_id == agent_id,
+            trigger.created_by_member_id == maker_id,
+            # Two connections may read one record.
+            begun_of.system_key == of.system_key,
+            begun_of.target == of.target,
+            begun_at.entity == ref.entity,
+            begun_at.record_id == ref.record_id,
+            # What was told of before it began, as to another watch, is not its doing.
+            run.created_at < event.stored_at,
+            event.happened_at >= run.created_at - CLOCKS_DIFFER,
+            or_(is_working, event.happened_at <= func.coalesce(end, run.created_at) + INTERVAL),
+        )
+    )
+    return await db.scalar(worked.limit(1)) is not None
 
 
 async def _work(db: AsyncSession, run: m.AgentRun) -> _Work:

@@ -287,11 +287,18 @@ def without_owner(world: Org) -> None:
 
 def without_private(world: Org) -> None:
     """The work of somebody's own agent counts as that of any other."""
+    from oc8.world.watch import starting
+
+    behind = starting.own_runs_behind
 
     async def nobody(*_: Any) -> None:
         return None
 
-    world.monkeypatch.setattr("oc8.world.watch.starting._owner_of", nobody, raising=False)
+    async def whosever(db: Any, event_id: Any, _: Any) -> list[m.AgentRun]:
+        return [run for who in world.people.values() for run in await behind(db, event_id, who)]
+
+    world.monkeypatch.setattr(starting, "_owner_of", nobody)
+    world.monkeypatch.setattr(starting, "own_runs_behind", whosever)
 
 
 START_SWITCHES: Final[dict[StartGuard, Callable[[Org], None]]] = {

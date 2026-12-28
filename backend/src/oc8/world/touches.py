@@ -107,7 +107,7 @@ from oc8.data_rights.touched import (
 from oc8.db.lists import one_of
 from oc8.db.savepoints import contained, rolled_back_by, staged_inside
 from oc8.ids import uuid_or_none
-from oc8.models.core import DEPARTMENT_KIND_STANDARD
+from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 from oc8.runtime.states import TERMINAL
 from oc8.runtime.step_record import CHANGED_NOTHING_KEY
 from oc8.world.retention import KEPT_FOR
@@ -746,6 +746,10 @@ async def _changes(
     ]
 
 
+#: What a system says happened so long before a call may still come of it.
+CLOCKS_DIFFER: Final = dt.timedelta(minutes=1)
+
+
 async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.AgentRun]:
     """The runs that may be why the source told of this: they made the record, or changed
     it, about then, whichever connection they used. The clock of its system may differ, and
@@ -754,7 +758,6 @@ async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.Agent
     nearest only."""
     from oc8.world.sync import INTERVAL
 
-    before = dt.timedelta(minutes=1)
     touch, ref, source = m.WorldTouch, m.WorldRef, m.WorldSource
     through, run = aliased(m.WorldSource), aliased(m.AgentRun)
     told, other = m.WorldEvent, aliased(m.WorldEvent)
@@ -768,7 +771,7 @@ async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.Agent
         other.origin.startswith("source:"),
         (other.what == "created") == is_new,
         other.stored_at > run.created_at,
-        other.happened_at.between(touch.at - before, touch.at + INTERVAL),
+        other.happened_at.between(touch.at - CLOCKS_DIFFER, touch.at + INTERVAL),
         away(other.happened_at) < away(told.happened_at),
     )
     runs = (
@@ -790,12 +793,56 @@ async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.Agent
             touch.entity == ref.entity,
             touch.record_id == ref.record_id,
             touch.action == case((is_new, "created"), else_="changed"),
-            touch.at.between(told.happened_at - INTERVAL, told.happened_at + before),
+            touch.at.between(told.happened_at - INTERVAL, told.happened_at + CLOCKS_DIFFER),
             run.created_at < told.stored_at,
             not_(nearer),
         )
     )
     return (await db.scalars(select(m.AgentRun).where(m.AgentRun.id.in_(runs)))).all()
+
+
+async def own_runs_behind(
+    db: AsyncSession, event_id: uuid.UUID, owner_id: uuid.UUID
+) -> list[m.AgentRun]:
+    """`runs_behind` for the personal agents of a member, whose work is private and no touch:
+    by what each run itself keeps of its calls. For what tells its owner alone. Not a call
+    whose login was changed since, nor one that failed half way: nobody can be sure of it."""
+    from oc8.world.sync import INTERVAL
+
+    event = await db.get_one(m.WorldEvent, event_id)
+    ref = await db.get_one(m.WorldRef, event.ref_id)
+    source = await db.get_one(m.WorldSource, ref.source_id)
+    call, run = m.ToolInvocation, m.AgentRun
+    first, last = event.happened_at - INTERVAL, event.happened_at + CLOCKS_DIFFER
+    of_calls = select(call.task_id).where(call.created_at.between(first, last))
+    runs = await db.scalars(
+        select(run)
+        .join(m.Agent, m.Agent.id == run.agent_id)
+        .join(m.Department, m.Department.id == m.Agent.department_id)
+        .where(
+            m.Department.kind == DEPARTMENT_KIND_PERSONAL,
+            m.Department.owner_member_id == owner_id,
+            run.created_at < event.stored_at,
+            run.task_id.in_(of_calls),
+        )
+        .options(defer(run.messages))
+    )
+    found = runs.all()
+    if not found:
+        return []
+    systems = await _systems(db, source.tenant_id)
+    conns = {id_: conn for id_, conn in systems.items() if system_key(conn) == source.system_key}
+    what = "created" if event.what == "created" else "changed"
+    it = (source.target, ref.entity, ref.record_id, what)
+    return [
+        one
+        for one in found
+        if any(
+            (touch["target"], touch["entity"], touch["record_id"], touch["action"]) == it
+            and first <= touch["at"] <= last
+            for touch in await _kept_calls(db, one, conns)
+        )
+    ]
 
 
 async def with_all_behind(db: AsyncSession, run: m.AgentRun) -> list[m.AgentRun]:
@@ -1667,6 +1714,24 @@ async def _add_earlier(
 ) -> None:
     if not await _shared(db, run):
         return
+    touches = await _kept_calls(db, run, conns)
+    if not touches:
+        return
+    await db.execute(insert(m.WorldTouch), touches)
+    found = await db.execute(
+        _of_touches()
+        .with_only_columns(m.WorldRef)
+        .where(one_of(m.WorldTouch.id, [touch["id"] for touch in touches]))
+        .distinct(m.WorldRef.id)
+    )
+    await attach_history(db, list(found.scalars()))
+
+
+async def _kept_calls(
+    db: AsyncSession, run: m.AgentRun, conns: Mapping[uuid.UUID, m.McpConnection]
+) -> list[dict[str, Any]]:
+    """The records the run changed or made, by its own list of calls and what was stored of
+    their results, as touches that nobody has written."""
     listed = (run.context or {}).get("toolCalls")
     calls = [c for c in listed if isinstance(c, dict)] if isinstance(listed, list) else []
     stored = await db.scalars(
@@ -1701,16 +1766,7 @@ async def _add_earlier(
             continue
         for record in system.touched(system.real(kept.tool), arguments, kept.result):
             touches.append(_touch(run, conn, kept.account_id, place, *record, kept.created_at))
-    if not touches:
-        return
-    await db.execute(insert(m.WorldTouch), touches)
-    found = await db.execute(
-        _of_touches()
-        .with_only_columns(m.WorldRef)
-        .where(one_of(m.WorldTouch.id, [touch["id"] for touch in touches]))
-        .distinct(m.WorldRef.id)
-    )
-    await attach_history(db, list(found.scalars()))
+    return touches
 
 
 __all__ = [

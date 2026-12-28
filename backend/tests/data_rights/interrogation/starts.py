@@ -507,17 +507,19 @@ async def _own_of_another(o: Org) -> None:
     await tries(o, o.token("anna"), "GET", f"/runs/{one.id}/files")
 
 
-async def _annas_works(o: Org) -> tuple[Map, uuid.UUID]:
-    """Adam has Nora started. Anna's own agent is at work, by a watch of hers."""
+async def _annas_is_started(o: Org) -> tuple[Map, m.Agent, uuid.UUID]:
+    """Anna's own agent, by a watch of hers, at this ticket. Then Adam has Nora started at
+    each that is new or changes."""
     pia = await o.agent("Pia", o.finance)
-    chart, _ = await begins(o, o.nora, "contacts", "support")
+    chart = await drawn(o, "contacts", "support")
     await _belongs_to(o, "anna", pia)
-    async with o.db() as db:
-        of = {"tenant_id": o.tenant, "agent_id": pia.id, "source": "event", "state": "running"}
-        works = m.AgentRun(context={THING_KEY: str(uuid.uuid4())}, says_private_words=True, **of)
-        db.add(works)
-        await db.flush()
-        return chart, works.id
+    await has_role(o, "anna", *_STARTS_BY_HAND)
+    await makes(o, pia, "anna")
+    ticket = await chart.ref("T0", TICKET)
+    await happens(chart, ticket)
+    await _queued(o)
+    await makes(o, o.nora, events=(NEW, MOVED))
+    return chart, pia, ticket
 
 
 async def _starts_all_the_same(o: Org) -> None:
@@ -531,17 +533,22 @@ async def _starts_all_the_same(o: Org) -> None:
 @attempt("start-held-up-by-a-colleagues-own-agent", "adam", "start-private")
 async def _held_up(o: Org) -> None:
     """He finds no such run, and the time of his start would tell that there is one."""
-    chart, _ = await _annas_works(o)
+    chart, _, _ = await _annas_is_started(o)
     await happens(chart, await chart.ref("T1", TICKET))
     await _starts_all_the_same(o)
 
 
 @attempt("start-by-what-a-colleagues-own-agent-did", "adam", "start-private")
 async def _her_agents_doing(o: Org) -> None:
-    """That it starts nothing would tell that a watch had the ticket made."""
-    chart, works = await _annas_works(o)
-    await _made_by(o, chart, works, "T1")
-    await o.w.change(m.AgentRun, works, state="done")
+    """That it starts nothing would tell that a watch had the ticket changed."""
+    chart, pia, ticket = await _annas_is_started(o)
+    async with o.db() as db:
+        record = int((await db.get_one(m.WorldRef, ticket)).record_id)
+    change = {"model": TICKET, "record_id": record, "values": {"stage_id": 2}}
+    o.model.will(pia.id, [("update_record", change)])
+    await o.work()
+    assert [call.tool for call in o.source.calls] == ["update_record"]
+    await happens(chart, ticket, "status_changed")
     await _starts_all_the_same(o)
 
 

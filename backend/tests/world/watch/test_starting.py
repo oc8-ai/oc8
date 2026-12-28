@@ -21,7 +21,7 @@ from oc8.connections.acting import resolve_acting_person
 from oc8.connections.causal import DECISION_OF_KEY
 from oc8.copilot.capabilities import also_active_trigger_kinds
 from oc8.copilot.profile import offboard_member
-from oc8.data_rights.asker import AUTOMATIC, resolve_asker
+from oc8.data_rights.asker import AUTOMATIC, UNIDENTIFIED, Asker, resolve_asker
 from oc8.data_rights.touched import entries_of, is_unasked, run_entries, told_from_outside
 from oc8.db.session import bind_member, bind_watch_matcher
 from oc8.modelrouter.subscription_guard import SUBSCRIPTION_CREDENTIAL_TYPE
@@ -700,26 +700,19 @@ async def test_only_what_may_come_of_a_run_at_work_waits_for_it(
     assert [run.context[THING_KEY] for run in started] == ([] if waits else [str(ticket)])
 
 
-@pytest.mark.parametrize(("owner", "counts"), [("adam", True), ("anna", False)])
-async def test_work_of_a_personal_agent_counts_for_its_owner_alone(
-    o: Org, owner: str, counts: bool
-) -> None:
-    """Adam watches. Neither the time of a start nor its absence tells him of a run he does
-    not find; his own agent and Nora do not start each other."""
-    chart = await _chart(o)
-    await _made(o, o.nora)
-    pia = await _own_agent(o, owner)
-    context = {"task": "x", THING_KEY: str(uuid.uuid4())}
-    run = await _run_of(o, pia, "running", source="event", context=context)
+async def test_a_personal_agent_at_work_is_waited_for_by_its_owner_alone(o: Org) -> None:
+    """The time of a start tells Adam nothing of a run he does not find."""
+    chart, pia, _ = await _bens(o)
     first = await _happens(chart)
     await _looks(o)
-    assert (str(first) in await _things(o)) is not counts
-    async with o.db() as db:
-        await db.execute(update(m.AgentRun).values(state="done"))
+    [run] = await _runs(o)
+    assert (run.agent_id, run.state) == (pia.id, "queued")
+    await _made(o, o.nora)
+    await _made(o, pia, "ben")
     second = await _happens(chart, "T2")
-    await _touch(o, chart, second, run, "created")
     await _looks(o)
-    assert (str(second) in await _things(o)) is not counts
+    assert sorted(await _things(o)) == sorted([str(first), str(second)])
+    assert {run.agent_id for run in await _runs(o)} == {pia.id, o.nora.id}
 
 
 async def test_who_is_at_work_is_looked_up_once_for_all(
@@ -1353,6 +1346,143 @@ async def test_such_a_run_takes_no_place_of_its_owner(
     await _looks(o)
     await o.work()
     assert (None, pia.id) in asked and o.people["ben"] not in {who for who, _ in asked}
+
+
+def _writes(record: int, tool: str = "update_record") -> list[Any]:
+    call = {"model": "helpdesk.ticket", "record_id": record, "values": {"stage_id": 2}}
+    return [(tool, call)]
+
+
+async def _number(o: Org, ref: uuid.UUID) -> int:
+    async with o.db() as db:
+        return int((await db.get_one(m.WorldRef, ref)).record_id)
+
+
+async def _watches_changes(o: Org) -> tuple[Map, m.Agent, uuid.UUID, dict[str, Any]]:
+    """Ben's own agent is started at each change of a ticket, and one was changed."""
+    chart = await _chart(o)
+    pia = await _with_the_system(o, "ben")
+    await _is(o, "ben", "operator")
+    o.roles["ben"] = "operator"
+    made = await _made(o, pia, "ben", events=[CHANGED])
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
+    return chart, pia, ticket, made
+
+
+async def _pia_works(o: Org, chart: Map, ticket: uuid.UUID, *turns: Any) -> None:
+    """She is started, and does this; her changes are told by the system afterwards."""
+    before = len(await _runs(o))
+    await _changes(chart, ticket, minutes=2)
+    await _looks(o)
+    assert len(await _runs(o)) == before + 1
+    calls = len(o.source.calls)
+    await o.work()
+    assert len(o.source.calls) == calls + len(turns)
+    assert await _touches(o) == [], "nobody else is told"
+
+
+@pytest.mark.parametrize("watches", [1, 2])
+async def test_the_change_of_an_agent_of_ones_own_does_not_start_it(o: Org, watches: int) -> None:
+    chart, pia, ticket, _ = await _watches_changes(o)
+    o.model.will(pia.id, _writes(await _number(o, ticket)))
+    await _pia_works(o, chart, ticket, 1)
+    if watches == 2:
+        await _made(o, pia, "ben", events=[CHANGED])
+    await _changes(chart, ticket)
+    await _looks(o)
+    assert len(await _runs(o)) == 1
+    assert all(hit.told_at is not None for hit in await _hits(o)), "none waits"
+    # Neither the next one of a person much later, nor one at another entry, is hers.
+    await _changes(chart, ticket, minutes=-6)
+    other = await chart.ref("T2", "helpdesk.ticket", is_open=True)
+    await _changes(chart, other)
+    await _looks(o)
+    assert len(await _runs(o)) == 1 + 2 * watches
+
+
+async def test_whatever_happens_where_it_works_counts_as_its_doing(o: Org) -> None:
+    """Also what its calls do not say. Of another entry only they do."""
+    chart, _, ticket, _ = await _watches_changes(o)
+    await _pia_works(o, chart, ticket)
+    other = await chart.ref("T2", "helpdesk.ticket", is_open=True)
+    for one in (ticket, other):
+        await _changes(chart, one)
+    await _looks(o)
+    assert await _things(o) == [str(ticket), str(other)]
+
+
+async def test_nor_does_its_change_of_another_entry(o: Org) -> None:
+    chart, pia, ticket, _ = await _watches_changes(o)
+    other = await chart.ref("T2", "helpdesk.ticket", is_open=True)
+    o.model.will(pia.id, _writes(await _number(o, other)))
+    await _pia_works(o, chart, ticket, 1)
+    await _changes(chart, other)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+
+
+async def test_nor_what_it_had_another_of_them_do(o: Org) -> None:
+    chart, pia, ticket, _ = await _watches_changes(o)
+    async with o.db() as db:
+        team = (await db.get_one(m.Agent, pia.id)).department_id
+    ole = await o.agent("Ole", team)
+    await o.leads(pia)
+    other = await chart.ref("T2", "helpdesk.ticket", is_open=True)
+    task = {"agent_id": str(ole.id), "task_text": "Close the other one."}
+    o.model.will(pia.id, [("delegate_task", task)])
+    o.model.will(ole.id, _writes(await _number(o, other)))
+    await _pia_works(o, chart, ticket, 1)
+    await _changes(chart, other)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+
+
+async def test_what_a_colleagues_own_agent_changed_starts_mine(o: Org) -> None:
+    """Else the absence of a start would tell that a watch had it done."""
+    chart, pia, ticket, _ = await _watches_changes(o)
+    o.model.will(pia.id, _writes(await _number(o, ticket)))
+    await _pia_works(o, chart, ticket, 1)
+    await _made(o, o.nora, events=[CHANGED])
+    await _changes(chart, ticket)
+    await _looks(o)
+    assert [run.agent_id for run in await _runs(o)] == [pia.id, o.nora.id]
+
+
+async def test_two_watches_at_one_event_both_start_the_agent(o: Org) -> None:
+    """What was there before it began is not its doing."""
+    chart, pia, ticket, _ = await _watches_changes(o)
+    await _made(o, pia, "ben", events=[CHANGED])
+    await _changes(chart, ticket)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)] * 2
+
+
+async def test_what_happens_while_it_waits_for_its_owner_is_not_its_doing(o: Org) -> None:
+    """For days, maybe: it does nothing then."""
+    chart, _, ticket, _ = await _watches_changes(o)
+    await _pia_works(o, chart, ticket)
+    [run] = await _runs(o)
+    ago = func.now() - dt.timedelta(minutes=30)
+    await _change(o, m.AgentRun, run.id, state="waiting_for_approval", created_at=ago)
+    async with o.db() as db:
+        late = m.RunStateTransition.at - dt.timedelta(minutes=29)
+        await db.execute(update(m.RunStateTransition).values(at=late))
+    await _changes(chart, ticket)
+    await _looks(o)
+    assert len(await _runs(o)) == 2
+
+
+async def test_once_somebody_else_wrote_into_it_the_owners_sight_is_gone(o: Org) -> None:
+    chart, pia, _ = await _bens(o)
+    await _happens(chart)
+    await _looks(o)
+    [run] = await _runs(o)
+    async with o.db() as db:
+        row, agent = await db.get_one(m.AgentRun, run.id), await db.get_one(m.Agent, pia.id)
+        ben = Asker("person", o.people["ben"])
+        assert await sight_of_run(db, row, agent, AUTOMATIC) == ben
+        for asker in (Asker("person", o.people["anna"]), UNIDENTIFIED):
+            assert await sight_of_run(db, row, agent, asker) == asker
 
 
 async def test_who_reads_what_an_agent_of_ones_own_did(o: Org) -> None:
