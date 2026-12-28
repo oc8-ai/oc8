@@ -768,7 +768,7 @@ async def keeps_a_lesson(o: Org, firm: uuid.UUID) -> None:
     await o.asks("ben", _look(firm))
     run = await o.one(m.AgentRun)
     desk: Any = SimpleNamespace(world=o.w, monkeypatch=o.monkeypatch)
-    _, lesson = await _reflects(desk, run.id, _SAYS)
+    _, lesson = await _reflects(desk, run.id, _SAYS, reason=None)
     assert MARKER in lesson.content
 
 
