@@ -195,6 +195,26 @@ class Met:
     name: Name
 
 
+def systems_of(sight: WorldSight, on: WatchOn) -> frozenset[uuid.UUID]:
+    """The sources of their own login that may know something a hit of the watch rests on:
+    they have records of its kinds. That hangs on what the watch says alone, never on what
+    there is: else it would tell of hidden records which systems are asked."""
+    kinds = {of for of, _ in on.events} | {on.list_kind, on.link_kind} - {None}
+    if on.record_ref is not None:
+        place, entity = on.record_ref[:2], on.record_ref[2]
+        own = [one for id_, one in sight.own.items() if sight.places[id_] == place]
+        decls = [one.world.entities[entity] for one in own if entity in one.world.entities]
+        # Of one that no login of theirs reads it is not known here what it is.
+        kinds |= decls[0].kinds if decls else {*FURTHER}
+    if on.list_kind is not None and on.link_kind is not None:
+        kinds |= {*FURTHER}
+    return frozenset(
+        id_
+        for id_, one in sight.own.items()
+        if any(one.world.entities[entity].kinds & kinds for entity in one.kinds)
+    )
+
+
 @dataclass(frozen=True)
 class Shown:
     """What a member sees: what releases show them, and `theirs`, which their own login
@@ -212,6 +232,11 @@ class Shown:
     #: Their own login shows more than was read, so that of a hit that does not hold nobody
     #: knows whether it would: "unknown", as with a system that is silent.
     is_cut: bool = False
+
+    def is_unsure_of(self, on: WatchOn) -> bool:
+        """Whether a hit of this watch that does not hold might, had all answered that may
+        know of it. Another system that is silent says nothing of it."""
+        return self.is_cut or not self.sight.asking.silent.isdisjoint(systems_of(self.sight, on))
 
     def where(self, ref: Any) -> ColumnElement[bool]:
         return or_(visible(self.sight, ref), one_of(ref.id, self.theirs))
@@ -534,7 +559,7 @@ async def met(
                 for link, witness, name in witnesses.get((place.holder, one.kind, one.is_open), ())
                 if name not in itself[one]
             ]
-            for place in sorted(some, key=lambda place: _is_doubtful(place, one))
+            for place in some
         ]
         ways = _in_turns(by_place) if shown is not None else chain.from_iterable(by_place)
         if every_way:
@@ -549,13 +574,6 @@ async def met(
         if kept:
             found[one] = kept
     return found
-
-
-def _is_doubtful(place: Place, one: Condition) -> bool:
-    """It is only maybe one thing with what is asked about, or with what is on the way."""
-    if place.link is None:
-        return place.holder not in one.at
-    return place.start not in one.at or place.holder != place.beyond
 
 
 def _in_turns(by_place: Sequence[Sequence[Met]]) -> Iterator[Met]:
@@ -652,5 +670,6 @@ __all__ = [
     "linked",
     "met",
     "named",
+    "systems_of",
     "things",
 ]

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from dataclasses import replace
 from itertools import pairwise
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.agent import mcp_pool
 from oc8.db.session import bind_watch_matcher
 from oc8.world.read import history, visible_refs
 from oc8.world.sight import SeenRef
@@ -860,3 +862,60 @@ async def test_a_slow_system_can_answer(watching: Watching, chart: Chart) -> Non
         assert len(sight.own) == 2
         assert not sight.silent
     assert isinstance(told, SeenRef)
+
+
+@pytest.mark.usefixtures("redis_url")
+@pytest.mark.parametrize("hides", [False, True])
+@pytest.mark.parametrize("what", ["thing", "list"])
+async def test_an_unrelated_system_that_is_dead_leaves_no_doubt(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch, what: str, hides: bool
+) -> None:
+    """It has nothing the watch is about, so it is not even asked, whatever there is that
+    they do not see. One that has is asked, and its silence leaves the answer open."""
+    await chart.on("desk")
+    company, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    await chart.link(ticket, company, "concerns")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    login = await chart.acme.credential(owner=anna)
+    await chart.acme.change(m.Credential, login, credential_type="desk_login")
+    order = await chart.ref("S1", ORDER, is_open=True)
+    await chart.link(order, company, "concerns")
+    if hides:
+        there = await chart.ref("Solar21", system="desk")
+        await chart.said(company, there)
+        await chart.opens(company, ticket)
+    else:
+        await chart.opens(company, ticket, order)
+    on = await watching.on(
+        company if what == "thing" else "ticket", MADE, link_kind="order", link_open=True
+    )
+    watch, event = await _watch((watching, on, await watching.happens(ticket, "created")))
+    dead, real, tried = chart.connections["desk"], mcp_pool.call, list[uuid.UUID]()
+
+    async def call(connection_id: uuid.UUID, **asked: Any) -> str:
+        if connection_id == dead:
+            tried.append(connection_id)
+            raise ConnectionError
+        return await real(connection_id, **asked)
+
+    monkeypatch.setattr(mcp_pool, "call", call)
+    desk = chart.sources["desk"]
+    for kinds, is_related in ((("account.move",), False), (("sale.order",), True)):
+        await chart.forget()
+        tried.clear()
+        async with chart.asks(anna) as (db, sight):
+            own = {**sight.own, desk: replace(sight.own[desk], kinds=kinds)}
+            shown = await shown_to(db, replace(sight, own=own), [watch], [(watch, event)])
+            [asked] = await needed(db, sight.tenant_id, [(watch, event)], shown=shown)
+            assert asked is not None
+            seen = await visible_refs(db, shown.sight, asked.refs())
+            things = await judged(db, shown.sight, [seen[id_] for id_ in seen])
+            whole = {id_: {one.id for one in things.thing(id_)} for id_ in seen}
+            assert asked.holds(seen, lambda a, b, of=whole: b in of.get(a, ())) is not hides
+            assert shown.is_unsure_of(watch) is is_related
+            assert (sight.silent != frozenset(), bool(tried)) == (is_related, is_related)
+        # Another watch in the same question that has nothing to do with it.
+        assert not shown.is_unsure_of(
+            WatchOn("list", (("ticket", "created"),), watch.since, list_kind="ticket")
+        )

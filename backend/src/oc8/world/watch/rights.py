@@ -25,7 +25,7 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from sqlalchemy import select, text
@@ -47,6 +47,7 @@ from oc8.world.watch.around import (
     condition_of,
     met,
     named,
+    systems_of,
     things,
 )
 from oc8.world.watch.contract import WatchOn
@@ -155,7 +156,11 @@ async def shown_to(
     asked about, whether anything fits them or not. How often the systems are asked hangs on
     these alone, and without a login of their own none is. What the database is asked hangs
     on what they see besides: a hit they may not know of, by its record or by what the event
-    holds, is here as if it were none. `db` must not have written anything."""
+    holds, is here as if it were none. `db` must not have written anything.
+
+    Only the systems are asked that have the kinds the watches are about. All further
+    questions about these hits go by `Shown.sight`, which knows no others: else one that is
+    dead would hold up and put in doubt what has nothing to do with it."""
     conditions = [on for on in ons if on.link_kind is not None]
     lists = any(on.list_kind is not None for on in conditions)
     # Seen; what is one thing, what names them and maybe the open ones, once more for a list;
@@ -164,7 +169,9 @@ async def shown_to(
     sight.asking.steps = 1 + (rounds * (STEPS + 2) or STEPS) + 1 + STEPS
     # As a path, and for the same reason.
     sight.asking.within_s = read.PATH_WITHIN_S
+    asks = frozenset[uuid.UUID]().union(*(systems_of(sight, on) for on in ons))
     readable = await read.readable_events(db, sight, {id_ for _, id_ in hits})
+    sight = replace(sight, own={id_: own for id_, own in sight.own.items() if id_ in asks})
     events = await _events(db, sight.tenant_id, readable)
     things_ = {on.record_ref for on in ons if on.record_ref is not None}
     at = await named(db, sight.tenant_id, things_ | {one.name for one in events.values()})
