@@ -491,6 +491,9 @@ overdue or did *not* happen. Your own mails, appointments and chats cannot be wa
 **End** removes a watch with all it has found. If you may no longer look at the
 overview, you find them through your notification settings and can still end them.
 
+In the web chat, Oscar can list your watches and prepare a new one or the end of one:
+he shows a card, and nothing starts or ends until you press the button on it.
+
 ### When you are told
 
 - **The notice says only that something is new**, not what and not where. It leads to
@@ -529,14 +532,19 @@ Instead of telling you, a watch can start an agent with a task you write.
   own personal agents, and for administrators and department managers those they look
   after. Not Oscar, and no agent whose model runs on a subscription that only a person
   may start.
+- **You need a role given to you in oc8 itself**, under [Users](ui/users.md). Rights that
+  come only from your sign-in do not count, because nobody is signed in when the agent
+  starts. If you have none, an administrator can give you one there.
 - **Both you and the agent must be allowed to see what happened.** Your own login does not
   count for this, not even with a tick. If the agent may not see it, it does not start: you
   get one notice, and the watch says that the agent finds nothing.
-- **The agent's department can read your task**, and sees that the agent was started.
+- **Whoever may read the agent's runs reads your task in your own words**, and sees that
+  the agent was started. They are not told who watches, nor what.
 - Several changes to one entry that wait together start it once. A watch starts it **at
   most ten times an hour**. More waits its turn, for a day at the longest.
 - What the agent changes does not start it again, and neither does what another agent does
-  that a watch started. While such an agent works, a start can wait for up to half an hour.
+  that a watch started. While such an agent works, a start can wait for up to half an hour,
+  and what a person changes at the same entry just then may not start one either.
 - Your rights are asked again at every start. **If the agent is paused, or you may no longer
   start it**, the watch says so. What happens meanwhile is not caught up.
 
