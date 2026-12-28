@@ -245,8 +245,9 @@ def without_steps(world: Org) -> None:
 
 
 def without_house(world: Org) -> None:
-    """A run that the map told of colleagues says something else, which limits nobody."""
-    world.monkeypatch.setattr("oc8.world.read.COLLEAGUES", PRIVATE_WORDS)
+    """A run that was told of colleagues says something else, which limits nobody."""
+    for told_by in ("world.read", "runtime.approval_resume", "data_rights.touched"):
+        world.monkeypatch.setattr(f"oc8.{told_by}.COLLEAGUES", PRIVATE_WORDS)
 
 
 SHARING_SWITCHES: Final[dict[SharingGuard, Callable[[Org], None]]] = {

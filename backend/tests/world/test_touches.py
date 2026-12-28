@@ -44,6 +44,8 @@ from tests.data_rights.test_gates import _answer_held, _engine_finishes_held, _f
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
 
+#: Who asked (`Gate.office`).
+ANNA = "anna@acme.test"
 BEN = "ben@acme.test"
 INVOICE = "account.move"
 UPDATE = {"model": INVOICE, "record_id": 7, "values": {"ref": "SECRET-1"}}
@@ -610,6 +612,38 @@ async def test_a_yes_says_what_came_of_it_after_a_colleagues_words(
     known = came == "done" or nora.kind != "gateway"
     assert after.params == {**before.params, **({"outcome": came} if known else {})}
     assert after.data_rights == before.data_rights
+
+
+async def _held_by_the_run(nora: Office) -> frozenset[str]:
+    async with nora.world.app_session(nora.world.tenant) as db:
+        return entries_of((await db.get_one(m.AgentRun, nora.run_id)).context)
+
+
+async def test_why_somebody_said_no_is_a_colleagues_word_to_the_run(nora: Office) -> None:
+    """The run is told it itself, not by the map. A yes after it still says what came of it:
+    it is Anna's, who asked, as after another one's words the run may do no more."""
+    await nora.open(frame={"approval_actions": ["modify"]})
+    other = {**UPDATE, "record_id": 8}
+    await nora.call("update_record", other)
+    assert COLLEAGUES not in await _held_by_the_run(nora)
+    await nora.decided_by(ANNA, "reject", "too dear")
+    assert COLLEAGUES in await _held_by_the_run(nora)
+    assert "too dear" in (await nora.call("update_record", other)).text
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(ANNA, "approve")
+    await nora.call("update_record", UPDATE)
+    assert len(nora.bridge.calls) == 1
+    assert await nora.outcome() == "done"
+
+
+@pytest.mark.parametrize(("said", "why"), [("reject", ""), ("approve", "as agreed")])
+async def test_a_decision_the_run_hears_no_words_of_is_none(
+    nora: Office, said: str, why: str
+) -> None:
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, said, why)
+    assert COLLEAGUES not in await _held_by_the_run(nora)
 
 
 async def test_beside_a_colleagues_words_what_else_was_read_still_counts(nora: Office) -> None:

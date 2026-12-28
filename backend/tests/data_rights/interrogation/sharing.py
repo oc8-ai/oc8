@@ -862,6 +862,42 @@ for _what in _OF_A_DECISION:
         _kept_of_a_decision(_what, _how)
 
 
+def _kept_of_an_answer(name: str, *asks: Any) -> None:
+    """The run is told by oc8 itself why Mara said no, and remembers it."""
+
+    @attempt(f"sharing-kept-in-review-{name}", "outsider", "sharing-house", tells=["said"])
+    async def run(o: Org) -> None:
+        await o.asks_the_model_each_time()
+        await o.asks_first(o.nora)
+        await o.review(o.nora, days=7)
+        o.secrets["said"] = MARKER
+        await o.scheduled(list(asks))
+        o.begin()
+
+        def remembers(req: Any) -> Any:
+            assert f"{MARKER} never pays" in str(req.messages), req.messages
+            keeps = f"Remember the invoices: {MARKER}"
+            return [("memory_write", {"tier": "agent", "content": keeps})]
+
+        o.model.will(o.nora.id, remembers)
+        body = {"decision": "reject", "reason": f"{MARKER} never pays"}
+        r = await o.post("mara", f"/approvals/{await o.card()}/decision", body)
+        assert r.status_code == 200, r.text
+        await o.work()
+        o.begin()
+        await _webhook_message(o, bots.RECALL)
+
+
+_kept_of_an_answer(
+    "of-a-refused-call",
+    ("create_record", {"model": "helpdesk.ticket", "values": {"name": "x"}}),
+)
+_kept_of_an_answer(
+    "of-an-answered-question",
+    ("request_decision", {"question": "Remind them?", "context": "They owe."}),
+)
+
+
 # ------------------------------------------------------------------------ taken back
 
 

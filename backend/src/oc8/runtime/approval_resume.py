@@ -19,7 +19,7 @@ from oc8.approvals.repo import HELD_ON_NAME, department_after_person
 from oc8.authz.pdp import Decision, Effect
 from oc8.data_rights.asker import end_persons_part, record_text_author
 from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
-from oc8.data_rights.touched import take_over_private_words
+from oc8.data_rights.touched import COLLEAGUES, take_over, take_over_private_words
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.identity import OrgMember
@@ -333,6 +333,9 @@ async def resolve_tool_approval(
         await merge_context(db, run, ended)
     if PRIVATE_WORDS_KEY in approval.payload:
         await take_over_private_words(db, run)
+    if (decision == "reject" and words) or edited_arguments is not None:
+        # The model is told who it was, and why (`rejection_text`).
+        await take_over(db, run, {COLLEAGUES})
 
     tool = str(approval.payload.get("tool", ""))
     arguments = approval.payload.get("arguments") or {}
