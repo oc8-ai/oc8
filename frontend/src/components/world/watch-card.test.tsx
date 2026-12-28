@@ -59,8 +59,10 @@ beforeEach(() => {
   });
 });
 
-function show(props: Record<string, unknown>) {
-  const root = createRootRoute({ component: () => <WatchCard props={props} /> });
+function show(...cards: Record<string, unknown>[]) {
+  const root = createRootRoute({
+    component: () => cards.map((props, n) => <WatchCard key={n} props={props} />),
+  });
   const router = createRouter({ routeTree: root, history: createMemoryHistory() });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -105,6 +107,23 @@ describe("the card of a watch", () => {
     show(NEW);
     expect(await screen.findByText(/oc8 is watching this now/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("no longer says it is watched once it was ended elsewhere", async () => {
+    show(NEW, { do: "end", watchId: W1 });
+    post.mockImplementation(() => {
+      watches = [watch()];
+      return Promise.resolve(watch());
+    });
+    remove.mockImplementation(() => {
+      watches = [];
+      return Promise.resolve();
+    });
+    fireEvent.click(await ready("Start watching"));
+    fireEvent.click(await ready("End this watch"));
+    expect(await screen.findByText(/The watch from here has ended/)).toBeInTheDocument();
+    expect(screen.queryByText(/oc8 is watching this now/)).toBeNull();
+    await ready("Start watching");
   });
 
   it("takes another one for another one", async () => {

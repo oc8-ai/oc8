@@ -4315,7 +4315,8 @@ class WorldWatchCreateDTO(CamelModel):
     link: WorldWatchLinkDTO | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
     own_login: bool = False
-    #: The agent to start, and what it is told, which its department reads.
+    #: The agent to start, and what it is told, which whoever may read its
+    #: runs reads.
     agent_id: uuid.UUID | None = None
     task: str | None = Field(default=None, min_length=1)
 

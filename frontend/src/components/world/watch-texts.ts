@@ -203,10 +203,15 @@ export function restsText(why: NonNullable<WorldWatch["agentRests"]>, t: T): str
           "It starts nothing right now, because the agent is paused.",
           "Gerade startet sie nichts, weil der Agent pausiert ist.",
         )
-      : t(
-          "It starts nothing right now, because you may no longer have this agent started by itself.",
-          "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst.",
-        );
+      : why === "only_by_hand"
+        ? t(
+            "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it.",
+            "Gerade startet sie nichts, weil das Abo, über das das Modell des Agenten läuft, nur einen Start durch einen Menschen erlaubt.",
+          )
+        : t(
+            "It starts nothing right now, because you may no longer have this agent started by itself.",
+            "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst.",
+          );
   const later = t(
     "What happens meanwhile is not caught up.",
     "Was inzwischen passiert, wird nicht nachgeholt.",

@@ -171,7 +171,8 @@ async def _at_a_place(
         place = await place_of(db, sight, wanted.ref_id, wanted.list_kind)
         if place is None:
             return None
-        made_from = read.everything(sight)
+        # Of a new one as of those there are: what they watch is nobody else's business.
+        made_from = _marks(sight) if creates else read.everything(sight)
         head: dict[str, Any] = {}
         if place.spot is not None:
             head = {"on": _thing(place.spot.card)}

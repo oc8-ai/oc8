@@ -268,8 +268,8 @@ export function WatchDialog({
                 <WhatToDo value={task} onChange={setTask} />
                 <Note>
                   {t(
-                    "The agent's department can read this task. The agent only starts if both of you may see the entry.",
-                    "Die Abteilung des Agenten kann diesen Auftrag lesen. Der Agent startet nur, wenn ihr beide den Eintrag sehen dürft.",
+                    "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry.",
+                    "Wer die Läufe dieses Agenten lesen darf, kann diesen Auftrag lesen. Der Agent startet nur, wenn ihr beide den Eintrag sehen dürft.",
                   )}
                 </Note>
               </div>

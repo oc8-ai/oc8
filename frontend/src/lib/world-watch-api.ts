@@ -55,7 +55,7 @@ export interface WorldWatch {
    *  starts none. */
   agentFinds: boolean | null;
   /** Why it starts nothing now. What happens meanwhile is not caught up. */
-  agentRests: "not_allowed" | "paused" | null;
+  agentRests: "not_allowed" | "only_by_hand" | "paused" | null;
 }
 
 /** At one thing or on one list. It tells them, or starts an agent. */

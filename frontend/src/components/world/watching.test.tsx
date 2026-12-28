@@ -889,7 +889,7 @@ describe("a watch that starts an agent", () => {
     expect(dialog).not.toHaveTextContent("department");
     await chooseAgent();
     expect(await screen.findByRole("combobox", { name: "Agent" })).toHaveValue("a1");
-    expect(dialog).toHaveTextContent("The agent's department can read this task.");
+    expect(dialog).toHaveTextContent("Whoever may read this agent's runs can read this task.");
     expect(screen.queryByRole("checkbox", { name: /own login/ })).toBeNull();
     fireEvent.click(save());
     expect(made()).toHaveLength(0);
@@ -1331,6 +1331,16 @@ describe("my watches", () => {
       "en",
       "not_allowed",
       "It starts nothing right now, because you may no longer have this agent started by itself.",
+    ],
+    [
+      "en",
+      "only_by_hand",
+      "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it.",
+    ],
+    [
+      "de",
+      "only_by_hand",
+      "Gerade startet sie nichts, weil das Abo, über das das Modell des Agenten läuft, nur einen Start durch einen Menschen erlaubt.",
     ],
     ["de", "paused", "Gerade startet sie nichts, weil der Agent pausiert ist."],
     [

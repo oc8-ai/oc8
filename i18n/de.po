@@ -6721,3 +6721,36 @@ msgstr "„{what}“ lässt sich nicht mehr als Bedingung wählen."
 
 msgid "That it is open can no longer be a condition. Untick it to go on."
 msgstr "Dass das offen ist, geht nicht mehr als Bedingung. Nimm das Häkchen weg, dann geht es weiter."
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
+msgstr "Wer die Läufe dieses Agenten lesen darf, kann diesen Auftrag lesen. Der Agent startet nur, wenn ihr beide den Eintrag sehen dürft."
+
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr "Gerade startet sie nichts, weil das Abo, über das das Modell des Agenten läuft, nur einen Start durch einen Menschen erlaubt."
+
+msgid "The watch from here has ended."
+msgstr "Die Beobachtung von hier ist beendet."
+
+msgid "End a watch"
+msgstr "Beobachtung beenden"
+
+msgid "End this watch"
+msgstr "Beobachtung beenden"
+
+msgid "New watch"
+msgstr "Neue Beobachtung"
+
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr "Sie startet den Agenten dann nicht mehr und steht nicht mehr unter deinen Beobachtungen."
+
+msgid "You are then no longer told, and what it has found is gone."
+msgstr "Du bekommst dann nicht mehr Bescheid, und was sie gefunden hat, ist weg."
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
+msgstr "oc8 sagt dir dann Bescheid. Neues kann etwa zehn Minuten brauchen, und du erfährst nur, was du dann sehen darfst."
+
+msgid "Looked at what you watch"
+msgstr "Nachgesehen, was du beobachtest"
+
+msgid "Looking at what you watch"
+msgstr "Sieht nach, was du beobachtest"

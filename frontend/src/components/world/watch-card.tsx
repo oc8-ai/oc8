@@ -120,7 +120,13 @@ function NewCard({ wanted, on, title }: { wanted: Wanted; on: Watched["on"]; tit
   const watches = useWorldWatches();
   const make = useNewWatch();
   const isOnItsWay = useRef(false);
-  const there = watches.data?.find((one) => isThere(wanted, one)) ?? make.data;
+  const made = make.data;
+  // What the list says counts, once it was read after the button was pressed.
+  const isListed = made !== undefined && watches.dataUpdatedAt >= make.submittedAt;
+  const there =
+    watches.data?.find(
+      (one) => isThere(wanted, one) || (one.id === made?.id && one.state !== "ended"),
+    ) ?? (isListed ? undefined : made);
   // Until that is known, a second one could be made unawares.
   const isKnown = watches.isSuccess;
   const start = async () => {
@@ -147,6 +153,11 @@ function NewCard({ wanted, on, title }: { wanted: Wanted; on: Watched["on"]; tit
         </p>
       ) : (
         <>
+          {made && (
+            <p role="status" className="text-xs">
+              {t("The watch from here has ended.", "Die Beobachtung von hier ist beendet.")}
+            </p>
+          )}
           <Note>
             {t(
               "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then.",

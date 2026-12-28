@@ -3978,3 +3978,36 @@ msgstr "“{what}” kan ikke længere vælges som betingelse."
 
 msgid "That it is open can no longer be a condition. Untick it to go on."
 msgstr "At det er åbent, kan ikke længere være en betingelse. Fjern fluebenet for at fortsætte."
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
+msgstr "Den, der må læse denne agents kørsler, kan læse denne opgave. Agenten starter kun, hvis I begge må se posten."
+
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr "Den starter ikke noget lige nu, fordi det abonnement, agentens model kører på, kun tillader, at et menneske starter den."
+
+msgid "The watch from here has ended."
+msgstr "Overvågningen herfra er afsluttet."
+
+msgid "End a watch"
+msgstr "Afslut en overvågning"
+
+msgid "End this watch"
+msgstr "Afslut denne overvågning"
+
+msgid "New watch"
+msgstr "Ny overvågning"
+
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr "Den starter så ikke længere agenten og står ikke længere blandt dine overvågninger."
+
+msgid "You are then no longer told, and what it has found is gone."
+msgstr "Du får så ikke længere besked, og det, den har fundet, er væk."
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
+msgstr "oc8 giver dig så besked. Nyt kan være omkring ti minutter undervejs, og du får kun besked om det, du må se på det tidspunkt."
+
+msgid "Looked at what you watch"
+msgstr "Så på, hvad du overvåger"
+
+msgid "Looking at what you watch"
+msgstr "Ser på, hvad du overvåger"

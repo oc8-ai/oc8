@@ -3,6 +3,7 @@ starts or ends a watch, with the button on it and so by the page's own way."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -40,7 +41,7 @@ from tests.world.test_tools import (
     _run_of,
 )
 from tests.world.watch.fleet import fleet
-from tests.world.watch.test_store import NEW, _made, _make, _mine, _rows
+from tests.world.watch.test_store import MOVED, NEW, _made, _make, _mine, _rows
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -210,6 +211,20 @@ async def test_the_card_comes_in_every_runtime(chart: Chart) -> None:
         assert card["component_key"] == CARD
 
 
+async def test_two_cards_at_the_same_moment_are_both_kept(chart: Chart) -> None:
+    """A command line runtime may call twice at once."""
+    anna, oscar = await chart.person("anna", "support"), await _oscar(chart)
+    run_id = await _run_of(chart, oscar, anna)
+    moved = {**ON_TICKETS, "events": [MOVED]}
+    for _ in range(3):
+        await asyncio.gather(
+            *(_gateway(chart, run_id, oscar, WATCH, call) for call in (ON_TICKETS, moved))
+        )
+    cards = (await _context(chart, run_id))["rendered_components"]
+    kept = sorted(card["props"]["events"][0]["what"] for card in cards)
+    assert kept == ["created"] * 3 + ["status_changed"] * 3
+
+
 async def test_where_there_is_no_card_it_only_lists(chart: Chart) -> None:
     """A messenger shows no button."""
     anna, oscar = await chart.person("anna", "support"), await _oscar(chart)
@@ -334,11 +349,20 @@ async def test_the_run_is_marked_with_what_it_was_told(chart: Chart) -> None:
     """That somebody watches a thing is theirs alone, also in what is handed on."""
     firm = await chart.ref("Solar21")
     anna, oscar = await chart.person("anna", "contacts", "support"), await _oscar(chart)
-    await _made(chart, refId=str(firm))
-    run_id = await _run_of(chart, oscar, anna)
-    await _calls(chart, run_id, oscar, do="list")
-    marks = entries_of(await _context(chart, run_id))
-    assert {OWN_MARK(anna), chart.entry("contacts")} <= set(marks)
+    made = await _made(chart, refId=str(firm))
+    calls: list[dict[str, Any]] = [
+        {"do": "list"},
+        {"do": "end", "watch": made["id"]},
+        {"do": "create", "ref": str(firm), "events": [NEW]},
+        # No card, but the answer names the thing.
+        {"do": "create", "ref": str(firm), "events": []},
+        ON_TICKETS,
+    ]
+    for call in calls:
+        run_id = await _run_of(chart, oscar, anna)
+        await _calls(chart, run_id, oscar, **call)
+        marks = entries_of(await _context(chart, run_id))
+        assert {OWN_MARK(anna), chart.entry("contacts")} <= set(marks), call
 
 
 async def test_the_audit_does_not_say_that_somebody_watches(chart: Chart) -> None:

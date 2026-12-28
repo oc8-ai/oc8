@@ -5342,6 +5342,9 @@ msgstr ""
 msgid "It starts nothing right now, because the agent is paused."
 msgstr ""
 
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr ""
+
 msgid "It starts nothing right now, because you may no longer have this agent started by itself."
 msgstr ""
 
@@ -10538,9 +10541,6 @@ msgstr ""
 msgid "The agent's basic setting asks for approval for this kind of action."
 msgstr ""
 
-msgid "The agent's department can read this task. The agent only starts if both of you may see the entry."
-msgstr ""
-
 msgid "The agent's guardrails never allow this action."
 msgstr ""
 
@@ -11190,6 +11190,9 @@ msgid "The value for “{path}” is not one of the allowed values"
 msgstr ""
 
 msgid "The value for “{path}” is the wrong kind, for example text instead of a number"
+msgstr ""
+
+msgid "The watch from here has ended."
 msgstr ""
 
 msgid "The whole organisation"
@@ -13041,6 +13044,9 @@ msgid "Whoever in {departments} can ask {agent} then gets: {areas} in {system}."
 msgstr ""
 
 msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
+msgstr ""
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
 msgstr ""
 
 msgid "Whoever may see this entry can read the note."

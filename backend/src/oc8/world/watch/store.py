@@ -267,8 +267,8 @@ async def add_starting(
     made_in: m.AgentRun | None = None,
 ) -> Watch:
     """As `add`, but it starts `agent`, which a watch of the member's may start (`whom`).
-    The agent's department reads the task, so none is made in a run (`made_in`) that holds
-    private words (`PrivateWords`)."""
+    Whoever may read the agent's runs reads the task, so none is made in a run (`made_in`)
+    that holds private words (`PrivateWords`)."""
     if made_in is not None and await holds_private_words(db, made_in):
         raise PrivateWords
     sight = await world_sight(db, asker=AUTOMATIC, agent=agent, own_login=False)
