@@ -7,7 +7,7 @@ reference, by its `entry`, never on the thing it belongs to.
 
 Everything here can be fetched again and goes with its connection, except what
 people decided and what they and agents noted (`WorldCorrection`, `WorldNote`): only
-that is in the backup."""
+that is in the backup. What members watch (`models.world_watch`) is not here."""
 
 from __future__ import annotations
 
@@ -345,6 +345,9 @@ class WorldNote(Base, PkMixin, TenantMixin):
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
     )
+    #: A person shared it out of their own layer (`world.own`), from an entry of this kind.
+    #: Nothing else of the entry is kept: others read the note.
+    shared_from: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         CheckConstraint("char_length(text) BETWEEN 1 AND 1000", name="ck_world_note_text"),
@@ -352,6 +355,11 @@ class WorldNote(Base, PkMixin, TenantMixin):
             "CASE WHEN by_agent THEN member_id IS NULL "
             "ELSE agent_id IS NULL AND run_id IS NULL AND data_rights IS NULL END",
             name="ck_world_note_author",
+        ),
+        CheckConstraint(
+            "shared_from IS NULL "
+            "OR (NOT by_agent AND shared_from IN ('appointment','mail','chat'))",
+            name="ck_world_note_shared_from",
         ),
         Index(
             "ix_world_note_record",
@@ -406,9 +414,16 @@ class WorldEvent(Base, PkMixin, TenantMixin):
     )
     #: What it comes from, spelled so that the same again is the same text.
     origin: Mapped[str] = mapped_column(Text, nullable=False)
+    #: When it arrived: the begin of the transaction that wrote it, so one that commits
+    #: late is behind others already read (`collab.flow_finished._open_since`).
+    stored_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "origin", name="uq_world_event_origin"),
+        # In the order of arrival, for the watches.
+        Index("ix_world_event_stored", "tenant_id", "stored_at", "id"),
         Index("ix_world_event_ref_happened", "tenant_id", "ref_id", "happened_at"),
         # What is new, of all records.
         Index("ix_world_event_happened", "tenant_id", "happened_at", "id"),

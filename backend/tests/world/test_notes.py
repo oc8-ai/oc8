@@ -114,6 +114,7 @@ async def test_a_person_notes_something_and_takes_it_back(chart: Chart) -> None:
         "agent": None,
         "byAgent": False,
         "mine": True,
+        "sharedFrom": None,
         "mayDelete": True,
     }
     [his] = await _notes(chart, firm, BEN)

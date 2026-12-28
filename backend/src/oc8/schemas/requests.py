@@ -1678,6 +1678,8 @@ class WriteWorldNoteRequest(CamelModel):
     """A note at a record of the map. What it may hold says `world.notes.cleaned`."""
 
     text: str
+    #: The kind of the person's own entry it is shared out of. Which one is not said.
+    shared_from: Literal["appointment", "mail", "chat"] | None = None
 
 
 class CorrectWorldRequest(CamelModel):
