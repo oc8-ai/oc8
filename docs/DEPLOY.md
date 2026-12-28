@@ -1212,6 +1212,9 @@ connections themselves.
       free. See `kubectl -n oc8 logs <backend pod> -c migrate`.
     - Two migrations at the same time do no harm: one of them can fail, and the next
       start goes well.
+  - **Watch for long transactions afterwards:** one that has written to `world_event` and
+    stays open, for any organisation, holds up the watches of all of them until it ends.
+    The log of the scheduler then says "watches: nothing is matched". They go on when it is over.
   - **Agents that answer customers** may recall less for them afterwards. What the
     migration cannot find is in
     [data rights](user/data-rights.md#the-14-days-after-the-upgrade).
@@ -1236,8 +1239,9 @@ connections themselves.
          of 0.91.0 that starts again would upgrade the database again.
       4. `helm upgrade` with chart and images of 0.90.0. Check that all pods are back,
          and scale up those that are not.
-    - **What is lost:** all watches with what they found. Shared sentences stay as
-      ordinary notes, without the words that say where they are from. The marks stay.
+    - **What is lost:** all watches with what they found, and their notices. Shared
+      sentences stay as ordinary notes, without the words that say where they are from.
+      The marks stay.
 - **Upgrading to 0.90.0:** members can add their Teams chats beside their own
   appointments and mails, and the company gets a list of who works there. The guides
   are [Teams chats](user/company-overview.md#teams-chats) and

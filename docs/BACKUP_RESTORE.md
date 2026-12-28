@@ -40,7 +40,8 @@ Three things stay out, as whoever may export is not the person they belong to:
   or flow it belonged to. In doubt more stays out than needs to.
 - **What members [watch](user/company-overview.md#watch-something)** in the company
   overview, with what was found, also the watches that start an agent. After a restore
-  everybody makes their watches again.
+  everybody makes their watches again. The runs such a watch started are in the export
+  like other runs, with the task in the words of whoever made the watch.
 
 Other work that Oscar handed on is in the export. What stays out is **gone after a
 restore into an empty system**. A database backup (`pg_dump`) holds everything.
