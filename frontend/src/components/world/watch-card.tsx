@@ -1,7 +1,7 @@
 // A watch Oscar prepared in the chat, or the end of one. Only the button here starts or ends
 // it, by the way the overview uses. The card brings choices and ids; what they are on is read
 // anew, as far as the person may see it now.
-import { useRef, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
@@ -121,8 +121,10 @@ function NewCard({ wanted, on, title }: { wanted: Wanted; on: Watched["on"]; tit
   const make = useNewWatch();
   const isOnItsWay = useRef(false);
   const made = make.data;
-  // What the list says counts, once it was read after the button was pressed.
-  const isListed = made !== undefined && watches.dataUpdatedAt >= make.submittedAt;
+  // What the list says counts, once it was read after the answer came: one asked for before
+  // may arrive in between, without this one.
+  const [answeredAt, setAnsweredAt] = useState(Number.POSITIVE_INFINITY);
+  const isListed = watches.dataUpdatedAt > answeredAt;
   const there =
     watches.data?.find(
       (one) => isThere(wanted, one) || (one.id === made?.id && one.state !== "ended"),
@@ -132,8 +134,10 @@ function NewCard({ wanted, on, title }: { wanted: Wanted; on: Watched["on"]; tit
   const start = async () => {
     if (!isKnown || isOnItsWay.current || make.isOnItsWay()) return;
     isOnItsWay.current = true;
+    setAnsweredAt(Number.POSITIVE_INFINITY);
     try {
       await make.mutateAsync({ ...wanted, ownLogin: false });
+      setAnsweredAt(Date.now());
     } catch {
       // Said below.
     } finally {

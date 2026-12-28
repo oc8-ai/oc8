@@ -6,7 +6,7 @@ import {
   createRootRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { get, post, patch, remove } = vi.hoisted(() => ({
@@ -124,6 +124,40 @@ describe("the card of a watch", () => {
     expect(await screen.findByText(/The watch from here has ended/)).toBeInTheDocument();
     expect(screen.queryByText(/oc8 is watching this now/)).toBeNull();
     await ready("Start watching");
+  });
+
+  it("believes no list that was read before the answer came", async () => {
+    const [CREATED, second] = [{ kind: "invoice", what: "created" }, `${W1.slice(0, -1)}2`];
+    show(NEW, { ...NEW, events: [CREATED] });
+    await waitFor(() => expect(screen.getAllByRole("button")).toHaveLength(2));
+    const [one, other] = screen.getAllByRole("button");
+    await waitFor(() => expect(other).toHaveAttribute("aria-disabled", "false"));
+    // Of the list that is asked for after the first, and of the second watch.
+    const lists: ((found: object[]) => void)[] = [];
+    let answer: (made: object) => void = () => undefined;
+    get.mockImplementation((path: string) =>
+      path === "/world/watches"
+        ? new Promise((resolve) => lists.push(resolve))
+        : Promise.resolve({ ...record, records: [record] }),
+    );
+    post.mockResolvedValueOnce(watch());
+    post.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(one);
+    await waitFor(() => expect(lists).toHaveLength(1));
+    await waitFor(() => expect(other).toHaveAttribute("aria-disabled", "false"));
+    fireEvent.click(other);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      // Later than the press, and without the second.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      lists[0]([watch()]);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      answer(watch({ id: second, events: [CREATED] }));
+    });
+    await waitFor(() => expect(lists).toHaveLength(2));
+    expect(screen.queryByText(/has ended/)).toBeNull();
+    expect(screen.getAllByText(/oc8 is watching this now/)).toHaveLength(2);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("takes another one for another one", async () => {
