@@ -44,6 +44,8 @@ export interface WorldWatch {
   name: string | null;
   /** Their own login may be asked while they are away. */
   ownLogin: boolean;
+  /** A system refused it: it is not asked with again until the person has renewed it. */
+  ownLoginRefused?: boolean;
   state: "on" | "nothing_found" | "ended";
   /** Since when there is something they were told of and have not looked at. */
   newSince: string | null;

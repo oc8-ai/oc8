@@ -220,7 +220,7 @@ async function show(address: string, lang: "en" | "de" = "en") {
     path: "/overview/$refId",
     getParentRoute: () => root,
   } as never);
-  const others = ["/agents", "/agents/$id"].map((path) =>
+  const others = ["/agents", "/agents/$id", "/connections"].map((path) =>
     createRoute({ getParentRoute: () => root, path }),
   );
   const router = createRouter({
@@ -291,6 +291,34 @@ describe("a new watch", () => {
     expect(within(dialog).getAllByRole("checkbox", { name: own })).toHaveLength(1);
     for (const one of within(dialog).getAllByRole("checkbox")) expect(one).not.toBeChecked();
     expect(dialog).not.toHaveTextContent(/trigger|event|cursor|status_changed/i);
+  });
+
+  it.each([
+    [
+      "en",
+      "Watch",
+      /own login/,
+      "about ten minutes",
+      "News that only your own login shows can take longer, up to a few hours in a large company.",
+    ],
+    [
+      "de",
+      "Beobachten",
+      /eigenen Zugang/,
+      "etwa zehn Minuten",
+      "Was nur dein eigener Zugang zeigt, kann länger dauern, in einer großen Firma bis zu ein paar Stunden.",
+    ],
+  ] as const)("promises ten minutes only without the own login (%s)", async (...one) => {
+    const [lang, button, own, soon, later] = one;
+    await show(THING, lang);
+    const dialog = await openIt(button);
+    expect(dialog).toHaveTextContent(soon);
+    expect(within(dialog).getByRole("checkbox", { name: own })).toHaveAccessibleDescription(
+      expect.stringContaining(later),
+    );
+    tick(own);
+    expect(dialog).not.toHaveTextContent(soon);
+    expect(dialog).toHaveTextContent(later);
   });
 
   it("is made at the entry, once, and leads to my watches", async () => {
@@ -884,6 +912,27 @@ describe("my watches", () => {
     // Once more, not over and over.
     expect(asked()).toHaveLength(times);
     expect(readNotices()).toHaveLength(1);
+  });
+
+  it.each([
+    ["en", "A system no longer accepts your own login", "Renew it under Connections"],
+    ["de", "Ein System nimmt deinen eigenen Zugang nicht mehr an", "Unter Verbindungen erneuern"],
+  ] as const)("say when the own login is refused, and where to renew it (%s)", async (...one) => {
+    const [lang, text, link] = one;
+    watches = [watch({ ownLogin: true, ownLoginRefused: true })];
+    await show(`/overview?watch=${W1}`, lang);
+    expect(await screen.findByText(new RegExp(text))).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: link })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/^\/connections/),
+    );
+  });
+
+  it("say nothing of a refused login where it is not used, or not told of", async () => {
+    watches = [watch({ ownLoginRefused: true }), watch({ id: W2, ownLogin: true })];
+    await show(`/overview?watch=${W1}`);
+    await screen.findByRole("button", { name: "No longer allow" });
+    expect(screen.queryByText(/no longer accepts/)).toBeNull();
   });
 
   it("are not looked at where only the old ones are shown", async () => {

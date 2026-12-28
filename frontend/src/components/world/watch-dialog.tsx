@@ -275,9 +275,12 @@ export function WatchDialog({
             )}
             <div className="space-y-1.5">
               <Note>
+                {/* With the own login it can take longer, which stands beside its tick. */}
+                {(startsAgent || !ownLogin) &&
+                  `${t("News can take about ten minutes to arrive.", "Neues kann etwa zehn Minuten brauchen.")} `}
                 {t(
-                  "News can take about ten minutes to arrive. You are only told of what you may see then.",
-                  "Neues kann etwa zehn Minuten brauchen. Du erfährst nur, was du dann sehen darfst.",
+                  "You are only told of what you may see then.",
+                  "Du erfährst nur, was du dann sehen darfst.",
                 )}
               </Note>
               {target.on === "thing" && (
@@ -534,6 +537,10 @@ function OwnLogin({ checked, onChange }: { checked: boolean; onChange: (on: bool
         {t(
           "Some things you may see only through your own login to a system. If you agree, oc8 looks there in your name, also at night. If not, you are not told of those things.",
           "Manches siehst du nur über deinen eigenen Zugang zu einem System. Wenn du zustimmst, sieht oc8 dort in deinem Namen nach, auch nachts. Wenn nicht, erfährst du davon nichts.",
+        )}{" "}
+        {t(
+          "News that only your own login shows can take longer, up to a few hours in a large company.",
+          "Was nur dein eigener Zugang zeigt, kann länger dauern, in einer großen Firma bis zu ein paar Stunden.",
         )}
       </p>
     </div>

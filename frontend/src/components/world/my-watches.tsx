@@ -273,6 +273,20 @@ function Watch({
             )}
           </p>
         )}
+        {watch.ownLogin && watch.ownLoginRefused && isFound && (
+          <p>
+            {t(
+              "A system no longer accepts your own login, so you are not told what only it shows.",
+              "Ein System nimmt deinen eigenen Zugang nicht mehr an. Was nur er zeigt, erfährst du deshalb nicht.",
+            )}{" "}
+            <Link
+              to="/connections"
+              className="underline underline-offset-2 transition hover:text-foreground"
+            >
+              {t("Renew it under Connections", "Unter Verbindungen erneuern")}
+            </Link>
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap gap-2 pt-1">
         {hasNews && (
