@@ -84,13 +84,9 @@ beforeEach(() => {
     if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/world/state") {
       if (refusesState) throw refused(refusesState, "x");
-      return state;
+      return { ...state, directory };
     }
     if (path === "/world/sources") return sources;
-    if (path.startsWith("/directory")) {
-      if (!directory) throw new ApiError("x", 404, { detail: { code: "nothing_to_see" } });
-      return { items: [], cursor: null };
-    }
     if (path.startsWith("/i18n")) return { locales: [] };
     return answer(path);
   });
@@ -137,6 +133,12 @@ const type = async (text: string) => fireEvent.change(await box(), { target: { v
 
 describe("the way to who's who", () => {
   const link = () => screen.queryByRole("link", { name: "Who's who" });
+  afterEach(() => {
+    // Nobody is counted for a link, and the state is asked for no more often than without.
+    const paths = get.mock.calls.map(([path]) => path as string);
+    expect(paths.filter((path) => path.startsWith("/directory"))).toEqual([]);
+    expect(paths.filter((path) => path === "/world/state")).toHaveLength(1);
+  });
 
   it("is there while it is switched on", async () => {
     directory = true;
@@ -146,7 +148,6 @@ describe("the way to who's who", () => {
 
   it("is not there while it is off", async () => {
     await show();
-    await waitFor(() => expect(get).toHaveBeenCalledWith("/directory?limit=1"));
     await box();
     expect(link()).not.toBeInTheDocument();
   });
@@ -165,7 +166,6 @@ describe("the way to who's who", () => {
     permissions = ["world:view", "member:manage"];
     await show();
     await waitFor(() => expect(link()).toBeInTheDocument());
-    expect(get).not.toHaveBeenCalledWith("/directory?limit=1");
   });
 });
 

@@ -256,7 +256,7 @@ function pageFixtures(): Record<string, Fixture> {
     "/knowledge/bases": page([]),
     "/activity": [ACTIVITY],
     "/runs/*": RUN,
-    "/world/state": { on: true, mayCorrect: true, kinds: WORLD_KINDS },
+    "/world/state": { on: true, mayCorrect: true, kinds: WORLD_KINDS, directory: true },
     "/directory": {
       items: [{ id: "d1", name: LONG, department: LONG, jobTitle: LONG }],
       cursor: null,
@@ -521,7 +521,7 @@ const OWN_ENTRIES = [2, 26, -30].map((hours, n) => ({
 
 const ownFixtures = (): Record<string, Fixture> => ({
   ...pageFixtures(),
-  "/world/state": { on: true, own: true, mayCorrect: true, kinds: WORLD_KINDS },
+  "/world/state": { on: true, own: true, mayCorrect: true, kinds: WORLD_KINDS, directory: true },
   "/world/own/sources": (["offered", "live", "paused", "live", "offered"] as const).map(
     (state, n) => ({
       id: `source-${n}`,
