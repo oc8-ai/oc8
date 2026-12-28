@@ -729,6 +729,32 @@ _news_take_as_long("dora")
 _news_take_as_long("dora", away=True)
 
 
+@attempt("watches-what-fits-by-a-hidden-order", "ben", "watch-told")
+async def _nothing_is_left_of_it(o: Org) -> None:
+    """Two customers, each with a ticket he sees; one has an order he does not. By nothing
+    can he tell which: the hit of that one is dropped before the page could look at it."""
+    chart = await drawn(o, "contacts", "support", "sales")
+    made = {}
+    for name in ("Without", "With"):
+        firm, ticket = await chart.ref(name, FIRM), await chart.ref(f"T {name}", TICKET)
+        await chart.link(ticket, firm)
+        made[name] = await watches(o, "ben", firm, **OPEN_ORDER), ticket
+        if name == "With":
+            await chart.link(await chart.secret("S1", ORDER, is_open=True), firm)
+    await _releases(o, "contacts", "support")
+    for _, ticket in made.values():
+        await happens(chart, ticket)
+    o.begin()
+    await looks(o)
+    asked = []
+    for watch, _ in made.values():
+        async with _counted(o) as count:
+            news = await o.get("ben", f"{WATCHES}/{watch}/news")
+        asked.append((tuple(count), news.text))
+    if asked[0] != asked[1] or await told(o, "ben"):
+        o.given_away.append(f"without and with a hidden order: {asked}")
+
+
 @attempt("watches-how-long-the-list-takes", "ben", "watch-found")
 async def _list_takes_as_long(o: Org) -> None:
     """Hidden, gone, and with hidden news or none."""

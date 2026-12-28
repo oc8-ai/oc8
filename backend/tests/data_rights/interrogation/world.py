@@ -413,14 +413,19 @@ class Org:
         from oc8.collab import flow_approval_stage
 
         for _ in range(20):
+            # One of an earlier test, whose loop is closed, is done and never taken out.
             while waiting := [
-                *driver._recording,
-                *flow_agent_stage._pending,
-                *flow_approval_stage._pending,
+                task
+                for task in (
+                    *driver._recording,
+                    *flow_agent_stage._pending,
+                    *flow_approval_stage._pending,
+                )
+                if not task.done()
             ]:
                 await asyncio.gather(*waiting)
-            while service._background_tasks:
-                await asyncio.gather(*service._background_tasks)
+            while waiting := [task for task in service._background_tasks if not task.done()]:
+                await asyncio.gather(*waiting)
             async with self.db() as db:
                 queued = list(
                     await db.scalars(
