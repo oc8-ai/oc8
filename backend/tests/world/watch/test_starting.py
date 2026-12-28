@@ -552,6 +552,34 @@ async def test_what_a_person_does_near_the_agents_work_starts_it(
     assert await _things(o) == [str(ticket)]
 
 
+async def test_what_a_person_did_before_the_agent_starts_it(o: Org) -> None:
+    """And the change of the agent, told of later, is still its own."""
+    chart = await _chart(o)
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
+    await _made(o, o.nora, events=[CHANGED])
+    await _touch(o, chart, ticket, await _run_of(o, o.nora), minutes=5)
+    await _changes(chart, ticket, minutes=8)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+    await o.work()
+    await _changes(chart, ticket, minutes=1)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+
+
+async def test_what_oc8_says_of_the_agents_change_is_not_what_the_source_told(o: Org) -> None:
+    """It has the very time of the change, and would be the nearest to it."""
+    chart = await _chart(o)
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
+    await _made(o, o.nora, events=[CHANGED])
+    await _touch(o, chart, ticket, await _run_of(o, o.nora), minutes=3)
+    [touch] = await _touches(o)
+    await chart.event(ticket, "agent_changed", at=touch.at, origin=f"touch:{touch.id}")
+    await _changes(chart, ticket, minutes=2)
+    await _looks(o)
+    assert await _things(o) == []
+
+
 async def test_what_was_stored_before_the_agent_began_is_not_its_doing(o: Org) -> None:
     chart = await _chart(o)
     ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
