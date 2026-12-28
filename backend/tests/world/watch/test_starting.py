@@ -27,6 +27,7 @@ from oc8.world.given import THING_KEY, given_text
 from oc8.world.watch import arrivals, starting, store, telling
 from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
+from oc8.world.watch.whom import why_not
 from tests.data_rights.interrogation.fakes import sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.trying import world  # noqa: F401
@@ -564,6 +565,63 @@ async def test_much_at_one_entry_is_one_start(o: Org) -> None:
     assert await _things(o) == [str(ticket)]
 
 
+async def _hidden(o: Org, made: dict[str, Any], ref: uuid.UUID, count: int) -> None:
+    """Hits that neither of the two may know of."""
+    async with o.db() as db:
+        source = (await db.get_one(m.WorldRef, ref)).source_id
+        ids = [uuid.uuid4() for _ in range(count)]
+        of = {"tenant_id": o.tenant, "ref_id": ref, "what": "created"}
+        now = dt.datetime.now(dt.UTC)
+        db.add_all(
+            m.WorldEvent(id=id_, origin=f"source:{source}:{id_}", happened_at=now, **of)
+            for id_ in ids
+        )
+        await db.flush()
+        await bind_member(db, o.people["adam"])
+        hit = {"tenant_id": o.tenant, "member_id": o.people["adam"]}
+        hit["trigger_id"] = uuid.UUID(made["id"])
+        db.add_all(m.WorldWatchHit(event_id=id_, **hit) for id_ in ids)
+
+
+@pytest.mark.parametrize("hidden", [0, 1, 101, 201])
+async def test_however_much_is_hidden_it_is_started_with_the_same_look(o: Org, hidden: int) -> None:
+    """At the first and at the last, and once for all that happened at one entry."""
+    chart = await _chart(o)
+    moved = {"kind": "ticket", "what": "status_changed"}
+    made = await _made(o, o.nora, events=[NEW, moved])
+    other = await chart.ref("S1", "sale.order")
+    first = await _happens(chart, "T1")
+    await match(o.tenant)
+    await _hidden(o, made, other, hidden)
+    await chart.event(first, "status_changed", at=dt.datetime.now(dt.UTC))
+    second = await _happens(chart, "T2")
+    await _looks(o)
+    assert sorted(await _things(o)) == sorted([str(first), str(second)])
+    assert all(one.told_at is not None for one in await _hits(o))
+
+
+async def test_much_at_one_watch_leaves_the_others_their_turn(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(starting, "HITS_AT_ONCE", 2)
+    chart = await _chart(o)
+    much, little = await _made(o, o.nora), await _made(o, o.nora)
+    await _hidden(o, much, await chart.ref("S1", "sale.order"), 4)
+    await _happens(chart)
+    await match(o.tenant)
+    judged: list[uuid.UUID] = []
+    real = starting._judged
+
+    async def one(db: Any, trigger: m.Trigger, *more: Any) -> Any:
+        judged.append(trigger.id)
+        return await real(db, trigger, *more)
+
+    monkeypatch.setattr(starting, "_judged", one)
+    await telling.tick(o.tenant)
+    assert set(judged[:2]) == {uuid.UUID(much["id"]), uuid.UUID(little["id"])}
+    assert judged.count(uuid.UUID(much["id"])) == 3 and len(await _runs(o)) == 2
+
+
 async def test_two_schedulers_start_it_once(o: Org) -> None:
     chart = await _chart(o)
     await _made(o, o.nora)
@@ -574,6 +632,36 @@ async def test_two_schedulers_start_it_once(o: Org) -> None:
 
 
 # ------------------------------------------------------------------- when it does not run
+
+
+async def test_another_scheduler_that_saw_a_part_starts_it_no_second_time(o: Org) -> None:
+    chart = await _chart(o)
+    made = await _made(o, o.nora)
+    ticket = await _happens(chart)
+    await chart.event(ticket, "created", at=dt.datetime.now(dt.UTC))
+    await match(o.tenant)
+    first, second = sorted(one.id for one in await _hits(o))
+    whose = o.tenant, uuid.UUID(made["id"]), o.people["adam"], ticket
+    for hits in ([first, second], [second], [first, second]):
+        await starting._start(*whose, hits)
+    assert len(await _runs(o)) == 1
+
+
+async def test_what_happened_first_comes_first(o: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(starting, "MOST_AN_HOUR", 1)
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    tickets = [await _happens(chart, name) for name in ("T1", "T2")]
+    await match(o.tenant)
+    async with o.db() as db:
+        event = m.WorldEvent
+        await db.execute(
+            update(event)
+            .where(event.ref_id == tickets[1])
+            .values(stored_at=event.stored_at - dt.timedelta(minutes=1))
+        )
+    await telling.tick(o.tenant)
+    assert await _things(o) == [str(tickets[1])]
 
 
 async def test_a_paused_agent_is_not_started_and_catches_nothing_up(o: Org) -> None:
@@ -607,7 +695,7 @@ async def test_a_deleted_agent_ends_it(o: Org) -> None:
     await o.call("adam", "DELETE", f"/agents/{o.nora.id}")
     await telling.tick(o.tenant)
     assert not [run for run in await _runs(o) if run.source == "event"]
-    assert [one["state"] for one in await _mine(o)] == ["ended"]
+    assert [(one["state"], one["agentRests"]) for one in await _mine(o)] == [("ended", None)]
 
 
 @pytest.mark.parametrize(
@@ -630,6 +718,9 @@ async def test_a_creator_who_may_not_start_nothing(o: Org, lost: str) -> None:
         else:
             await offboard_member(db, tenant_id=o.tenant, member_id=adam)
             (await db.get_one(m.OrgMember, adam)).deleted_at = dt.datetime.now(dt.UTC)
+            await db.flush()
+            # Also before that took their watches with it.
+            assert await why_not(db, adam, o.nora) == "not_allowed"
     await _happens(chart)
     await _looks(o)
     assert await _runs(o) == [] and await _hits(o) == [] and await _notices(o) == []

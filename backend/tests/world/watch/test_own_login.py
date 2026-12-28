@@ -234,18 +234,99 @@ async def test_what_comes_after_the_time_waits_for_the_next(chart: Chart) -> Non
     assert await _subjects(chart) == [watch]
 
 
-async def test_one_question_at_each_time_however_much_waits(
+async def _many(chart: Chart, who: uuid.UUID, watch: str, ref: uuid.UUID, count: int) -> None:
+    """So much at one record, stored in few statements."""
+    tenant, since = chart.acme.tenant, ago(minutes=11)
+    async with chart.acme.app_session(tenant) as db:
+        source = (await db.get_one(m.WorldRef, ref)).source_id
+        ids = [uuid.uuid4() for _ in range(count)]
+        of = {"tenant_id": tenant, "ref_id": ref, "what": "created", "happened_at": since}
+        db.add_all(m.WorldEvent(id=id_, origin=f"source:{source}:{id_}", **of) for id_ in ids)
+        await db.flush()
+        await bind_member(db, who)
+        hit = {"tenant_id": tenant, "member_id": who, "watch_id": uuid.UUID(watch)}
+        db.add_all(m.WorldWatchHit(event_id=id_, created_at=since, **hit) for id_ in ids)
+
+
+@pytest.mark.parametrize("own_login", [True, False])
+@pytest.mark.parametrize("is_oldest", [True, False])
+@pytest.mark.parametrize("hidden", [0, 1, 501, 1001])
+async def test_however_much_is_hidden_the_visible_one_is_told_at_its_time(
+    chart: Chart, hidden: int, is_oldest: bool, own_login: bool
+) -> None:
+    if own_login:
+        who, ticket = await _own_ticket(chart)
+    else:
+        who, ticket = await _member(chart, "anna", "support"), await chart.ref("T1", TICKET)
+    watch = await _watch(chart, who, own_login=own_login)
+    # Of this kind nothing is open to them.
+    other = await chart.ref("hidden", "sale.order")
+    if is_oldest:
+        await _many(chart, who, watch, ticket, 1)
+    if hidden:
+        await _many(chart, who, watch, other, hidden)
+    if not is_oldest:
+        await _many(chart, who, watch, ticket, 1)
+    await _tick(chart)
+    assert await _subjects(chart) == [watch]
+    [left] = await _hits(chart)
+    assert left.told_at is not None
+
+
+async def test_whoever_much_waits_for_goes_on_after_the_others(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(telling, "HITS_AT_ONCE", 1)
+    """With this look, or with the next one, which comes within the same time. Each question
+    counts for the organisation."""
+    monkeypatch.setattr(telling, "HITS_AT_ONCE", 2)
+    monkeypatch.setattr(telling, "OWN_AT_ONCE", 1)
+    members = [await _own_ticket(chart, name) for name in ("anna", "ben", "carl")]
+    await chart.opens(*(ticket for _, ticket in members))
+    for n, (who, ticket) in enumerate(members):
+        await _many(
+            chart, who, await _watch(chart, who, own_login=True), ticket, 5 if n == 0 else 1
+        )
+    asked: list[uuid.UUID] = []
+    real = telling._asked
+
+    async def one(look: Any, who: uuid.UUID, *more: Any) -> Any:
+        asked.append(who)
+        return await real(look, who, *more)
+
+    monkeypatch.setattr(telling, "_asked", one)
+    (anna, _), (ben, _), (carl, _) = members
+    monkeypatch.setattr(telling, "OWN_QUESTIONS_AN_HOUR", 4)
+    await _tick(chart)
+    assert sorted(asked[:3]) == sorted([anna, ben, carl]) and asked[3:] == [anna]
+    await _tick(chart)
+    assert len(asked) == 4
+    monkeypatch.setattr(telling, "OWN_QUESTIONS_AN_HOUR", 600)
+    await _tick(chart)
+    assert asked[4:] == [anna]
+    # Whom nothing waits for any more is not asked about.
+    await _tick(chart)
+    assert len(asked) == 5
+    assert all(one.told_at is not None for one in await _hits(chart))
+
+
+async def test_what_cannot_be_stored_is_not_asked_about_with_each_look(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
-    await _new(chart, anna, watch, ticket, ticket)
-    await _tick(chart)
-    calls = len(chart.bridge.calls)
-    await _tick(chart)
-    assert len(chart.bridge.calls) == calls > 0
-    assert sorted(one.told_at is None for one in await _hits(chart)) == [False, True]
+    await _new(chart, anna, watch, ticket)
+
+    async def fails(*_: Any) -> None:
+        raise RuntimeError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(telling, "_store", fails)
+        await _tick(chart)
+        calls = len(chart.bridge.calls)
+        await _tick(chart)
+        assert len(chart.bridge.calls) == calls > 0
+    await _next_time(chart, anna)
+    assert await _subjects(chart) == [watch]
 
 
 async def test_the_times_of_members_are_spread(chart: Chart) -> None:
@@ -322,7 +403,9 @@ async def test_the_page_too_asks_no_other_system(chart: Chart, desk: list[uuid.U
 async def test_a_visible_one_below_many_hidden_ones_is_told(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Also when the organisation has had its questions before it is reached."""
     monkeypatch.setattr(telling, "HITS_AT_ONCE", 4)
+    monkeypatch.setattr(telling, "OWN_QUESTIONS_AN_HOUR", 1)
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
     await _new(chart, anna, watch, ticket)
@@ -338,6 +421,7 @@ async def test_a_visible_one_below_many_hidden_ones_is_told(
     assert await _subjects(chart) == []
     # Then those that were tried may be asked about again too.
     await _later(chart, anna, hours=2)
+    monkeypatch.setattr(telling, "OWN_QUESTIONS_AN_HOUR", 2)
     await _next_time(chart, anna)
     assert await _subjects(chart) == [watch]
 
