@@ -115,6 +115,7 @@ class Map:
             some,
             entities=self.world.entities,
             areas=self.declared.data_areas,
+            filled_to={},
             asked_at=self.clock,
             now=self.clock,
         )

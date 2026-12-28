@@ -311,7 +311,9 @@ async def test_an_event_that_is_stored_late_is_behind_what_was_read(
         async with app_session(tenant) as db:
             first = await _event(db, tenant)
         async with app_session(tenant) as db:
-            before = await _open_since(db) or await db.scalar(select(func.clock_timestamp()))
+            # The clock first: what begins to write after it was read is later than it.
+            clock = (await db.execute(select(func.clock_timestamp()))).scalar_one()
+            before = min(clock, await _open_since(db) or clock)
             query = select(event.stored_at, event.id).order_by(order)
             [cursor] = (await db.execute(query.where(event.stored_at < before))).all()
             assert cursor.id == first
