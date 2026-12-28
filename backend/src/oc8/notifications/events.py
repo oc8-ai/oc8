@@ -26,6 +26,7 @@ from oc8.authz.permissions import (
     DELEGATABLE_PERMISSIONS,
     DEPARTMENT,
     MANAGE,
+    MEMBER,
     WORLD,
     perm,
     permissions_for,
@@ -777,6 +778,36 @@ async def on_own_source_stopped(
         )
 
     await _guarded(db, f"stopped own source {source_id}", _hook)
+
+
+async def tell_directory_changed_over(tenant_id: uuid.UUID) -> None:
+    """Tell those who manage the members that "Who's who" is another list now. Called
+    after the change, in a transaction of its own (`directory.source`). It says neither
+    who is hidden nor how many are."""
+    from oc8.db.session import tenant_session
+
+    async def _hook() -> None:
+        await notify(
+            db,
+            tenant_id=tenant_id,
+            member_ids=await _holders(db, tenant_id, perm(MEMBER, MANAGE)),
+            kind="directory.changed_over",
+            # One unread row per person, however often it changes.
+            subject_id=tenant_id,
+            title=(
+                "The list in “Who's who” has changed",
+                "Die Liste in „Wer ist wer“ hat sich geändert",
+            ),
+            body=(
+                "People are hidden there: please check it.",
+                "Dort sind Personen ausgeblendet: Bitte prüfe sie.",
+            ),
+            link="/directory",
+            classification="internal",
+        )
+
+    async with tenant_session(tenant_id) as db:
+        await _guarded(db, f"the changed directory of {tenant_id}", _hook)
 
 
 async def on_agents_wait_for_a_decision(

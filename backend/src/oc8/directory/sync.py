@@ -38,6 +38,7 @@ from oc8.directory.source import (
     is_registered,
     place_of,
     state_of,
+    tell_if_changed_over,
     way,
 )
 from oc8.directory.store import FetchedPerson, replace_fetched
@@ -193,6 +194,7 @@ async def _take_over(claim: _Claim, persons: list[Person]) -> str | None:
                     for one in named
                 ],
             )
+            await tell_if_changed_over(db, claim.tenant_id, known_before=known)
         state = row.state
     left_out = len(persons) - len(named)
     logger.info(

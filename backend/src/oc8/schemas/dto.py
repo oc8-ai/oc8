@@ -3257,6 +3257,7 @@ class NotificationSettingDTO(CamelModel):
         "data_rights.review",
         "world.source_stopped",
         "world.own_stopped",
+        "directory.changed_over",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True
