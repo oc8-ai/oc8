@@ -40,7 +40,12 @@ from oc8.models.core import (
 from oc8.models.credentials import Credential, CredentialAgent, CredentialDepartment
 from oc8.models.data_rights import AgentDataRelease, DataAreaRelease, LostSystemName
 from oc8.models.direct_access import DirectAccessGrant
-from oc8.models.directory import DirectoryHidden, DirectoryPerson, DirectorySource
+from oc8.models.directory import (
+    DirectoryChangedOver,
+    DirectoryHidden,
+    DirectoryPerson,
+    DirectorySource,
+)
 from oc8.models.flow import Flow, FlowRun, FlowVersion
 from oc8.models.guardrails import (
     AgentGuardrailLegacy,
@@ -125,6 +130,7 @@ from oc8.models.world import (
     WorldTouch,
 )
 from oc8.models.world_own import WorldOwnEntry, WorldOwnPerson, WorldOwnSource
+from oc8.models.world_watch import WorldWatch, WorldWatchCursor, WorldWatchHit
 
 __all__ = [
     "RULE_DECISIONS",
@@ -182,6 +188,7 @@ __all__ = [
     "DataSource",
     "Department",
     "DirectAccessGrant",
+    "DirectoryChangedOver",
     "DirectoryHidden",
     "DirectoryPerson",
     "DirectorySource",
@@ -258,4 +265,7 @@ __all__ = [
     "WorldRef",
     "WorldSource",
     "WorldTouch",
+    "WorldWatch",
+    "WorldWatchCursor",
+    "WorldWatchHit",
 ]

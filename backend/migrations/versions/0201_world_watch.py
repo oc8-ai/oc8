@@ -1,0 +1,189 @@
+"""What sharing a sentence and watching need (`oc8.world.notes`, `oc8.world.watch`), and a
+mark of the directory.
+
+- `world_note.shared_from`: a person's note that is out of their own layer says from what
+  kind of entry, and nothing else of it.
+- `world_event.stored_at`: when an event arrived here. `happened_at` is the system's time,
+  which may be days old then. What is there already arrived with this migration.
+- `world_watch`: what a member watches. Theirs alone, by the policy of 0197.
+- `world_watch_hit`: what happened at a watch, or at a trigger that is one, and is still to
+  be told. Ids and times only.
+- `world_watch_cursor`: up to where the events of an organisation were matched.
+- `directory_changed_over`: the company's directory became another list and its
+  administrators are still to be told (`oc8.directory`). At most one row of an organisation.
+
+Beside the member's policy there is one for the matcher, which reads across the members of
+one organisation: it sees watches, and sees and adds hits. `app.world_watching` is set for
+one transaction (`db.session.bind_watch_matcher`). It is missing or empty otherwise, which
+is not 'on'. Either policy is enough, and each asks for the organisation.
+
+`world_event` comes last: adding the column locks it for all, until the index is built.
+
+No statistics on the tenant, as for the tables of the map (0195).
+
+A downgrade drops the tables, and deletes the triggers on `core/world.changed`: the version
+before would list them, and with them what somebody watches, and never start them. Shared
+notes stay.
+
+Revision ID: 0201
+Revises: 0200
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from alembic import op
+
+revision: str = "0201"
+down_revision: str | None = "0200"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+#: Parents first.
+_TABLES = {
+    "world_watch": """
+        id uuid PRIMARY KEY,
+        tenant_id uuid NOT NULL,
+        member_id uuid NOT NULL REFERENCES org_member(id) ON DELETE CASCADE,
+        kind text NOT NULL,
+        system_key text,
+        target text,
+        entity text,
+        record_id text,
+        list_kind text,
+        open_only boolean NOT NULL DEFAULT false,
+        events text[] NOT NULL,
+        link_kind text,
+        link_open boolean,
+        name text,
+        own_login boolean NOT NULL DEFAULT false,
+        since timestamptz NOT NULL DEFAULT now(),
+        ended_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        CONSTRAINT uq_world_watch_member UNIQUE (id, member_id),
+        CONSTRAINT ck_world_watch_kind CHECK (kind IN ('thing','list')),
+        CONSTRAINT ck_world_watch_on CHECK (
+            CASE kind WHEN 'thing' THEN
+                num_nonnulls(system_key, target, entity, record_id) = 4
+                AND list_kind IS NULL AND NOT open_only
+            ELSE
+                num_nonnulls(system_key, target, entity, record_id) = 0
+                AND list_kind IS NOT NULL
+            END
+        ),
+        CONSTRAINT ck_world_watch_events CHECK (cardinality(events) > 0),
+        CONSTRAINT ck_world_watch_link CHECK ((link_kind IS NULL) = (link_open IS NULL)),
+        CONSTRAINT ck_world_watch_name CHECK (char_length(name) BETWEEN 1 AND 200)
+    """,
+    "world_watch_hit": """
+        id uuid PRIMARY KEY,
+        tenant_id uuid NOT NULL,
+        member_id uuid NOT NULL REFERENCES org_member(id) ON DELETE CASCADE,
+        watch_id uuid,
+        trigger_id uuid REFERENCES trigger(id) ON DELETE CASCADE,
+        event_id uuid NOT NULL REFERENCES world_event(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        CONSTRAINT fk_world_watch_hit_watch FOREIGN KEY (watch_id, member_id)
+            REFERENCES world_watch (id, member_id) ON DELETE CASCADE,
+        CONSTRAINT uq_world_watch_hit_watch UNIQUE (watch_id, event_id),
+        CONSTRAINT uq_world_watch_hit_trigger UNIQUE (trigger_id, event_id),
+        CONSTRAINT ck_world_watch_hit_one CHECK (num_nonnulls(watch_id, trigger_id) = 1)
+    """,
+    "world_watch_cursor": """
+        id uuid PRIMARY KEY,
+        tenant_id uuid NOT NULL,
+        stored_at timestamptz NOT NULL,
+        event_id uuid NOT NULL,
+        CONSTRAINT uq_world_watch_cursor_tenant UNIQUE (tenant_id)
+    """,
+    "directory_changed_over": """
+        tenant_id uuid PRIMARY KEY,
+        changed_at timestamptz NOT NULL DEFAULT now()
+    """,
+}
+_INDEXES = {
+    "ix_world_watch_tenant_id": "world_watch (tenant_id)",
+    "ix_world_watch_member_id": "world_watch (member_id)",
+    "ix_world_watch_record": "world_watch (tenant_id, system_key, target, entity, record_id) "
+    "WHERE kind = 'thing' AND ended_at IS NULL",
+    "ix_world_watch_list": "world_watch (tenant_id, list_kind) "
+    "WHERE kind = 'list' AND ended_at IS NULL",
+    "ix_world_watch_hit_tenant_id": "world_watch_hit (tenant_id)",
+    "ix_world_watch_hit_member_id": "world_watch_hit (member_id, created_at)",
+    "ix_world_watch_hit_event_id": "world_watch_hit (event_id)",
+    "ix_world_watch_cursor_tenant_id": "world_watch_cursor (tenant_id)",
+}
+_TENANT = "tenant_id = current_setting('app.tenant_id', true)::uuid"
+_THEIRS = f"""(
+    {_TENANT}
+    AND member_id = nullif(current_setting('app.member_id', true), '')::uuid
+)"""
+_MATCHING = f"({_TENANT} AND current_setting('app.world_watching', true) = 'on')"
+_TENANTS = {"tenant_isolation": f"USING ({_TENANT}) WITH CHECK ({_TENANT})"}
+_POLICIES = {
+    "world_watch": {
+        "member_isolation": f"USING {_THEIRS} WITH CHECK {_THEIRS}",
+        "matcher_reads": f"FOR SELECT USING {_MATCHING}",
+    },
+    "world_watch_hit": {
+        "member_isolation": f"USING {_THEIRS} WITH CHECK {_THEIRS}",
+        "matcher_reads": f"FOR SELECT USING {_MATCHING}",
+        "matcher_adds": f"FOR INSERT WITH CHECK {_MATCHING}",
+    },
+    "world_watch_cursor": _TENANTS,
+    "directory_changed_over": _TENANTS,
+}
+
+
+def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
+    op.execute("ALTER TABLE world_note ADD COLUMN IF NOT EXISTS shared_from text")
+    op.execute("ALTER TABLE world_note DROP CONSTRAINT IF EXISTS ck_world_note_shared_from")
+    op.execute(
+        "ALTER TABLE world_note ADD CONSTRAINT ck_world_note_shared_from CHECK ("
+        "shared_from IS NULL "
+        "OR (NOT by_agent AND shared_from IN ('appointment','mail','chat')))"
+    )
+    for name, columns in _TABLES.items():
+        op.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns})")
+        op.execute(f"ALTER TABLE {name} ALTER COLUMN tenant_id SET STATISTICS 0")
+        op.execute(f"ALTER TABLE {name} ENABLE ROW LEVEL SECURITY")
+        for policy, rule in _POLICIES[name].items():
+            op.execute(f"""
+                DO $$ BEGIN
+                    CREATE POLICY {policy} ON {name} {rule};
+                EXCEPTION WHEN duplicate_object THEN NULL;
+                END $$
+            """)
+        op.execute(f"""
+            DO $$ BEGIN
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oc8_app') THEN
+                GRANT SELECT, INSERT, UPDATE, DELETE ON {name} TO oc8_app;
+              END IF;
+            END $$
+        """)
+    for name, on in _INDEXES.items():
+        op.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {on}")
+    # The default is the same for all rows that are there, so none is written again.
+    op.execute(
+        "ALTER TABLE world_event "
+        "ADD COLUMN IF NOT EXISTS stored_at timestamptz NOT NULL DEFAULT now()"
+    )
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_world_event_stored ON world_event (tenant_id, stored_at, id)"
+    )
+
+
+def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
+    for name in reversed(_TABLES):
+        op.execute(f"DROP TABLE IF EXISTS {name}")
+    op.execute(
+        "DELETE FROM trigger "
+        "WHERE kind = 'event' AND event_source = 'core' AND event_type = 'world.changed'"
+    )
+    op.execute("ALTER TABLE world_note DROP CONSTRAINT IF EXISTS ck_world_note_shared_from")
+    op.execute("ALTER TABLE world_note DROP COLUMN IF EXISTS shared_from")
+    op.execute("DROP INDEX IF EXISTS ix_world_event_stored")
+    op.execute("ALTER TABLE world_event DROP COLUMN IF EXISTS stored_at")

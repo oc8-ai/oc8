@@ -73,6 +73,12 @@ _OVERRIDES: dict[tuple[str, str], Any] = {
     # Of an agent, not of a person as well.
     ("world_note", "by_agent"): True,
     ("world_note", "member_id"): None,
+    ("world_own_source", "oauth_connection_id"): None,
+    # On a list, and what fits it is of the watch, not of a trigger as well.
+    ("world_watch", "kind"): "list",
+    ("world_watch", "list_kind"): "company",
+    ("world_watch", "events"): ["created"],
+    ("world_watch_hit", "trigger_id"): None,
 }
 
 _ANY_ARRAY = re.compile(r"\(\(?(\w+)\)?(?:::text)? = ANY \(\(?ARRAY\['([^']*)'")
@@ -203,9 +209,8 @@ async def _populate(db: AsyncSession, tenant_id: uuid.UUID) -> None:
                 values["ref_a_id"], values["ref_b_id"] = sorted(
                     [inserted["world_ref"], await _another_ref(db, inserted["world_ref"])]
                 )
-            row_id = (
-                await db.execute(insert(table).values(**values).returning(table.c.id))
-            ).scalar_one()
+            [key] = table.primary_key.columns
+            row_id = (await db.execute(insert(table).values(**values).returning(key))).scalar_one()
             inserted[table.name] = row_id
             remaining.remove(table)
 

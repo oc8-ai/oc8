@@ -71,6 +71,7 @@ from oc8.copilot.privacy import oscar_agent_ids
 from oc8.data_rights.touched import AREAS_KEY, FLOW_AREAS_KEY, run_is_marked, run_mark
 from oc8.db.lists import one_of
 from oc8.world.own import holds_own_sql
+from oc8.world.watch.contract import WORLD_CHANGED
 
 #: The manifest's "excluded" entry for all of this.
 OSCAR_CHATS: Final = "oscar_chats"
@@ -511,6 +512,11 @@ def _note_of_oscars_or_own(table: Table, tenant_id: uuid.UUID) -> ColumnElement[
     return or_(_note_of_oscars(table, tenant_id), _marked_own("metadata")(table, tenant_id))
 
 
+def _watch(table: Table, _tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """Not Oscar's: what a member watches is theirs alone, also when it starts an agent."""
+    return and_(table.c.event_source == "core", table.c.event_type == WORLD_CHANGED)
+
+
 def _learned_from_a_card(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """Its pattern is made of what the cards for that tool held, and it does not say of
     which: one that stays out is enough."""
@@ -633,7 +639,8 @@ RULES: Final[Mapping[str, Rule]] = {
             "agent_id": OSCAR,
             "chat_session_id": "chat_session",
             "responsibility_id": "responsibility",
-        }
+        },
+        extra=_watch,
     ),
     "copilot_proposal": Rule(extra=_all_rows, within=("session_id",)),
     "copilot_operation": Rule(omit={"proposal_id": "copilot_proposal"}, extra=_all_rows),

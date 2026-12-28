@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    func,
 )
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -123,4 +124,16 @@ class DirectorySource(Base, PkMixin, TenantMixin):
             "state IN ('waiting','ready','needs_consent','asks','failed')",
             name="ck_directory_source_state",
         ),
+    )
+
+
+class DirectoryChangedOver(Base, TenantMixin):
+    """The directory became another list, and those who look after it are still to be told.
+    Not in the backup."""
+
+    __tablename__ = "directory_changed_over"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    changed_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

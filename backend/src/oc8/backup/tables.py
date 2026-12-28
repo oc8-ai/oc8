@@ -84,11 +84,19 @@ EXCLUDED_TABLES: frozenset[str] = frozenset(
         # how far the company's directory was fetched: what was fetched is not
         # exported either, and is read again
         "directory_source",
+        # that it became another list: a restore makes it one again
+        "directory_changed_over",
         # members' own appointments and mails: whoever makes a backup may not
         # see them. They are fetched again
         "world_own_source",
         "world_own_entry",
         "world_own_person",
+        # what members watch, and what of it is still to be told: likewise. After a
+        # restore they make their watches again. Those that start an agent are
+        # triggers, which `oscar.RULES` leaves out
+        "world_watch",
+        "world_watch_hit",
+        "world_watch_cursor",
     }
 )
 
