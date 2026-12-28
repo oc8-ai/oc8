@@ -49,6 +49,8 @@ from oc8.schemas.dto import (
     WorldReadersDTO,
     WorldReadingAgentDTO,
     WorldRecordReadersDTO,
+    WorldSharedNoteDTO,
+    WorldSharedNotesDTO,
     WorldSourceDTO,
     WorldStateDTO,
     WorldSuggestedDTO,
@@ -471,7 +473,10 @@ async def write_note(
         kind = body.shared_from
         # Before the record: what is said then has nothing to do with it.
         if kind is not None and not await shows_any(db, sight, kind):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "no_own_source"})
+            whose = {"tenant_id": principal.tenant_id, "member_id": sight.member_id}
+            # Nothing is connected, or nothing of this kind is there just now.
+            why = "no_own_entry" if await has_any(db, **whose) else "no_own_source"
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": why})
         at = await read.spot(db, sight, ref_id)
         if at is None:
             raise nothing(sight.silent)
@@ -479,6 +484,24 @@ async def write_note(
             db, at.name, words, actor=principal, member_id=sight.member_id, shared_from=kind
         )
         return _note(await read.as_note(db, sight, made, at))
+
+
+@router.get("/notes/mine", response_model=WorldSharedNotesDTO, dependencies=_VIEW)
+async def list_shared_notes(
+    db: DbSession, principal: CurrentPrincipal, cursor: Cursor = None
+) -> WorldSharedNotesDTO:
+    """What the signed-in person shared out of their own appointments, mails and chats. No
+    route tells it of anybody else."""
+    paged = Paged(principal, "shared")
+    after = paged.after(cursor)
+    async with _question(db, principal) as sight:
+        if sight.member_id is None:
+            return WorldSharedNotesDTO(notes=[])
+        found = await read.shared_notes(db, sight, after=after)
+    return WorldSharedNotesDTO(
+        notes=[WorldSharedNoteDTO.model_validate(one) for one in found.notes],
+        cursor=paged.cursor(found.next),
+    )
 
 
 @router.delete("/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_VIEW)

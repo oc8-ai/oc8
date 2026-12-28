@@ -27,7 +27,7 @@ from oc8.world import read
 from oc8.world.asking import AsAsked, Asked, ask_as_member, ask_map
 from oc8.world.read import Card, Marks
 from oc8.world.sight import WorldSight
-from oc8.world.telling import NOTHING, as_json, clean, filled
+from oc8.world.telling import NOTHING, as_json, clean, filled, shared_out_of
 
 if TYPE_CHECKING:
     from oc8.data_rights.asker import Asker
@@ -248,7 +248,9 @@ def _written_note(one: read.Note) -> dict[str, Any]:
     """The word of a person or an agent, which the line has to say."""
     by = "by_agent" if one.by_agent else "by_person"
     who = one.agent if one.by_agent else one.person
-    said = _set(at=one.at.date(), **{by: who or "yes"}, from_their_own=one.shared_from)
+    said = _set(
+        at=one.at.date(), **{by: who or "yes"}, shared_out_of=shared_out_of(one.shared_from)
+    )
     return said | {"text": one_line(one.text, _NOTE_CHARS)}
 
 

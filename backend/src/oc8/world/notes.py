@@ -33,6 +33,7 @@ from oc8.data_rights.touched import entries_of, holds_only, member_of
 from oc8.guardrails.setup_audit import take_within
 from oc8.world.joins import Name
 from oc8.world.own.store import Kind as OwnKind
+from oc8.world.paging import Place
 from oc8.world.sight import WorldSight
 from oc8.world.tool_schemas import MOST_NOTE_CHARS
 
@@ -114,6 +115,26 @@ async def own(db: AsyncSession, sight: WorldSight, note_id: uuid.UUID) -> m.Worl
     return found
 
 
+async def own_shared(
+    db: AsyncSession, sight: WorldSight, *, after: Place | None, limit: int
+) -> list[m.WorldNote]:
+    """What the asker shared out of their own, the newest first, whether or not they still
+    see the records."""
+    note = m.WorldNote
+    fits = [
+        note.tenant_id == sight.tenant_id,
+        note.member_id == sight.member_id,
+        note.member_id.is_not(None),
+        note.shared_from.is_not(None),
+    ]
+    if after is not None:
+        fits.append(tuple_(note.created_at, note.id) < (after.at, after.id))
+    rows = await db.scalars(
+        select(note).where(*fits).order_by(note.created_at.desc(), note.id.desc()).limit(limit)
+    )
+    return list(rows)
+
+
 async def for_member(
     db: AsyncSession, note_ids: Collection[uuid.UUID], member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
@@ -178,7 +199,8 @@ async def _the_same(
     db: AsyncSession, record: Name, words: str, by: uuid.UUID, *whose: ColumnElement[bool]
 ) -> m.WorldNote | None:
     """The note that says this there already. Whoever writes the same at the same time
-    waits here until the first one is stored."""
+    waits here until the first one is stored, and whoever takes it back until the caller is
+    done with it."""
     note = m.WorldNote
     key = "\x1f".join(("world-note", str(by), *record, words))
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
@@ -188,6 +210,7 @@ async def _the_same(
         .where(at == record, note.text == words, *whose)
         .order_by(note.created_at)
         .limit(1)
+        .with_for_update()
     )
     return found
 
@@ -287,6 +310,7 @@ __all__ = [
     "full",
     "has_written",
     "own",
+    "own_shared",
     "readable",
     "record_of",
     "remove",

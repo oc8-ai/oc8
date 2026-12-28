@@ -11,9 +11,10 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from oc8 import models as m
+from oc8.apikeys.service import create_api_key
 from oc8.auth.principal import PrincipalKind
 from oc8.auth.provider import get_identity_provider
 from oc8.copilot.profile import offboard_member
@@ -28,6 +29,7 @@ from tests.world.test_asking import _of
 from tests.world.test_note_origin import _begins, _starts
 from tests.world.test_notes import BEN, _asked, _corrects, _get, _notes, _stored
 from tests.world.test_page_api import ANNA
+from tests.world.test_read import _call
 from tests.world.test_sight import _agent
 from tests.world.test_tools import Through, _in_process, _inside, _run_of, through  # noqa: F401
 
@@ -37,6 +39,7 @@ KINDS = ("appointment", "mail", "chat")
 WORDS = "They want to cancel"
 SUBJECT = "Kündigung Vertrag 4711"
 SENDER = "eva@solar21.example"
+_NOT_PERSONS: tuple[PrincipalKind, ...] = ("agent", "plugin")
 REFUSED = (422, {"detail": {"code": "no_own_source"}})
 
 
@@ -99,6 +102,9 @@ async def test_nothing_else_of_the_entry_is_taken_kept_or_said(
         audits = [json.dumps(one) for one in await db.scalars(select(m.AuditEvent.resource))]
     # Not even that it was shared, or from what.
     assert event.resource == {"note_id": str(row.id)}
+    # The sentence itself is for its readers alone.
+    assert WORDS not in caplog.text and WORDS not in refused.text
+    assert not [one for one in audits if WORDS in one]
     for secret in more.values():
         for place_told in (made.text, refused.text, caplog.text, *audits):
             assert secret not in place_told
@@ -170,6 +176,9 @@ async def test_only_a_kind_they_have_an_entry_of(chart: Chart, kind: str) -> Non
     answers = [await _share(chart, firm, one) for one in KINDS]
     assert [(one.status_code, one.json()) for one in answers] == [REFUSED] * 3
     of = await _source(chart, anna)
+    # Connected, and nothing there.
+    refused = await _share(chart, firm, kind)
+    assert (refused.status_code, refused.json()) == (422, {"detail": {"code": "no_own_entry"}})
     await _entry(chart, of, kind=kind)
     answers = [await _share(chart, firm, one) for one in KINDS]
     assert [one.status_code == 201 for one in answers] == [one == kind for one in KINDS]
@@ -249,7 +258,7 @@ async def test_an_agent_cannot_say_that_its_note_was_shared(
     origin = {"shared_from": "mail", "sharedFrom": "mail", "from_their_own": "mail"}
     call = {"ref": str(firm), "text": WORDS, **origin}
     await through(chart, run_id, agent, "world_note", call)
-    assert [one.shared_from for one in await _stored(chart)] in ([None], [])
+    assert [one.shared_from for one in await _stored(chart)] == [None]
     for tool in MAP_TOOLS:
         assert not origin.keys() & tool.parameters["properties"].keys()
 
@@ -281,7 +290,7 @@ async def test_whoever_sees_the_record_reads_it_and_nobody_else(chart: Chart) ->
     await chart.acme.release_agent(agent, "odoo", {"contacts", "sales"}, None)
     async with chart.asks(OUTSIDE, agent) as (db, sight):
         thing = await read.view(db, sight, order)
-        assert thing is None or (thing.notes, thing.more_notes) == ([], False)
+        assert thing is not None and (thing.notes, thing.more_notes) == ([], False)
 
 
 async def test_agents_read_from_what_it_was_shared(
@@ -294,7 +303,8 @@ async def test_agents_read_from_what_it_was_shared(
     agent = await _agent(chart, *ALL_ODOO)
     run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
     [note] = _inside(await through(chart, run_id, agent, "world_look", {"ref": str(firm)}))["notes"]
-    assert (note["note"], note["by_person"], note["from_their_own"]) == (WORDS, ANNA, "mail")
+    assert (note["note"], note["by_person"]) == (WORDS, ANNA)
+    assert note["shared_out_of"] == "a mail of their own"
 
 
 async def test_after_leaving_the_sentence_stays_without_a_name(chart: Chart) -> None:
@@ -351,11 +361,57 @@ async def test_taken_back_it_is_gone_from_the_page_the_tools_and_what_a_run_is_g
         looked = await through(chart, chat, agent, "world_look", {"ref": str(firm)})
         assert _inside(looked)["name"] == "Solar21"
         page = json.dumps(await _get(chart, f"/things/{firm}", BEN))
+        assert ("a mail of their own" in text) is (WORDS in text)
         return [WORDS in one for one in (page, looked, text)]
 
     assert await told() == [True] * 3
     assert (await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)).status_code == 204
     assert await told() == [False] * 3
+
+
+async def test_a_second_press_and_taking_back_at_the_same_time(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The press has found the note, with another origin, when it is taken back."""
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    note_id = (await _share(chart, firm, None)).json()["id"]
+    the_same, back = notes._the_same, list[asyncio.Task[Any]]()
+
+    async def then_taken_back(*args: Any) -> Any:
+        found = await the_same(*args)
+        back.append(asyncio.create_task(_asked(chart, "DELETE", f"/notes/{note_id}", ANNA)))
+        await asyncio.wait(back, timeout=2)
+        return found
+
+    monkeypatch.setattr(notes, "_the_same", then_taken_back)
+    again = await _share(chart, firm)
+    assert (again.status_code, again.json()["id"]) == (201, note_id)
+    assert (await back[0]).status_code == 204
+    assert not await _stored(chart)
+
+
+async def test_a_press_while_it_is_being_taken_back_is_a_new_note(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    note_id = (await _share(chart, firm, None)).json()["id"]
+    remove, again = notes.remove, list[asyncio.Task[Any]]()
+
+    async def then_pressed(db: Any, *args: Any, **kw: Any) -> None:
+        await remove(db, *args, **kw)
+        await db.flush()
+        again.append(asyncio.create_task(_share(chart, firm)))
+        await asyncio.wait(again, timeout=2)
+
+    monkeypatch.setattr(notes, "remove", then_pressed)
+    assert (await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)).status_code == 204
+    made = await again[0]
+    assert made.status_code == 201 and made.json()["id"] != note_id
+    assert [(str(one.id), one.shared_from) for one in await _stored(chart)] == [
+        (made.json()["id"], "mail")
+    ]
 
 
 async def test_the_author_takes_it_back_without_seeing_the_record(chart: Chart) -> None:
@@ -372,3 +428,115 @@ async def test_the_author_takes_it_back_without_seeing_the_record(chart: Chart) 
     assert (await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)).status_code == 204
     async with chart.acme.app_session(chart.acme.tenant) as db:
         assert await db.scalar(select(func.count()).select_from(m.WorldNote)) == 0
+
+
+# ----------------------------------------------------------------- what they have shared
+
+
+async def _mine(chart: Chart, who: str = ANNA, cursor: str | None = None) -> dict[str, Any]:
+    params = {} if cursor is None else {"cursor": cursor}
+    got = await _asked(chart, "GET", "/notes/mine", who, params=params)
+    assert got.status_code == 200, got.text
+    assert got.headers["Cache-Control"] == "no-store"
+    answer: dict[str, Any] = got.json()
+    return answer
+
+
+async def test_a_list_of_what_they_shared(chart: Chart) -> None:
+    firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
+    await _with_a_mail(chart, *ALL_ODOO)
+    first = (await _share(chart, firm, text="first")).json()
+    second = (await _share(chart, order, text="second")).json()
+    await _share(chart, firm, None, text="an ordinary note")
+    told = await _mine(chart)
+    assert told["cursor"] is None
+    assert [one.pop("thing")["name"] for one in told["notes"]] == ["S1", "Solar21"]
+    assert told["notes"] == [
+        {"id": one["id"], "text": one["text"], "sharedFrom": "mail", "createdAt": one["at"]}
+        for one in (second, first)
+    ]
+
+
+async def test_nobody_elses_is_in_it(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    anna, _ = await _with_a_mail(chart, *ALL_ODOO)
+    ben = await chart.person("ben", *ALL_ODOO)
+    await _corrects(chart, ben)
+    await _share(chart, firm)
+    nothing: dict[str, Any] = {"notes": [], "cursor": None}
+    assert await _mine(chart, BEN) == nothing
+    named = {"memberId": str(anna), "member_id": str(anna)}
+    for who, role in ((BEN, "org_admin"), ("nobody@acme.test", "org_admin")):
+        got = await _call(chart, "GET", "/notes/mine", who, role, params=named)
+        assert (got.status_code, got.json()) == (200, nothing)
+    for kind in _NOT_PERSONS:
+        token = get_identity_provider().mint(
+            tenant_id=chart.acme.tenant,
+            subject=ANNA,
+            role="org_admin",
+            kind=kind,
+            scopes=["world:view"],
+        )
+        async with api() as client:
+            sent = {"Authorization": f"Bearer {token}"}
+            got = await client.get("/api/v1/world/notes/mine", headers=sent)
+        assert got.status_code == 403 and WORDS not in got.text
+
+
+async def test_a_key_for_the_outside_opens_it_not(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    anna, _ = await _with_a_mail(chart)
+    await _share(chart, firm)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        _, key = await create_api_key(
+            db, tenant_id=chart.acme.tenant, member_id=anna, name="Anna's"
+        )
+    async with api() as client:
+        got = await client.get(
+            "/api/v1/world/notes/mine", headers={"Authorization": f"Bearer {key}"}
+        )
+    assert got.status_code == 401 and WORDS not in got.text
+
+
+async def test_hidden_and_gone_are_alike_and_each_can_be_taken_back(chart: Chart) -> None:
+    hidden, gone = await chart.ref("S1", "sale.order"), await chart.ref("Moon22")
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart, *ALL_ODOO)
+    for ref in (hidden, gone, firm):
+        assert (await _share(chart, ref)).status_code == 201
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldRef).where(m.WorldRef.id == gone))
+        await db.execute(delete(m.DataAreaRelease).where(m.DataAreaRelease.area == "sales"))
+    told = (await _mine(chart))["notes"]
+    assert [one["thing"] and one["thing"]["name"] for one in told] == ["Solar21", None, None]
+    assert told[1].keys() == told[2].keys()
+    assert "S1" not in json.dumps(told) and "Moon22" not in json.dumps(told)
+    for one in told:
+        back = await _asked(chart, "DELETE", f"/notes/{one['id']}", ANNA)
+        assert back.status_code == 204
+    assert (await _mine(chart))["notes"] == [] and not await _stored(chart)
+
+
+async def test_the_list_goes_on_page_by_page(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(read, "MOST_NOTES", 2)
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    for n in range(5):
+        assert (await _share(chart, firm, text=f"n{n}")).status_code == 201
+    # At one and the same time: the id decides.
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(update(m.WorldNote).values(created_at=ago(minutes=1)))
+    pages, cursor = [], None
+    while True:
+        told = await _mine(chart, cursor=cursor)
+        pages.append([one["id"] for one in told["notes"]])
+        if (cursor := told["cursor"]) is None:
+            break
+    assert [len(page) for page in pages] == [2, 2, 1]
+    ids = [str(one.id) for one in await _stored(chart)]
+    assert [one for page in pages for one in page] == ids[::-1]
+    # Another's cursor is none.
+    await chart.person("ben", "contacts")
+    first = (await _mine(chart))["cursor"]
+    got = await _asked(chart, "GET", "/notes/mine", BEN, params={"cursor": first})
+    assert (got.status_code, got.json()["detail"]["code"]) == (422, "bad_cursor")

@@ -1890,6 +1890,7 @@ async def test_the_right_alone_shows_nothing(chart: Chart) -> None:
         "/state": ({}, "kinds"),
         "/path": ({"a": str(firm), "b": str(order)}, None),
         "/things": ({"kind": "company"}, "hits"),
+        "/notes/mine": ({}, "notes"),
         "/things/{ref_id}": ({}, None),
         "/things/{ref_id}/links": ({"kind": "order"}, None),
         "/things/{ref_id}/history": ({}, None),

@@ -46,7 +46,7 @@ from oc8.world.own import tools as own_tools
 from oc8.world.own import whose
 from oc8.world.read import Card, Line, Link, Links, Record, Thing
 from oc8.world.sight import WorldSight, may_open_world, world_sight
-from oc8.world.telling import NOTHING, as_json, clean, filled
+from oc8.world.telling import NOTHING, as_json, clean, filled, shared_out_of
 from oc8.world.tool_schemas import (
     COLLEAGUE_FIND,
     NO_NOTES,
@@ -687,7 +687,7 @@ def _noted(one: read.Note) -> dict[str, Any]:
         at=_time(one.at),
         by_agent=clean(one.agent) or "an agent" if one.by_agent else None,
         by_person=None if one.by_agent else clean(one.person) or "a person",
-        from_their_own=one.shared_from,
+        shared_out_of=shared_out_of(one.shared_from),
     )
 
 
