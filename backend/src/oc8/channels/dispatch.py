@@ -631,6 +631,14 @@ async def tell_sender(impl: Any, external_id: str, text: str) -> None:
 _CONTENT_WITHHELD = "I have a reply, but this channel isn't cleared for it -- check oc8."
 
 
+def may_carry(impl: Any, classification: str) -> bool:
+    """Whether a channel may be sent words this sensitive: up to its ceiling, and
+    never restricted ones, which only a local model may read, whatever it is set to."""
+    return classification != "restricted" and not outranks(
+        classification, impl.capabilities().max_classification
+    )
+
+
 async def tell_sender_gated(
     impl: Any,
     external_id: str,
@@ -640,13 +648,12 @@ async def tell_sender_gated(
     withheld_text: str | None = None,
 ) -> None:
     """Like `tell_sender`, but for content that carries the same weight as an
-    approval's `detail` -- gated by the channel's own `max_classification`,
-    the identical check `announce()` applies to approvals (`outranks`,
-    `notice.py`). Every Assistant-produced reply sent through this door --
-    the ack, the final answer, a park or failure notice -- is treated as
+    approval's `detail` -- gated by the channel's own `max_classification` (`may_carry`),
+    the check `announce()` applies to approvals (`outranks`,
+    `notice.py`). A fixed sentence -- the ack, a park or failure notice -- is
     `internal`: the same value an approval carries when nothing says
-    otherwise (`_classification_of`'s fallback), since nothing here can yet
-    say more precisely what a given reply actually contains. A fresh channel
+    otherwise (`_classification_of`'s fallback). What quotes a run is as
+    sensitive as what the run read (`channels.replies`). A fresh channel
     (`max_classification` defaults to `public`) therefore carries none of it
     until an operator explicitly widens it -- the same friction `announce()`
     already applies, now applied consistently to this door too.
@@ -657,8 +664,7 @@ async def tell_sender_gated(
     `withheld_text` is a caller's own neutral line for any channel (an agent
     notification: the agent's name and the bell path, nothing the model
     wrote); sent above the ceiling in place of the bare notice."""
-    caps = impl.capabilities()
-    if outranks(classification, caps.max_classification):
+    if not may_carry(impl, classification):
         text = withheld_text or _CONTENT_WITHHELD
     await tell_sender(impl, external_id, text)
 
@@ -1098,11 +1104,7 @@ async def _answer_parked_question(
 
     if text.text.strip().lower() in _ESCAPE_WORDS:
         return False
-    if outranks("internal", impl.capabilities().max_classification):
-        # The numbered questions were withheld on this channel (`_tell_channel`
-        # sends `_CONTENT_WITHHELD` instead), so the sender never saw what a
-        # "1,3" would pick: nothing here can be an answer to them.
-        return False
+    from oc8.channels.replies import classification_of
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
     from oc8.data_rights.results import asked_of_another
     from oc8.runtime.clarification import AnswerRefused
@@ -1138,6 +1140,12 @@ async def _answer_parked_question(
     if run is None or not may_answer_its_question(run.context, member):
         return False
     if await asked_of_another(db, run.id, member.id):
+        return False
+    classification = await classification_of(db, run)
+    if not may_carry(impl, classification):
+        # The numbered questions were withheld on this channel (`_tell_channel`
+        # sends a hint instead), so the sender never saw what a "1,3" would
+        # pick: nothing here can be an answer to them.
         return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (
@@ -1176,7 +1184,7 @@ async def _answer_parked_question(
     except QuestionError as exc:
         await db.rollback()
         await tell_sender_gated(
-            impl, text.external_id, f"{exc}\n\n{format_for_messenger(questions)}"
+            impl, text.external_id, f"{exc}\n\n{format_for_messenger(questions)}", classification
         )
         return True
     run_id = run.id

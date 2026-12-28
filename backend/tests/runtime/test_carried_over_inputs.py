@@ -225,7 +225,7 @@ async def test_a_messenger_runs_unread_input_becomes_a_messenger_turn(
     assert follow.context["door"] == "telegram"
     assert follow.context["for_person"] == "pat"
     assert "originating_operator" not in follow.context
-    assert fake.said == [("stale", "Es sind 3 offen.")], "the finished run's own answer"
+    assert fake.said == [("777", "Es sind 3 offen.")], "the finished run's own answer"
 
 
 async def test_a_stopped_runs_inputs_are_not_replayed(

@@ -649,7 +649,9 @@ async def on_clarification_created(
             link=link,
             # What an agent asks can quote anything it has read; the push
             # carries neutral words only, like a restricted notice.
-            classification="confidential",
+            classification=(
+                "restricted" if (run.context or {}).get("contains_restricted") else "confidential"
+            ),
             neutral_text=_NEUTRAL_QUESTION,
             messenger=chat is None,
         )

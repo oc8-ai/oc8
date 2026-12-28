@@ -18,7 +18,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +31,7 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.departments.personal import live_department_owner
 from oc8.departments.repo import member_departments
+from oc8.ids import uuid_or_none
 from oc8.knowledge.access import (
     NOTHING_DROPPED,
     TENANT_ONLY,
@@ -254,6 +255,45 @@ async def granted_kb_ids(
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
     return await _own_kb_ids(db, agent=agent) | set(lenders)
+
+
+async def may_quote_confidential(db: AsyncSession, agents: Iterable[m.Agent]) -> bool:
+    """Whether what one of `agents` says may rest on confidential knowledge. Every turn
+    is given the passages nearest to it, however far off (`retrieve_kb_context`), so one
+    that reaches such a base has some of it before it. Restricted ones mark the run."""
+    for agent in agents:
+        department = await db.get(m.Department, agent.department_id)
+        frame = dict(department.frame or {}) if department is not None else {}
+        if "confidential" not in effective_cleared_classes(frame):
+            continue
+        kb_ids = await granted_kb_ids(db, agent=agent)
+        if not kb_ids:
+            continue
+        labels = (m.KnowledgeBase.classification, m.KnowledgeBase.source_ids)
+        bases = await db.execute(
+            select(*labels).where(
+                m.KnowledgeBase.tenant_id == agent.tenant_id,
+                m.KnowledgeBase.id.in_(kb_ids),
+                m.KnowledgeBase.deleted_at.is_(None),
+            )
+        )
+        sources: set[uuid.UUID] = set()
+        for label, source_ids in bases:
+            if label == "confidential":
+                return True
+            sources |= {found for raw in source_ids or () if (found := uuid_or_none(raw))}
+        if sources and await db.scalar(
+            select(m.DataSource.id)
+            .where(
+                m.DataSource.tenant_id == agent.tenant_id,
+                m.DataSource.id.in_(sources),
+                m.DataSource.deleted_at.is_(None),
+                m.DataSource.classification == "confidential",
+            )
+            .limit(1)
+        ):
+            return True
+    return False
 
 
 def _estimate_tokens(text: str) -> int:

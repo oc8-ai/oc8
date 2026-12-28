@@ -9,6 +9,7 @@ import datetime as dt
 import logging
 import uuid
 from collections.abc import Awaitable, Mapping
+from dataclasses import dataclass
 from typing import Any, Final, NamedTuple, cast
 
 from sqlalchemy import event, func, select
@@ -741,32 +742,60 @@ async def _leg_task(db: AsyncSession, run: m.AgentRun, agent_id: uuid.UUID) -> u
     return opened[0] if len(opened) == 1 else None
 
 
-async def _tell_channel(*, tenant_id: uuid.UUID, channel: str, external_id: str, text: str) -> None:
+@dataclass(frozen=True)
+class _ChannelReply:
+    """What a run has to say on a messenger, and to whom: the member whose chat it
+    is, never an account. Which one they have linked is asked when it is sent."""
+
+    tenant_id: uuid.UUID
+    channel: str
+    member_id: uuid.UUID
+    run_id: uuid.UUID
+    text: str
+    #: It says something of the run's: not one of the fixed sentences here.
+    quotes: bool = False
+    question: bool = False
+
+
+async def _tell_channel(reply: _ChannelReply) -> None:
     """Best-effort: a chat channel send failure must never fail the run whose
     answer it is carrying. `say` is not part of the `ApprovalChannel`
     Protocol (it's a duck-typed extra a channel plugin may offer) -- reuses
     `dispatch.tell_sender_gated` rather than calling `impl.say` directly,
     same as every other best-effort reply in `oc8.channels.dispatch` itself.
-    The `_gated` variant is deliberate: every text this function ever carries
-    -- the run's real answer, a park notice, a failure notice -- is an
-    Assistant-produced reply and gets the same classification check an
-    approval's own detail already gets against this channel's
-    `max_classification`. `channel` is read off the run's own context
-    (`chat_channel`) rather than hardcoded, so Telegram, Teams, and any
-    later channel all reach this same function."""
+
+    To the account the member has linked now: an unlinked one, or a removed
+    member's, gets nothing, and the answer waits in the chat in oc8. What
+    quotes the run is as sensitive as what it read (`channels.replies`): above
+    the channel's `max_classification`, and always when it is restricted, a
+    hint with the link to the chat goes out in its place."""
+    from oc8.channels.binding import account_of
     from oc8.channels.dispatch import tell_sender_gated
     from oc8.channels.registry import channels_for_tenant
+    from oc8.channels.replies import USUAL, classification_of, withheld
 
     try:
-        async with tenant_session(tenant_id) as db:
-            channels = await channels_for_tenant(db, tenant_id=tenant_id)
+        async with tenant_session(reply.tenant_id) as db:
+            impl = (await channels_for_tenant(db, tenant_id=reply.tenant_id)).get(reply.channel)
+            if impl is None:
+                return
+            run = await db.get(m.AgentRun, reply.run_id)
+            if run is None:
+                return
+            classification = await classification_of(db, run) if reply.quotes else USUAL
+            hint = withheld(run, question=reply.question)
+            external_id = await account_of(
+                db, tenant_id=reply.tenant_id, member_id=reply.member_id, channel=reply.channel
+            )
     except Exception:
-        logger.warning("could not load %s channel to reply", channel, exc_info=True)
+        logger.warning("could not load %s channel to reply", reply.channel, exc_info=True)
         return
-    impl = channels.get(channel)
-    if impl is None:
+    if external_id is None:
+        logger.info(
+            "run %s: its member has no live link on %s, nothing sent", reply.run_id, reply.channel
+        )
         return
-    await tell_sender_gated(impl, external_id, text)
+    await tell_sender_gated(impl, external_id, reply.text, classification, withheld_text=hint)
 
 
 #: What a Telegram sender is told when their chat run PARKS rather than
@@ -871,7 +900,7 @@ async def answer_failed_chat_end(db: AsyncSession, run: m.AgentRun) -> None:
 async def _answer_failed_chat_run(
     db: AsyncSession,
     run: m.AgentRun,
-    channel_replies: list[tuple[uuid.UUID, str, str, str]],
+    channel_replies: list[_ChannelReply],
     *,
     ended_here: bool,
 ) -> None:
@@ -889,30 +918,53 @@ async def _answer_failed_chat_run(
         return
     if ended_here:
         await answer_failed_chat_end(db, run)
-    sender = await _current_chat_sender(db, run)
-    if sender is not None:
-        channel, external_id = sender
-        channel_replies.append((run.tenant_id, channel, external_id, _CHAT_RUN_FAILED))
+    await _reply_on_channel(db, run, channel_replies, _CHAT_RUN_FAILED)
     await _tell_unread_inputs(db, run, channel_replies)
 
 
-async def _current_chat_sender(db: AsyncSession, run: m.AgentRun) -> tuple[str, str] | None:
-    """`_chat_channel_sender_of`, but for a follow-up re-resolved against the
-    member's CURRENT binding at send time (invariant 12): a binding revoked
-    since firing means web only; a re-linked one means the new chat id."""
-    sender = _chat_channel_sender_of(run)
-    if sender is None or not isinstance((run.context or {}).get("followup"), dict):
-        return sender
-    from oc8.copilot.followups import live_binding_external_id
+async def _current_chat_sender(db: AsyncSession, run: m.AgentRun) -> tuple[str, uuid.UUID] | None:
+    """The channel a `source="chat"` run was written to on, and the member whose
+    chat it answers in. None for a web chat turn and for every other source --
+    both of which have their own surface to read the outcome on -- and for a chat
+    that is gone. The account that wrote is on the run too
+    (`chat_channel_external_id`) and is never where a reply goes: by then it may
+    be unlinked, or somebody else's (`_tell_channel`)."""
+    from oc8.channels.replies import member_of_chat
 
-    session_raw = (run.context or {}).get("chat_session_id")
-    session = await db.get(m.ChatSession, uuid.UUID(str(session_raw))) if session_raw else None
-    if session is None:
+    context = run.context or {}
+    channel = context.get("chat_channel")
+    if run.source != "chat" or not channel or not context.get("chat_channel_external_id"):
         return None
-    current = await live_binding_external_id(
-        db, tenant_id=run.tenant_id, member_id=session.member_id, channel=sender[0]
+    member_id = await member_of_chat(db, run)
+    return (str(channel), member_id) if member_id is not None else None
+
+
+async def _reply_on_channel(
+    db: AsyncSession,
+    run: m.AgentRun,
+    channel_replies: list[_ChannelReply],
+    text: str,
+    *,
+    quotes: bool = False,
+    question: bool = False,
+) -> None:
+    """Have `text` said on the run's messenger once this transaction committed;
+    nothing for a run without one."""
+    sender = await _current_chat_sender(db, run)
+    if sender is None:
+        return
+    channel, member_id = sender
+    channel_replies.append(
+        _ChannelReply(
+            tenant_id=run.tenant_id,
+            channel=channel,
+            member_id=member_id,
+            run_id=run.id,
+            text=text,
+            quotes=quotes,
+            question=question,
+        )
     )
-    return (sender[0], current) if current else None
 
 
 #: Told once to a messenger sender whose failed run never read what they
@@ -933,32 +985,13 @@ async def _end_queued_inputs(db: AsyncSession, run: m.AgentRun, *, carry_over: b
 
 
 async def _tell_unread_inputs(
-    db: AsyncSession, run: m.AgentRun, channel_replies: list[tuple[uuid.UUID, str, str, str]]
+    db: AsyncSession, run: m.AgentRun, channel_replies: list[_ChannelReply]
 ) -> None:
     """A failed messenger turn with inputs it never read: say so, once, on the
     run's channel (gated, like every reply). The inputs stay unread."""
-    sender = await _current_chat_sender(db, run)
-    if sender is None or not await has_pending_run_inputs(db, run_id=run.id, delivery=None):
+    if not await has_pending_run_inputs(db, run_id=run.id, delivery=None):
         return
-    channel, external_id = sender
-    channel_replies.append((run.tenant_id, channel, external_id, _UNREAD_AFTER_FAILURE))
-
-
-def _chat_channel_sender_of(run: m.AgentRun) -> tuple[str, str] | None:
-    """The (channel id, external id) a `source="chat"` run should reply on,
-    if it was started from a channel at all. None for a web chat turn and
-    for every other source -- both of which have their own surface to read
-    the outcome on. Returns the pair, not just the external id: choosing
-    WHICH channel to reply on is the entire point of this function once more
-    than one channel exists."""
-    if run.source != "chat":
-        return None
-    context = run.context or {}
-    channel = context.get("chat_channel")
-    external_id = context.get("chat_channel_external_id")
-    if not channel or not external_id:
-        return None
-    return str(channel), str(external_id)
+    await _reply_on_channel(db, run, channel_replies, _UNREAD_AFTER_FAILURE)
 
 
 def _merge_leg_calls(
@@ -1888,14 +1921,13 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
     run_id = uuid.UUID(message["run_id"])
     tenant_id = uuid.UUID(message["tenant_id"])
     pending_runs: list[uuid.UUID] = []
-    #: (tenant_id, external_id, text) for every Telegram reply this run's
-    #: terminal state earned. Collected here and sent only AFTER the
-    #: `tenant_session` block below commits -- same reason `pending_runs`
+    #: Every messenger reply this run's terminal state earned. Collected here
+    #: and sent only AFTER the `tenant_session` block below commits -- same reason `pending_runs`
     #: is published only after commit (see the comment at that loop): a
     #: reply sent before the transition/record_assistant_reply write is
     #: durable would hand the user an answer the system never recorded, and
     #: a redelivery would then send it a second time.
-    channel_replies: list[tuple[uuid.UUID, str, str, str]] = []
+    channel_replies: list[_ChannelReply] = []
 
     with get_tracer().start_as_current_span("run.execute") as span:
         span.set_attribute("run_id", str(run_id))
@@ -2749,22 +2781,19 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         # them, though, so without a word here their last
                         # message is answered by "Bin dran" and then silence,
                         # for ever.
-                        parked_sender = await _current_chat_sender(db, run)
-                        if parked_sender is not None:
-                            parked_channel, parked_external_id = parked_sender
-                            # A door without buttons: structured questions go
-                            # out numbered, and the reply ("1,3") answers them
-                            # (channels/dispatch.py).
-                            channel_replies.append(
-                                (
-                                    run.tenant_id,
-                                    parked_channel,
-                                    parked_external_id,
-                                    format_for_messenger(parked_questions)
-                                    if parked_questions
-                                    else _CHAT_NEEDS_INPUT,
-                                )
-                            )
+                        # A door without buttons: structured questions go out
+                        # numbered, and the reply ("1,3") answers them
+                        # (channels/dispatch.py).
+                        await _reply_on_channel(
+                            db,
+                            run,
+                            channel_replies,
+                            format_for_messenger(parked_questions)
+                            if parked_questions
+                            else _CHAT_NEEDS_INPUT,
+                            quotes=bool(parked_questions),
+                            question=True,
+                        )
                     except RepeatedClarification as exc:
                         # The agent asked the identical question twice on this
                         # run without acting on the answer in between. Parking
@@ -3037,31 +3066,19 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             # the messenger too (design §7a.3).
                             done_sender = None
                         if done_sender is not None:
-                            done_channel, done_external_id = done_sender
+                            done_channel = done_sender[0]
                             answer = result.output
                             if answer != chat_answer and not await reaches_one_person(
                                 db, run.tenant_id, done_channel
                             ):
                                 answer = await without_sources(db, run, chat_answer)
-                            channel_replies.append(
-                                (run.tenant_id, done_channel, done_external_id, answer)
-                            )
+                            await _reply_on_channel(db, run, channel_replies, answer, quotes=True)
                     elif run.source == "chat" and new_state in (RunState.DONE, RunState.FAILED):
                         # Ended elsewhere (the reconciler, a reclaim) while the
                         # runtime worked: that end answered the transcript but
                         # tells no messenger, so the sender hears it failed
                         # here, as on the crash path.
-                        failed_sender = await _current_chat_sender(db, run)
-                        if failed_sender is not None:
-                            failed_channel, failed_external_id = failed_sender
-                            channel_replies.append(
-                                (
-                                    run.tenant_id,
-                                    failed_channel,
-                                    failed_external_id,
-                                    _CHAT_RUN_FAILED,
-                                )
-                            )
+                        await _reply_on_channel(db, run, channel_replies, _CHAT_RUN_FAILED)
                     if carry_over:
                         from oc8.chat.carry_over import stage_carried_over_turn
 
@@ -3127,20 +3144,9 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         # in somebody's approval queue. Not a stopped one: its
                         # card is already closed and it ends on its next start;
                         # nor a rule-approved call, which is not waiting.
-                        held_sender = (
-                            None
-                            if stopped or requeued or auto_resumed
-                            else await _current_chat_sender(db, run)
-                        )
-                        if held_sender is not None:
-                            held_channel, held_external_id = held_sender
-                            channel_replies.append(
-                                (
-                                    run.tenant_id,
-                                    held_channel,
-                                    held_external_id,
-                                    _CHAT_WAITING_FOR_APPROVAL,
-                                )
+                        if not (stopped or requeued or auto_resumed):
+                            await _reply_on_channel(
+                                db, run, channel_replies, _CHAT_WAITING_FOR_APPROVAL
                             )
 
         # The session committed on block exit. Only now is it safe to publish:
@@ -3163,10 +3169,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
         # Same reasoning as the publish loop above: a chat reply is sent
         # only once the record_assistant_reply write it reports on is
         # durably committed, never from inside the still-open transaction.
-        for reply_tenant_id, reply_channel, external_id, text in channel_replies:
-            await _tell_channel(
-                tenant_id=reply_tenant_id, channel=reply_channel, external_id=external_id, text=text
-            )
+        for reply in channel_replies:
+            await _tell_channel(reply)
 
 
 async def recover_reclaimed(message: RunMessage) -> None:
