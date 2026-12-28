@@ -1,20 +1,23 @@
 """Which watches does something that happened fit.
 
-From the event outwards: its record, what that is linked to directly and what is one thing
-with these (`world.watch.around`); then the watches on them, by index. On a page the same
-are "History" (`world.read._history`). However many events and watches there are, the number
-of questions to the database is the same.
+From the event outwards: its record, what that is linked to directly and what may be one
+thing with these (`world.watch.around`); then the watches on them, by index. However many
+events and watches there are, the number of questions to the database is the same.
 
-It decides nothing about rights: what fits may be of something hidden. `world.watch.rights`
-says what whoever tells of it has to ask."""
+It decides nothing about rights. What fits may be of something hidden, and may fit for
+somebody else alone: what is one thing hangs on what somebody sees. Whoever watches is told
+what their own page shows as "History", and `world.watch.rights` says what has to be asked
+for that."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import batched
 from typing import Any, Final, get_args
 
 from sqlalchemy import func, or_, select, text
@@ -24,13 +27,22 @@ from oc8 import models as m
 from oc8.db.lists import one_of
 from oc8.world.contract import EventCode
 from oc8.world.joins import Name
-from oc8.world.watch.around import BESIDE, LINKS, THING, Condition, condition_of, met, named
+from oc8.world.watch.around import (
+    Condition,
+    condition_of,
+    linked,
+    met,
+    named,
+    things,
+)
 from oc8.world.watch.arrivals import Arrived
 from oc8.world.watch.contract import WORLD_CHANGED, Hit, WatchOn
 
 logger = logging.getLogger(__name__)
 
 _CODES: Final = frozenset(get_args(EventCode))
+#: So many are read before others have their turn in this process.
+_AT_ONCE: Final = 500
 #: Those that were logged: once is enough.
 _unreadable: Final[set[uuid.UUID]] = set()
 
@@ -47,49 +59,20 @@ class Watch:
 #: What the condition of a list is: only open ones, and the kind and state of what is linked.
 _Demand = tuple[bool, str | None, bool | None]
 
-#: The watches on things that the events are of. An event of the thing's own record is no
-#: `created` for it. Each name is looked up once, however many events are around it.
-_ON_THINGS: Final = text(f"""
-    WITH {BESIDE}, happened AS MATERIALIZED (
-        SELECT * FROM unnest(CAST(:refs AS uuid[]), CAST(:pairs AS text[])) AS one (ref_id, pair)
-    ), near AS MATERIALIZED (
-        SELECT DISTINCT ref_id, ref_id AS id, false AS is_linked FROM happened
-        UNION
-        SELECT one.ref_id, link.other, true FROM (SELECT DISTINCT ref_id FROM happened) AS one
-        CROSS JOIN LATERAL {LINKS.format(of="one.ref_id")} AS link
-    ), called AS MATERIALIZED (
-        SELECT near.ref_id, near.is_linked, dense_rank() OVER (
-                ORDER BY source.system_key, source.target, one.entity, one.record_id
-            ) AS n, source.system_key, source.target, one.entity, one.record_id
-        FROM near CROSS JOIN LATERAL {THING.format(of="near.id")} AS one
-        JOIN world_source source ON source.id = one.source_id
-    ), asked AS MATERIALIZED (
-        SELECT DISTINCT called.n, happened.pair, called.system_key, called.target,
-            called.entity, called.record_id
-        FROM called JOIN happened ON happened.ref_id = called.ref_id
-    ), wanted AS MATERIALIZED (
-        SELECT asked.n, asked.pair, watch.id
-        FROM asked CROSS JOIN LATERAL (
-            SELECT id FROM world_watch
-            WHERE tenant_id = :tenant AND kind = 'thing' AND ended_at IS NULL
-                AND system_key = asked.system_key AND target = asked.target
-                AND entity = asked.entity AND record_id = asked.record_id
-                AND asked.pair = ANY (events)
-            OFFSET 0
-        ) AS watch
-        UNION ALL
-        SELECT asked.n, asked.pair, started.id
-        FROM asked JOIN unnest(CAST(:started AS uuid[]), CAST(:started_pairs AS text[]),
-            CAST(:systems AS text[]), CAST(:places AS text[]), CAST(:entities AS text[]),
-            CAST(:records AS text[]))
-            AS started (id, pair, system_key, target, entity, record_id)
-            USING (pair, system_key, target, entity, record_id)
-    )
-    SELECT happened.ref_id, happened.pair, wanted.id
-    FROM wanted JOIN called ON called.n = wanted.n
-    JOIN happened ON happened.ref_id = called.ref_id AND happened.pair = wanted.pair
-    GROUP BY 1, 2, 3
-    HAVING bool_and(called.is_linked) OR right(happened.pair, 7) <> 'created'
+#: The watches of members on things, by the thing's name.
+_ON_THINGS: Final = text("""
+    SELECT asked.n, watch.id
+    FROM unnest(CAST(:pairs AS text[]), CAST(:systems AS text[]), CAST(:places AS text[]),
+        CAST(:entities AS text[]), CAST(:records AS text[]))
+        WITH ORDINALITY AS asked (pair, system_key, target, entity, record_id, n)
+    CROSS JOIN LATERAL (
+        SELECT id FROM world_watch
+        WHERE tenant_id = :tenant AND kind = 'thing' AND ended_at IS NULL
+            AND system_key = asked.system_key AND target = asked.target
+            AND entity = asked.entity AND record_id = asked.record_id
+            AND asked.pair = ANY (events)
+        OFFSET 0
+    ) AS watch
 """)
 
 _DEMANDS: Final = text("""
@@ -131,7 +114,8 @@ class Matching:
     )
     #: By what happened, and what the lists demand of the record.
     _lists: dict[str, dict[_Demand, list[Watch]]] = field(default_factory=lambda: defaultdict(dict))
-    _met: Collection[Condition] = ()
+    #: By what each condition holds: the names of two records at least, if there are.
+    _met: Mapping[Condition, Collection[Name]] = field(default_factory=dict)
     _at: Mapping[Name, frozenset[uuid.UUID]] = field(default_factory=dict)
     #: What was told already, of a record that another connection reads too.
     _told: set[tuple[uuid.UUID, Name, str]] = field(default_factory=set)
@@ -142,10 +126,10 @@ class Matching:
         fitting = [
             watch
             for watch in self._things.get((one.ref_id, pair), ())
-            if self._is_met(condition_of(watch.on, self._at) or True)
+            if self._is_met(one, condition_of(watch.on, self._at) or True)
         ]
         for demand, watches in self._lists.get(pair, {}).items():
-            if self._is_met(_demanded(one, demand)):
+            if self._is_met(one, _demanded(one, demand)):
                 fitting += watches
         for watch in fitting:
             told = watch.id, one.record_ref, one.origin
@@ -154,8 +138,11 @@ class Matching:
             self._told.add(told)
             yield Hit(watch.id, watch.on, one.id, one.record_ref, one.happened_at)
 
-    def _is_met(self, demanded: bool | Condition) -> bool:
-        return demanded in self._met if isinstance(demanded, Condition) else demanded
+    def _is_met(self, one: Arrived, demanded: bool | Condition) -> bool:
+        if not isinstance(demanded, Condition):
+            return demanded
+        # Not by the very record the event is about.
+        return any(name != one.record_ref for name in self._met.get(demanded, ()))
 
 
 async def matching(db: AsyncSession, tenant_id: uuid.UUID, events: Sequence[Arrived]) -> Matching:
@@ -183,7 +170,8 @@ async def matching(db: AsyncSession, tenant_id: uuid.UUID, events: Sequence[Arri
         *(_demanded(one, demand) for one in events for demand in demands.get(_pair(one), ())),
     ]
     conditions = [one for one in asked if isinstance(one, Condition)]
-    found._met = (await met(db, tenant_id, conditions)).keys()
+    ways = await met(db, tenant_id, conditions)
+    found._met = {one: [way.name for way in some] for one, some in ways.items()}
     for ref_id, pair, id_ in on_things:
         if id_ in found.watches:
             found._things[ref_id, pair].append(found.watches[id_])
@@ -192,7 +180,7 @@ async def matching(db: AsyncSession, tenant_id: uuid.UUID, events: Sequence[Arri
         (one.kind, _pair(one), demand): None
         for one in events
         for demand in demands.get(_pair(one), ())
-        if found._is_met(_demanded(one, demand))
+        if found._is_met(one, _demanded(one, demand))
     }
     await _on_lists(db, tenant_id, list(fitting), started, found)
     found._told = await _told_before(db, tenant_id, events)
@@ -243,7 +231,9 @@ async def _read(
     if left := [id_ for id_ in ids if id_ not in started]:
         watch = m.WorldWatch
         rows = await db.execute(select(watch.__table__).where(one_of(watch.id, left)))
-        found |= _parsed((row["id"], row["member_id"], False, row) for row in rows.mappings())
+        for some in batched(rows.mappings(), _AT_ONCE):
+            found |= _parsed((row["id"], row["member_id"], False, row) for row in some)
+            await asyncio.sleep(0)
     return found
 
 
@@ -267,24 +257,41 @@ async def _on_things(
     started: Mapping[uuid.UUID, Watch],
 ) -> list[tuple[uuid.UUID, str, uuid.UUID]]:
     """Record, what happened to it, and the watch."""
-    happened = list(dict.fromkeys((one.ref_id, _pair(one)) for one in events))
-    of_agents = [
-        (watch.id, f"{of}:{what}", *watch.on.record_ref)
+    happened = list(dict.fromkeys((one.ref_id, _pair(one), one.what) for one in events))
+    refs = {ref_id for ref_id, _, _ in happened}
+    beside = await linked(db, tenant_id, refs)
+    around = await things(db, tenant_id, refs.union(*beside.values()))
+    #: By a thing's name and what it may be told of, the records that happened to.
+    asked: dict[tuple[str, Name], set[uuid.UUID]] = defaultdict(set)
+    names: dict[tuple[uuid.UUID, bool], set[Name]] = {}
+    for ref_id, pair, what in happened:
+        made = what == "created"
+        if (ref_id, made) not in names:
+            whole = {id_ for other in beside.get(ref_id, ()) for id_ in around.of(other)}
+            whole |= set() if made else around.of(ref_id)
+            names[ref_id, made] = {around.name(id_) for id_ in whole if id_ in around}
+            if made:
+                # That it was made is no event of its own, nor of what is one thing with it:
+                # whether they are, only whoever watches can say.
+                names[ref_id, made].discard(around.name(ref_id))
+        for name in names[ref_id, made]:
+            asked[pair, name].add(ref_id)
+    if not asked:
+        return []
+    listed = list(asked)
+    pairs, called = zip(*listed, strict=True)
+    parts = [list(some) for some in zip(*called, strict=True)]
+    given = dict(zip(("systems", "places", "entities", "records"), parts, strict=True))
+    rows = await db.execute(_ON_THINGS, {"tenant": tenant_id, "pairs": list(pairs), **given})
+    wanted = [(listed[n - 1], id_) for n, id_ in rows.tuples()]
+    wanted += [
+        ((pair, watch.on.record_ref), watch.id)
         for watch in started.values()
         if watch.on.record_ref is not None
-        for of, what in watch.on.events
+        for pair in {f"{of}:{what}" for of, what in watch.on.events}
+        if (pair, watch.on.record_ref) in asked
     ]
-    names = ("started", "started_pairs", "systems", "places", "entities", "records")
-    rows = await db.execute(
-        _ON_THINGS,
-        {
-            "tenant": tenant_id,
-            "refs": [ref_id for ref_id, _ in happened],
-            "pairs": [pair for _, pair in happened],
-            **{name: [row[n] for row in of_agents] for n, name in enumerate(names)},
-        },
-    )
-    return list(rows.tuples())
+    return [(ref_id, key[0], id_) for key, id_ in wanted for ref_id in asked[key]]
 
 
 async def _demands(

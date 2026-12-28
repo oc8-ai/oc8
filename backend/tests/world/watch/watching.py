@@ -66,7 +66,9 @@ class Watching:
         member = member or self.anna
         async with self.chart.acme.app_session(self.tenant) as db:
             if by_agent:
-                enabled = given.pop("enabled", True)
+                columns = {"enabled": True} | {
+                    name: given.pop(name) for name in ("enabled", "ends_at") if name in given
+                }
                 row: Any = m.Trigger(
                     id=uuid.uuid4(),
                     tenant_id=self.tenant,
@@ -77,7 +79,7 @@ class Watching:
                     event_type="world.changed",
                     event_config={**given, "since": given["since"].isoformat()},
                     created_by_member_id=None if nobodys else member,
-                    enabled=enabled,
+                    **columns,
                 )
             else:
                 await bind_member(db, member)

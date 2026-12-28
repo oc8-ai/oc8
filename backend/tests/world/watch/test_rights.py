@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -12,11 +13,12 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.db.session import bind_watch_matcher
-from oc8.world.read import visible_refs
+from oc8.world.read import history, visible_refs
 from oc8.world.sight import SeenRef
 from oc8.world.things import judged
+from oc8.world.watch import around
 from oc8.world.watch.contract import WatchOn
-from oc8.world.watch.rights import Needed, needed
+from oc8.world.watch.rights import Needed, needed, shown_to
 from tests.world.chart import Chart
 from tests.world.watch.watching import Watching
 
@@ -27,30 +29,53 @@ MADE, MOVED = "ticket:created", "ticket:status_changed"
 ALL = ("contacts", "support", "sales")
 
 
-async def _needed(watching: Watching, on: uuid.UUID, event: uuid.UUID) -> Needed:
+Fits = tuple[Watching, uuid.UUID, uuid.UUID]
+
+
+async def _watch(fits: Fits) -> tuple[WatchOn, uuid.UUID]:
+    watching, on, event = fits
     async with watching.chart.acme.app_session(watching.tenant) as db:
         await bind_watch_matcher(db)
         row = await db.execute(select(m.WorldWatch.__table__).where(m.WorldWatch.id == on))
-        watch = WatchOn.parse(row.mappings().one())
+        return WatchOn.parse(row.mappings().one()), event
+
+
+async def _needed(fits: Fits) -> Needed:
+    watching, hit = fits[0], await _watch(fits)
     # Without the binding: it reads nothing of what is watched.
     async with watching.chart.acme.app_session(watching.tenant) as db:
-        [found] = await needed(db, watching.tenant, [(watch, event)])
+        [found] = await needed(db, watching.tenant, [hit])
     assert found is not None
     return found
 
 
-async def _may_know(chart: Chart, who: uuid.UUID, asked: Needed) -> bool:
-    async with chart.asks(who) as (db, sight):
-        seen = await visible_refs(db, sight, asked.refs())
-        around = await judged(db, sight, list(seen.values()), by_domain=False)
-        return asked.holds(seen, lambda a, b: b in {one.id for one in around.thing(a)})
+async def _may_know(chart: Chart, who: uuid.UUID, fits: Fits) -> bool:
+    """Asked about among all there is, and among what they see: that is the same."""
+    hit = await _watch(fits)
+    said = []
+    for only in (False, True):
+        async with chart.asks(who) as (db, sight):
+            shown = await shown_to(db, sight, [hit[0]], [hit]) if only else None
+            [asked] = await needed(db, sight.tenant_id, [hit], shown=shown)
+            assert asked is not None
+            seen = await visible_refs(db, sight, asked.refs())
+            about = [seen[id_] for id_ in asked.judged() if id_ in seen]
+            things = await judged(db, sight, about)
+            whole = {one.id: {x.id for x in things.thing(one.id)} for one in about}
+
+            def one_thing(a: uuid.UUID, b: uuid.UUID, of: Any = whole) -> bool:
+                return b in of.get(a, ())
+
+            said.append(asked.holds(seen, one_thing))
+    assert said[0] is said[1]
+    return said[0]
 
 
-async def _one_hit(watching: Watching, on: uuid.UUID, ref: uuid.UUID, what: str) -> Needed:
+async def _one_hit(watching: Watching, on: uuid.UUID, ref: uuid.UUID, what: str) -> Fits:
     """It is one: the matcher asks nobody's rights."""
     event = await watching.happens(ref, what)
     assert (on, event) in await watching.told()
-    return await _needed(watching, on, event)
+    return watching, on, event
 
 
 async def test_a_linked_record_needs_both_and_the_thing(watching: Watching, chart: Chart) -> None:
@@ -64,7 +89,7 @@ async def test_a_linked_record_needs_both_and_the_thing(watching: Watching, char
     async with chart.acme.app_session(watching.tenant) as db:
         await db.delete((await db.scalars(select(m.WorldLink))).one())
     event = (await watching.hits()).pop()
-    late = await _needed(watching, *event)
+    late = (watching, *event)
     assert not await _may_know(chart, await chart.person("late", *ALL), late)
 
 
@@ -97,7 +122,7 @@ async def test_a_condition_needs_all_on_the_way(watching: Watching, chart: Chart
     await chart.link(order, company, "concerns")
     on = await watching.on("ticket", MADE, link_kind="order", link_open=True)
     asked = await _one_hit(watching, on, ticket, "created")
-    assert asked.refs() == {company, ticket, order}
+    assert (await _needed(asked)).refs() == {company, ticket, order}
     assert await _may_know(chart, await chart.person("all", *ALL), asked)
     lacking = {area: [one for one in ALL if one != area] for area in ALL}
     for area, areas in lacking.items():
@@ -132,7 +157,8 @@ async def test_either_connection_that_reads_it_is_enough(watching: Watching, cha
         a, b = [await db.get_one(m.WorldSource, chart.sources[s]) for s in ("shop", "shop2")]
         b.system_key, b.target = a.system_key, a.target
     refs = [await chart.ref("T", TICKET, system=s, record_id="7") for s in ("shop", "shop2")]
-    asked = await _one_hit(watching, await watching.on(refs[0], MOVED), refs[0], "status_changed")
+    fits = await _one_hit(watching, await watching.on(refs[0], MOVED), refs[0], "status_changed")
+    asked = await _needed(fits)
     assert set(asked.record) == set(refs)
     seen = {refs[1]: _seen(refs[1])}
     assert asked.holds(seen, lambda a, b: a == b)
@@ -156,7 +182,7 @@ async def test_a_field_their_login_may_not_read(watching: Watching, chart: Chart
     event = await watching.happens(ticket, "status_changed", params=params)
     lists = await watching.on("ticket", MOVED, open_only=True)
     thing = await watching.on(company, MOVED)
-    of_list, of_thing = [await _needed(watching, on, event) for on in (lists, thing)]
+    of_list, of_thing = [await _needed((watching, on, event)) for on in (lists, thing)]
     there = _seen(company, entity="res.partner", kind="company")
 
     def told(asked: Needed, **fields: Any) -> bool:
@@ -188,8 +214,268 @@ async def test_what_a_bare_record_names_is_not_known(watching: Watching, chart: 
     await chart.link(order, company, "concerns")
     moved = "company:status_changed"
     on = await watching.on(company, moved, link_kind="order", link_open=False)
-    asked = await _one_hit(watching, on, company, "status_changed")
+    asked = await _needed(await _one_hit(watching, on, company, "status_changed"))
     there = _seen(company, entity="res.partner", kind="company")
     for bare in (False, True):
         seen = {company: there, order: _seen(order, entity=ORDER, kind="order", bare=bare)}
         assert asked.holds(seen, _same) is not bare
+
+
+# ---------------------------------------------------- as the member's own page shows it
+
+
+async def _alike(chart: Chart, *systems: str) -> list[uuid.UUID]:
+    """One company in each of these systems, all with one VAT number."""
+    found = []
+    for system in systems:
+        if system not in chart.sources:
+            await chart.on(system)
+        found.append(await chart.ref("Solar21", system=system))
+        await chart.key(found[-1], "vat", "DE1")
+    await chart.rejoin()
+    return found
+
+
+async def _on_page(chart: Chart, who: uuid.UUID, ref: uuid.UUID) -> set[uuid.UUID]:
+    """The records whose events their own page of `ref` shows."""
+    async with chart.asks(who) as (db, sight):
+        shown = await history(db, sight, ref)
+    return {line.record.ref_id for line in shown.lines} if shown is not None else set()
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_a_hidden_record_silences_nothing(
+    watching: Watching, chart: Chart, hidden: bool
+) -> None:
+    """A third one with the VAT number of two makes them doubtful for whoever sees it. For
+    others it is not there, and their watch tells what their page shows."""
+    here, there = await _alike(chart, "odoo", "desk")
+    if hidden:
+        third = await chart.ref("Solar21", system="desk", entry=chart.entry("hidden", "desk"))
+        await chart.key(third, "vat", "DE1")
+        await chart.rejoin()
+    ticket = await chart.ref("T1", TICKET, system="desk")
+    await chart.link(ticket, there, "concerns")
+    order = await chart.ref("S1", ORDER, is_open=True)
+    await chart.link(order, here, "concerns")
+    anna = await chart.person("anna", *ALL, desk=True)
+    asked = {"link_kind": "order", "link_open": True}
+    on = [
+        await watching.on(here, MADE),
+        await watching.on(here, MADE, **asked),
+        await watching.on("ticket", MADE, **asked),
+    ]
+    made = await watching.happens(ticket, "created")
+    told = await watching.told()
+    assert ticket in await _on_page(chart, anna, here)
+    for one in on:
+        assert (one, made) in told
+        assert await _may_know(chart, anna, (watching, one, made))
+
+
+async def _firms(chart: Chart, *systems: str) -> list[uuid.UUID]:
+    """One company, called the same in all of these systems by somebody."""
+    found = []
+    for system in systems:
+        if system not in chart.sources:
+            await chart.on(system)
+        found.append(await chart.ref("Solar21", system=system))
+    for a, b in pairwise(found):
+        await chart.said(a, b)
+    return found
+
+
+async def _everybody(chart: Chart) -> uuid.UUID:
+    team = await chart.acme.team("Everything")
+    await chart.acme.release(team, "odoo", ALL)
+    for system in chart.sources.keys() - {"odoo"}:
+        await chart.acme.release(team, system, {"all"})
+    return await chart.acme.person("every@acme.test", team)
+
+
+async def test_one_that_was_made_is_no_news_of_itself(watching: Watching, chart: Chart) -> None:
+    """Two that are linked and one thing for those who see what joins them. For the others
+    it is another company, new at the one they watch, as their page of it says."""
+    here, _, there = await _firms(chart, "odoo", "shop", "desk")
+    await chart.link(there, here)
+    asked = await _one_hit(watching, await watching.on(here, "company:created"), there, "created")
+    assert not await _may_know(chart, await _everybody(chart), asked)
+    anna = await chart.person("anna", *ALL, desk=True)
+    assert there in await _on_page(chart, anna, here)
+    assert await _may_know(chart, anna, asked)
+
+
+async def test_the_own_events_of_a_joined_record(watching: Watching, chart: Chart) -> None:
+    here, _, there = await _firms(chart, "odoo", "shop", "desk")
+    on = await watching.on(here, "company:status_changed")
+    asked = await _one_hit(watching, on, there, "status_changed")
+    assert await _may_know(chart, await _everybody(chart), asked)
+    anna = await chart.person("anna", *ALL, desk=True)
+    assert await _on_page(chart, anna, here) == set()
+    assert not await _may_know(chart, anna, asked)
+
+
+async def test_what_is_linked_is_another_record(watching: Watching, chart: Chart) -> None:
+    """Of a thing: neither itself nor the record the event is about. Which these are hangs on
+    who asks."""
+    here, _, there = await _firms(chart, "odoo", "shop", "desk")
+    await chart.link(there, here)
+    on = await watching.on(here, "company:status_changed", link_kind="company", link_open=False)
+    everybody, anna = await _everybody(chart), await chart.person("anna", *ALL, desk=True)
+    # Of itself: the other one is itself for whoever sees the third.
+    fits = await _one_hit(watching, on, here, "status_changed")
+    assert not await _may_know(chart, everybody, fits)
+    assert await _may_know(chart, anna, fits)
+    ticket = await chart.ref("T1", TICKET)
+    await chart.link(ticket, here, "concerns")
+    asked = {"link_kind": "company", "link_open": False}
+    fits = await _one_hit(watching, await watching.on(here, MADE, **asked), ticket, "created")
+    assert not await _may_know(chart, everybody, fits)
+    assert await _may_know(chart, anna, fits)
+    # Of the other one, which is no witness of its own event.
+    event = await watching.happens(there, "status_changed")
+    assert (on, event) not in await watching.told()
+    assert not await _may_know(chart, anna, (watching, on, event))
+    assert not await _may_know(chart, everybody, (watching, on, event))
+
+
+async def test_a_new_one_while_there_is_another(watching: Watching, chart: Chart) -> None:
+    """On a thing as on a list: a new ticket while it has an open one, and by two that are
+    one for whoever sees what joins them."""
+    [here] = await _firms(chart, "odoo")
+    first = await chart.ref("Ina", kind="person")
+    await chart.link(first, here, "works_at")
+    asked = {"link_kind": "person", "link_open": False}
+    on = [
+        await watching.on(here, "person:created", **asked),
+        await watching.on("person", "person:created", **asked),
+    ]
+    await watching.happens(first, "created")
+    assert await watching.told() == set()
+    await chart.on("shop")
+    await chart.on("desk")
+    between = await chart.ref("Ina", kind="person", system="shop")
+    second = await chart.ref("Ina", kind="person", system="desk")
+    await chart.said(first, between)
+    await chart.said(between, second)
+    await chart.link(second, here, "works_at")
+    event = await watching.happens(second, "created")
+    assert await watching.told() == {(one, event) for one in on}
+    everybody, anna = await _everybody(chart), await chart.person("anna", *ALL, desk=True)
+    for one in on:
+        assert await _may_know(chart, anna, (watching, one, event))
+        assert not await _may_know(chart, everybody, (watching, one, event))
+
+
+async def test_the_joins_on_the_way_of_a_condition(watching: Watching, chart: Chart) -> None:
+    """The order hangs on a record that is one with the customer only by a third: with that
+    of the thing, with that of the event, and with that on the way of a list."""
+    here, _, there = await _firms(chart, "odoo", "shop", "desk")
+    order = await chart.ref("S1", ORDER, system="desk", is_open=True)
+    await chart.link(order, there, "concerns")
+    ticket = await chart.ref("T1", TICKET)
+    await chart.link(ticket, here, "concerns")
+    asked = {"link_kind": "order", "link_open": True}
+    everybody, anna = await _everybody(chart), await chart.person("anna", *ALL, desk=True)
+    for what in (here, "ticket"):
+        fits = await _one_hit(watching, await watching.on(what, MADE, **asked), ticket, "created")
+        assert await _may_know(chart, everybody, fits), what
+        assert not await _may_know(chart, anna, fits), what
+    # From the record of the event to the one that has the task, or a person who has one.
+    task = await chart.ref("P", "project.task", system="desk")
+    await chart.link(there, task, "concerns")
+    person = await chart.ref("Ina", kind="person", system="desk")
+    await chart.link(person, there, "works_at")
+    invoice = await chart.ref("A1", "account.move", system="desk")
+    await chart.link(invoice, person, "concerns")
+    for kind in ("task", "invoice"):
+        on = await watching.on("company", "company:status_changed", link_kind=kind, link_open=False)
+        fits = await _one_hit(watching, on, here, "status_changed")
+        assert await _may_know(chart, everybody, fits), kind
+        assert not await _may_know(chart, anna, fits), kind
+
+
+async def test_a_link_condition_that_only_fields_tell(watching: Watching, chart: Chart) -> None:
+    """Whether the linked record is open, and whom the one of the event names."""
+    company, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    order = await chart.ref("S1", ORDER, is_open=True)
+    await chart.link(ticket, company, "concerns")
+    await chart.link(company, order, "concerns")
+    on = await watching.on("ticket", MADE, link_kind="order", link_open=True)
+    asked = await _needed(await _one_hit(watching, on, ticket, "created"))
+    there = _seen(company, entity="res.partner", kind="company")
+
+    def told(is_open: bool | None = True, **way: Any) -> bool:
+        seen = {company: there, ticket: _seen(ticket)}
+        seen[order] = _seen(order, entity=ORDER, kind="order", is_open=is_open)
+        return asked.holds(seen | way.get("other", {}), _same)
+
+    assert told()
+    assert not told(is_open=None) and not told(is_open=False)
+    # Whose it is, a bare company does not tell.
+    bare = _seen(company, entity="res.partner", kind="company", bare=True)
+    assert not told(other={company: bare})
+    # Nor does a bare record the event is about; it is not told of at all.
+    [way] = asked.condition or ()
+    seen = {company: there, ticket: _seen(ticket, bare=True), order: _seen(order, is_open=True)}
+    assert not way.holds(seen, _same)
+
+
+async def test_a_limit_counts_only_what_they_see(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one order they see is told of among any number of hidden ones."""
+    monkeypatch.setattr(around, "MOST_WAYS", 1)
+    here = await chart.ref("Solar21")
+    ticket = await chart.ref("T1", TICKET)
+    await chart.link(ticket, here, "concerns")
+    for n in range(8):
+        entry = {} if n == 5 else {"entry": chart.entry("hidden")}
+        order = await chart.ref(f"S{n}", ORDER, is_open=True, **entry)
+        await chart.link(order, here, "concerns")
+    on = await watching.on(here, MADE, link_kind="order", link_open=True)
+    asked = await _one_hit(watching, on, ticket, "created")
+    assert await _may_know(chart, await chart.person("anna", *ALL), asked)
+    assert not await _may_know(chart, await chart.person("ben", "contacts", "support"), asked)
+    async with chart.asks(await chart.person("carl", *ALL)) as (db, sight):
+        hit = await _watch(asked)
+        shown = await shown_to(db, sight, [hit[0]], [hit])
+        [found] = await needed(db, sight.tenant_id, [hit], shown=shown)
+    assert found is not None and len(found.condition or ()) == 1
+
+
+@pytest.mark.usefixtures("redis_url")
+async def test_what_only_the_own_login_shows(watching: Watching, chart: Chart) -> None:
+    """The systems name it: how much more there is reaches neither them nor the answer."""
+    company = await chart.ref("Solar21")
+    ticket = await chart.ref("T1", TICKET)
+    await chart.link(ticket, company, "concerns")
+    order = await chart.ref("S", ORDER, is_open=True)
+    await chart.link(order, company, "concerns")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    asked: dict[str, Any] = {"link_kind": "order", "link_open": True}
+    on = [
+        await watching.on(company, MADE, member=anna, **asked),
+        await watching.on("ticket", MADE, member=anna, **asked),
+    ]
+    event = await watching.happens(ticket, "created")
+    calls = []
+    for more in (0, 40):
+        for n in range(more):
+            hidden = await chart.ref(f"H{n}", ORDER, is_open=True)
+            await chart.link(hidden, company, "concerns")
+        await chart.opens(company, ticket, order)
+        for one in on:
+            await chart.forget()
+            hit, before = await _watch((watching, one, event)), len(chart.bridge.calls)
+            async with chart.asks(anna) as (db, sight):
+                shown = await shown_to(db, sight, [hit[0]], [hit])
+                [found] = await needed(db, sight.tenant_id, [hit], shown=shown)
+            assert found is not None and found.refs() == {company, ticket, order}
+            calls.append(chart.bridge.calls[before:])
+            assert await _may_know(chart, anna, (watching, one, event))
+    assert [len(some) for some in calls[:2]] == [len(some) for some in calls[2:]]
+    await chart.opens(company, ticket)
+    await chart.forget()
+    assert not await _may_know(chart, anna, (watching, on[0], event))
