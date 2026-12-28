@@ -93,22 +93,22 @@ function staysText(kind: OwnKind, t: T): string {
   }
 }
 
-function nothingLeftText(kind: OwnKind, t: T): string {
+function noEntryText(kind: OwnKind, t: T): string {
   switch (kind) {
     case "appointment":
       return t(
-        "There is no appointment of yours here just now to share from: your account is no longer connected, or there is none any more.",
-        "Es gibt hier gerade keinen Termin von dir, aus dem du teilen könntest: Dein Konto ist nicht mehr verbunden, oder es ist keiner mehr da.",
+        "There is no appointment of yours here just now to share from.",
+        "Es gibt hier gerade keinen Termin von dir, aus dem du teilen könntest.",
       );
     case "mail":
       return t(
-        "There is no mail of yours here just now to share from: your account is no longer connected, or there is none any more.",
-        "Es gibt hier gerade keine Mail von dir, aus der du teilen könntest: Dein Konto ist nicht mehr verbunden, oder es ist keine mehr da.",
+        "There is no mail of yours here just now to share from.",
+        "Es gibt hier gerade keine Mail von dir, aus der du teilen könntest.",
       );
     default:
       return t(
-        "There is no chat of yours here just now to share from: your account is no longer connected, or there is none any more.",
-        "Es gibt hier gerade keinen Chat von dir, aus dem du teilen könntest: Dein Konto ist nicht mehr verbunden, oder es ist keiner mehr da.",
+        "There is no chat of yours here just now to share from.",
+        "Es gibt hier gerade keinen Chat von dir, aus dem du teilen könntest.",
       );
   }
 }
@@ -124,7 +124,17 @@ function refusalText(error: unknown, kind: OwnKind, mayBeThere: boolean, t: T): 
       "Es kam keine klare Antwort. Sieh unter „Was du geteilt hast“ in „Mein Tag“ oder bei den Notizen des Eintrags nach, ob dein Satz dort steht, bevor du ihn noch einmal teilst.",
     );
   }
+  const notShared = (why: string) => (mayBeThere ? why : `${why} ${notSharedText(t)}`);
   switch (refusalCode(error)) {
+    case "no_own_source":
+      return notShared(
+        t(
+          "None of your own accounts is connected any more, so there is nothing to share from.",
+          "Keins deiner eigenen Konten ist mehr verbunden, deshalb gibt es nichts, woraus du teilen könntest.",
+        ),
+      );
+    case "no_own_entry":
+      return notShared(noEntryText(kind, t));
     case "bad_note":
       return t(
         "This sentence cannot be shared. It may hold no password, key or access code, because others read it.",
@@ -136,8 +146,6 @@ function refusalText(error: unknown, kind: OwnKind, mayBeThere: boolean, t: T): 
     }
   }
   switch ((error as ApiError).status) {
-    case 422:
-      return [nothingLeftText(kind, t), !mayBeThere && notSharedText(t)].filter(Boolean).join(" ");
     case 429:
       return busyText(t);
     default:

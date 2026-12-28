@@ -72,6 +72,7 @@ const asked = () =>
 
 let watches: unknown;
 let canBeOpen: string[];
+let shared: unknown[];
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -80,6 +81,7 @@ beforeEach(() => {
   state = { on: true, mayCorrect: false, kinds: ["company", "invoice", "person", "ticket"] };
   sources = [];
   watches = [];
+  shared = [];
   canBeOpen = ["invoice", "ticket", "depot"];
   refusesState = null;
   directory = false;
@@ -87,7 +89,7 @@ beforeEach(() => {
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { ...me, role: "member", kind: "x" };
     if (path === "/governance") return { callerPermissions: permissions };
-    if (path === "/world/notes/mine") return { notes: [], cursor: null };
+    if (path === "/world/notes/mine") return { notes: shared, cursor: null };
     if (path === "/world/state") {
       if (refusesState) throw refused(refusesState, "x");
       return { ...state, directory };
@@ -378,6 +380,31 @@ describe("without a word", () => {
     await screen.findByText("I can't find anything about this that you may see.");
     await act(async () => undefined);
     expect(screen.queryByRole("button", { name: "My watches" })).toBeNull();
+  });
+
+  it.each([
+    ["for somebody without any data", () => (state = { ...state, on: false })],
+    ["for who lost the right to the overview", () => (refusesState = 403)],
+  ])("still lets somebody take back what they shared: %s", async (_n, lose) => {
+    lose();
+    shared = [
+      {
+        id: "00000000-0000-4000-8000-000000000021",
+        text: "They want it blue",
+        sharedFrom: "mail",
+        createdAt: "2026-12-27T10:00:00Z",
+        thing: null,
+      },
+    ];
+    await show();
+    expect(await screen.findByText("They want it blue")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Take back" })).toBeInTheDocument();
+    cleanup();
+    shared = [];
+    await show();
+    await screen.findByText("I can't find anything about this that you may see.");
+    await act(async () => undefined);
+    expect(screen.queryByText("What you have shared")).toBeNull();
   });
 
   it.each([

@@ -67,7 +67,7 @@ describe("NotificationSettings", () => {
     );
     expect(await screen.findByLabelText("News at your watches: Push")).toBeTruthy();
     // Also for who no longer has the overview in the menu.
-    const link = screen.getByRole("link", { name: "To my watches" });
+    const link = screen.getByRole("link", { name: "To my watches and what I have shared" });
     expect(link.getAttribute("href")).toBe("/overview");
   });
 

@@ -6854,6 +6854,9 @@ msgstr ""
 msgid "None of this flow's agents has a login for this capa. Give one of them a login for its tools first."
 msgstr ""
 
+msgid "None of your own accounts is connected any more, so there is nothing to share from."
+msgstr ""
+
 msgid "Not accepted yet – until then it counts strictly."
 msgstr ""
 
@@ -10649,6 +10652,9 @@ msgstr ""
 msgid "The endpoints are saved."
 msgstr ""
 
+msgid "The entry cannot be shown now. Others may still be able to read your sentence there."
+msgstr ""
+
 msgid "The entry for {name} was not saved."
 msgstr ""
 
@@ -11141,10 +11147,10 @@ msgstr ""
 msgid "There is no answer right now. oc8 tries again by itself."
 msgstr ""
 
-msgid "There is no appointment of yours here just now to share from: your account is no longer connected, or there is none any more."
+msgid "There is no appointment of yours here just now to share from."
 msgstr ""
 
-msgid "There is no chat of yours here just now to share from: your account is no longer connected, or there is none any more."
+msgid "There is no chat of yours here just now to share from."
 msgstr ""
 
 msgid "There is no connection."
@@ -11162,7 +11168,7 @@ msgstr ""
 msgid "There is no department here to connect it for."
 msgstr ""
 
-msgid "There is no mail of yours here just now to share from: your account is no longer connected, or there is none any more."
+msgid "There is no mail of yours here just now to share from."
 msgstr ""
 
 msgid "There is no more I can show you here."
@@ -11907,6 +11913,9 @@ msgid "to hire an assistant, like any agent."
 msgstr ""
 
 msgid "To my watches"
+msgstr ""
+
+msgid "To my watches and what I have shared"
 msgstr ""
 
 msgid "To the agents"
@@ -13191,9 +13200,6 @@ msgid "You can't answer this question here. The questions you may answer are in 
 msgstr ""
 
 msgid "You can't pin that"
-msgstr ""
-
-msgid "You can't see the entry any more. Others may still read your sentence there."
 msgstr ""
 
 msgid "You cancelled the sign-in. Nothing was connected."

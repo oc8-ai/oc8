@@ -1,12 +1,11 @@
 // What the person has shared out of their own things, wherever it stands: also at an entry
-// they can no longer see, and that others may still read.
+// that cannot be shown to them now, and that others may still read.
 import { useRef, useId } from "react";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { useConfirm } from "@/hooks/use-confirm";
-import { ApiError } from "@/lib/api";
 import { useLang, useT } from "@/lib/i18n";
 import { useSharedByMe, useTakeBack, type SharedByMe as Shared } from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
@@ -28,9 +27,7 @@ export function SharedByMe({ always }: { always: boolean }) {
   const notes = query.data?.pages.flatMap((page) => page.notes) ?? [];
   useSeenShared(notes.map(({ text, thing }) => ({ text, refId: thing?.refId })));
   const failed = query.isError && !query.isFetching;
-  // Nothing of theirs is here for who may see no overview at all.
-  const refused = query.error instanceof ApiError && query.error.status === 403;
-  if (notes.length === 0 && (refused || (!always && !failed))) return null;
+  if (notes.length === 0 && !always && !failed) return null;
 
   const remove = async (id: string) => {
     if (!(await confirm(takeBackQuestion(t)))) return;
@@ -116,8 +113,8 @@ function Row({
           ) : (
             <p>
               {t(
-                "You can't see the entry any more. Others may still read your sentence there.",
-                "Du siehst den Eintrag nicht mehr. Andere können deinen Satz dort vielleicht noch lesen.",
+                "The entry cannot be shown now. Others may still be able to read your sentence there.",
+                "Der Eintrag lässt sich gerade nicht anzeigen. Andere können deinen Satz dort vielleicht trotzdem lesen.",
               )}
             </p>
           )}

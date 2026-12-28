@@ -78,12 +78,16 @@ export function NotificationSettings() {
             <div className="text-sm text-foreground">
               {labels[kind]}
               {kind === "world.watch" && (
-                // Who may no longer see the overview has it in no menu, and may still end them.
+                // Who may no longer see the overview has it in no menu, and may still end them,
+                // and take back what they shared.
                 <a
                   href="/overview"
                   className="ml-2 text-xs text-muted-foreground underline underline-offset-2 transition hover:text-foreground"
                 >
-                  {t("To my watches", "Zu meinen Beobachtungen")}
+                  {t(
+                    "To my watches and what I have shared",
+                    "Zu meinen Beobachtungen und dem, was ich geteilt habe",
+                  )}
                 </a>
               )}
             </div>

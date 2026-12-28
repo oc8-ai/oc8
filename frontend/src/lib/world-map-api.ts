@@ -149,7 +149,7 @@ export interface SharedByMe {
   text: string;
   sharedFrom: OwnKind;
   createdAt: string;
-  /** null: they cannot see the entry any more, which others may. */
+  /** null: it cannot be shown to them now, hidden, gone or its system silent. */
   thing: WorldCard | null;
 }
 

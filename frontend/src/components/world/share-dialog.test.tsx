@@ -496,9 +496,14 @@ describe("when it does not work", () => {
 
   it.each([
     [
-      "no account or no mail to share from",
+      "no account to share from",
       refused(422, { code: "no_own_source" }),
-      "There is no mail of yours here just now to share from: your account is no longer connected, or there is none any more. Nothing was shared.",
+      "None of your own accounts is connected any more, so there is nothing to share from. Nothing was shared.",
+    ],
+    [
+      "no mail to share from",
+      refused(422, { code: "no_own_entry" }),
+      "There is no mail of yours here just now to share from. Nothing was shared.",
     ],
     ["a secret in it", refused(422, { code: "bad_note" }), /no password/],
     [
@@ -573,7 +578,12 @@ describe("a sentence that may be there", () => {
   });
 
   it.each([
-    ["nothing to share from", refused(422, { code: "no_own_source" }), "There is no mail of yours"],
+    [
+      "no account",
+      refused(422, { code: "no_own_source" }),
+      "None of your own accounts is connected",
+    ],
+    ["no mail", refused(422, { code: "no_own_entry" }), "There is no mail of yours"],
     [
       "an entry that is gone",
       refused(404, { code: "nothing_to_see" }),
@@ -679,7 +689,7 @@ describe("what somebody has shared", () => {
       `/overview/${id(1)}`,
     );
     expect(rows[1]).toHaveTextContent(
-      "You can't see the entry any more. Others may still read your sentence there.",
+      "The entry cannot be shown now. Others may still be able to read your sentence there.",
     );
     const buttons = within(await list()).getAllByRole("button", { name: "Take back" });
     expect(buttons[1]).toHaveAccessibleDescription("Second");
