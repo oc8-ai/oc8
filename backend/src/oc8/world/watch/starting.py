@@ -40,6 +40,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC
@@ -74,9 +75,13 @@ _HOUR: Final = dt.timedelta(hours=1)
 #: What agents that are at work did is known when they are through. They are waited for, but
 #: no longer than this.
 WAITS_FOR_WORK: Final = dt.timedelta(minutes=30)
+#: Of so many it is looked up whom they work for, those of a personal agent counted apart. If
+#: there are more, any of them may be one to wait for.
+MOST_AT_WORK: Final = 200
 #: After that nothing is started any more, and what was is forgotten.
 _KEPT_FOR: Final = dt.timedelta(days=1)
 _DROPPED_AT_ONCE: Final = 5000
+_ALWAYS: Final = dt.datetime.min.replace(tzinfo=dt.UTC)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,14 +123,25 @@ class _Work:
 @dataclass(frozen=True, slots=True)
 class _Look:
     began: dt.datetime
-    #: As the look began.
-    at_work: Sequence[_Work]
+    #: By whose personal agents they are of, None for all others. As first asked for, once
+    #: for all watches. None: too many.
+    at_work: dict[uuid.UUID | None, Sequence[_Work] | None] = field(default_factory=dict)
 
-    def at_work_since(self, agent_id: uuid.UUID, maker_id: uuid.UUID) -> dt.datetime:
+    async def at_work_since(
+        self, db: AsyncSession, agent_id: uuid.UUID, maker_id: uuid.UUID
+    ) -> dt.datetime:
         """Since when the agent, or one that a watch started, is: what was stored later may
-        be its doing. Who began to work during the look is not known."""
-        mine = [one.since for one in self.at_work if one.is_of(agent_id, maker_id)]
-        return min([self.began, *mine])
+        be its doing. Who began to work during the look is not known. How many runs somebody
+        else's personal agents have is not asked: that the start is late would tell it."""
+        since = self.began
+        for owner_id in (None, maker_id):
+            if owner_id not in self.at_work:
+                self.at_work[owner_id] = await _at_work(db, owner_id)
+            work = self.at_work[owner_id]
+            if work is None:
+                return _ALWAYS
+            since = min([since, *(one.since for one in work if one.is_of(agent_id, maker_id))])
+        return since
 
 
 @dataclass
@@ -159,7 +175,7 @@ async def start_agents(tenant_id: uuid.UUID, is_over: Callable[[], bool]) -> Non
     if not waiting:
         return
     async with tenant_session(tenant_id) as db:
-        look = _Look(await _now(db), await _at_work(db))
+        look = _Look(await _now(db))
     while waiting:
         one, is_late = waiting.popleft(), is_over()
         try:
@@ -288,7 +304,7 @@ async def _judged(
     sight = await world_sight(db, asker=whose, agent=agent, own_login=False)
     its = await may_know(db, sight, [on], asked)
     is_own = whose != AUTOMATIC
-    at_work = look.at_work_since(agent.id, member_id)
+    at_work = await look.at_work_since(db, agent.id, member_id)
     starts: dict[uuid.UUID, list[_Waiting]] = {}
     unseen, dropped = False, list[uuid.UUID]()
     for one, sees, found in zip(waiting, theirs, its, strict=True):
@@ -369,12 +385,25 @@ async def _owner_of(db: AsyncSession, agent_id: uuid.UUID) -> uuid.UUID | None:
     return (await db.scalars(owner.where(m.Agent.id == agent_id))).one_or_none()
 
 
-async def _at_work(db: AsyncSession) -> list[_Work]:
-    """In one process with the scheduler a run that works still reads as queued."""
+async def _at_work(db: AsyncSession, owner_id: uuid.UUID | None) -> list[_Work] | None:
+    """The runs of the member's personal agents; None: of all that are nobody's. In one
+    process with the scheduler a run that works still reads as queued."""
     run = m.AgentRun
-    at_work = run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value))
-    runs = await db.scalars(select(run).where(at_work))
-    return [await _work(db, one) for one in runs.all()]
+    found = await db.scalars(
+        select(run)
+        .outerjoin(m.Agent, m.Agent.id == run.agent_id)
+        .outerjoin(m.Department, m.Department.id == m.Agent.department_id)
+        .where(
+            run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value)),
+            m.Department.owner_member_id.is_not_distinct_from(owner_id),
+        )
+        .options(load_only(run.agent_id, run.source, run.context, run.created_at))
+        .limit(MOST_AT_WORK + 1)
+    )
+    runs = found.all()
+    if len(runs) > MOST_AT_WORK:
+        return None
+    return [await _work(db, one) for one in runs]
 
 
 async def _store(

@@ -62,7 +62,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, SessionTransaction, aliased, defer
+from sqlalchemy.orm import Session, SessionTransaction, aliased, defer, load_only
 from sqlalchemy.util import await_only
 
 from oc8 import models as m
@@ -870,11 +870,13 @@ async def own_runs_behind(
 
 async def with_all_behind(db: AsyncSession, run: m.AgentRun) -> list[m.AgentRun]:
     """The run and those it works for, however its work was handed on: by an agent, a
-    decision, a handoff or a flow."""
+    decision, a handoff or a flow. Without what a run says, which may be long."""
+    of = m.AgentRun
+    needed = load_only(of.tenant_id, of.agent_id, of.task_id, of.source, of.context, of.created_at)
     found: dict[uuid.UUID, m.AgentRun] = {}
     left, flows, seen = {run.id}, set[uuid.UUID](), set[uuid.UUID]()
     for _ in range(_HANDED_ON):
-        runs = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, left)))
+        runs = await db.scalars(select(of).where(one_of(of.id, left)).options(needed))
         left = set()
         for one in runs.all():
             found[one.id] = one

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, inspect, select, text, update
 
 from oc8 import models as m
 from oc8.agents.hire_copy import _triggers_of
@@ -724,6 +724,86 @@ async def test_who_is_at_work_is_looked_up_once_for_all(
         await _made(o, o.nora)
     at_work = {await _run_of(o, o.finn, "queued") for _ in range(2)}
     await _happens(chart)
+    asked = _asked_behind(monkeypatch)
+    await _looks(o)
+    assert sorted(asked) == sorted(at_work) and len(await _things(o)) == 3
+
+
+async def test_of_who_is_at_work_only_what_counts_is_read(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a run says may be very long."""
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    await _run_of(o, o.finn, "queued")
+    await _happens(chart)
+    unread: list[bool] = []
+    real = starting.with_all_behind
+
+    async def noted(db: Any, run: m.AgentRun) -> Any:
+        found = await real(db, run)
+        unread.extend({"messages", "cursor"} <= inspect(one).unloaded for one in [run, *found])
+        return found
+
+    monkeypatch.setattr(starting, "with_all_behind", noted)
+    await _looks(o)
+    assert unread and all(unread)
+
+
+async def test_too_many_at_work_are_waited_for_unread(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(starting, "MOST_AT_WORK", 2, raising=False)
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    at_work = [await _run_of(o, o.finn, "queued") for _ in range(3)]
+    ticket = await _happens(chart)
+    asked = _asked_behind(monkeypatch)
+    await _looks(o)
+    assert (asked, await _things(o), len(await _hits(o))) == ([], [], 1)
+    # As with any that are at work: until there are fewer, and not for ever.
+    await _change(o, m.AgentRun, at_work[0], state="done")
+    await telling.tick(o.tenant)
+    assert await _things(o) == [str(ticket)]
+    await _run_of(o, o.finn, "queued")
+    late = await _happens(chart, "T2")
+    monkeypatch.setattr(starting, "WAITS_FOR_WORK", dt.timedelta(0))
+    await _looks(o)
+    assert await _things(o) == [str(ticket), str(late)]
+
+
+async def test_however_many_of_a_personal_agent_are_at_work_its_owner_alone_waits(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That Adam's agent is late would tell him of runs he does not find."""
+    monkeypatch.setattr(starting, "MOST_AT_WORK", 2, raising=False)
+    chart, pia, theirs = await _bens(o)
+    await _made(o, o.nora)
+    at_work = {await _run_of(o, pia, "running") for _ in range(3)}
+    await _happens(chart)
+    asked = _asked_behind(monkeypatch)
+    await _looks(o)
+    started = [run for run in await _runs(o) if run.id not in at_work]
+    assert [run.agent_id for run in started] == [o.nora.id]
+    assert not at_work & set(asked)
+    assert [str(one.trigger_id) for one in await _hits(o) if one.told_at is None] == [theirs["id"]]
+
+
+async def test_who_is_at_work_is_not_looked_up_when_the_time_is_over(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    await _run_of(o, o.finn, "queued")
+    await _happens(chart)
+    await match(o.tenant)
+    asked = _asked_behind(monkeypatch)
+    await starting.start_agents(o.tenant, lambda: True)
+    assert asked == [] and await _things(o) == []
+
+
+def _asked_behind(monkeypatch: pytest.MonkeyPatch) -> list[uuid.UUID]:
+    """The runs of which it is looked up whom they work for."""
     asked: list[uuid.UUID] = []
     real = starting.with_all_behind
 
@@ -732,8 +812,7 @@ async def test_who_is_at_work_is_looked_up_once_for_all(
         return await real(db, run)
 
     monkeypatch.setattr(starting, "with_all_behind", noted)
-    await _looks(o)
-    assert sorted(asked) == sorted(at_work) and len(await _things(o)) == 3
+    return asked
 
 
 async def test_what_began_during_the_look_may_be_why(
