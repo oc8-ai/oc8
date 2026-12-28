@@ -143,6 +143,16 @@ export interface WorldNote {
   sharedFrom: OwnKind | null;
 }
 
+/** What the person shared, as they see it themselves. */
+export interface SharedByMe {
+  id: string;
+  text: string;
+  sharedFrom: OwnKind;
+  createdAt: string;
+  /** null: they cannot see the entry any more, which others may. */
+  thing: WorldCard | null;
+}
+
 /** In characters, not in halves of them (`length`). */
 export const LONGEST_NOTE = 1000;
 /** A thing comes with so many, as on the server (`MOST_NOTES`). */
@@ -455,6 +465,9 @@ export function useWriteNote(refId: string, sharedFrom?: OwnKind) {
       ),
     // Offline it fails at once: nobody expects it to happen later.
     networkMode: "always",
+    onSettled: () => {
+      if (sharedFrom) void qc.invalidateQueries({ queryKey: sharedKey(person) });
+    },
     onError: (error) => {
       // It may be there: the page is to say so.
       if (sharedFrom && isUnclear(error)) {
@@ -515,6 +528,44 @@ export function useDeleteNote(refId: string) {
         void qc.invalidateQueries({ queryKey: thingKey(person, refId), exact: true });
       }
     },
+  });
+}
+
+const sharedKey = (person: string | null) => [...WORLD_MAP, person, "shared-by-me"] as const;
+
+/** All they have shared, the newest first. */
+export function useSharedByMe() {
+  const person = usePerson();
+  return useInfiniteQuery({
+    ...ANSWER,
+    queryKey: sharedKey(person),
+    queryFn: ({ pageParam }) =>
+      api.get<{ notes: SharedByMe[]; cursor: string | null }>(
+        pathWith("/world/notes/mine", { cursor: pageParam }),
+        { cache: "no-store" },
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.cursor,
+    enabled: person !== null,
+  });
+}
+
+export function useTakeBack() {
+  const person = usePerson();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      try {
+        await api.delete<void>(`/world/notes/${encodeURIComponent(id)}`);
+      } catch (error) {
+        // It is gone, as was asked.
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+    },
+    // Offline it fails at once: nobody expects it to happen later.
+    networkMode: "always",
+    // Also after a failure: it may be gone.
+    onSettled: () => qc.invalidateQueries({ queryKey: sharedKey(person) }),
   });
 }
 

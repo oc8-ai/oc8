@@ -82,6 +82,7 @@ beforeEach(() => {
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { ...me, role: "member", kind: "x" };
     if (path === "/governance") return { callerPermissions: permissions };
+    if (path === "/world/notes/mine") return { notes: [], cursor: null };
     if (path === "/world/state") {
       if (refusesState) throw refused(refusesState, "x");
       return { ...state, directory };

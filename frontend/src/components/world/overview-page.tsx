@@ -28,6 +28,8 @@ import type { OverviewSearch, OverviewTab } from "./overview-search";
 import { OwnDay } from "./own-day";
 import { SearchBox } from "./search-box";
 import { useStanding } from "./thing-parts";
+import { useReturnFocus } from "./return-focus";
+import { SharedByMe } from "./shared-by-me";
 import { WatchDialog } from "./watch-dialog";
 import {
   canBeOpen,
@@ -81,7 +83,15 @@ function Overview({
   ) : (
     may("world:view") && may("world:manage") && <NotOn />
   );
-  if (!state.own) return company;
+  if (!state.own) {
+    return (
+      <div className="space-y-4">
+        {company}
+        {/* Their account is gone, what they shared is not. */}
+        <SharedByMe always={false} />
+      </div>
+    );
+  }
   if (!company) return <OwnDay />;
   return (
     <Tabs
@@ -123,6 +133,7 @@ function Things({
   const onlyOpen = switchable && search.open === true;
   const [said, say] = useState<Said | null>(null);
   const [watching, setWatching] = useState(false);
+  const { openedBy, onCloseAutoFocus } = useReturnFocus();
   // Only what a list holds can be watched, not what a word finds.
   const listed = word ? undefined : kind;
 
@@ -160,7 +171,15 @@ function Things({
             </Chip>
           )}
           {listed !== undefined && (
-            <Button type="button" variant="outline" size="sm" onClick={() => setWatching(true)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={(event) => {
+                openedBy(event.currentTarget);
+                setWatching(true);
+              }}
+            >
               <Eye aria-hidden />
               {t("Watch this list", "Diese Liste beobachten")}
             </Button>
@@ -179,6 +198,7 @@ function Things({
           target={{ on: "list", listKind: listed, openOnly: onlyOpen }}
           open={watching}
           onOpenChange={setWatching}
+          onCloseAutoFocus={onCloseAutoFocus}
         />
       )}
     </div>

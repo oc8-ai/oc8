@@ -535,6 +535,16 @@ const ownFixtures = (): Record<string, Fixture> => ({
     }),
   ),
   "/world/own/look": null,
+  "/world/notes/mine": {
+    notes: [WORLD_CARD, null].map((thing, n) => ({
+      id: `00000000-0000-4000-8000-00000000080${n}`,
+      text: LONG,
+      sharedFrom: "mail",
+      createdAt: MINUTES_AGO,
+      thing,
+    })),
+    cursor: null,
+  },
   "/world/own/entries": (url: URL) => ({
     entries: [...OWN_ENTRIES, ...OWN_CHATS].filter(({ kind }) => {
       const asked = url.searchParams.get("kind");
@@ -568,9 +578,14 @@ test("sharing a sentence out of a mail fits the phone, also while an entry is se
   await signedInWithMockApi(tab, ownFixtures());
   await tab.goto("/overview?tab=mine");
   const mails = tab.getByRole("region", { name: "Latest mails" });
+  const mine = tab.getByRole("region", { name: "What you have shared" });
+  await expect(mine.getByRole("button", { name: "Take back" })).toHaveCount(2);
+  expect(await overflowing(tab)).toEqual([]);
   await mails.getByRole("button", { name: "Share" }).first().click();
   const dialog = tab.getByRole("dialog");
   await dialog.getByRole("textbox", { name: "Your sentence" }).fill(LONG);
+  await dialog.getByText("More on this").click();
+  await dialog.getByRole("button", { name: "Share", exact: true }).scrollIntoViewIfNeeded();
   await expect(dialog.getByRole("button", { name: "Share", exact: true })).toBeInViewport();
   const tooWide = () => dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(await tooWide()).toBeLessThanOrEqual(0);

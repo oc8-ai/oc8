@@ -24,6 +24,7 @@ import { OwnRows } from "./own-rows";
 import { useSharing, type Sharing } from "./share-dialog";
 import { Nothing, ReadAgain, StandingLine, hasFailed, useOwnStanding } from "./own-standing";
 import { asOfText, byDay, dayName, localDay, localIso, midnight, onlyYouText } from "./own-texts";
+import { SharedByMe } from "./shared-by-me";
 import { BUTTON, Note, Section } from "./thing-parts";
 import { heldUpText } from "./world-texts";
 
@@ -118,7 +119,8 @@ export function OwnDay() {
   const kinds = kindsRead(own.sources);
   const sharing = useSharing();
   // Only an entry of the overview can be shared to.
-  const onShare = useWorldState().data?.on ? sharing.onShare : undefined;
+  const isOn = useWorldState().data?.on === true;
+  const onShare = isOn ? sharing.onShare : undefined;
   return (
     <div className="space-y-4">
       <div className="space-y-1 px-1">
@@ -133,6 +135,7 @@ export function OwnDay() {
       {chatsAmong(own.sources).length > 0 && (
         <Chats own={own} looking={looking} onShare={onShare} />
       )}
+      <SharedByMe always={isOn} />
       {sharing.dialog}
     </div>
   );

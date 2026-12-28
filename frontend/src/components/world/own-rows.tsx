@@ -25,7 +25,7 @@ export function OwnRows({
   /** Leads to the records of the overview they have to do with. */
   withThings?: boolean;
   /** Opens the dialog to share a sentence. Without it there is nothing to share to. */
-  onShare?: (entry: OwnEntry) => void;
+  onShare?: (entry: OwnEntry, button: HTMLElement) => void;
 }) {
   return (
     <ul ref={list} className={LIST}>
@@ -75,7 +75,7 @@ function OwnRow({
   entry: OwnEntry;
   under: string | null;
   withThings: boolean;
-  onShare?: (entry: OwnEntry) => void;
+  onShare?: (entry: OwnEntry, button: HTMLElement) => void;
 }) {
   const t = useT();
   const { lang } = useLang();
@@ -150,7 +150,7 @@ function OwnRow({
         <button
           type="button"
           aria-describedby={id}
-          onClick={() => onShare(entry)}
+          onClick={(event) => onShare(entry, event.currentTarget)}
           className={cn(BUTTON, "shrink-0 self-start")}
         >
           {t("Share", "Teilen")}

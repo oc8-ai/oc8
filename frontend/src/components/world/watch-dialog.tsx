@@ -98,8 +98,10 @@ export function WatchDialog({
   target,
   open,
   onOpenChange,
+  onCloseAutoFocus,
 }: {
   target: WatchTarget;
+  onCloseAutoFocus: (event: Event) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -181,7 +183,7 @@ export function WatchDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{t("Tell me when …", "Sag mir Bescheid, wenn …")}</DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">

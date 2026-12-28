@@ -32,7 +32,15 @@ import {
 } from "@/lib/world-map-api";
 import type { OwnEntry, OwnKind } from "@/lib/world-own-api";
 import { Outside } from "./own-outside";
-import { isVisible, plainText, sharedFromText } from "./own-texts";
+import {
+  notReachedText,
+  plainText,
+  sharedByMeTitle,
+  sharedFromText,
+  writerName,
+} from "./own-texts";
+import { useMaybeShared } from "./maybe-shared";
+import { useReturnFocus } from "./return-focus";
 import { SearchBox } from "./search-box";
 import { BUTTON, LIST, Note } from "./thing-parts";
 import {
@@ -85,12 +93,35 @@ function staysText(kind: OwnKind, t: T): string {
   }
 }
 
-/** What stood in the way, and what to do. Never the server's own words. */
-function refusalText(error: unknown, t: T): string {
+function nothingLeftText(kind: OwnKind, t: T): string {
+  switch (kind) {
+    case "appointment":
+      return t(
+        "There is no appointment of yours here just now to share from: your account is no longer connected, or there is none any more.",
+        "Es gibt hier gerade keinen Termin von dir, aus dem du teilen könntest: Dein Konto ist nicht mehr verbunden, oder es ist keiner mehr da.",
+      );
+    case "mail":
+      return t(
+        "There is no mail of yours here just now to share from: your account is no longer connected, or there is none any more.",
+        "Es gibt hier gerade keine Mail von dir, aus der du teilen könntest: Dein Konto ist nicht mehr verbunden, oder es ist keine mehr da.",
+      );
+    default:
+      return t(
+        "There is no chat of yours here just now to share from: your account is no longer connected, or there is none any more.",
+        "Es gibt hier gerade keinen Chat von dir, aus dem du teilen könntest: Dein Konto ist nicht mehr verbunden, oder es ist keiner mehr da.",
+      );
+  }
+}
+
+const notSharedText = (t: T) => t("Nothing was shared.", "Es wurde nichts geteilt.");
+
+/** What stood in the way, and what to do. Never the server's own words. `mayBeThere`: an
+ *  earlier sentence may be, so that nobody is told that nothing was shared. */
+function refusalText(error: unknown, kind: OwnKind, mayBeThere: boolean, t: T): string {
   if (isUnclear(error)) {
     return t(
-      "No clear answer came back. Look at the notes of the entry whether your sentence is there before you share it again.",
-      "Es kam keine klare Antwort. Sieh bei den Notizen des Eintrags nach, ob dein Satz dort steht, bevor du ihn noch einmal teilst.",
+      "No clear answer came back. Look under “What you have shared” on “My day”, or at the notes of the entry, whether your sentence is there before you share it again.",
+      "Es kam keine klare Antwort. Sieh unter „Was du geteilt hast“ in „Mein Tag“ oder bei den Notizen des Eintrags nach, ob dein Satz dort steht, bevor du ihn noch einmal teilst.",
     );
   }
   switch (refusalCode(error)) {
@@ -106,10 +137,7 @@ function refusalText(error: unknown, t: T): string {
   }
   switch ((error as ApiError).status) {
     case 422:
-      return t(
-        "Your account for this is no longer connected. Nothing was shared.",
-        "Dein Konto dafür ist nicht mehr verbunden. Es wurde nichts geteilt.",
-      );
+      return [nothingLeftText(kind, t), !mayBeThere && notSharedText(t)].filter(Boolean).join(" ");
     case 429:
       return busyText(t);
     default:
@@ -117,26 +145,38 @@ function refusalText(error: unknown, t: T): string {
   }
 }
 
-/** `here`: the page it is shared from, whose record is the first choice. */
-export function useSharing(here?: { thing: WorldThing; refId: string }) {
+/** The page it is shared from, whose record is the first choice. */
+interface Here {
+  refId: string;
+  thing: WorldThing | undefined;
+  /** The thing is hidden by now, or not there any more. */
+  gone: boolean;
+}
+
+/** `dialog` outlives what was on the page: a sentence that may be there is not lost with it. */
+export function useSharing(here?: Here) {
   const person = usePerson();
   const [from, setFrom] = useState<{ person: string | null; entry: OwnEntry } | null>(null);
   const [open, setOpen] = useState(false);
+  const { openedBy, onCloseAutoFocus } = useReturnFocus();
   const entry = from?.person === person ? from.entry : undefined;
   return {
-    onShare: (entry: OwnEntry) => {
+    onShare: (entry: OwnEntry, button: HTMLElement) => {
+      openedBy(button);
       setFrom({ person, entry });
       setOpen(true);
     },
     dialog: entry && (
       <ShareDialog
         // What was typed for one entry never stands at another.
-        key={entry.id}
+        key={`${here?.refId} ${entry.id}`}
         kind={entry.kind}
         choice={choiceOf(entry, here)}
         hereRefId={here?.refId}
+        isGone={here?.gone ?? false}
         open={open}
         onOpenChange={setOpen}
+        onCloseAutoFocus={onCloseAutoFocus}
       />
     ),
   };
@@ -144,8 +184,8 @@ export function useSharing(here?: { thing: WorldThing; refId: string }) {
 
 export type Sharing = ReturnType<typeof useSharing>;
 
-function choiceOf({ things }: OwnEntry, here?: { thing: WorldThing; refId: string }): Target[] {
-  if (!here) return things;
+function choiceOf({ things }: OwnEntry, here?: Here): Target[] {
+  if (!here?.thing) return things;
   const { records } = here.thing;
   const record = records.find((one) => one.refId === here.refId) ?? records[0];
   if (!record) return things;
@@ -158,12 +198,16 @@ function ShareDialog({
   kind,
   choice,
   hereRefId,
+  isGone,
   open,
   onOpenChange,
+  onCloseAutoFocus,
 }: {
   kind: OwnKind;
   choice: Target[];
   hereRefId: string | undefined;
+  isGone: boolean;
+  onCloseAutoFocus: (event: Event) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -177,6 +221,8 @@ function ShareDialog({
   const [text, setText] = useState("");
   const [sharedAt, setSharedAt] = useState<Target | null>(null);
   const [isOffline, setIsOffline] = useState(false);
+  const maybe = useMaybeShared();
+  const mayBeThere = maybe.all.length > 0;
   const write = useWriteNote(target?.refId ?? "", kind);
   // A click may come before the button knows that it is on its way.
   const isOnItsWay = useRef(false);
@@ -203,15 +249,18 @@ function ShareDialog({
       return;
     }
     isOnItsWay.current = true;
+    const one = { refId: target.refId, name: target.name, text: words };
     try {
       await write.mutateAsync(words);
+      maybe.settle(one);
       if (isSeen.current) setSharedAt(target);
       else toast.success(sharedText(target, t));
       // What was typed since is not in it.
       setText((now) => (now === text ? "" : now));
     } catch (error) {
+      if (isUnclear(error)) maybe.add(one);
       // Said below, or here if nobody would see it there.
-      if (!isSeen.current) toast.error(refusalText(error, t));
+      if (!isSeen.current) toast.error(refusalText(error, kind, mayBeThere, t));
     } finally {
       isOnItsWay.current = false;
     }
@@ -227,7 +276,7 @@ function ShareDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{t("Share a sentence", "Einen Satz teilen")}</DialogTitle>
           <DialogDescription>{staysText(kind, t)}</DialogDescription>
@@ -273,32 +322,65 @@ function ShareDialog({
               >
                 <p>
                   {t(
-                    "Whoever may see this entry can read it: colleagues, and agents that work for them. Nobody from outside.",
-                    "Wer diesen Eintrag sehen darf, kann ihn lesen: Kolleginnen und Kollegen und Agenten, die für sie arbeiten. Niemand von außerhalb.",
+                    "Everybody who may see this entry can read it. So can agents, also those that run on a schedule, and they may use it in their work, even in what they write to people outside.",
+                    "Alle, die diesen Eintrag sehen dürfen, können ihn lesen. Agenten auch, selbst solche, die nach einem Zeitplan laufen. Sie dürfen ihn für ihre Arbeit nutzen, sogar in dem, was sie nach außen schreiben.",
                   )}
                 </p>
                 <p>
                   {t("Beside it stands:", "Daneben steht:")}{" "}
                   <span className="font-medium text-foreground">
-                    {isVisible(me ?? null) ? me : t("Your name", "Dein Name")} ·{" "}
-                    {sharedFromText(kind, t)}
+                    {writerName(me, t)} · {sharedFromText(kind, t)}
                   </span>
                 </p>
                 <p>
                   {t(
-                    "You can take it back at the notes of the entry. This does not reach answers already given, what an agent has remembered, and older backups.",
-                    "Du kannst ihn bei den Notizen des Eintrags zurücknehmen. Das erreicht nicht: schon gegebene Antworten, was sich ein Agent gemerkt hat, und ältere Sicherungen.",
+                    "You can take it back under “What you have shared” on “My day”.",
+                    "Zurücknehmen kannst du ihn unter „Was du geteilt hast“ in „Mein Tag“.",
                   )}
                 </p>
               </div>
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer">{t("More on this", "Mehr dazu")}</summary>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  <li>
+                    {t("If you take it back:", "Wenn du ihn zurücknimmst:")} {notReachedText(t)}
+                  </li>
+                  <li>
+                    {t(
+                      "It stays when your account is no longer connected. After you have left, it stays without your name.",
+                      "Er bleibt, wenn dein Konto nicht mehr verbunden ist. Wenn du nicht mehr dabei bist, bleibt er ohne deinen Namen stehen.",
+                    )}
+                  </li>
+                </ul>
+              </details>
+              {isGone && <p className="text-sm">{nothingText(t)}</p>}
+              {/* An answer that was not clear just now says it itself. */}
+              {!(write.isError && isUnclear(write.error)) &&
+                maybe.all.map((one) => (
+                  <p key={`${one.refId} ${one.text}`} className="text-sm [overflow-wrap:anywhere]">
+                    {fill(
+                      t(
+                        "No clear answer came back before: “{text}” may already stand at {name}. Look under “What you have shared” on “My day”.",
+                        "Vorhin kam keine klare Antwort: „{text}“ steht vielleicht schon bei {name}. Sieh unter „Was du geteilt hast“ in „Mein Tag“ nach.",
+                      ),
+                      { text: inShort(one.text), name: plainText(one.name) },
+                    )}
+                  </p>
+                ))}
               {(isOffline || write.isError) && (
                 <p role="alert" className="text-sm text-destructive">
                   {isOffline
-                    ? t(
-                        "There is no connection. Nothing was shared. Try again once it is back.",
-                        "Es gibt keine Verbindung. Es wurde nichts geteilt. Versuch es noch einmal, sobald sie wieder da ist.",
-                      )
-                    : refusalText(write.error, t)}
+                    ? [
+                        t("There is no connection.", "Es gibt keine Verbindung."),
+                        !mayBeThere && notSharedText(t),
+                        t(
+                          "Try again once it is back.",
+                          "Versuch es noch einmal, sobald sie wieder da ist.",
+                        ),
+                      ]
+                        .filter(Boolean)
+                        .join(" ")
+                    : refusalText(write.error, kind, mayBeThere, t)}
                 </p>
               )}
               <DialogFooter>
@@ -428,6 +510,12 @@ function Search({ onTarget }: { onTarget: (target: Target) => void }) {
   );
 }
 
+/** Enough to know which one it was. */
+const inShort = (text: string) => {
+  const signs = [...plainText(text)];
+  return signs.length > 80 ? `${signs.slice(0, 80).join("")} …` : signs.join("");
+};
+
 const sharedText = ({ name }: Target, t: T) =>
   fill(t("Shared at {name}.", "Geteilt bei {name}."), { name: plainText(name) });
 
@@ -448,6 +536,18 @@ function Shared({
     <div className="space-y-3 text-sm">
       <p role="status" className="[overflow-wrap:anywhere]">
         {sharedText(target, t)}
+      </p>
+      <p>
+        {t("You can take it back under", "Zurücknehmen kannst du das unter")}{" "}
+        <Link
+          to="/overview"
+          search={{ tab: "mine" }}
+          onClick={onClose}
+          className="text-primary hover:underline"
+        >
+          {fill(t("“{list}” on “My day”", "„{list}“ in „Mein Tag“"), { list: sharedByMeTitle(t) })}
+        </Link>
+        .
       </p>
       {isHere ? (
         <Button

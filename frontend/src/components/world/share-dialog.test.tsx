@@ -12,15 +12,16 @@ import {
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { get, post, toast } = vi.hoisted(() => ({
+const { get, post, remove, toast } = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  remove: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 vi.mock("sonner", () => ({ toast }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
-  api: { get, post },
+  api: { get, post, delete: remove },
 }));
 
 import { ApiError } from "@/lib/api";
@@ -106,6 +107,8 @@ const refused = (status: number, detail: object) => new ApiError("raw code", sta
 
 let entries: OwnEntry[];
 let on: boolean;
+let mine: (cursor: string | null) => unknown;
+let displayName: string | null;
 let found: unknown;
 let opened: object;
 let client: QueryClient;
@@ -114,6 +117,9 @@ beforeEach(() => {
   window.localStorage.clear();
   entries = [mail()];
   on = true;
+  mine = () => ({ notes: [], cursor: null });
+  displayName = "Anna Adler";
+  remove.mockReset().mockResolvedValue(undefined);
   found = { hits: [], more: false, silent: [], byOwnLogin: false };
   opened = thing();
   client = new QueryClient();
@@ -124,7 +130,7 @@ beforeEach(() => {
     return note();
   });
   get.mockReset().mockImplementation(async (path: string) => {
-    if (path === "/me") return { subject: "anna", memberId: "m1", displayName: "Anna Adler" };
+    if (path === "/me") return { subject: "anna", memberId: "m1", displayName };
     if (path === "/governance") return { callerPermissions: ["world:view"] };
     if (path === "/world/state") {
       return { on, own: true, mayCorrect: false, kinds: ["company"], directory: false };
@@ -153,7 +159,13 @@ beforeEach(() => {
     }
     if (path.startsWith("/i18n")) return { locales: [] };
     if (path.endsWith("/queries")) return { queries: [], silent: [], byOwnLogin: false };
-    if (path.startsWith("/world/things/")) return opened;
+    if (path.startsWith("/world/notes/mine")) {
+      return mine(new URLSearchParams(path.split("?")[1]).get("cursor"));
+    }
+    if (path.startsWith("/world/things/")) {
+      if (opened instanceof Error) throw opened;
+      return opened;
+    }
     throw new Error(path);
   });
 });
@@ -228,11 +240,16 @@ describe("before anything is sent", () => {
       [
         "The mail itself stays with you alone",
         "Solar21 GmbH",
-        "Whoever may see this entry can read it",
+        "Everybody who may see this entry can read it",
+        "So can agents, also those that run on a schedule",
+        "in what they write to people outside",
         "Anna Adler · from a mail of their own",
-        "answers already given",
-        "what an agent has remembered",
+        "You can take it back under “What you have shared” on “My day”",
+        "More on this",
+        "read or made of it before",
+        "an agent that is working right now",
         "older backups",
+        "After you have left, it stays without your name",
       ],
     ],
     [
@@ -241,11 +258,16 @@ describe("before anything is sent", () => {
       [
         "Die Mail selbst bleibt nur bei dir",
         "Solar21 GmbH",
-        "Wer diesen Eintrag sehen darf, kann ihn lesen",
+        "Alle, die diesen Eintrag sehen dürfen, können ihn lesen",
+        "Agenten auch, selbst solche, die nach einem Zeitplan laufen",
+        "in dem, was sie nach außen schreiben",
         "Anna Adler · aus einer eigenen Mail",
-        "schon gegebene Antworten",
-        "was sich ein Agent gemerkt hat",
+        "Zurücknehmen kannst du ihn unter „Was du geteilt hast“ in „Mein Tag“",
+        "Mehr dazu",
+        "vorher schon gelesen oder daraus gemacht",
+        "einen Agenten, der gerade arbeitet",
         "ältere Sicherungen",
+        "Wenn du nicht mehr dabei bist, bleibt er ohne deinen Namen stehen",
       ],
     ],
   ] as const)(
@@ -255,8 +277,20 @@ describe("before anything is sent", () => {
       const dialog = await openIt(name);
       for (const text of texts) expect(dialog).toHaveTextContent(text);
       expect(sent()).toHaveLength(0);
+      // What matters first is there without opening anything.
+      const more = dialog.querySelector("details")!;
+      expect(more).not.toHaveAttribute("open");
+      expect(more).toHaveTextContent(lang === "en" ? "older backups" : "ältere Sicherungen");
+      expect(more).not.toHaveTextContent(lang === "en" ? "people outside" : "nach außen");
     },
   );
+
+  it.each([null, " "])("without a name says what will stand there: %j", async (name) => {
+    displayName = name;
+    await show("thing");
+    await act(async () => undefined);
+    expect(await openIt()).toHaveTextContent("Somebody · from a mail of their own");
+  });
 
   it.each([
     ["appointment", "from an appointment of their own"],
@@ -449,7 +483,7 @@ describe("when it does not work", () => {
     post.mockRejectedValue(error);
     fireEvent.click(send());
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "No clear answer came back. Look at the notes of the entry whether your sentence is there before you share it again.",
+      "No clear answer came back. Look under “What you have shared” on “My day”, or at the notes of the entry, whether your sentence is there before you share it again.",
     );
     expect(field()).toHaveValue("x y");
     // What is behind the dialog says how it is.
@@ -462,9 +496,9 @@ describe("when it does not work", () => {
 
   it.each([
     [
-      "no own source of the kind",
-      refused(422, { code: "whatever" }),
-      "Your account for this is no longer connected. Nothing was shared.",
+      "no account or no mail to share from",
+      refused(422, { code: "no_own_source" }),
+      "There is no mail of yours here just now to share from: your account is no longer connected, or there is none any more. Nothing was shared.",
     ],
     ["a secret in it", refused(422, { code: "bad_note" }), /no password/],
     [
@@ -511,5 +545,244 @@ describe("when it does not work", () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("No clear answer")),
     );
+  });
+});
+
+describe("a sentence that may be there", () => {
+  const MAYBE = /“x y” may already stand at Solar21 GmbH/;
+  /** One that got no clear answer. */
+  const unclear = async (where: "day" | "thing" = "day") => {
+    await show(where);
+    await openIt();
+    type("x y");
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    fireEvent.click(send());
+    expect(await screen.findByRole("alert")).toHaveTextContent("No clear answer came back");
+  };
+  const dialog = () => screen.getByRole("dialog");
+
+  it("is never called not shared: without a connection", async () => {
+    await unclear();
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("There is no connection"),
+    );
+    expect(dialog()).not.toHaveTextContent("Nothing was shared");
+    expect(dialog()).toHaveTextContent(MAYBE);
+  });
+
+  it.each([
+    ["nothing to share from", refused(422, { code: "no_own_source" }), "There is no mail of yours"],
+    [
+      "an entry that is gone",
+      refused(404, { code: "nothing_to_see" }),
+      "I can't find anything about this that you may see.",
+    ],
+    ["a secret in it", refused(422, { code: "bad_note" }), "no password"],
+  ])("is never called not shared: %s", async (_n, error, text) => {
+    await unclear();
+    post.mockRejectedValue(error);
+    fireEvent.click(send());
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(text));
+    expect(dialog()).not.toHaveTextContent("Nothing was shared");
+    expect(dialog()).toHaveTextContent(MAYBE);
+    expect(field()).toHaveValue("x y");
+  });
+
+  it("is still told of after the dialog was closed, also at another entry", async () => {
+    entries = [mail(), mail({ id: "entry-2" })];
+    await unclear();
+    await close();
+    await openIt();
+    expect(dialog()).toHaveTextContent(MAYBE);
+    await close();
+    await openIt("Share", 1);
+    expect(dialog()).toHaveTextContent(MAYBE);
+    act(() => onlineManager.setOnline(false));
+    type("z");
+    fireEvent.click(send());
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("Nothing was shared");
+  });
+
+  it("is settled once the same is shared, not by another sentence", async () => {
+    await unclear();
+    post.mockResolvedValue(note());
+    type("another");
+    fireEvent.click(send());
+    fireEvent.click(await screen.findByRole("link", { name: "To the entry" }));
+    // Nothing of the page is left but what may be there.
+    await screen.findByRole("region", { name: "Notes" });
+    await openIt();
+    expect(dialog()).toHaveTextContent(MAYBE);
+    type("x y");
+    fireEvent.click(send());
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await openIt();
+    expect(dialog()).not.toHaveTextContent(MAYBE);
+  });
+
+  it("is settled once the person's own list shows it", async () => {
+    await unclear();
+    mine = () => ({ notes: [own({ text: "x y" })], cursor: null });
+    await close();
+    fireEvent.focus(window);
+    await act(() => client.invalidateQueries());
+    await screen.findByRole("button", { name: "Take back" });
+    await openIt();
+    expect(dialog()).not.toHaveTextContent(MAYBE);
+  });
+
+  it("stays in the field when the entry is gone meanwhile, and that is said", async () => {
+    await show("thing");
+    await openIt();
+    type("x y");
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    opened = refused(404, { code: "nothing_to_see" });
+    fireEvent.click(send());
+    await waitFor(() =>
+      expect(dialog()).toHaveTextContent("I can't find anything about this that you may see."),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("No clear answer came back");
+    expect(field()).toHaveValue("x y");
+  });
+});
+
+const own = (over: object = {}) => ({
+  id: "n1",
+  text: "They want to pay in January.",
+  sharedFrom: "mail",
+  createdAt: "2026-12-28T10:00:00Z",
+  thing: card(1, "Solar21 GmbH"),
+  ...over,
+});
+
+describe("what somebody has shared", () => {
+  const list = () => screen.findByRole("region", { name: "What you have shared" });
+  const takeBack = async (n = 0) => {
+    fireEvent.click((await screen.findAllByRole("button", { name: "Take back" }))[n]);
+    return screen.findByRole("alertdialog");
+  };
+
+  it("stands under their day, with where and when, also at an entry they lost", async () => {
+    mine = () => ({
+      notes: [own(), own({ id: "n2", text: "Second", sharedFrom: "chat", thing: null })],
+      cursor: null,
+    });
+    await show();
+    const rows = within(await list()).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("They want to pay in January.");
+    expect(rows[0]).toHaveTextContent("from a mail of their own");
+    expect(within(rows[0]).getByRole("link", { name: "Solar21 GmbH" })).toHaveAttribute(
+      "href",
+      `/overview/${id(1)}`,
+    );
+    expect(rows[1]).toHaveTextContent(
+      "You can't see the entry any more. Others may still read your sentence there.",
+    );
+    const buttons = within(await list()).getAllByRole("button", { name: "Take back" });
+    expect(buttons[1]).toHaveAccessibleDescription("Second");
+  });
+
+  it("is taken back after a question, and the focus is not lost", async () => {
+    let notes = [own({ thing: null }), own({ id: "n2", text: "Second" })];
+    mine = () => ({ notes, cursor: null });
+    remove.mockImplementation(async () => {
+      notes = notes.slice(1);
+    });
+    await show();
+    const question = await takeBack();
+    expect(question).toHaveTextContent("read or made of it before");
+    expect(question).toHaveTextContent("older backups");
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(within(question).getByRole("button", { name: "Take back" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("/world/notes/n1"));
+    await waitFor(() => expect(screen.queryByText("They want to pay in January.")).toBeNull());
+    expect(screen.getByText("Second")).toBeInTheDocument();
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement).closest("section")).toBe(
+        screen.getByRole("region", { name: "What you have shared" }),
+      ),
+    );
+  });
+
+  it("stays when that failed, and is gone when it already was", async () => {
+    let notes = [own()];
+    mine = () => ({ notes, cursor: null });
+    remove.mockRejectedValue(new TypeError("Failed to fetch"));
+    await show();
+    fireEvent.click(within(await takeBack()).getByRole("button", { name: "Take back" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("They want to pay in January.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    remove.mockRejectedValue(refused(404, { code: "nothing_to_see" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Take back" }));
+    notes = [];
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Take back" }),
+    );
+    expect(await screen.findByText("You have not shared anything.")).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on, and one that could not be read is not taken for empty", async () => {
+    mine = (cursor) => {
+      if (cursor === "c1") return { notes: [own({ id: "n2", text: "Older" })], cursor: null };
+      return { notes: [own()], cursor: "c1" };
+    };
+    await show();
+    fireEvent.click(within(await list()).getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Older")).toBeInTheDocument();
+    mine = () => {
+      throw refused(400, {});
+    };
+    await act(() => client.resetQueries());
+    expect(await within(await list()).findByRole("button", { name: "Try again" })).toBeVisible();
+    expect(screen.queryByText("You have not shared anything.")).toBeNull();
+  });
+
+  it("shows at once what was shared just now, and the way there is told", async () => {
+    await show();
+    await list();
+    await openIt();
+    type("They want to pay in January.");
+    mine = () => ({ notes: [own()], cursor: null });
+    fireEvent.click(send());
+    expect(await screen.findByRole("link", { name: /“What you have shared”/ })).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getAllByText("They want to pay in January.").length).toBeGreaterThan(0),
+    );
+  });
+
+  it("is not there without an overview, unless there is something", async () => {
+    on = false;
+    await show();
+    await screen.findByText(SUBJECT);
+    await act(async () => undefined);
+    expect(screen.queryByRole("region", { name: "What you have shared" })).toBeNull();
+    mine = () => ({ notes: [own({ thing: null })], cursor: null });
+    await act(() => client.invalidateQueries());
+    expect(await list()).toBeInTheDocument();
+  });
+});
+
+describe("the focus", () => {
+  it.each(["day", "thing"] as const)("goes back to the button that was pressed: %s", async (at) => {
+    entries = [mail(), mail({ id: "entry-2", title: "Offer" })];
+    await show(at);
+    await openIt("Share", 1);
+    await close();
+    const buttons = screen.getAllByRole("button", { name: "Share" });
+    await waitFor(() => expect(buttons[1]).toHaveFocus());
+  });
+
+  it("does so after sharing too", async () => {
+    await show("thing");
+    await openIt();
+    type("x");
+    fireEvent.click(send());
+    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Share" })).toHaveFocus());
   });
 });

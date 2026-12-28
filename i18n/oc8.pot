@@ -47,6 +47,9 @@ msgstr ""
 msgid "· 1 rule"
 msgstr ""
 
+msgid "“{list}” on “My day”"
+msgstr ""
+
 msgid "“{path}” goes through a list, which oc8 cannot recognise safely"
 msgstr ""
 
@@ -4268,6 +4271,9 @@ msgstr ""
 msgid "Everybody who may see the company overview will then see the name, department and job title of all colleagues, and nothing else."
 msgstr ""
 
+msgid "Everybody who may see this entry can read it. So can agents, also those that run on a schedule, and they may use it in their work, even in what they write to people outside."
+msgstr ""
+
 msgid "Everyone"
 msgstr ""
 
@@ -5021,6 +5027,9 @@ msgstr ""
 msgid "If you say yes, they apply to this system: agents may then do there what they were allowed on the old one. Only say yes if it is the same system, for example with a new address."
 msgstr ""
 
+msgid "If you take it back:"
+msgstr ""
+
 msgid "If you write something here, the work goes on without the account of the person it is for."
 msgstr ""
 
@@ -5216,6 +5225,9 @@ msgstr ""
 msgid "It could not be checked whether releases are lost by this."
 msgstr ""
 
+msgid "It does not reach what was read or made of it before, an agent that is working right now, and older backups."
+msgstr ""
+
 msgid "It has not worked yet."
 msgstr ""
 
@@ -5249,16 +5261,19 @@ msgstr ""
 msgid "it is paid"
 msgstr ""
 
-msgid "It is then gone for everybody. This cannot be taken back."
+msgid "It is then gone for everybody."
 msgstr ""
 
-msgid "It is then gone for everybody. This does not reach answers already given, what an agent has remembered, and older backups."
+msgid "It is then gone for everybody. This cannot be taken back."
 msgstr ""
 
 msgid "it is won"
 msgstr ""
 
 msgid "it names a system or action this agent does not have."
+msgstr ""
+
+msgid "It stays when your account is no longer connected. After you have left, it stays without your name."
 msgstr ""
 
 msgid "It takes effect when you publish this version."
@@ -5990,6 +6005,9 @@ msgstr ""
 msgid "More info"
 msgstr ""
 
+msgid "More on this"
+msgstr ""
+
 msgid "More runtimes appear here once installed as plugins."
 msgstr ""
 
@@ -6368,10 +6386,13 @@ msgstr ""
 msgid "No chunks found."
 msgstr ""
 
-msgid "No clear answer came back. Look at the notes of the entry whether your sentence is there before you share it again."
+msgid "No clear answer came back before: “{text}” may already stand at {name}. Look under “What you have shared” on “My day”."
 msgstr ""
 
 msgid "No clear answer came back. Look under “My watches” in the company overview whether it is there before you try again."
+msgstr ""
+
+msgid "No clear answer came back. Look under “What you have shared” on “My day”, or at the notes of the entry, whether your sentence is there before you share it again."
 msgstr ""
 
 msgid "No clear answer came back. Look under Activity whether the run has started before you try again."
@@ -7011,6 +7032,9 @@ msgid "Nothing was read yet: the Microsoft 365 capa is switched off."
 msgstr ""
 
 msgid "Nothing was saved."
+msgstr ""
+
+msgid "Nothing was shared."
 msgstr ""
 
 msgid "Nothing yet. Write down how you want a recurring task done."
@@ -11069,16 +11093,25 @@ msgstr ""
 msgid "There is no answer right now. oc8 tries again by itself."
 msgstr ""
 
-msgid "There is no connection. Nothing was saved. Try again once it is back."
+msgid "There is no appointment of yours here just now to share from: your account is no longer connected, or there is none any more."
 msgstr ""
 
-msgid "There is no connection. Nothing was shared. Try again once it is back."
+msgid "There is no chat of yours here just now to share from: your account is no longer connected, or there is none any more."
+msgstr ""
+
+msgid "There is no connection."
+msgstr ""
+
+msgid "There is no connection. Nothing was saved. Try again once it is back."
 msgstr ""
 
 msgid "There is no connection. Nothing was started. Try again once it is back."
 msgstr ""
 
 msgid "There is no department here to connect it for."
+msgstr ""
+
+msgid "There is no mail of yours here just now to share from: your account is no longer connected, or there is none any more."
 msgstr ""
 
 msgid "There is no more I can show you here."
@@ -12008,6 +12041,9 @@ msgstr ""
 msgid "Try again later."
 msgstr ""
 
+msgid "Try again once it is back."
+msgstr ""
+
 msgid "Try on 3 rows"
 msgstr ""
 
@@ -12731,6 +12767,9 @@ msgstr ""
 msgid "What this role is for"
 msgstr ""
 
+msgid "What you have shared"
+msgstr ""
+
 msgid "When …"
 msgstr ""
 
@@ -12852,9 +12891,6 @@ msgid "Whoever in {departments} can ask {agent} then gets: {areas} in {system}."
 msgstr ""
 
 msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
-msgstr ""
-
-msgid "Whoever may see this entry can read it: colleagues, and agents that work for them. Nobody from outside."
 msgstr ""
 
 msgid "Whoever may see this entry can read the note."
@@ -13088,7 +13124,10 @@ msgstr ""
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr ""
 
-msgid "You can take it back at the notes of the entry. This does not reach answers already given, what an agent has remembered, and older backups."
+msgid "You can take it back under"
+msgstr ""
+
+msgid "You can take it back under “What you have shared” on “My day”."
 msgstr ""
 
 msgid "You can't answer this question here."
@@ -13098,6 +13137,9 @@ msgid "You can't answer this question here. The questions you may answer are in 
 msgstr ""
 
 msgid "You can't pin that"
+msgstr ""
+
+msgid "You can't see the entry any more. Others may still read your sentence there."
 msgstr ""
 
 msgid "You cancelled the sign-in. Nothing was connected."
@@ -13131,6 +13173,9 @@ msgid "You have no access to this Oscar draft."
 msgstr ""
 
 msgid "You have no personal assistants yet."
+msgstr ""
+
+msgid "You have not shared anything."
 msgstr ""
 
 msgid "You hold no seat in any department."
@@ -13191,9 +13236,6 @@ msgid "Your access"
 msgstr ""
 
 msgid "Your account can no longer hire assistants"
-msgstr ""
-
-msgid "Your account for this is no longer connected. Nothing was shared."
 msgstr ""
 
 msgid "Your account in this organisation no longer exists."

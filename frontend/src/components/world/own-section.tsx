@@ -5,11 +5,10 @@ import { Lock } from "lucide-react";
 
 import { LoadingLine } from "@/components/data-rights/states";
 import { useT } from "@/lib/i18n";
-import type { WorldThing } from "@/lib/world-map-api";
 import { useOwnAhead, useOwnBefore } from "@/lib/world-own-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { OwnRows } from "./own-rows";
-import { useSharing } from "./share-dialog";
+import type { Sharing } from "./share-dialog";
 import {
   Nothing,
   ReadAgain,
@@ -25,10 +24,9 @@ import { heldUpText } from "./world-texts";
 const FEW_AHEAD = 3;
 const now = () => localIso(new Date());
 
-/** `refId`: what the page was opened with; what is shared from here goes to that record. */
-export function OwnSection({ thing, refId }: { thing: WorldThing; refId: string }) {
+/** `refId`: what the page was opened with. */
+export function OwnSection({ refId, onShare }: { refId: string; onShare: Sharing["onShare"] }) {
   const t = useT();
-  const sharing = useSharing({ thing, refId });
   const [all, setAll] = useState(false);
   const next = useFocusAfterMore<HTMLUListElement>();
   const earlier = useFocusAfterMore<HTMLUListElement>();
@@ -69,7 +67,7 @@ export function OwnSection({ thing, refId }: { thing: WorldThing; refId: string 
           <OwnRows
             list={next.list}
             entries={all ? coming : coming.slice(0, FEW_AHEAD)}
-            onShare={sharing.onShare}
+            onShare={onShare}
           />
           {!all && (coming.length > FEW_AHEAD || ahead.hasNextPage) && (
             <button
@@ -100,7 +98,7 @@ export function OwnSection({ thing, refId }: { thing: WorldThing; refId: string 
           <h4 className="text-xs font-medium text-muted-foreground">
             {t("Mails, chats and past appointments", "Mails, Chats und frühere Termine")}
           </h4>
-          <OwnRows list={earlier.list} entries={past} onShare={sharing.onShare} />
+          <OwnRows list={earlier.list} entries={past} onShare={onShare} />
           {before.hasNextPage && !before.isFetchNextPageError && (
             <LoadMore
               loading={before.isFetchingNextPage}
@@ -126,7 +124,6 @@ export function OwnSection({ thing, refId }: { thing: WorldThing; refId: string 
         </Nothing>
       )}
       <StandingLine own={own} quiet />
-      {sharing.dialog}
     </Section>
   );
 }

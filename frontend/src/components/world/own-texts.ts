@@ -184,6 +184,28 @@ export function sharedFromText(kind: OwnKind, t: T): string {
   }
 }
 
+export const sharedByMeTitle = (t: T) => t("What you have shared", "Was du geteilt hast");
+
+/** Who wrote it, where there is a name to show. */
+export const writerName = (name: string | null | undefined, t: T) =>
+  isVisible(name ?? null) ? name! : t("Somebody", "Jemand");
+
+export const notReachedText = (t: T) =>
+  t(
+    "It does not reach what was read or made of it before, an agent that is working right now, and older backups.",
+    "Das erreicht nicht: was vorher schon gelesen oder daraus gemacht wurde, einen Agenten, der gerade arbeitet, und ältere Sicherungen.",
+  );
+
+/** What is asked before a shared sentence is taken back. */
+export const takeBackQuestion = (t: T) => ({
+  title: t("Take back what you shared?", "Zurücknehmen, was du geteilt hast?"),
+  description: `${goneForAllText(t)} ${notReachedText(t)}`,
+  confirmLabel: t("Take back", "Zurücknehmen"),
+  cancelLabel: t("Cancel", "Abbrechen"),
+});
+export const goneForAllText = (t: T) =>
+  t("It is then gone for everybody.", "Es ist dann für alle weg.");
+
 export function feedName(feed: string, t: T): string | null {
   const kind = OWN_FEEDS[feed];
   switch (kind) {

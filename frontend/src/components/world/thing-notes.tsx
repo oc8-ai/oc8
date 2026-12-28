@@ -18,7 +18,14 @@ import {
   type WorldNote,
   type WorldThing,
 } from "@/lib/world-map-api";
-import { sharedFromText } from "./own-texts";
+import { useSeenShared } from "./maybe-shared";
+import {
+  goneForAllText,
+  notReachedText,
+  sharedFromText,
+  takeBackQuestion,
+  writerName,
+} from "./own-texts";
 import { BUTTON, LIST, Note, Section } from "./thing-parts";
 import {
   busyText,
@@ -53,7 +60,7 @@ function refusalText(error: unknown, t: T): string {
 }
 
 function authorOf({ byAgent, agent, person }: WorldNote, t: T): string {
-  if (!byAgent) return person ?? t("Somebody", "Jemand");
+  if (!byAgent) return writerName(person, t);
   return agent ? `${agent} · ${t("Agent", "Agent")}` : t("An agent", "Ein Agent");
 }
 
@@ -66,25 +73,25 @@ export function NotesSection({ thing, refId }: { thing: WorldThing; refId: strin
   // Where the focus goes when the button it was on is gone.
   const list = useRef<HTMLDivElement>(null);
   const { notes, moreNotes } = thing;
+  useSeenShared(notes.filter((one) => one.mine));
 
   const remove = async ({ id, mine, sharedFrom }: WorldNote) => {
     const isTakenBack = mine && !!sharedFrom;
-    const yes = await confirm({
-      title: isTakenBack
-        ? t("Take back what you shared?", "Zurücknehmen, was du geteilt hast?")
-        : t("Delete this note?", "Diese Notiz löschen?"),
-      description: sharedFrom
-        ? t(
-            "It is then gone for everybody. This does not reach answers already given, what an agent has remembered, and older backups.",
-            "Es ist dann für alle weg. Das erreicht nicht: schon gegebene Antworten, was sich ein Agent gemerkt hat, und ältere Sicherungen.",
-          )
-        : t(
-            "It is then gone for everybody. This cannot be taken back.",
-            "Sie ist dann für alle weg. Das lässt sich nicht zurücknehmen.",
-          ),
-      confirmLabel: isTakenBack ? t("Take back", "Zurücknehmen") : t("Delete", "Löschen"),
-      cancelLabel: t("Cancel", "Abbrechen"),
-    });
+    const yes = await confirm(
+      isTakenBack
+        ? takeBackQuestion(t)
+        : {
+            title: t("Delete this note?", "Diese Notiz löschen?"),
+            description: sharedFrom
+              ? `${goneForAllText(t)} ${notReachedText(t)}`
+              : t(
+                  "It is then gone for everybody. This cannot be taken back.",
+                  "Sie ist dann für alle weg. Das lässt sich nicht zurücknehmen.",
+                ),
+            confirmLabel: t("Delete", "Löschen"),
+            cancelLabel: t("Cancel", "Abbrechen"),
+          },
+    );
     if (!yes) return;
     try {
       await erase.mutateAsync(id);

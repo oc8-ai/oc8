@@ -425,6 +425,16 @@ describe("a new watch", () => {
     expect(within(dialog).queryByRole("button", { name: "Start watching" })).toBeNull();
   });
 
+  it.each([
+    [THING, "Watch"],
+    [TICKETS, "Watch this list"],
+  ])("gives the focus back to its button: %s", async (at, name) => {
+    await show(at);
+    const dialog = await openIt(name);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name })).toHaveFocus());
+  });
+
   it("needs something to happen", async () => {
     await show(TICKETS);
     await openIt("Watch this list");

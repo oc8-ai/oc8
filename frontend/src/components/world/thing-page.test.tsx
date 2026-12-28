@@ -893,7 +893,7 @@ describe("the notes", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Take back what you shared" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent(
-      "answers already given, what an agent has remembered, and older backups",
+      "It does not reach what was read or made of it before, an agent that is working right now, and older backups.",
     );
     expect(remove).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Take back" }));
