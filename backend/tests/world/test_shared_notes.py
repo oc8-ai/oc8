@@ -598,3 +598,22 @@ async def test_who_was_removed_reaches_neither(chart: Chart) -> None:
     gone = await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)
     assert (gone.status_code, gone.json()) == (404, {"detail": {"code": "nothing_to_see"}})
     assert len(await _stored(chart)) == 1
+
+
+async def test_taking_back_ones_own_waits_for_no_question(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an own login so many questions are answered at once. This asks no system."""
+    firm = await chart.ref("Solar21")
+    anna, _ = await _with_a_mail(chart)
+    await chart.acme.credential(owner=anna)
+    await chart.person("ben", "contacts")
+    mine = (await _share(chart, firm)).json()["id"]
+    bens = (await _share(chart, firm, None, who=BEN)).json()["id"]
+    monkeypatch.setattr("oc8.world.asking.QUESTIONS_AT_ONCE", 0)
+    # Of others' it says no more than before.
+    for one in (bens, str(uuid.uuid4())):
+        refused = await _asked(chart, "DELETE", f"/notes/{one}", ANNA)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (429, "too_many_queries")
+    assert (await _asked(chart, "DELETE", f"/notes/{mine}", ANNA)).status_code == 204
+    assert [str(one.id) for one in await _stored(chart)] == [bens]

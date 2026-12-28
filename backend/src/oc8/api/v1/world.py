@@ -517,12 +517,14 @@ async def remove_note(
     former it is answered as one that is not there."""
     if principal.kind != "operator":
         raise nothing()
+    # Without a question's place: it asks no system, and one's own never has to wait.
+    theirs = await notes.own(db, await sight_of(db, principal), note_id)
+    if theirs is not None:
+        await notes.remove(db, theirs, actor=principal)
+        return
+    if not await holds(request, db, principal, perm(WORLD, VIEW)):
+        raise nothing()
     async with _question(db, principal) as sight:
-        if (theirs := await notes.own(db, sight, note_id)) is not None:
-            await notes.remove(db, theirs, actor=principal)
-            return
-        if not await holds(request, db, principal, perm(WORLD, VIEW)):
-            raise nothing()
         found = await read.note(db, sight, note_id)
     if found is None:
         raise nothing(sight.silent)
