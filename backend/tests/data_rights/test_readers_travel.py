@@ -167,12 +167,12 @@ def _writes(tree: ast.AST) -> list[tuple[int, str]]:
                     found.append((node.lineno, "a dict"))
             if not isinstance(node, ast.Call):
                 continue
-            named = {keyword.arg for keyword in node.keywords}
+            named = {keyword.arg: keyword.value for keyword in node.keywords}
             called = _name(node.func)
             if called in ("take_over", "append_data_areas") and "readers" not in named:
                 if not _have_no_reader(node.args[2] if len(node.args) > 2 else None):
                     found.append((node.lineno, called))
-            entries = node.args[0] if node.args else None
+            entries = node.args[0] if node.args else named.get("entries")
             if called == "Mark" and entries is not None and "readers" not in named:
                 if not _have_no_reader(entries) and len(node.args) < 4:
                     found.append((node.lineno, called))
@@ -200,6 +200,7 @@ def test_no_code_writes_entries_without_their_readers() -> None:
         "await take_over(db, run, e)",
         "await append_data_areas(db, run, e, unasked=True)",
         "Mark(frozenset(e), unasked=True)",
+        "Mark(entries=e)",
         "Mark(frozenset({COLLEAGUES, e}))",
         "Mark(frozenset({OUTSIDE_WORDS, e}))",
         "Mark(frozenset({COLLEAGUES}) | e)",
@@ -221,6 +222,8 @@ def test_the_sweep_finds_it(code: str) -> None:
     [
         "Mark(frozenset({OUTSIDE_WORDS}))",
         "Mark(frozenset({COLLEAGUES}))",
+        "Mark(entries=frozenset({COLLEAGUES}))",
+        "Mark(entries=e, readers=f)",
         "await take_over(db, run, {COLLEAGUES})",
         "await take_over(db, run, e & {COLLEAGUES})",
     ],
