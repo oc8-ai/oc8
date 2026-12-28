@@ -35,6 +35,7 @@ from tests.data_rights.interrogation.fakes import (
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
+from tests.data_rights.interrogation.sharing_guards import SHARING_SWITCHES
 from tests.data_rights.interrogation.trying import GROUPS, world
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
@@ -106,6 +107,7 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 def test_every_protection_with_a_switch_is_tried() -> None:
     tried = {guard for a in ATTEMPTS for guard in a.guards}
     assert tried >= MAP_SWITCHES.keys() | OWN_SWITCHES.keys() | DIRECTORY_SWITCHES.keys()
+    assert tried >= SHARING_SWITCHES.keys()
 
 
 def test_every_attempt_has_its_counter_test() -> None:
@@ -119,6 +121,7 @@ def test_there_are_enough_attempts() -> None:
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
     assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 60
     assert len([a for a in ATTEMPTS if a.guards[0] in DIRECTORY_SWITCHES]) >= 25
+    assert len([a for a in ATTEMPTS if a.guards[0] in SHARING_SWITCHES]) >= 45
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
