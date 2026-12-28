@@ -332,16 +332,19 @@ async def show_state(request: Request, db: DbSession, principal: CurrentPrincipa
     if member_id is not None and principal.kind == "operator":
         own = await has_any(db, tenant_id=principal.tenant_id, member_id=member_id)
     if not await holds(request, db, principal, perm(WORLD, VIEW)):
-        return WorldStateDTO(on=False, may_correct=False, kinds=[], own=own, directory=False)
+        return WorldStateDTO(
+            on=False, may_correct=False, kinds=[], open_kinds=[], own=own, directory=False
+        )
     may_correct = await _may_correct(request, db, principal)
-    kinds = list[str]()
+    kinds, open_kinds = list[str](), list[str]()
     if await db.scalar(select(m.WorldSource.id).limit(1)) is not None:
         sight = await world_sight(db, asker=asker, agent=None, own_login=True)
-        kinds = sorted(sight.shows)
+        kinds, open_kinds = sorted(sight.shows), sorted(sight.can_be_open)
     return WorldStateDTO(
         on=bool(kinds),
         may_correct=may_correct,
         kinds=kinds,
+        open_kinds=open_kinds,
         own=own,
         directory=await switched_on(db, principal.tenant_id),
     )

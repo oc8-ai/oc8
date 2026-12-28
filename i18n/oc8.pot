@@ -1214,6 +1214,9 @@ msgstr ""
 msgid "an earlier configuration"
 msgstr ""
 
+msgid "An earlier try may have been saved. Look under “My watches” in the company overview."
+msgstr ""
+
 msgid "An edge is selected."
 msgstr ""
 

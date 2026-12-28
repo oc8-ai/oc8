@@ -256,7 +256,13 @@ function pageFixtures(): Record<string, Fixture> {
     "/knowledge/bases": page([]),
     "/activity": [ACTIVITY],
     "/runs/*": RUN,
-    "/world/state": { on: true, mayCorrect: true, kinds: WORLD_KINDS, directory: true },
+    "/world/state": {
+      on: true,
+      mayCorrect: true,
+      kinds: WORLD_KINDS,
+      openKinds: WORLD_KINDS,
+      directory: true,
+    },
     "/directory": {
       items: [{ id: "d1", name: LONG, department: LONG, jobTitle: LONG }],
       cursor: null,
@@ -521,7 +527,14 @@ const OWN_ENTRIES = [2, 26, -30].map((hours, n) => ({
 
 const ownFixtures = (): Record<string, Fixture> => ({
   ...pageFixtures(),
-  "/world/state": { on: true, own: true, mayCorrect: true, kinds: WORLD_KINDS, directory: true },
+  "/world/state": {
+    on: true,
+    own: true,
+    mayCorrect: true,
+    kinds: WORLD_KINDS,
+    openKinds: WORLD_KINDS,
+    directory: true,
+  },
   "/world/own/sources": (["offered", "live", "paused", "live", "offered"] as const).map(
     (state, n) => ({
       id: `source-${n}`,
@@ -639,7 +652,6 @@ test("making a watch at an entry fits the phone, and its button can be reached",
         { kind: "company", hasOpen: false },
         { kind: LONG_KIND, hasOpen: true },
       ],
-      hasOpen: true,
     },
   });
   await tab.goto(`/overview/${WORLD_THING.refId}`);

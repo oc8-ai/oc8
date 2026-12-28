@@ -4309,8 +4309,6 @@ class WorldWatchChoicesDTO(CamelModel):
     events: list[WorldWatchEventChoiceDTO]
     #: What can be linked, for a watch that holds only while something is.
     links: list[WorldWatchLinkChoiceDTO]
-    #: Records of the thing's or the list's own kind can be open.
-    has_open: bool
 
 
 class WorldStateDTO(CamelModel):
@@ -4323,6 +4321,8 @@ class WorldStateDTO(CamelModel):
     may_correct: bool
     #: The kinds they may see records of, not those there are any of.
     kinds: list[str]
+    #: Those of them whose records are open or closed.
+    open_kinds: list[str]
     #: They have calendars, mails or chats of their own here (`/world/own`), seen by nobody else.
     own: bool
     #: `/directory` opens to them. False also for who may not see it while it is on.

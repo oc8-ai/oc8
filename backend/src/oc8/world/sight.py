@@ -217,6 +217,8 @@ class WorldSight:
     marks: frozenset[str] = frozenset()
     #: What the records it opens can be to oc8, whether or not there are any.
     shows: frozenset[str] = frozenset()
+    #: Those of them that are open or closed. Also of a system that is not read just now.
+    can_be_open: frozenset[str] = frozenset()
     #: Of every source, the system and place an id is of, and the system's name.
     places: Mapping[uuid.UUID, tuple[str, str]] = field(default_factory=dict)
     systems: Mapping[uuid.UUID, str] = field(default_factory=dict)
@@ -374,6 +376,7 @@ async def world_sight(
     shown: dict[uuid.UUID, frozenset[str]] = {}
     own: dict[uuid.UUID, Own] = {}
     shows: set[str] = set()
+    can_be_open: set[str] = set()
     for system in live:
         key = system.source.id
         shown[key] = frozenset(entity for of, entity in granted.opened.kinds if of == key)
@@ -386,7 +389,10 @@ async def world_sight(
             if kinds and (login := await _own_login(db, system, member.id)) is not None:
                 own[key] = Own(system.source, login, system.world, kinds)
         opened = (*shown[key], *(own[key].kinds if key in own else ()))
-        shows |= {kind for entity in opened for kind in system.world.entities[entity].kinds}
+        for decl in (system.world.entities[entity] for entity in opened):
+            shows |= decl.kinds
+            if decl.open_when is not None:
+                can_be_open |= decl.kinds
     inside = member is not None or asker.kind == "automatic"
     marks = set(granted.opened.marks)
     if inside:
@@ -409,6 +415,7 @@ async def world_sight(
         and (agent is None or through_oscar),
         marks=frozenset(marks),
         shows=frozenset(shows),
+        can_be_open=frozenset(can_be_open),
         places=places,
         systems=names,
         inside=inside,

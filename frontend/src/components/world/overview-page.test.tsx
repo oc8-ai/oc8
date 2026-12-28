@@ -72,7 +72,7 @@ const asked = () =>
 
 let watches: unknown;
 let canBeOpen: string[];
-let shared: unknown[];
+let shared: unknown[] | Error;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -89,17 +89,16 @@ beforeEach(() => {
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { ...me, role: "member", kind: "x" };
     if (path === "/governance") return { callerPermissions: permissions };
-    if (path === "/world/notes/mine") return { notes: shared, cursor: null };
+    if (path === "/world/notes/mine") {
+      if (shared instanceof Error) throw shared;
+      return { notes: shared, cursor: null };
+    }
     if (path === "/world/state") {
       if (refusesState) throw refused(refusesState, "x");
-      return { ...state, directory };
+      return { ...state, openKinds: canBeOpen, directory };
     }
     if (path === "/world/sources") return sources;
     if (path === "/world/watches") return watches;
-    if (path.startsWith("/world/watches/choices?")) {
-      const kind = new URLSearchParams(path.split("?")[1]).get("listKind");
-      return { events: [], links: [], hasOpen: kind !== null && canBeOpen.includes(kind) };
-    }
     if (path.startsWith("/i18n")) return { locales: [] };
     return answer(path);
   });
@@ -345,8 +344,12 @@ describe("without a word", () => {
     await show("/overview?kind=depot");
     expect(await chip("Only open")).toBeInTheDocument();
     cleanup();
+    get.mockClear();
     await show("/overview?kind=invoice&open=true");
-    await waitFor(() => expect(asked().at(-1)).toBe("/world/things?kind=invoice"));
+    await waitFor(() => expect(asked()).toHaveLength(1));
+    await act(async () => undefined);
+    // Once, and not for open ones first.
+    expect(asked()).toEqual(["/world/things?kind=invoice"]);
     expect(screen.queryByRole("button", { name: "Only open" })).toBeNull();
   });
 
@@ -380,6 +383,30 @@ describe("without a word", () => {
     await screen.findByText("I can't find anything about this that you may see.");
     await act(async () => undefined);
     expect(screen.queryByRole("button", { name: "My watches" })).toBeNull();
+  });
+
+  it("opens the tab with the watches for a notice, also where the overview is off", async () => {
+    state = { ...state, on: false, own: true };
+    permissions = ["world:view", "world:manage"];
+    await show("/overview?watch=00000000-0000-4000-8000-000000000011");
+    expect(await screen.findByRole("tab", { name: "Company" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(await screen.findByText(/not among yours any more/)).toBeInTheDocument();
+  });
+
+  it("says nothing of a list of shared sentences that is refused", async () => {
+    state = { ...state, on: false };
+    shared = refused(403, "x");
+    await show();
+    await screen.findByText("I can't find anything about this that you may see.");
+    await waitFor(() =>
+      expect(get.mock.calls.map(([path]) => path)).toContain("/world/notes/mine"),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByRole("region", { name: "What you have shared" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it.each([

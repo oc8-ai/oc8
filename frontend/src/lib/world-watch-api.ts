@@ -65,8 +65,6 @@ export interface WatchChoices {
   events: { kind: string; what: string[] }[];
   /** What can be linked. `hasOpen`: its records can be open. */
   links: { kind: string; hasOpen: boolean }[];
-  /** The same of the thing's or the list's own kind. */
-  hasOpen: boolean;
 }
 
 const watchesKey = (person: string | null) => [...WORLD_MAP, person, "watches"] as const;
