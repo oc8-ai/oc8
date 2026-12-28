@@ -818,7 +818,7 @@ async def _deliver_to_messengers(
         pushed.append(payload)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
+    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
     monkeypatch.setattr(delivery, "send_push_to_members", _push)
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:

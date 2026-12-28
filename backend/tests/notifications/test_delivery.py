@@ -91,7 +91,7 @@ def _channels(
         return bindings.get(member_id)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
+    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
 
 
 @pytest.fixture
@@ -359,7 +359,7 @@ async def test_messenger_still_delivers_after_a_dead_push_subscription_is_pruned
         return "ext-a" if found else None
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
+    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
     await _deliver(tenant, [a])
     async with app_session(tenant) as db:
         assert (await db.execute(select(m.PushSubscription))).scalars().all() == []

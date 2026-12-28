@@ -203,14 +203,6 @@ async def _session_busy(db: AsyncSession, *, tenant_id: uuid.UUID, session_id: u
     return found is not None
 
 
-async def live_binding_external_id(
-    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
-) -> str | None:
-    from oc8.channels.binding import account_of
-
-    return await account_of(db, tenant_id=tenant_id, member_id=member_id, channel=channel)
-
-
 def _advance(trigger: m.Trigger, now: dt.datetime) -> None:
     trigger.last_run_at = now
     if trigger.kind == "once":
@@ -291,7 +283,9 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
     assert r is not None
     channel = external_id = None
     if r.origin_channel:
-        external_id = await live_binding_external_id(
+        from oc8.channels.binding import account_of
+
+        external_id = await account_of(
             db, tenant_id=tenant_id, member_id=member.id, channel=r.origin_channel
         )
         channel = r.origin_channel if external_id else None
