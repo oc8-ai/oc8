@@ -47,6 +47,7 @@ NotificationKind = Literal[
     "data_rights.review",
     "world.source_stopped",
     "world.own_stopped",
+    "directory.changed_over",
     "world.watch",
 ]
 #: What an agent tells its person itself (`oc8.agent.notify_owner`).

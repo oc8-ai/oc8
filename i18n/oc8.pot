@@ -2018,6 +2018,9 @@ msgstr ""
 msgid "Changes are waiting for your confirmation. Nothing below applies until you confirm it."
 msgstr ""
 
+msgid "Changes of the list in “Who's who”"
+msgstr ""
+
 msgid "Changing something in {connection}"
 msgstr ""
 
@@ -4101,6 +4104,9 @@ msgid "Entries"
 msgstr ""
 
 msgid "Entries are missing from this log."
+msgstr ""
+
+msgid "Entries of “Who's who” left out because their name cannot be shown:"
 msgstr ""
 
 msgid "Entry from the company overview"

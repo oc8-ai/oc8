@@ -8,18 +8,21 @@ transaction, so these tests drive the funnels rather than the hooks alone.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from oc8 import models as m
 from oc8.approvals import decide_approval
 from oc8.approvals.service import publish_created
 from oc8.auth.principal import Principal
+from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
 from oc8.authz.scope import HumanActor, scope_for_principal, subject_uuid_for
 from oc8.copilot.capabilities import BoardCreate, _apply_board_create
@@ -683,3 +686,76 @@ async def test_a_decision_on_a_chat_run_links_to_the_chat(
     (row,) = await _rows(app_session, tenant)
     assert row.member_id == person.id
     assert row.link == f"/oscar?session={session_id}"
+
+
+# --- who holds a permission ------------------------------------------------------
+
+
+async def test_who_holds_a_permission_and_each_role_is_asked_once(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+
+        async def role(name: str, *granted: str, **fields: Any) -> uuid.UUID:
+            row = m.Role(tenant_id=tenant, name=name, kind="human", **fields)
+            db.add(row)
+            await db.flush()
+            for one in granted:
+                db.add(m.RolePermission(tenant_id=tenant, role_id=row.id, permission=one))
+            return row.id
+
+        gone = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
+        sees = await role("Revision", "audit:view")
+        roles: dict[str, tuple[uuid.UUID | None, str | None]] = {
+            "token admin": (None, "org_admin"),
+            "token member": (None, "member"),
+            "never signed in": (None, None),
+            "assigned": (sees, "member"),
+            "assigned, never signed in": (sees, None),
+            "assigned less than the token": (await role("Leser", "world:view"), "org_admin"),
+            "a built-in one": (await role("org_admin", builtin=True), "member"),
+            "a deleted role": (await role("Alt", "audit:view", deleted_at=gone), "org_admin"),
+            "removed": (sees, "org_admin"),
+        }
+        names: dict[uuid.UUID, str] = {}
+        for name, (role_id, token_role) in roles.items():
+            for _ in range(3):
+                member = await _member(db, tenant, name=name)
+                member.role_id, member.last_token_role = role_id, token_role
+                member.deleted_at = gone if name == "removed" else None
+                names[member.id] = name
+        await db.flush()
+
+        asked: list[str] = []
+
+        def note(_c: Any, _cur: Any, statement: str, *_: Any) -> None:
+            asked.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", note)
+        try:
+            found = await events._holders(db, tenant, "audit:view")
+        finally:
+            event.remove(Engine, "before_cursor_execute", note)
+        assert found == sorted(found) and len(set(found)) == len(found)
+        # As the gate of the routes has it, for each of them.
+        gate = [
+            id_
+            for id_, name in names.items()
+            if name != "removed"
+            and "audit:view"
+            in (
+                await authority_for_member(
+                    db, await db.get_one(m.OrgMember, id_), token_role=roles[name][1]
+                )
+            ).tenant_wide
+        ]
+        assert set(found) == set(gate) and len(found) == 12
+        assert {names[id_] for id_ in found} == {
+            "token admin",
+            "assigned",
+            "assigned, never signed in",
+            "a built-in one",
+        }
+    # The members, and each of the four roles.
+    assert len(asked) == 5

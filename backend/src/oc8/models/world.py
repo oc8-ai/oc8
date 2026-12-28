@@ -414,10 +414,10 @@ class WorldEvent(Base, PkMixin, TenantMixin):
     )
     #: What it comes from, spelled so that the same again is the same text.
     origin: Mapped[str] = mapped_column(Text, nullable=False)
-    #: When it arrived: the begin of the transaction that wrote it, so one that commits
-    #: late is behind others already read (`collab.flow_finished._open_since`).
+    #: When it arrived, by the clock as it is written. Not the time of the transaction: that
+    #: is unknown to `collab.flow_finished._open_since` until it writes, and then too old.
     stored_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()
     )
 
     __table_args__ = (

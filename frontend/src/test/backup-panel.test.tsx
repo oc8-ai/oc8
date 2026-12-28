@@ -50,6 +50,7 @@ const RESTORE_RESULT: BackupRestoreResultDTO = {
   tables: { agents: 5 },
   secrets_restored: 0,
   excluded: ["audit_log", "metering"],
+  directory_left_out: 0,
 };
 
 function renderPanel() {
@@ -220,6 +221,26 @@ describe("BackupPanel", () => {
     expect(await screen.findByText(/chats with Oscar were not restored/i)).toBeInTheDocument();
     expect(screen.queryByText(/oscar_chats/)).toBeNull();
   });
+
+  it.each([0, 2])(
+    "says how many entries of the directory were left out, if any (%i)",
+    async (n) => {
+      getOrg.mockResolvedValue(ORG);
+      previewBackup.mockResolvedValue(CLEAN_PREVIEW);
+      restoreBackup.mockResolvedValue({ ...RESTORE_RESULT, directory_left_out: n });
+      renderPanel();
+      await downloadAFreshExport();
+      selectArchiveFile();
+      fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+        target: { value: ORG.name },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+      await screen.findByText("Restore complete.");
+      const said = screen.queryByText(/entries of “Who's who” left out/i);
+      if (n === 0) expect(said).toBeNull();
+      else expect(said).toHaveTextContent(/cannot be shown: 2$/);
+    },
+  );
 
   it("does not claim it for an archive that still has them", async () => {
     getOrg.mockResolvedValue(ORG);

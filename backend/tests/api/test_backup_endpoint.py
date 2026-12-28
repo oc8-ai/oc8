@@ -174,6 +174,7 @@ async def test_restore_succeeds_with_the_exact_current_name(
             assert response.status_code == 200
             body = response.json()
             assert body["tables"]["agent"] == 1
+            assert body["directory_left_out"] == 0
 
     async with app_session(tenant_id) as db:
         restored = (

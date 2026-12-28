@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bell,
   BellRing,
+  BookUser,
   CheckCircle2,
   CircleQuestionMark,
   DatabaseZap,
@@ -52,6 +53,7 @@ const KIND_ICON = {
   "world.source_stopped": Unplug,
   // One of the person's own logins: links to their connections.
   "world.own_stopped": Unplug,
+  "directory.changed_over": BookUser,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

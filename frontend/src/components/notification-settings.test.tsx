@@ -29,6 +29,7 @@ const settings = [
   { kind: "data_rights.review", pushEnabled: true, messengerEnabled: true },
   { kind: "world.source_stopped", pushEnabled: true, messengerEnabled: true },
   { kind: "world.own_stopped", pushEnabled: true, messengerEnabled: true },
+  { kind: "directory.changed_over", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -55,6 +56,17 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Finished batches: Push")).toBeTruthy();
+  });
+
+  it("lists the directory.changed_over kind", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("Changes of the list in “Who's who”: Push")).toBeTruthy();
   });
 
   it("lists the trigger.paused kind", async () => {
@@ -129,23 +141,10 @@ describe("NotificationSettings", () => {
     await waitFor(() => expect((sw as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(sw);
     await waitFor(() => expect(api.put).toHaveBeenCalled());
-    expect(api.put).toHaveBeenCalledWith("/notifications/settings", [
-      settings[0],
-      settings[1],
-      settings[2],
-      { kind: "run.failed", pushEnabled: false, messengerEnabled: true },
-      settings[4],
-      settings[5],
-      settings[6],
-      settings[7],
-      settings[8],
-      settings[9],
-      settings[10],
-      settings[11],
-      settings[12],
-      settings[13],
-      settings[14],
-    ]);
+    expect(api.put).toHaveBeenCalledWith(
+      "/notifications/settings",
+      settings.map((s) => (s.kind === "run.failed" ? { ...s, pushEnabled: false } : s)),
+    );
   });
 
   it("says so when the save fails", async () => {
