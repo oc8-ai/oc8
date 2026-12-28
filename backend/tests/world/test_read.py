@@ -1947,6 +1947,9 @@ NAMES_THE_TABLES = {
     "world/sync.py",
     "world/touches.py",
     "world/write.py",
+    # Say what has to be asked before a hit of a watch is told.
+    "world/watch/around.py",
+    "world/watch/rights.py",
     # Whether a source holds anything, and its state, for whoever set it up.
     "world/preview.py",
     "api/v1/world.py",
