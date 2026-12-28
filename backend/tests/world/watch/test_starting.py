@@ -18,6 +18,7 @@ from oc8.capas.export import build_agent_export
 from oc8.connections.acting import resolve_acting_person
 from oc8.copilot.capabilities import also_active_trigger_kinds
 from oc8.copilot.profile import offboard_member
+from oc8.data_rights.asker import AUTOMATIC
 from oc8.data_rights.touched import run_entries, told_from_outside
 from oc8.db.session import bind_member, bind_watch_matcher
 from oc8.runtime.intake import enqueue_run
@@ -98,6 +99,29 @@ async def _mine(o: Org, who: str = "adam") -> list[dict[str, Any]]:
 async def _change(o: Org, model: Any, id_: uuid.UUID, **fields: Any) -> None:
     async with o.db() as db:
         await db.execute(update(model).where(model.id == id_).values(**fields))
+
+
+async def _is(o: Org, who: str, role: str) -> None:
+    """By the role they have here, as when nobody is signed in."""
+    async with o.db() as db:
+        row = await db.scalar(select(m.Role).where(m.Role.name == role))
+        if row is None:
+            row = m.Role(tenant_id=o.tenant, name=role, builtin=True, kind="human")
+            db.add(row)
+            await db.flush()
+        (await db.get_one(m.OrgMember, o.people[who])).role_id = row.id
+
+
+async def _own_agent(o: Org, who: str) -> m.Agent:
+    """In a department of their own."""
+    async with o.db() as db:
+        own = {"name": who, "kind": "personal", "frame": {"closed": True}}
+        team = m.Department(tenant_id=o.tenant, owner_member_id=o.people[who], **own)
+        db.add(team)
+        await db.flush()
+        seat = {"member_id": o.people[who], "department_id": team.id}
+        db.add(m.OrgMemberDepartment(tenant_id=o.tenant, seat_role="dept_approver", **seat))
+    return await o.agent("Pia", team.id)
 
 
 async def _touch(
@@ -530,6 +554,16 @@ async def test_a_paused_agent_is_not_started_and_catches_nothing_up(o: Org) -> N
     assert [one["state"] for one in await _mine(o)] == ["on"]
 
 
+async def test_its_owner_sees_that_the_agent_is_paused(o: Org) -> None:
+    await _chart(o)
+    assert (await _made(o, o.nora))["agentRests"] is None
+    await _change(o, m.Agent, o.nora.id, pause_reason="manual")
+    assert [one["agentRests"] for one in await _mine(o)] == ["paused"]
+    # Whoever may not start it is not told how it is.
+    await _is(o, "adam", "operator")
+    assert [one["agentRests"] for one in await _mine(o)] == ["not_allowed"]
+
+
 async def test_a_deleted_agent_ends_it(o: Org) -> None:
     chart = await _chart(o)
     await _made(o, o.nora)
@@ -542,14 +576,17 @@ async def test_a_deleted_agent_ends_it(o: Org) -> None:
     assert [one["state"] for one in await _mine(o)] == ["ended"]
 
 
-@pytest.mark.parametrize("lost", ["the role", "all but the token", "the organisation"])
+@pytest.mark.parametrize(
+    "lost", ["the role", "its triggers", "all but the token", "the organisation"]
+)
 async def test_a_creator_who_may_not_start_nothing(o: Org, lost: str) -> None:
     chart = await _chart(o)
     made = await _made(o, o.nora)
     adam = o.people["adam"]
     async with o.db() as db:
-        if lost == "the role":
-            role = m.Role(tenant_id=o.tenant, name="viewer", builtin=True, kind="human")
+        if lost in ("the role", "its triggers"):
+            name = "viewer" if lost == "the role" else "operator"
+            role = m.Role(tenant_id=o.tenant, name=name, builtin=True, kind="human")
             db.add(role)
             await db.flush()
             (await db.get_one(m.OrgMember, adam)).role_id = role.id
@@ -565,6 +602,14 @@ async def test_a_creator_who_may_not_start_nothing(o: Org, lost: str) -> None:
     async with o.db() as db:
         there = await db.get(m.Trigger, uuid.UUID(made["id"]))
     assert (there is None) == (lost == "the organisation")
+    if there is not None:
+        assert [one["agentRests"] for one in await _mine(o)] == ["not_allowed"]
+    if lost == "its triggers":
+        # What came meanwhile is not caught up.
+        await _is(o, "adam", "org_admin")
+        await telling.tick(o.tenant)
+        assert await _runs(o) == []
+        assert [one["agentRests"] for one in await _mine(o)] == [None]
 
 
 # ----------------------------------------------------------------------------- making one
@@ -579,6 +624,92 @@ async def test_only_whoever_may_start_the_agent_makes_one(o: Org) -> None:
         assert refused.json() == {"detail": {"code": "agent_not_found"}}
     await _change(o, m.Agent, o.nora.id, pause_reason="manual")
     await o.post("adam", "/world/watches", {**body, "agentId": str(o.nora.id)}, status=404)
+
+
+async def test_it_takes_what_a_trigger_of_the_agent_takes(o: Org) -> None:
+    """And the list the page offers says the same of each."""
+    await _chart(o)
+    pia = await _own_agent(o, "anna")
+    for who, role in (("ben", "operator"), ("mara", "dept_manager"), ("anna", "operator")):
+        await _is(o, who, role)
+        o.roles[who] = role
+    can: set[tuple[str, str]] = set()
+    for who in ("adam", "ben", "mara", "anna"):
+        listed = (await o.get(who, "/agents/startable")).json()
+        offered = {one["name"] for one in listed if one["byWatch"]}
+        starts = {one["name"] for one in listed}
+        made = set[str]()
+        for agent in (o.nora, o.finn, pia):
+            cron = {"kind": "cron", "taskText": TASK, "cronExpression": "0 7 * * *"}
+            body = {"listKind": "ticket", "events": [NEW], "agentId": str(agent.id), "task": TASK}
+            url, head = "/api/v1/world/watches", o.token(who)
+            watch = await o.client.post(url, headers=head, json=body)
+            url = f"/api/v1/agents/{agent.id}/triggers"
+            trigger = await o.client.post(url, headers=head, json=cron)
+            assert (watch.status_code == 201) == (
+                trigger.status_code == 201 and agent.name in starts
+            ), (who, agent.name, watch.text, trigger.text)
+            if watch.status_code == 201:
+                made.add(agent.name)
+            else:
+                assert (watch.status_code, watch.json()) == (
+                    404,
+                    {"detail": {"code": "agent_not_found"}},
+                )
+        assert offered == made
+        can |= {(who, name) for name in made}
+    assert {("adam", "Nora"), ("adam", "Finn"), ("mara", "Nora"), ("anna", "Pia")} <= can
+    assert not can & {("ben", "Nora"), ("adam", "Pia"), ("anna", "Finn")}
+
+
+async def test_its_task_and_agent_cannot_be_changed(o: Org) -> None:
+    await _chart(o)
+    made = await _made(o, o.nora)
+    path = f"/world/watches/{made['id']}"
+    for body, status in (
+        ({"ownLogin": False}, 404),
+        ({"ownLogin": False, "task": "Other"}, 422),
+        ({"agentId": str(o.finn.id)}, 422),
+    ):
+        await o.call("adam", "PATCH", path, json=body, status=status)
+    assert await _mine(o) == [made]
+
+
+async def test_its_maker_reads_of_the_run_what_a_trigger_would_show(o: Org) -> None:
+    """Also of an agent that sees more than they do."""
+    chart = await _chart(o, "contacts", "support")
+    await _is(o, "mara", "dept_manager")
+    await _made(o, o.nora, "mara")
+    await _happens(chart, "Roof leaks")
+    await _looks(o)
+    ordinary = await o.trigger("event", event_source="core", event_type="other", name=None)
+    async with o.db() as db:
+        row = await db.get_one(m.Trigger, ordinary.id)
+        row.task_text = TASK
+        assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key="k", cause=AUTOMATIC)
+    await o.work()
+    by_watch, by_trigger = await _runs(o)
+    assert THING_KEY in by_watch.context and THING_KEY not in by_trigger.context
+    pages = []
+    for run in (by_watch, by_trigger):
+        page = (await o.get("mara", f"/runs/{run.id}")).json()
+        pages.append({key: value for key, value in page.items() if not _is_own(key)})
+    assert pages[0] == pages[1]
+    listed = (await o.get("mara", f"/agents/{o.nora.id}/runs")).json()
+    rows = listed["items"] if isinstance(listed, dict) else listed
+    assert set(rows[0]) == set(rows[1])
+    # Whoever may not read its runs does not get to by having made the watch.
+    await _is(o, "mara", "member")
+    o.roles["mara"] = "member"
+    for run in (by_watch, by_trigger):
+        await o.get("mara", f"/runs/{run.id}", status=403)
+
+
+def _is_own(key: str) -> bool:
+    """What two runs never have in common."""
+    return (
+        key == "id" or key.endswith("At") or key in ("durationMs", "steps", "stepTimings", "taskId")
+    )
 
 
 async def test_it_counts_among_the_watches(o: Org, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -18,7 +18,6 @@ from oc8.api.deps import CurrentPrincipal, DbSession, holds, require_permission,
 from oc8.api.v1.world import Cursor, Kind, Paged, nothing
 from oc8.api.v1.world import _question as question
 from oc8.authz.permissions import VIEW, WORLD, perm
-from oc8.copilot.agent_match import member_may_run_agent
 from oc8.data_rights.asker import Asker, subject_asker
 from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly
 from oc8.schemas.dto import (
@@ -33,6 +32,7 @@ from oc8.world.sight import WorldSight, world_sight
 from oc8.world.watch import choices, store
 from oc8.world.watch.contract import WatchOn
 from oc8.world.watch.knows import is_login_refused
+from oc8.world.watch.whom import why_not
 
 router = APIRouter(prefix="/world/watches")
 _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
@@ -85,8 +85,8 @@ async def add_watch(
     agent = None
     if body.agent_id is not None:
         agent = await db.get(m.Agent, body.agent_id)
-        # By the role they have here: there is no token when it starts the agent.
-        if agent is None or not await member_may_run_agent(db, member_id=member_id, agent=agent):
+        # One answer for whatever is missing, as asked again at every start.
+        if agent is None or await why_not(db, member_id, agent) is not None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "agent_not_found"})
     async with _question(db, principal) as sight:
         offered, spot = await _offered(db, sight, body.ref_id, body.list_kind)

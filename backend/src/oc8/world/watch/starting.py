@@ -40,6 +40,7 @@ from oc8.world.sight import SeenRef, world_sight
 from oc8.world.touches import touching_runs, with_all_behind
 from oc8.world.watch import store
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
+from oc8.world.watch.whom import why_not
 
 logger = logging.getLogger(__name__)
 
@@ -131,15 +132,11 @@ async def _at_one(tenant_id: uuid.UUID, trigger_id: uuid.UUID, member_id: uuid.U
 async def _startable(
     db: AsyncSession, trigger: m.Trigger | None, member_id: uuid.UUID
 ) -> m.Agent | None:
-    """The agent, if its creator may start it now. By the role they have here: what a token
-    said when they were signed in last is not good enough to start an agent."""
-    # Deferred: it can only be imported behind the engine.
-    from oc8.copilot.agent_match import member_may_run_agent
-
+    """The agent, if a watch of its creator's may start it now."""
     if trigger is None or not trigger.enabled or trigger.agent_id is None:
         return None
     agent = await db.get(m.Agent, trigger.agent_id)
-    if agent is None or not await member_may_run_agent(db, member_id=member_id, agent=agent):
+    if agent is None or await why_not(db, member_id, agent) is not None:
         return None
     return agent
 

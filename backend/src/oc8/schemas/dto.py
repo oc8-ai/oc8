@@ -1830,6 +1830,9 @@ class AgentToStartDTO(CamelModel):
     status: str
     department_id: uuid.UUID
     department_name: str
+    #: A watch of theirs on the company overview may start it, which takes more: it goes on
+    #: while they are away.
+    by_watch: bool
 
 
 class RunDTO(CamelModel):
@@ -4295,6 +4298,9 @@ class WorldWatchDTO(CamelModel):
     agent: NamedDTO | None
     #: False: the agent may see nothing at this entry, so it is not started. None: none is.
     agent_finds: bool | None = None
+    #: Why nothing starts it now: their right to set its triggers or to start it is gone, or
+    #: it is paused. What happens meanwhile is not caught up.
+    agent_rests: Literal["not_allowed", "paused"] | None = None
 
 
 class WorldWatchCreateDTO(CamelModel):

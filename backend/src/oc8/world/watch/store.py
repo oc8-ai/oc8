@@ -31,6 +31,7 @@ from oc8.world.paging import Place
 from oc8.world.sight import SeenRef, WorldSight, world_sight
 from oc8.world.watch.contract import WORLD_CHANGED, WatchOn
 from oc8.world.watch.knows import is_login_refused, may_know, seen_by
+from oc8.world.watch.whom import Rests, starter
 
 NOTICE: Final[NotificationKind] = "world.watch"
 #: The most a member can have that have not ended.
@@ -93,6 +94,8 @@ class Watch:
     agent: Named | None = None
     #: False: the agent may not see what happened last, or the entry at all.
     agent_finds: bool | None = None
+    #: Why nothing starts it now.
+    agent_rests: Rests | None = None
 
 
 async def listed(
@@ -129,6 +132,7 @@ async def listed(
         names = {on.record_ref for on in ons.values() if on.record_ref is not None}
         cards = await read.cards(db, sight, names)
     not_all_read = await _not_all_read(db, tenant_id)
+    who = await starter(db, member_id) if agents else None
     told = []
     for one in rows:
         on = ons[one.id]
@@ -136,7 +140,12 @@ async def listed(
         ended = not one.enabled if isinstance(one, m.Trigger) else one.ended_at is not None
         state = "ended" if ended else _state(sight, on, record, not_all_read)
         refused = sight is not None and is_login_refused(sight, on)
-        told.append(_told(one, on, record, state, refused, unread.get(one.id), agents.get(one.id)))
+        starts = agents.get(one.id)
+        seen = _told(one, on, record, state, refused, unread.get(one.id), starts)
+        if starts is not None and not ended:
+            rests = who.why_not(starts) if who is not None else "not_allowed"
+            seen = replace(seen, agent_rests=rests)
+        told.append(seen)
     return told
 
 
@@ -253,7 +262,7 @@ async def add_starting(
     task: str,
     made_in: m.AgentRun | None = None,
 ) -> Watch:
-    """As `add`, but it starts `agent`, which the member may start by a role they have here.
+    """As `add`, but it starts `agent`, which a watch of the member's may start (`whom`).
     The agent's department reads the task, so none is made in a run (`made_in`) that holds
     private words (`PrivateWords`). Raises `SubscriptionModelNotManualOnly` too."""
     if made_in is not None and await holds_private_words(db, made_in):
