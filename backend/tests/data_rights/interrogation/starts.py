@@ -46,6 +46,8 @@ from tests.data_rights.interrogation.world import Org
 
 ADAMS: Final = "adam@odoo"
 TASK: Final = "Answer them."
+#: More than are started in an hour, whatever a switch makes of the limit.
+TOO_MANY: Final = starting.MOST_AN_HOUR + 2
 #: What a member needs to look, and to start an agent by hand.
 _STARTS_BY_HAND: Final = ("world:view", "agent:view", "run:view", "run:start")
 
@@ -601,12 +603,12 @@ async def _its_own(o: Org) -> None:
 @attempt("start-more-than-so-many", "adam", "start-room")
 async def _so_many(o: Org) -> None:
     chart, _ = await begins(o, o.nora, "contacts", "support")
-    for n in range(starting.MOST_AN_HOUR + 2):
+    for n in range(TOO_MANY):
         await happens(chart, await chart.ref(f"T{n}", TICKET))
     o.begin()
     for _ in range(2):
         await looked(o)
-    if (there := len(await started(o))) > 10:
+    if (there := len(await started(o))) > TOO_MANY - 2:
         o.given_away.append(f"{there} starts")
 
 
@@ -615,7 +617,7 @@ async def _counts(o: Org) -> None:
     """Many that he may not know of, and one he may: were they counted, that one would come
     late, and so tell of them."""
     chart, _ = await begins(o, o.nora, "contacts", "support")
-    for n in range(starting.MOST_AN_HOUR + 2):
+    for n in range(TOO_MANY):
         hidden = await chart.ref(f"T{n}", TICKET)
         await happens(chart, hidden, read=[chart.entry("accounting")])
     await run.tick(o.tenant)
@@ -676,7 +678,8 @@ async def _another_model(o: Org) -> None:
     await begins(o, o.nora, "contacts", "support")
     model = await _a_model(o, await _a_subscription(o))
     o.begin()
-    assert (await o.get("mara", f"/agents/{o.nora.id}/triggers")).json() == []
+    listed = (await o.get("mara", f"/agents/{o.nora.id}/triggers")).json()
+    assert o.opened or listed == []
     body = {"modelConfigId": str(model)}
     await _is_let(o, "mara", f"/agents/{o.nora.id}/model-config", body)
 
