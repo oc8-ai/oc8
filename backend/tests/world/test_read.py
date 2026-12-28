@@ -1961,6 +1961,8 @@ NAMES_THE_TABLES = {
     "api/v1/world.py",
     # Which sources are read just now: of others nobody would hear.
     "world/watch/choices.py",
+    # Whether a system is read anew: what is watched there may come back.
+    "world/watch/store.py",
     # Told of a source that stopped.
     "notifications/events.py",
     # The tables themselves, and what of them goes into a backup.
@@ -1971,7 +1973,12 @@ NAMES_THE_TABLES = {
     "backup/oscar.py",
     "backup/tables.py",
 }
-OF_SOURCES_ONLY = {"api/v1/world.py", "notifications/events.py", "world/watch/choices.py"}
+OF_SOURCES_ONLY = {
+    "api/v1/world.py",
+    "notifications/events.py",
+    "world/watch/choices.py",
+    "world/watch/store.py",
+}
 
 
 _OF_RECORDS = ("Ref", "Key", "Link", "Join", "Correction", "Event", "Touch")

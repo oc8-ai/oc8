@@ -128,7 +128,7 @@ async def list_news(
     member_id = await _member(db, principal)
     if member_id is None:
         raise nothing()
-    async with question(db, principal) as sight:
+    async with question(db, principal, heavy=True) as sight:
         found = await store.news(db, sight, watch_id, member_id=member_id, after=after)
     if found is None:
         raise nothing()

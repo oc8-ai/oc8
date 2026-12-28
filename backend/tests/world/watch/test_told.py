@@ -5,24 +5,28 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Any
+from collections import defaultdict
+from typing import Any, cast
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, insert, select, update
 
 from oc8 import models as m
 from oc8.data_rights.asker import Asker
 from oc8.db.session import bind_member
 from oc8.world import read
+from oc8.world.asking import QUESTIONS_AT_ONCE, question_place
 from oc8.world.sight import SeenRef, WorldSight
 from oc8.world.watch import knows, store
 from oc8.world.watch.contract import WatchOn
 from oc8.world.watch.knows import may_know, sight_while_away
-from tests.world.chart import NOW, Chart, ago
+from tests.world.chart import ENTITIES, NOW, Chart, ago
 from tests.world.test_page_api import ANNA
 from tests.world.test_read import _call
 from tests.world.test_shared_notes import _loses_the_right
 from tests.world.watch.test_store import BEN, NOTHING, _asked, _made
+from tests.world.watch.watching import Watching
+from tests.world.watch.watching import statements as _statements
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -78,7 +82,7 @@ async def _knows(
     chart: Chart, who: uuid.UUID, on: WatchOn, event: uuid.UUID, *, own_login: bool = True
 ) -> knows.Answer:
     async with chart.asks(who, own_login=own_login) as (db, sight):
-        [answer] = await may_know(db, sight, [(on, event)])
+        [answer] = await may_know(db, sight, [on], [(on, event)])
     return answer
 
 
@@ -263,7 +267,7 @@ async def test_whoever_left_knows_of_nothing(chart: Chart) -> None:
     async with chart.acme.app_session(chart.acme.tenant) as db:
         assert await sight_while_away(db, anna, own_login=True) is None
         # Nobody at all.
-        assert await may_know(db, WorldSight(chart.acme.tenant), [(on, event)]) == ["no"]
+        assert await may_know(db, WorldSight(chart.acme.tenant), [on], [(on, event)]) == ["no"]
 
 
 async def test_who_may_not_look_at_the_map_is_told_nothing_while_away(chart: Chart) -> None:
@@ -290,7 +294,7 @@ async def test_the_own_login_is_asked_only_if_they_said_so(chart: Chart) -> None
         async with chart.acme.app_session(chart.acme.tenant) as db:
             sight = await sight_while_away(db, anna, own_login=own_login)
             assert sight is not None
-            [answer] = await may_know(db, sight, [(on, event)])
+            [answer] = await may_know(db, sight, [on], [(on, event)])
         return answer
 
     assert await away(False) == "no" and chart.bridge.calls == []
@@ -305,55 +309,219 @@ async def test_the_own_login_is_asked_only_if_they_said_so(chart: Chart) -> None
     assert await away(True) == "no"
 
 
-async def _many_orders(chart: Chart, count: int, **last: Any) -> tuple[WatchOn, uuid.UUID]:
-    """Of a customer who has many, those of `desk` hidden from most; `last` is seen."""
-    await chart.on("desk")
-    firm, twin = await chart.ref("Solar21"), await chart.ref("Solar 21", system="desk")
-    await chart.join(firm, twin)
-    ids = sorted(uuid.uuid4() for _ in range(count))
-    for n, id_ in enumerate(ids):
-        fields = {"system": "desk"} if n < count - 1 else last
-        order = await chart.ref(f"S{n}", ORDER, id=id_, is_open=True, **fields)
-        await chart.link(order, twin if n < count - 1 else firm, "concerns")
-    on = await _on(chart, firm, link_kind="order", link_open=True)
-    ticket = await chart.ref("T1", TICKET)
-    await chart.link(ticket, firm, "concerns")
-    return on, await _event(chart, ticket)
+async def test_each_connection_that_reads_the_record_counts(chart: Chart) -> None:
+    """They see it by one of the two, whichever that is."""
+    twin = await chart.on("branch", of="odoo")
+    assert twin != chart.sources["odoo"]
+    first = await chart.ref("T1", TICKET)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        number = (await db.get_one(m.WorldRef, first)).record_id
+    await chart.ref("T1", TICKET, system="branch", record_id=number, entry=chart.entry("hidden"))
+    second = await chart.ref("T2", TICKET, entry=chart.entry("hidden"))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        number = (await db.get_one(m.WorldRef, second)).record_id
+    seen = await chart.ref("T2", TICKET, system="branch", record_id=number)
+    team = await chart.acme.team("Both")
+    await chart.acme.release(team, "odoo", ALL)
+    await chart.acme.release(team, "branch", ALL)
+    anna = await chart.acme.person("both@acme.test", team)
+    on = await _on(chart)
+    for told_by, expected in ((first, first), (second, seen)):
+        answer = await _knows(chart, anna, on, await _event(chart, told_by))
+        assert isinstance(answer, SeenRef) and answer.id == expected
 
 
-async def test_a_condition_with_many_ways_is_asked_in_parts(
-    chart: Chart, monkeypatch: pytest.MonkeyPatch
+# --------------------------------------------------------- what is not one thing for them
+
+
+async def _by_a_third(chart: Chart) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID]:
+    """Two companies that are one for whoever sees the third, such a person, and one who
+    does not."""
+    for system in ("desk", "shop"):
+        await chart.on(system)
+    here = await chart.ref("Solar21")
+    between = await chart.ref("Solar 21", system="shop")
+    there = await chart.ref("Solar GmbH", system="desk")
+    await chart.said(here, between)
+    await chart.said(between, there)
+    team = await chart.acme.team("Everything")
+    await chart.acme.release(team, "odoo", ALL)
+    for system in ("desk", "shop"):
+        await chart.acme.release(team, system, {"all"})
+    everybody = await chart.acme.person("every@acme.test", team)
+    return here, there, everybody, await chart.person("anna", *ALL, desk=True)
+
+
+async def _is_told_only(
+    chart: Chart, anna: uuid.UUID, everybody: uuid.UUID, on: WatchOn, event: uuid.UUID
 ) -> None:
-    monkeypatch.setattr(knows, "_PART", 2)
-    monkeypatch.setattr(knows, "MOST_ASKED_WAYS", 3)
-    on, event = await _many_orders(chart, 9)
-    anna = await chart.person("anna", *ALL)
     assert isinstance(await _knows(chart, anna, on, event), SeenRef)
-    # All of them are hidden from him: that is settled.
+    assert await _knows(chart, everybody, on, event) == "no"
+
+
+async def test_what_was_made_is_not_the_thing_itself(chart: Chart) -> None:
+    here, there, everybody, anna = await _by_a_third(chart)
+    await chart.link(there, here)
+    on = await _on(chart, here, events=["company:created"])
+    await _is_told_only(chart, anna, everybody, on, await _event(chart, there))
+
+
+async def test_the_witness_is_not_the_thing_itself(chart: Chart) -> None:
+    here, there, everybody, anna = await _by_a_third(chart)
+    await chart.link(there, here)
+    ticket = await chart.ref("T1", TICKET)
+    await chart.link(ticket, here, "concerns")
+    on = await _on(chart, here, link_kind="company", link_open=False)
+    await _is_told_only(chart, anna, everybody, on, await _event(chart, ticket))
+
+
+async def test_the_witness_is_not_the_record_it_happened_to(chart: Chart) -> None:
+    here, there, everybody, anna = await _by_a_third(chart)
+    order = await chart.ref("S1", ORDER)
+    for one in (here, there):
+        await chart.link(order, one, "concerns")
+    asked = {"link_kind": "company", "link_open": False}
+    on = await _on(chart, order, events=["company:status_changed"], **asked)
+    await _is_told_only(chart, anna, everybody, on, await _event(chart, here, "status_changed"))
+
+
+# ----------------------------------------------------------- how much there is, and how long
+
+
+async def _crowd(
+    chart: Chart, firm: uuid.UUID, entity: str, count: int, what: str | None = None
+) -> list[uuid.UUID]:
+    """So many records that are linked to the company, or with `what` their events."""
+    kind, area = ENTITIES[entity]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        company = await db.get_one(m.WorldRef, firm)
+        given = {"tenant_id": chart.acme.tenant}
+        refs = [
+            {
+                **given,
+                "id": uuid.uuid4(),
+                "source_id": company.source_id,
+                "entity": entity,
+                "record_id": str(uuid.uuid4().int % 10**12 + 10**6),
+                "kind": kind,
+                "entry": chart.entry(area),
+                "name": f"{entity} {n}",
+                "is_open": True,
+                "changed_there": ago(days=1),
+            }
+            for n in range(count)
+        ]
+        to = {"to_entity": company.entity, "to_record_id": company.record_id, "to_ref_id": firm}
+        links = [
+            {**given, "id": uuid.uuid4(), "from_ref_id": one["id"], "kind": "concerns", **to}
+            for one in refs
+        ]
+        if refs:
+            await db.execute(insert(m.WorldRef), refs)
+            await db.execute(insert(m.WorldLink), links)
+        if what is None:
+            return [cast(uuid.UUID, one["id"]) for one in refs]
+        events = [
+            {
+                **given,
+                "id": uuid.uuid4(),
+                "ref_id": one["id"],
+                "what": what,
+                "happened_at": ago(hours=1, seconds=n),
+                "origin": f"source:x:{uuid.uuid4()}",
+            }
+            for n, one in enumerate(refs)
+        ]
+        await db.execute(insert(m.WorldEvent), events)
+        return [cast(uuid.UUID, one["id"]) for one in events]
+
+
+async def test_neither_time_nor_questions_tell_how_much_is_hidden(chart: Chart) -> None:
+    """Behind a link condition of a watch the member was told of before the right was lost.
+    What is counted is what the database and the systems are asked."""
+    firm = await chart.ref("Solar21")
     ben = await chart.person("ben", "contacts", "support")
-    assert await _knows(chart, ben, on, event) == "no"
-    # Beyond the limit nobody looked, so it is not: he is not told, and asked about again.
-    monkeypatch.setattr(knows, "MOST_WAYS", 4)
-    assert await _knows(chart, ben, on, event) == "unknown"
+    carl = await chart.person("carl", "contacts", "support")
+    # His own login shows nothing of it, and is asked.
+    await chart.acme.credential(owner=carl)
+    await chart.opens(firm)
+    events = await _crowd(chart, firm, TICKET, 40, "created")
+    watches = []
+    for who, name in ((ben, BEN), (carl, "carl@acme.test")):
+        for what in ("ticket", firm):
+            on = {"link_kind": "order", "link_open": True}
+            watch = await Watching(chart).on(what, "ticket:created", member=who, **on)
+            await _tell(chart, who, str(watch), *events)
+            watches.append((str(watch), name))
+    seen: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    there = 0
+    for hidden in (0, 6, 301, 3000):
+        await _crowd(chart, firm, ORDER, hidden - there)
+        there = hidden
+        for watch, name in watches:
+            await chart.forget()
+            before = len(chart.bridge.calls)
+            with _statements() as statements:
+                assert (await _news(chart, watch, name))["lines"] == []
+            seen[watch].append((len(statements), len(chart.bridge.calls) - before))
+    assert [len(set(some)) for some in seen.values()] == [1, 1, 1, 1], dict(seen)
+    assert [some[0][1] > 0 for some in seen.values()] == [False, False, True, True]
 
 
-async def test_it_stops_as_soon_as_enough_are_seen(
-    chart: Chart, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(knows, "_PART", 2)
-    monkeypatch.setattr(knows, "_ENOUGH", 2)
-    on, event = await _many_orders(chart, 9)
-    everybody = await chart.person("every", *ALL, desk=True)
-    parts = list[int]()
-    real = read.seen_without_asking
+async def test_no_time_tells_what_of_it_is_hidden(chart: Chart) -> None:
+    """The record, or what was read for the event."""
+    firm = await chart.ref("Solar21")
+    ben = await chart.person("ben", "contacts", "support")
+    seen = []
+    for ticket, read_for in (({"entry": chart.entry("sales")}, {}), ({}, {"read": True})):
+        there = await chart.ref("T1", TICKET, **ticket)
+        await chart.link(there, firm, "concerns")
+        marks = {name: [chart.entry("sales")] for name in read_for}
+        watch = str(await Watching(chart).on(firm, "ticket:created", member=ben))
+        await _tell(chart, ben, watch, await _event(chart, there, **marks))
+        with _statements() as statements:
+            assert await _news(chart, watch, BEN) == EMPTY
+        seen.append(len(statements))
+    assert seen[0] == seen[1]
 
-    async def counted(db: Any, sight: Any, ref_ids: Any) -> set[uuid.UUID]:
-        parts.append(len(ref_ids))
-        return await real(db, sight, ref_ids)
 
-    monkeypatch.setattr(read, "seen_without_asking", counted)
-    assert isinstance(await _knows(chart, everybody, on, event), SeenRef)
-    assert len(parts) <= 2
+async def test_one_order_they_see_is_enough_for_any_number_of_hits(chart: Chart) -> None:
+    """A seller sees their own orders and no others."""
+    firm = await chart.ref("Solar21")
+    anna = await chart.person("anna", "contacts", "support")
+    await chart.acme.credential(owner=anna)
+    orders = await _crowd(chart, firm, ORDER, 12)
+    await chart.opens(orders[7])
+    events = await _crowd(chart, firm, TICKET, 200, "created")
+    link = {"link_kind": "order", "link_open": True}
+    for what in ("ticket", firm):
+        watch = str(await Watching(chart).on(what, "ticket:created", member=anna, **link))
+        done = 0
+        for hits in (50, 100, 200):
+            await _tell(chart, anna, watch, *events[done:hits])
+            done = hits
+            news = await _news(chart, watch)
+            assert (len(news["lines"]), news["silent"]) == (50, []), (what, hits)
+
+
+async def test_the_news_are_a_question_like_the_other_heavy_ones(chart: Chart) -> None:
+    """Also for whoever has no login of their own."""
+    anna, _ = [await chart.person(name, "support") for name in ("anna", "ben")]
+    watch, other = [(await _made(chart, who, listKind="ticket"))["id"] for who in (ANNA, BEN)]
+    async with chart.asks(anna) as (_, sight):
+        places = [
+            question_place(sight, agent_id=None, heavy=True) for _ in range(QUESTIONS_AT_ONCE)
+        ]
+        for place in places:
+            assert await place.__aenter__()
+        refused = await _asked(chart, "GET", f"/{watch}/news")
+        assert refused == (429, {"detail": {"code": "too_many_queries"}})
+        assert await _news(chart, other, BEN) == EMPTY
+        # What is not heavy goes on.
+        assert (await _asked(chart, "GET"))[0] == 200
+        for place in places:
+            await place.__aexit__(None, None, None)
+    assert await _news(chart, watch) == EMPTY
 
 
 async def test_many_hits_are_one_question(chart: Chart) -> None:
@@ -368,10 +536,29 @@ async def test_many_hits_are_one_question(chart: Chart) -> None:
         await chart.forget()
         before = len(chart.bridge.calls)
         async with chart.asks(Asker("person", anna)) as (db, sight):
-            answers = await may_know(db, sight, [(on, one) for one in some])
+            answers = await may_know(db, sight, [on], [(on, one) for one in some])
         assert [one.id for one in answers if isinstance(one, SeenRef)] == tickets[: len(some)]
         calls.append(len(chart.bridge.calls) - before)
     assert calls[0] == calls[1] == calls[2] > 0
+
+
+async def test_a_watch_nothing_fits_is_asked_about_as_any_other(chart: Chart) -> None:
+    """With what is left out, how often a system is asked would tell that it was there."""
+    firm, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    await chart.link(ticket, firm, "concerns")
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(firm, ticket)
+    event = await _event(chart, ticket)
+    for of in (None, firm):
+        on, calls = await _on(chart, of, link_kind="order", link_open=True), list[int]()
+        for hits in ([], [(on, event)]):
+            await chart.forget()
+            before = len(chart.bridge.calls)
+            async with chart.asks(anna) as (db, sight):
+                assert await may_know(db, sight, [on], hits) == ["no"] * len(hits)
+            calls.append(len(chart.bridge.calls) - before)
+        assert calls[0] == calls[1] > 0
 
 
 async def test_what_is_told_changes_nothing_that_is_stored(chart: Chart) -> None:
