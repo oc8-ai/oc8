@@ -215,6 +215,23 @@ async def test_the_main_conversation_cannot_be_deleted(
         assert still.status_code == 200 and still.json()["title"] == mine["title"]
 
 
+async def test_it_goes_into_no_project_and_is_not_pinned(app_session: AppSessionFactory) -> None:
+    """A project's instructions would apply to everything the person ever asks in it."""
+    headers = _h(uuid.uuid4(), "anna")
+    async with _client() as c:
+        mine = (await c.get("/api/v1/copilot/main-session", headers=headers)).json()
+        made = await c.post("/api/v1/chat/projects", json={"name": "Offers"}, headers=headers)
+        assert made.is_success, made.text
+        url = f"/api/v1/chat/sessions/{mine['id']}"
+        project = {"projectId": made.json()["id"]}
+        moved = await c.put(f"{url}/project", json=project, headers=headers)
+        assert moved.status_code == 409, moved.text
+        pinned = await c.put(f"{url}/pinned", json={"pinned": True}, headers=headers)
+        assert pinned.status_code == 409, pinned.text
+        still = (await c.get(url, headers=headers)).json()
+        assert not still.get("projectId") and still["pinned"] is False
+
+
 async def test_the_service_refuses_too(app_session: AppSessionFactory) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
