@@ -559,6 +559,7 @@ async def test_what_was_stored_before_the_agent_began_is_not_its_doing(o: Org) -
     await _looks(o)
     assert await _things(o) == [str(ticket)]
     # Nor does its change count for that one, though its own is told of much later.
+    await o.work()
     await _change(
         o, m.WorldTouch, (await _touches(o))[0].id, at=func.now() - dt.timedelta(minutes=1)
     )
@@ -580,7 +581,14 @@ async def test_only_who_made_an_entry_is_why_it_is_new(o: Org, action: str) -> N
 
 @pytest.mark.parametrize(
     "other",
-    [{}, {"entity": "sale.order"}, {"target": "elsewhere"}, {"connection": True}, {"late": 6}],
+    [
+        {},
+        {"entity": "sale.order"},
+        {"target": "elsewhere"},
+        {"connection": True},
+        {"late": 6},
+        {"early": 6},
+    ],
     ids=lambda other: next(iter(other), "same"),
 )
 async def test_a_change_of_something_else_does_not_count(o: Org, other: dict[str, Any]) -> None:
@@ -602,7 +610,7 @@ async def test_a_change_of_something_else_does_not_count(o: Org, other: dict[str
             fields["connection_id"] = more.id
     if fields:
         await _change(o, m.WorldTouch, touch.id, **fields)
-    await _changes(chart, ticket, minutes=-other.get("late", 0))
+    await _changes(chart, ticket, minutes=other.get("early", 0) - other.get("late", 0))
     await _looks(o)
     assert await _things(o) == ([str(ticket)] if other else [])
 
