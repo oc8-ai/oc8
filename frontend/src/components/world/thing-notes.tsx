@@ -18,6 +18,7 @@ import {
   type WorldNote,
   type WorldThing,
 } from "@/lib/world-map-api";
+import { sharedFromText } from "./own-texts";
 import { BUTTON, LIST, Note, Section } from "./thing-parts";
 import {
   busyText,
@@ -66,14 +67,22 @@ export function NotesSection({ thing, refId }: { thing: WorldThing; refId: strin
   const list = useRef<HTMLDivElement>(null);
   const { notes, moreNotes } = thing;
 
-  const remove = async (id: string) => {
+  const remove = async ({ id, mine, sharedFrom }: WorldNote) => {
+    const isTakenBack = mine && !!sharedFrom;
     const yes = await confirm({
-      title: t("Delete this note?", "Diese Notiz löschen?"),
-      description: t(
-        "It is then gone for everybody. This cannot be taken back.",
-        "Sie ist dann für alle weg. Das lässt sich nicht zurücknehmen.",
-      ),
-      confirmLabel: t("Delete", "Löschen"),
+      title: isTakenBack
+        ? t("Take back what you shared?", "Zurücknehmen, was du geteilt hast?")
+        : t("Delete this note?", "Diese Notiz löschen?"),
+      description: sharedFrom
+        ? t(
+            "It is then gone for everybody. This does not reach answers already given, what an agent has remembered, and older backups.",
+            "Es ist dann für alle weg. Das erreicht nicht: schon gegebene Antworten, was sich ein Agent gemerkt hat, und ältere Sicherungen.",
+          )
+        : t(
+            "It is then gone for everybody. This cannot be taken back.",
+            "Sie ist dann für alle weg. Das lässt sich nicht zurücknehmen.",
+          ),
+      confirmLabel: isTakenBack ? t("Take back", "Zurücknehmen") : t("Delete", "Löschen"),
       cancelLabel: t("Cancel", "Abbrechen"),
     });
     if (!yes) return;
@@ -94,19 +103,31 @@ export function NotesSection({ thing, refId }: { thing: WorldThing; refId: strin
                 <p className="whitespace-pre-line text-sm [overflow-wrap:anywhere]">{one.text}</p>
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                    {authorOf(one, t)} · {formatWhen(one.at, lang)}
+                    {[
+                      authorOf(one, t),
+                      one.sharedFrom && sharedFromText(one.sharedFrom, t),
+                      formatWhen(one.at, lang),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                   {one.mayDelete && (
                     <button
                       type="button"
                       aria-disabled={erase.isPending}
-                      aria-label={fill(t("Delete note by {name}", "Notiz von {name} löschen"), {
-                        name: authorOf(one, t),
-                      })}
-                      onClick={() => !erase.isPending && void remove(one.id)}
+                      aria-label={
+                        one.mine && one.sharedFrom
+                          ? t("Take back what you shared", "Zurücknehmen, was du geteilt hast")
+                          : fill(t("Delete note by {name}", "Notiz von {name} löschen"), {
+                              name: authorOf(one, t),
+                            })
+                      }
+                      onClick={() => !erase.isPending && void remove(one)}
                       className={BUTTON}
                     >
-                      {t("Delete", "Löschen")}
+                      {one.mine && one.sharedFrom
+                        ? t("Take back", "Zurücknehmen")
+                        : t("Delete", "Löschen")}
                     </button>
                   )}
                 </div>

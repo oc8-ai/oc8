@@ -1559,6 +1559,9 @@ msgstr ""
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
 msgstr ""
 
+msgid "At which entry?"
+msgstr ""
+
 msgid "Attach a file"
 msgstr ""
 
@@ -1752,6 +1755,9 @@ msgid "Belongs together with…"
 msgstr ""
 
 msgid "Belongs together: {record}"
+msgstr ""
+
+msgid "Beside it stands:"
 msgstr ""
 
 msgid "Best is a login that can only read."
@@ -2172,6 +2178,9 @@ msgid "Choose an agent"
 msgstr ""
 
 msgid "Choose an agent…"
+msgstr ""
+
+msgid "Choose another entry"
 msgstr ""
 
 msgid "Choose another name, or switch the system off there and remove its rules first; restore an archived department or agent for that. If the rules are meant for the new system, add or install it under Capas and confirm that there."
@@ -4538,6 +4547,15 @@ msgstr ""
 msgid "From a chat"
 msgstr ""
 
+msgid "from a chat of their own"
+msgstr ""
+
+msgid "from a mail of their own"
+msgstr ""
+
+msgid "from an appointment of their own"
+msgstr ""
+
 msgid "From department"
 msgstr ""
 
@@ -4557,6 +4575,9 @@ msgid "From scratch or one of {count} agents"
 msgstr ""
 
 msgid "From scratch or one of {count} templates"
+msgstr ""
+
+msgid "from something of their own"
 msgstr ""
 
 msgid "From store"
@@ -5136,6 +5157,9 @@ msgid "It is not known whether the entry was saved. Please look in the list whet
 msgstr ""
 
 msgid "It is then gone for everybody. This cannot be taken back."
+msgstr ""
+
+msgid "It is then gone for everybody. This does not reach answers already given, what an agent has remembered, and older backups."
 msgstr ""
 
 msgid "it names a system or action this agent does not have."
@@ -6234,6 +6258,9 @@ msgid "No chats yet. Start one with New chat."
 msgstr ""
 
 msgid "No chunks found."
+msgstr ""
+
+msgid "No clear answer came back. Look at the notes of the entry whether your sentence is there before you share it again."
 msgstr ""
 
 msgid "No clear answer came back. Look under Activity whether the run has started before you try again."
@@ -7365,6 +7392,15 @@ msgid "Others"
 msgstr ""
 
 msgid "Others in your organisation see this agent as a template and can create a copy. They see its instructions and its persona — not your logins, your memory or your history. The published version is what gets copied."
+msgstr ""
+
+msgid "Others see only what you write here. The appointment itself stays with you alone."
+msgstr ""
+
+msgid "Others see only what you write here. The chat itself stays with you alone."
+msgstr ""
+
+msgid "Others see only what you write here. The mail itself stays with you alone."
 msgstr ""
 
 msgid "Outbound mail — password reset, email confirmation — is sent through this credential."
@@ -9107,6 +9143,9 @@ msgstr ""
 msgid "Share"
 msgstr ""
 
+msgid "Share a sentence"
+msgstr ""
+
 msgid "Share account"
 msgstr ""
 
@@ -9129,6 +9168,9 @@ msgid "Share your account with this agent?"
 msgstr ""
 
 msgid "Shared"
+msgstr ""
+
+msgid "Shared at {name}."
 msgstr ""
 
 msgid "Shared memory & private stores."
@@ -9837,6 +9879,12 @@ msgid "Take {system} out of the company overview?"
 msgstr ""
 
 msgid "Take back"
+msgstr ""
+
+msgid "Take back what you shared"
+msgstr ""
+
+msgid "Take back what you shared?"
 msgstr ""
 
 msgid "Take care of what just arrived."
@@ -10817,6 +10865,9 @@ msgstr ""
 msgid "There is no answer right now. oc8 tries again by itself."
 msgstr ""
 
+msgid "There is no connection. Nothing was shared. Try again once it is back."
+msgstr ""
+
 msgid "There is no connection. Nothing was started. Try again once it is back."
 msgstr ""
 
@@ -11378,6 +11429,9 @@ msgstr ""
 msgid "This sends one real request to the API with the login you entered."
 msgstr ""
 
+msgid "This sentence cannot be shared. It may hold no password, key or access code, because others read it."
+msgstr ""
+
 msgid "This skill has no published version yet, so there is nothing to assign."
 msgstr ""
 
@@ -11559,6 +11613,9 @@ msgid "To the agents"
 msgstr ""
 
 msgid "To the decision"
+msgstr ""
+
+msgid "To the entry"
 msgstr ""
 
 msgid "To the run"
@@ -12569,6 +12626,9 @@ msgstr ""
 msgid "Whoever is named here gets these data through {agent}, even without a login of their own."
 msgstr ""
 
+msgid "Whoever may see this entry can read it: colleagues, and agents that work for them. Nobody from outside."
+msgstr ""
+
 msgid "Whoever may see this entry can read the note."
 msgstr ""
 
@@ -12791,6 +12851,9 @@ msgstr ""
 msgid "You can rearrange, resize, or remove any tile afterwards."
 msgstr ""
 
+msgid "You can take it back at the notes of the entry. This does not reach answers already given, what an agent has remembered, and older backups."
+msgstr ""
+
 msgid "You can't answer this question here."
 msgstr ""
 
@@ -12891,6 +12954,9 @@ msgid "Your access"
 msgstr ""
 
 msgid "Your account can no longer hire assistants"
+msgstr ""
+
+msgid "Your account for this is no longer connected. Nothing was shared."
 msgstr ""
 
 msgid "Your account in this organisation no longer exists."
@@ -13041,6 +13107,9 @@ msgid "Your role does not include role:view, so which roles this company has inv
 msgstr ""
 
 msgid "Your seats"
+msgstr ""
+
+msgid "Your sentence"
 msgstr ""
 
 msgid "Your work is next door"

@@ -1,7 +1,7 @@
 // When and with whom: the wording of a person's own appointments, mails and
 // chats.
 import { fill } from "@/components/connections/texts";
-import type { OwnEntry, OwnPerson, OwnSource } from "@/lib/world-own-api";
+import type { OwnEntry, OwnKind, OwnPerson, OwnSource } from "@/lib/world-own-api";
 import { OWN_FEEDS, helpFor } from "@/lib/world-own-api";
 import { formatDay, formatTime, formatWhen, locale } from "./world-texts";
 
@@ -167,6 +167,22 @@ export function peopleOf(entry: OwnEntry): OwnPerson[] {
 
 /** What is said wherever the person's own part is. */
 export const onlyYouText = (t: T) => t("Only you see this", "Nur für dich");
+
+/** Beside the name of who shared a sentence: out of what, and never which one. */
+export function sharedFromText(kind: OwnKind, t: T): string {
+  switch (kind) {
+    case "appointment":
+      return t("from an appointment of their own", "aus einem eigenen Termin");
+    case "mail":
+      return t("from a mail of their own", "aus einer eigenen Mail");
+    case "chat":
+      return t("from a chat of their own", "aus einem eigenen Chat");
+    default:
+      // One that only a newer server knows.
+      kind satisfies never;
+      return t("from something of their own", "aus etwas Eigenem");
+  }
+}
 
 export function feedName(feed: string, t: T): string | null {
   const kind = OWN_FEEDS[feed];

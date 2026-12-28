@@ -562,6 +562,24 @@ for (const [path, name] of [
   });
 }
 
+test("sharing a sentence out of a mail fits the phone, also while an entry is searched for", async ({
+  page: tab,
+}) => {
+  await signedInWithMockApi(tab, ownFixtures());
+  await tab.goto("/overview?tab=mine");
+  const mails = tab.getByRole("region", { name: "Latest mails" });
+  await mails.getByRole("button", { name: "Share" }).first().click();
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Your sentence" }).fill(LONG);
+  await expect(dialog.getByRole("button", { name: "Share", exact: true })).toBeInViewport();
+  const tooWide = () => dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(await tooWide()).toBeLessThanOrEqual(0);
+  await dialog.getByRole("button", { name: "Choose another entry" }).click();
+  await expect(dialog.getByRole("searchbox")).toBeVisible();
+  expect(await tooWide()).toBeLessThanOrEqual(0);
+  expect(await overflowing(tab)).toEqual([]);
+});
+
 /** What a system answers live: more columns than fit, with long values. */
 const WIDE_ANSWER = {
   system: "warenwirtschaft",

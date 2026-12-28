@@ -18,6 +18,7 @@ import { refusalCode, type Named } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
 import { useAuth } from "@/lib/hooks";
 import type { WorldProblem } from "@/lib/world-api";
+import type { OwnKind } from "@/lib/world-own-api";
 
 type Translations = Record<string, string>;
 
@@ -138,6 +139,8 @@ export interface WorldNote {
   agent: string | null;
   mine: boolean;
   mayDelete: boolean;
+  /** Its author shared it out of an appointment, a mail or a chat of their own. */
+  sharedFrom: OwnKind | null;
 }
 
 /** In characters, not in halves of them (`length`). */
@@ -433,17 +436,31 @@ function useNotesOf(refId: string) {
   };
 }
 
-/** Writes a note at the record `refId`. */
-export function useWriteNote(refId: string) {
+/** Nobody knows whether it was done: no answer came, or one that says nothing. */
+export const isUnclear = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
+
+/** Writes a note at the record `refId`. `sharedFrom`: the kind of the person's own entry it
+ *  is shared out of. Which one it is, is not told: neither the server nor a key here. */
+export function useWriteNote(refId: string, sharedFrom?: OwnKind) {
   const person = usePerson();
   const qc = useQueryClient();
   const change = useNotesOf(refId);
-  const mutationKey = [...thingKey(person, refId), "write-note"];
+  const mutationKey = [...thingKey(person, refId), sharedFrom ? "share" : "write-note"];
   const write = useMutation({
     mutationKey,
-    mutationFn: (text: string) => api.post<WorldNote>(`${thingPath(refId)}/notes`, { text }),
+    mutationFn: (text: string) =>
+      api.post<WorldNote>(
+        `${thingPath(refId)}/notes`,
+        sharedFrom ? { text, sharedFrom } : { text },
+      ),
     // Offline it fails at once: nobody expects it to happen later.
     networkMode: "always",
+    onError: (error) => {
+      // It may be there: the page is to say so.
+      if (sharedFrom && isUnclear(error)) {
+        void qc.invalidateQueries({ queryKey: thingKey(person, refId), exact: true });
+      }
+    },
     onSuccess: (note) =>
       change(({ notes, moreNotes }) => {
         const all = [note, ...notes.filter((one) => one.id !== note.id)];

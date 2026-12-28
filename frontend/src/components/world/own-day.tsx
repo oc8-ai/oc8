@@ -8,7 +8,7 @@ import { toast } from "sonner";
 
 import { LoadingLine } from "@/components/data-rights/states";
 import { useLang, useT } from "@/lib/i18n";
-import { usePerson } from "@/lib/world-map-api";
+import { usePerson, useWorldState } from "@/lib/world-map-api";
 import {
   chatsAmong,
   isToCome,
@@ -21,6 +21,7 @@ import {
 } from "@/lib/world-own-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { OwnRows } from "./own-rows";
+import { useSharing, type Sharing } from "./share-dialog";
 import { Nothing, ReadAgain, StandingLine, hasFailed, useOwnStanding } from "./own-standing";
 import { asOfText, byDay, dayName, localDay, localIso, midnight, onlyYouText } from "./own-texts";
 import { BUTTON, Note, Section } from "./thing-parts";
@@ -115,6 +116,9 @@ export function OwnDay() {
   useOnceOpened(ask);
   const own = useOwnStanding((sources) => look !== null && !look.isLate && isToCome(look, sources));
   const kinds = kindsRead(own.sources);
+  const sharing = useSharing();
+  // Only an entry of the overview can be shared to.
+  const onShare = useWorldState().data?.on ? sharing.onShare : undefined;
   return (
     <div className="space-y-4">
       <div className="space-y-1 px-1">
@@ -124,16 +128,20 @@ export function OwnDay() {
         </p>
         <StandingLine own={own} />
       </div>
-      {(kinds === null || kinds.has("appointment")) && <Appointments own={own} />}
-      {(kinds === null || kinds.has("mail")) && <Mails own={own} />}
-      {chatsAmong(own.sources).length > 0 && <Chats own={own} looking={looking} />}
+      {(kinds === null || kinds.has("appointment")) && <Appointments own={own} onShare={onShare} />}
+      {(kinds === null || kinds.has("mail")) && <Mails own={own} onShare={onShare} />}
+      {chatsAmong(own.sources).length > 0 && (
+        <Chats own={own} looking={looking} onShare={onShare} />
+      )}
+      {sharing.dialog}
     </div>
   );
 }
 
 type Own = ReturnType<typeof useOwnStanding>;
+type OnShare = Sharing["onShare"] | undefined;
 
-function Appointments({ own }: { own: Own }) {
+function Appointments({ own, onShare }: { own: Own; onShare: OnShare }) {
   const t = useT();
   const { lang } = useLang();
   const today = useToday();
@@ -164,7 +172,7 @@ function Appointments({ own }: { own: Own }) {
     <>
       <Section title={title}>
         {now ? (
-          <OwnRows entries={now} under={today} withThings />
+          <OwnRows entries={now} under={today} withThings onShare={onShare} />
         ) : (
           <Nothing own={own} lists={[query]} reached={later.length > 0}>
             {t("Nothing planned for today.", "Heute steht nichts an.")}
@@ -184,7 +192,7 @@ function Appointments({ own }: { own: Own }) {
               <h4 className="text-xs font-medium text-muted-foreground">
                 {dayName(day, today, t, lang)}
               </h4>
-              <OwnRows entries={entries} under={day} withThings />
+              <OwnRows entries={entries} under={day} withThings onShare={onShare} />
             </div>
           ))}
         </div>
@@ -210,11 +218,12 @@ function Appointments({ own }: { own: Own }) {
 
 type Latest = ReturnType<typeof useOwnMails>;
 
-function Mails({ own }: { own: Own }) {
+function Mails({ own, onShare }: { own: Own; onShare: OnShare }) {
   const t = useT();
   return (
     <LatestOnes
       own={own}
+      onShare={onShare}
       query={useOwnMails()}
       title={t("Latest mails", "Neueste Mails")}
       nothing={t("No mails yet.", "Noch keine Mails.")}
@@ -224,11 +233,12 @@ function Mails({ own }: { own: Own }) {
 
 type Looking = ReturnType<typeof useLookAtOwn>;
 
-function Chats({ own, looking }: { own: Own; looking: Looking }) {
+function Chats({ own, looking, onShare }: { own: Own; looking: Looking; onShare: OnShare }) {
   const t = useT();
   return (
     <LatestOnes
       own={own}
+      onShare={onShare}
       query={useOwnChats()}
       title={t("Chats", "Chats")}
       nothing={t("No chats yet.", "Noch keine Chats.")}
@@ -304,12 +314,14 @@ function AsOf({ sources, looking }: { sources: OwnSource[]; looking: Looking }) 
 /** A list with the latest on top. `children`: what is said of it above. */
 function LatestOnes({
   own,
+  onShare,
   query,
   title,
   nothing,
   children,
 }: {
   own: Own;
+  onShare: OnShare;
   query: Latest;
   title: string;
   nothing: string;
@@ -323,7 +335,9 @@ function LatestOnes({
   return (
     <Section title={title}>
       {children}
-      {entries && entries.length > 0 && <OwnRows list={list} entries={entries} withThings />}
+      {entries && entries.length > 0 && (
+        <OwnRows list={list} entries={entries} withThings onShare={onShare} />
+      )}
       {entries?.length === 0 && !query.hasNextPage && (
         <Nothing own={own} lists={[query]}>
           {nothing}

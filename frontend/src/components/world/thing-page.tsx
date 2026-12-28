@@ -218,7 +218,7 @@ function Thing({
             thing={thing}
             isReading={isReading}
           />
-          {own && <OwnSection refId={refId} />}
+          {own && <OwnSection thing={thing} refId={refId} />}
           <NotesSection thing={thing} refId={refId} />
           <HistorySection thing={thing} />
           {correcting && <SuggestionsSection thing={thing} correcting={correcting} />}

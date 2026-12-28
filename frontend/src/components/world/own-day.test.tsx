@@ -310,7 +310,7 @@ describe("a row", () => {
 
   it("names the place, of an online meeting only where it is", async () => {
     expect(await rowOf(mail("m", { place: "https://meet.example.com/abc?p=1" }))).toHaveTextContent(
-      /· meet\.example\.com$/,
+      /· meet\.example\.comShare$/,
     );
   });
 
