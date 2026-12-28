@@ -27,6 +27,7 @@ from oc8.world.given import THING_KEY, given_text
 from oc8.world.watch import arrivals, starting, store, telling
 from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
+from oc8.world.watch.whom import why_not
 from tests.data_rights.interrogation.fakes import sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.trying import world  # noqa: F401
@@ -637,7 +638,7 @@ async def test_a_deleted_agent_ends_it(o: Org) -> None:
     await o.call("adam", "DELETE", f"/agents/{o.nora.id}")
     await telling.tick(o.tenant)
     assert not [run for run in await _runs(o) if run.source == "event"]
-    assert [one["state"] for one in await _mine(o)] == ["ended"]
+    assert [(one["state"], one["agentRests"]) for one in await _mine(o)] == [("ended", None)]
 
 
 @pytest.mark.parametrize(
@@ -660,6 +661,9 @@ async def test_a_creator_who_may_not_start_nothing(o: Org, lost: str) -> None:
         else:
             await offboard_member(db, tenant_id=o.tenant, member_id=adam)
             (await db.get_one(m.OrgMember, adam)).deleted_at = dt.datetime.now(dt.UTC)
+            await db.flush()
+            # Also before that took their watches with it.
+            assert await why_not(db, adam, o.nora) == "not_allowed"
     await _happens(chart)
     await _looks(o)
     assert await _runs(o) == [] and await _hits(o) == [] and await _notices(o) == []
