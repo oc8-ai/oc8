@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 
 from oc8 import models as m
 from oc8.auth.principal import PrincipalKind
@@ -300,6 +300,27 @@ async def test_a_silent_system_is_not_nothing(chart: Chart) -> None:
     path = f"/{made['id']}"
     assert await _asked(chart, "PATCH", path, json={"ownLogin": False}) == (204, None)
     assert await _asked(chart, "DELETE", path) == (204, None)
+
+
+@pytest.mark.parametrize("state", ["filling", "paused", "failed"])
+async def test_while_a_system_is_read_anew_nothing_is_known_to_be_gone(
+    chart: Chart, state: str
+) -> None:
+    """As after another login: all is removed and comes back little by little."""
+    await chart.on("desk")
+    firm, other = await chart.ref("Solar21"), await chart.ref("Solar Nord", system="desk")
+    await chart.person("anna", "contacts", desk=True)
+    for ref in (firm, other):
+        await _made(chart, refId=str(ref))
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.WorldRef))
+        source = await db.get_one(m.WorldSource, chart.sources["odoo"])
+        source.state = state
+    # The other system has all it had.
+    assert [one["state"] for one in await _mine(chart)] == ["nothing_found", "on"]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        (await db.get_one(m.WorldSource, chart.sources["odoo"])).state = "live"
+    assert [one["state"] for one in await _mine(chart)] == ["nothing_found"] * 2
 
 
 async def test_without_the_right_to_the_map_one_ends_them(chart: Chart) -> None:

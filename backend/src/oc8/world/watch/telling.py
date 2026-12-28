@@ -196,7 +196,12 @@ async def _asked(
         sight = await sight_while_away(db, member_id, own_login=own_login)
         if sight is None:
             return {}
-        answers = await may_know(db, sight, [(on, hit.event_id) for on, hit in asked])
+        answers = await may_know(
+            db,
+            sight,
+            [one.on for one in watches.values()],
+            [(on, hit.event_id) for on, hit in asked],
+        )
     return {hit.id: answer for (_, hit), answer in zip(asked, answers, strict=True)}
 
 

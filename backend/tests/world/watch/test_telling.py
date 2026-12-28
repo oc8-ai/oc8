@@ -433,9 +433,9 @@ def parts(monkeypatch: pytest.MonkeyPatch) -> list[list[uuid.UUID]]:
     """The events that were asked about, question by question."""
     asked: list[list[uuid.UUID]] = []
 
-    async def noted(db: Any, sight: Any, hits: Sequence[Any]) -> Any:
+    async def noted(db: Any, sight: Any, ons: Any, hits: Sequence[Any]) -> Any:
         asked.append([event_id for _, event_id in hits])
-        return await may_know(db, sight, hits)
+        return await may_know(db, sight, ons, hits)
 
     monkeypatch.setattr(telling, "may_know", noted)
     return asked
@@ -646,10 +646,10 @@ async def test_a_question_that_fails_holds_up_nobody(
     await _waits(chart, anna, broken, "T1", created_at=ago(hours=1))
     await _waits(chart, ben, watch, "T2")
 
-    async def fails(db: Any, sight: Any, hits: Sequence[Any]) -> Any:
+    async def fails(db: Any, sight: Any, ons: Any, hits: Sequence[Any]) -> Any:
         if sight.member_id == anna:
             raise ValueError("SECRET")
-        return await may_know(db, sight, hits)
+        return await may_know(db, sight, ons, hits)
 
     monkeypatch.setattr(telling, "may_know", fails)
     with caplog.at_level(logging.DEBUG, "oc8"):
@@ -668,10 +668,10 @@ async def test_a_question_with_the_own_login_that_fails_holds_up_no_other_watch(
     for watch in (plain, own):
         await _waits(chart, anna, watch, f"T{watch}")
 
-    async def fails(db: Any, sight: Any, hits: Sequence[Any]) -> Any:
+    async def fails(db: Any, sight: Any, ons: Any, hits: Sequence[Any]) -> Any:
         if sight.themselves:
             raise ValueError
-        return await may_know(db, sight, hits)
+        return await may_know(db, sight, ons, hits)
 
     monkeypatch.setattr(telling, "may_know", fails)
     await _tick(chart)

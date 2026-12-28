@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from sqlalchemy import delete
 
 from oc8 import models as m
 from oc8.db.session import bind_member
+from oc8.world.contract import LinkKind
 from tests.world.chart import Chart, ago
 from tests.world.watch.watching import Watching
 
@@ -54,6 +55,16 @@ async def test_a_watch_on_a_customer_hears_of_what_is_linked(
     assert await watching.told() == {(on, made), (on, done)}
 
 
+async def test_a_part_of_a_thing_is_linked_to_it(watching: Watching, chart: Chart) -> None:
+    """A subtask is another record than its task: that it was made is news of that one."""
+    task, below = [await chart.ref(name, "project.task") for name in ("P1", "P1.1")]
+    await chart.link(below, task, "belongs_to")
+    on = await watching.on(task, "task:created")
+    made = await watching.happens(below, "created")
+    await watching.happens(task, "created")
+    assert await watching.told() == {(on, made)}
+
+
 async def test_a_joined_entry_is_one_thing(watching: Watching, chart: Chart) -> None:
     """Looked up as they are joined when it happens, not when the watch was made."""
     await chart.on("desk")
@@ -69,10 +80,12 @@ async def test_a_joined_entry_is_one_thing(watching: Watching, chart: Chart) -> 
     second = await chart.ref("T2", TICKET, system="desk")
     await chart.link(second, there, "concerns")
     made = await watching.happens(second, "created")
-    # Of the thing itself, by whichever of its records, also if they are linked too.
-    await chart.link(there, here)
     await watching.happens(there, "created")
     assert await watching.told() == {(on, moved), (on, made)}
+    # Linked too, it may be another one for whoever does not see what joins them.
+    await chart.link(there, here)
+    created = await watching.happens(there, "created")
+    assert await watching.told() == {(on, created)}
 
 
 async def test_a_record_read_by_two_connections_is_told_once(
@@ -157,9 +170,6 @@ async def test_a_thing_with_something_open_linked(watching: Watching, chart: Cha
     await chart.link(ticket, company, "concerns")
     some = await watching.on(company, MOVED, link_kind="order", link_open=False)
     opened = await watching.on(company, MOVED, link_kind="order", link_open=True)
-    # Joined with it is no company that is linked to it.
-    await chart.link(twin, company)
-    await watching.on(company, MOVED, link_kind="company", link_open=False)
     await watching.happens(ticket, "status_changed")
     assert await watching.told() == set()
     order = await chart.ref("S1", ORDER, system="desk", is_open=False)
@@ -195,6 +205,33 @@ async def test_a_list_looks_one_step_further(watching: Watching, chart: Chart) -
     assert await watching.told() == {(on, made[0]), (on, made[2])}
 
 
+@pytest.mark.parametrize("kind", ["person", "project"])
+async def test_the_step_between_may_be(watching: Watching, chart: Chart, kind: str) -> None:
+    between, ticket = await chart.ref("B", kind=kind), await chart.ref("T1", TICKET)
+    order = await chart.ref("S1", ORDER, is_open=True)
+    for one in (ticket, order):
+        await chart.link(one, between, "concerns")
+    on = await watching.on("ticket", MADE, link_kind="order", link_open=True)
+    made = await watching.happens(ticket, "created")
+    assert await watching.told() == {(on, made)}
+
+
+async def test_its_own_links_take_no_place_from_others(watching: Watching, chart: Chart) -> None:
+    """It hangs on the customer in every way there is, and one other ticket in one."""
+    company, mine = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    for kind in get_args(LinkKind):
+        await chart.link(mine, company, kind)
+        await chart.link(company, mine, kind)
+    other = await chart.ref("T2", TICKET)
+    await chart.link(other, company, "concerns")
+    on = [
+        await watching.on(what, MADE, link_kind="ticket", link_open=False)
+        for what in ("ticket", company)
+    ]
+    made = await watching.happens(mine, "created")
+    assert await watching.told() == {(one, made) for one in on}
+
+
 async def test_a_record_is_not_linked_to_itself(watching: Watching, chart: Chart) -> None:
     """A second open ticket of the customer, not the one that was just made; and of a
     customer another company, not itself."""
@@ -204,14 +241,16 @@ async def test_a_record_is_not_linked_to_itself(watching: Watching, chart: Chart
     # By more than one link.
     await chart.link(first, company, "belongs_to")
     on = await watching.on("ticket", MADE, link_kind="ticket", link_open=True)
+    # On the customer it is no other than on the list.
+    of_thing = await watching.on(company, MADE, link_kind="ticket", link_open=True)
     itself = await watching.on("ticket", MADE, link_kind="company", link_open=False)
     alone = await watching.happens(first, "created")
     assert await watching.told() == {(itself, alone)}
     second = await chart.ref("T2", TICKET, is_open=True)
     await chart.link(second, company, "concerns")
     made = await watching.happens(second, "created")
-    assert await watching.told() == {(itself, made), (on, made)}
-    # Nor is the customer on the way one that is linked to itself.
+    assert await watching.told() == {(itself, made), (on, made), (of_thing, made)}
+    # One that is linked itself, not only by way of another.
     third = await chart.ref("T3", TICKET, is_open=True)
     person = await chart.ref("Ina", kind="person")
     await chart.link(third, person, "concerns")
@@ -235,6 +274,8 @@ async def test_a_watch_that_starts_an_agent(watching: Watching, chart: Chart) ->
         await watching.on("ticket", MADE),
     ]
     await watching.on("ticket", MADE, by_agent=True, enabled=False)
+    await watching.on("ticket", MADE, by_agent=True, ends_at=ago(hours=1))
+    on.append(await watching.on("ticket", MADE, by_agent=True, ends_at=ago(hours=-1)))
     await watching.on("ticket", MOVED, by_agent=True)
     await watching.on(company, MADE, by_agent=True, link_kind="task", link_open=True)
     made = await watching.happens(ticket, "created")

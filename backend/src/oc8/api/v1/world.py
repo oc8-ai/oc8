@@ -297,10 +297,12 @@ async def sight_of(db: AsyncSession, principal: CurrentPrincipal) -> WorldSight:
 
 
 @asynccontextmanager
-async def _question(db: AsyncSession, principal: CurrentPrincipal) -> AsyncIterator[WorldSight]:
-    """What the person sees, for one question."""
+async def _question(
+    db: AsyncSession, principal: CurrentPrincipal, *, heavy: bool = False
+) -> AsyncIterator[WorldSight]:
+    """What the person sees, for one question. `heavy`: as `question_place` has it."""
     sight = await sight_of(db, principal)
-    async with question_place(sight, agent_id=None) as taken:
+    async with question_place(sight, agent_id=None, heavy=heavy) as taken:
         if not taken:
             raise too_many(SOON_S)
         yield sight

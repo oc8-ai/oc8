@@ -52,12 +52,17 @@ _HOLDS_A_LOCK: Final = text(
 
 @asynccontextmanager
 async def question_place(
-    sight: WorldSight, *, agent_id: uuid.UUID | None, outside: bool = False
+    sight: WorldSight,
+    *,
+    agent_id: uuid.UUID | None,
+    outside: bool = False,
+    heavy: bool = False,
 ) -> AsyncIterator[bool]:
     """One of the places of the person for one question, if it may ask a system with their
-    own login; without a person, of the agent, whatever it asks, or of the `outside`
-    people it talks to. False: all are taken, which tells nothing of the map."""
-    whose = str(sight.member_id) if sight.own else None
+    own login or is `heavy` for the database alone; without a person, of the agent, whatever
+    it asks, or of the `outside` people it talks to. False: all are taken, which tells
+    nothing of the map."""
+    whose = str(sight.member_id) if sight.member_id and (sight.own or heavy) else None
     if sight.member_id is None and agent_id is not None:
         whose = f"{agent_id}:outside" if outside else str(agent_id)
     if whose is None:

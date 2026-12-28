@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import event, func, insert, select, update
+from sqlalchemy.engine import Engine
 
 from oc8 import models as m
 from oc8.db.session import bind_member, bind_watch_matcher
@@ -16,6 +18,20 @@ from tests.world.chart import Chart, ago
 
 #: A member's watch or a trigger, and the event.
 Hits = set[tuple[uuid.UUID, uuid.UUID]]
+
+
+@contextmanager
+def statements() -> Iterator[list[str]]:
+    seen: list[str] = []
+
+    def note(_: Any, __: Any, statement: str, *___: Any) -> None:
+        seen.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
 
 
 class Watching:
@@ -66,7 +82,9 @@ class Watching:
         member = member or self.anna
         async with self.chart.acme.app_session(self.tenant) as db:
             if by_agent:
-                enabled = given.pop("enabled", True)
+                columns = {"enabled": True} | {
+                    name: given.pop(name) for name in ("enabled", "ends_at") if name in given
+                }
                 row: Any = m.Trigger(
                     id=uuid.uuid4(),
                     tenant_id=self.tenant,
@@ -77,7 +95,7 @@ class Watching:
                     event_type="world.changed",
                     event_config={**given, "since": given["since"].isoformat()},
                     created_by_member_id=None if nobodys else member,
-                    enabled=enabled,
+                    **columns,
                 )
             else:
                 await bind_member(db, member)

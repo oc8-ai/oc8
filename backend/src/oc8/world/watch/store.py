@@ -98,22 +98,35 @@ async def listed(
     if sight is not None:
         names = {on.record_ref for on in ons.values() if on.record_ref is not None}
         cards = await read.cards(db, sight, names)
+    not_all_read = await _not_all_read(db, tenant_id)
     told = []
     for one in rows:
         on = ons[one.id]
         record = cards.get(on.record_ref) if on.record_ref is not None else None
-        state = "ended" if one.ended_at is not None else _state(sight, on, record)
+        state = "ended" if one.ended_at is not None else _state(sight, on, record, not_all_read)
         told.append(_told(one, on, record, state, unread.get(one.id)))
     return told
 
 
-def _state(sight: WorldSight | None, on: WatchOn, record: read.Card | None) -> State:
+async def _not_all_read(db: AsyncSession, tenant_id: uuid.UUID) -> set[str]:
+    """The systems of which more may come than is there: while one is read anew, as with
+    another login, it was emptied first."""
+    source = m.WorldSource
+    asked = select(source.system_key).where(source.tenant_id == tenant_id)
+    return set(await db.scalars(asked.where(source.state != "live")))
+
+
+def _state(
+    sight: WorldSight | None, on: WatchOn, record: read.Card | None, not_all_read: Collection[str]
+) -> State:
     if sight is None:
         return "nothing_found"
     if on.list_kind is not None:
         return "on" if on.list_kind in sight.shows else "nothing_found"
-    # A system that did not answer may have it all the same.
-    return "on" if record is not None or sight.silent else "nothing_found"
+    assert on.record_ref is not None
+    # A system that did not answer may have it all the same, and so may one read anew.
+    may_be_there = bool(sight.silent) or on.record_ref[0] in not_all_read
+    return "on" if record is not None or may_be_there else "nothing_found"
 
 
 def _told(
@@ -250,7 +263,7 @@ async def news(
     if watch is None:
         return None
     on = watched(watch)
-    answers = await may_know(db, sight, [(on, id_) for id_ in ids])
+    answers = await may_know(db, sight, [on], [(on, id_) for id_ in ids])
     seen = {id_: ref for id_, ref in zip(ids, answers, strict=True) if isinstance(ref, SeenRef)}
     return await read.happened(db, sight, seen, after=after)
 
