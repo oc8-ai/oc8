@@ -33,6 +33,7 @@ from oc8.data_rights.touched import (
 from oc8.knowledge.connectors.base import RawDocument
 from oc8.knowledge.ingest import ingest_raw_document
 from oc8.knowledge.vector_indexes.base import VectorHit
+from oc8.learning.proposals import edit_record
 from oc8.memory.router import retrieve_context, write_memory
 from oc8.modelrouter.types import ToolCall
 from oc8.models.knowledge import EMBED_DIM
@@ -447,6 +448,39 @@ async def test_a_note_of_no_known_run_may_hold_it_unless_a_person_wrote_it(
             )
             held = entries_of(run.context)
     assert (CONFIDENTIAL_KNOWLEDGE in held) is unknown
+
+
+@pytest.mark.parametrize("origin", ["agent", "learned"])
+async def test_a_person_who_rewords_a_note_does_not_say_what_it_held(
+    world: _Known, origin: str
+) -> None:
+    await world.open()
+    await world.knows(source="confidential")
+    async with world.app_session(world.tenant) as db:
+        agent = await db.get_one(m.Agent, world.agent)
+        run = await db.get_one(m.AgentRun, world.run)
+        note = await write_memory(
+            db,
+            tenant_id=world.tenant,
+            agent=agent,
+            tier="agent",
+            content="Carl owes 4,200.",
+            origin=origin,
+        )
+        await edit_record(
+            db, agent=agent, record=note, content="Carl owes 4,200 EUR.", member_id=world.member
+        )
+        told = await retrieve_context(
+            db,
+            agent=agent,
+            tenant_id=world.tenant,
+            frame={},
+            query_text="Carl",
+            asker=await resolve_asker(db, run),
+            run=run,
+        )
+        assert "Carl" in told
+        assert CONFIDENTIAL_KNOWLEDGE in entries_of(run.context)
 
 
 async def test_a_flow_an_event_began_before_the_upgrade_may_hold_it(world: _Known) -> None:

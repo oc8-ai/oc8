@@ -232,8 +232,15 @@ async def _knowledge_not_said(
     db: AsyncSession, notes: Collection[m.MemoryRecord]
 ) -> frozenset[str]:
     """What the notes may hold of knowledge without saying so: by the run each is of, or of
-    none that is known, unless a person wrote it."""
-    if any(note.source_run_id is None and note.origin != "manual" for note in notes):
+    none that is known, unless a person wrote it. Not if they reworded it: an agent's own
+    note is `manual` from then on (`learning.proposals.edit_record`)."""
+    # Deferred: it imports this module.
+    from oc8.learning.reconcile import person_edited
+
+    if any(
+        note.source_run_id is None and (note.origin != "manual" or person_edited(note))
+        for note in notes
+    ):
         return await knowledge_there_is(db)
     return await knowledge_not_said(db, {note.source_run_id for note in notes})
 
