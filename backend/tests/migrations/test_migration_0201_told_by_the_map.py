@@ -9,7 +9,7 @@ import json
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 import sqlalchemy as sa
@@ -83,16 +83,51 @@ class Kept:
         values |= {"created_at": self.now, "task_id": task, "idempotency_key": key}
         id_ = self._add("agent_run", agent_id=uuid.uuid4(), **_RUN, **values)
         if read is not None:
-            self._add(
-                "audit_event",
-                actor_type="agent",
-                category="tool_action",
-                action=read,
-                resource={"run_id": str(id_)},
-                prev_hash=b"",
-                hash=b"",
-            )
+            self.audit({"run_id": str(id_)}, read)
         return id_
+
+    def audit(self, resource: Any, action: str = "world.read") -> None:
+        self._add(
+            "audit_event",
+            actor_type="agent",
+            category="tool_action",
+            action=action,
+            resource=json.dumps(resource),
+            prev_hash=b"",
+            hash=b"",
+        )
+
+    def put(self, table: str, column: str, id_: uuid.UUID, value: Any, raw: bool = False) -> None:
+        """`value` there in place of all that was, as another version or a restore left it."""
+        put = sa.text(f"UPDATE {table} SET {column} = CAST(:value AS jsonb) WHERE id = :id")
+        self.conn.execute(put, {"id": id_, "value": value if raw else json.dumps(value)})
+
+    def shape(self, id_: uuid.UUID) -> str:
+        """What a failed test says of a row."""
+        return " ".join(
+            f"{table}: {found}"
+            for table, column in {**_MARKS, "agent_run": "context", "flow_run": "context"}.items()
+            for found in self.conn.execute(
+                sa.text(f"SELECT left({column}::text, 200) FROM {table} WHERE id = :id"),
+                {"id": id_},
+            ).scalars()
+        )
+
+    def clear(self) -> None:
+        self.conn.execute(sa.text("SET session_replication_role = replica"))
+        for table in (
+            *_MARKS,
+            "audit_event",
+            "approval_request",
+            "handoff",
+            "agent_batch",
+            "chat_message",
+            "chat_session",
+            "run_outcome",
+        ):
+            gone = sa.text(f"DELETE FROM {table} WHERE tenant_id = :t")
+            self.conn.execute(gone, {"t": self.tenant})
+        self.conn.execute(sa.text("SET session_replication_role = origin"))
 
     def memory(self, run: uuid.UUID | None, **metadata: Any) -> uuid.UUID:
         values = {"content": "a", "status": "approved", "metadata": metadata, "source_run_id": run}
@@ -207,18 +242,7 @@ def kept(pg_url: str) -> Iterator[Kept]:
     with engine.connect() as conn:
         one = Kept(conn)
         yield one
-        conn.execute(sa.text("SET session_replication_role = replica"))
-        for table in (
-            *_MARKS,
-            "audit_event",
-            "approval_request",
-            "handoff",
-            "agent_batch",
-            "chat_message",
-            "chat_session",
-            "run_outcome",
-        ):
-            conn.execute(sa.text(f"DELETE FROM {table} WHERE tenant_id = :t"), {"t": one.tenant})
+        one.clear()
     engine.dispose()
 
 
@@ -538,3 +562,186 @@ def test_the_upgrade_does_it_and_the_way_down_leaves_it(kept: Kept) -> None:
         finally:
             command.upgrade(cfg, "head")
         assert kept.marked() == {run, note, file}
+
+
+# ------------------------------------------------- what nobody expects, of old or restored data
+
+#: Values that are no id, and that say something. The last is no escape, only looks like one.
+_NO_IDS: Final[list[Any]] = [5, True, {"a": 1}, ["b"], "no id", "\\u0000"]
+_NOTHING: Final[list[Any]] = [None, ""]
+#: More than `jsonb_path_query` follows down to the end, less than what can be stored.
+_DEEP: Final = 13_000
+
+
+def _spelled(id_: uuid.UUID) -> list[str]:
+    """As the app reads one too (`ids.uuid_or_none`)."""
+    return [str(id_).upper(), id_.hex, f"{{{id_}}}"]
+
+
+def _odd_rows(kept: Kept) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """A row of each shape: those that get the mark, and those that do not."""
+    told: set[uuid.UUID] = set()
+    fine: set[uuid.UUID] = set()
+    looked = kept.run(read="world.read")
+    told.add(looked)
+    links = ("parent_run_id", "wake_of_run_id", "chat_session_id", "__flow_run_root")
+    # What a run goes on from, or was given, and nobody can tell what that was.
+    told |= {kept.run(**{key: odd}) for key in links for odd in _NO_IDS}
+    told |= {kept.run(source="decision", decision_of_run_id=odd) for odd in _NO_IDS}
+    told |= {kept.run(context_manifest=[{"kind": "run", "id": odd}]) for odd in _NO_IDS}
+    told |= {kept.run(context_manifest=[{"kind": "file", "id": odd}]) for odd in _NOTHING}
+    told |= {
+        kept.run(context_manifest=odd)
+        for odd in (5, "x", {"a": 1}, [None], [5], ["x"], [[]], [{}], [{"kind": None}])
+    }
+    told |= {kept.run(context_manifest=[{"kind": "later", "id": str(uuid.uuid4())}])}
+    told |= {
+        kept.run(resolved_tool_approvals=odd)
+        for odd in (5, "x", ["x"], *([{"decision": "reject", "reason": r}] for r in (5, {"a": 1})))
+    }
+    # A link as somebody else would spell it, and in a call whose arguments are a text.
+    told |= {kept.run(source="delegation", parent_run_id=one) for one in _spelled(looked)}
+    told |= {
+        kept.run(source="cron", toolCalls=calls)
+        for calls in (
+            [{"arguments": json.dumps({"run_id": str(looked)})}],
+            json.dumps([{"arguments": {"run_id": str(looked)}}]),
+            {"arguments": {"run_id": str(looked)}},
+        )
+    }
+    talk = {"source": "whatsapp", "login_id": str(uuid.uuid4()), "key": 49}
+    told.add(kept.run(source="event", read="world.read", conversation=talk))
+    told.add(kept.run(source="event", conversation={**talk, "key": "49", "name": "Eva"}))
+
+    # What says that there is nothing.
+    fine |= {kept.run(**{key: none}) for key in links for none in _NOTHING}
+    fine |= {
+        kept.run(**{key: none})
+        for key in ("context_manifest", "resolved_tool_approvals", "toolCalls", "conversation")
+        for none in (None, [])
+    }
+    fine.add(kept.run(context_manifest=[{"kind": "agent", "id": None}]))
+    fine |= {kept.run(source="cron", toolCalls=odd) for odd in (5, "x", [None, 5, "x", [], {}])}
+    fine |= {kept.run(toolCalls=[{"arguments": odd}]) for odd in (*_NO_IDS, *_NOTHING)}
+    fine |= {kept.run(conversation=odd) for odd in (*_NO_IDS, "")}
+    fine |= {kept.run(source="event", conversation={"login_id": odd}) for odd in (None, 5, 5)}
+    fine |= {kept.run(thing_given=odd) for odd in _NO_IDS}
+
+    # An audit entry that names no run; and one of a run by another spelling.
+    for odd in ({}, {"run_id": None}, *({"run_id": odd} for odd in _NO_IDS), ["run_id"], 5):
+        kept.audit(odd)
+    other = kept.run()
+    kept.audit({"run_id": str(other).upper()})
+    told.add(other)
+
+    # Contexts and marks that are no objects.
+    for whole in (None, 5, "x", [], ["x"], [{"a": 1}]):
+        run = kept.run(read="world.read")
+        kept.put("agent_run", "context", run, whole)
+        told.add(run)
+        fine.add(plain := kept.run())
+        kept.put("agent_run", "context", plain, whole)
+        for table, column, id_ in (
+            ("memory_record", "metadata", kept.memory(looked)),
+            ("file_attachment", "data_rights", kept.file(looked)),
+            ("data_board_batch", "data_rights", kept.board_rows(looked)),
+        ):
+            kept.put(table, column, id_, whole)
+            told.add(id_)
+        fine.add(note := kept.memory(None))
+        kept.put("memory_record", "metadata", note, whole)
+        flow = kept.flow()
+        told |= {flow, kept.run(source="flow", read="world.read", __flow_run_root=flow)}
+        kept.put("flow_run", "context", flow, {"__data_areas": whole})
+        flow = kept.flow()
+        told |= {flow, kept.run(source="flow", read="world.read", __flow_run_root=flow)}
+        kept.put("flow_run", "context", flow, whole)
+    for areas in (None, 5, "x", {"a": 1}, [None, 5, {"a": 1}]):
+        told.add(run := kept.run(read="world.read", data_areas=areas, data_areas_read_by=areas))
+        told.add(kept.memory(run, data_areas=areas))
+
+    # Rounds of a flow, its stages, what started it, and cards.
+    for history in (5, "x", ["x"], {"a": "x"}, {"a": [5]}, [{"a": 1}]):
+        told.add(kept.flow(__history=history))
+    fine |= {kept.flow(__history=none) for none in (None, [], {}, {"a": None}, {"a": []})}
+    for reason in (5, ["x"], {"a": 1}):
+        entry = {"reason_source": "approval", "reason": reason, "approval_id": reason}
+        told.add(kept.flow(__history={"a": [entry]}))
+    fine |= {kept.flow(stage={"run_id": odd}) for odd in (*_NO_IDS, *_NOTHING)}
+    told |= {kept.flow(key=key) for key in ("agent_run", "agent_run:", "flow_run:no id:x")}
+    fine |= {kept.flow(key=key) for key in ("", ":", "x:y")}
+    told.add(kept.flow(stage={"run_id": str(looked).upper()}))
+    for payload in ({"run_id": odd} for odd in (*_NO_IDS, *_NOTHING)):
+        card = kept.card(payload=payload)
+        told.add(kept.run(context_manifest=[{"kind": "approval", "id": str(card)}]))
+
+    # Deeper than anybody looks.
+    deep = "[" * _DEEP + "]" * _DEEP
+    told.add(run := kept.run())
+    kept.put("agent_run", "context", run, f'{{"toolCalls": [{{"arguments": {deep}}}]}}', raw=True)
+    told.add(flow := kept.flow())
+    kept.put("flow_run", "context", flow, f'{{"a": {deep}}}', raw=True)
+    return told, fine
+
+
+def test_no_odd_row_stops_the_upgrade_or_is_passed_over(kept: Kept) -> None:
+    """One failed it: a pin without an id. Where nobody can tell what a run was given, it gets
+    the mark, as `private_work.pins_nobody_can_tell` has it."""
+    cfg = Config(str(_ROOT / "alembic.ini"))
+    command.downgrade(cfg, "0200")
+    try:
+        told, fine = _odd_rows(kept)
+        command.upgrade(cfg, "head")
+        marked = kept.marked()
+        assert not told - marked, [kept.shape(id_) for id_ in told - marked]
+        assert not marked & fine, [kept.shape(id_) for id_ in marked & fine]
+        before = kept.versions()
+        _mark(kept)
+        assert kept.versions() == before
+    finally:
+        kept.clear()
+        command.upgrade(cfg, "head")
+
+
+def test_what_is_no_object_is_kept_beside_the_mark(kept: Kept) -> None:
+    note, nothing = kept.memory(run := kept.run(read="world.read")), kept.memory(run)
+    kept.put("memory_record", "metadata", note, ["x"])
+    kept.put("memory_record", "metadata", nothing, None)
+    _mark(kept)
+    assert kept.says("memory_record", note) == {"was": ["x"], "data_areas": [COLLEAGUES]}
+    assert kept.says("memory_record", nothing) == {"data_areas": [COLLEAGUES]}
+
+
+def test_after_it_failed_half_way_it_can_go_either_way(kept: Kept) -> None:
+    """Whatever stopped it, the database is as the version before knows it, but for marks."""
+    run = kept.run(read="world.read")
+    note = kept.memory(run)
+    cfg = Config(str(_ROOT / "alembic.ini"))
+    at = sa.text("SELECT version_num FROM alembic_version")
+    command.downgrade(cfg, "0200")
+    kept.conn.execute(
+        sa.text(
+            "CREATE FUNCTION no_more() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN RAISE EXCEPTION 'no more'; END $$"
+        )
+    )
+    kept.conn.execute(
+        sa.text(
+            "CREATE TRIGGER no_more BEFORE UPDATE ON memory_record "
+            "FOR EACH ROW EXECUTE FUNCTION no_more()"
+        )
+    )
+    try:
+        for down_to in ("0200", "0189"):
+            with pytest.raises(sa.exc.DBAPIError, match="no more"):
+                command.upgrade(cfg, "head")
+            assert kept.conn.execute(at).scalar_one() == "0200"
+            assert kept.marked() == {run}
+            left = sa.text("SELECT to_regclass('world_watch')")
+            assert kept.conn.execute(left).scalar_one() is None
+            command.downgrade(cfg, down_to)
+            assert kept.conn.execute(at).scalar_one() == down_to
+    finally:
+        kept.conn.execute(sa.text("DROP FUNCTION no_more() CASCADE"))
+        command.upgrade(cfg, "head")
+    assert kept.marked() == {run, note}

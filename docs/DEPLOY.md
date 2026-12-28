@@ -1193,19 +1193,20 @@ connections themselves.
          wait for it.
       5. Check that all four are back with as many pods as before, and scale up those
          that are not.
-  - **What it locks:** first it changes tables. Until that is done nobody can write to
-    `trigger`, `org_member` and `world_event`, nor read `world_event`, `world_note` and
-    `credential`. With a million rows in `world_event` this took about 1.3 seconds; a
-    slow disk can need several times that. If it does not get a lock within five
-    seconds, it gives up and changes nothing: run it again.
-  - **Then it marks older work**, a few rows at a time and without locking a table.
+  - **First it marks older work**, a few rows at a time and without locking a table.
     With 200,000 runs this took 45 seconds where a third of them got the mark, and a
     little over a minute where all did. It needs more memory the more runs there are:
     57 MB at 50,000 runs, by estimate about 230 MB at 200,000. The chart sets no limit
     for the init container `migrate`. If your cluster sets one by default, leave room.
+  - **Then it changes tables.** Until that is done nobody can write to
+    `trigger`, `org_member` and `world_event`, nor read `world_event`, `world_note` and
+    `credential`. With a million rows in `world_event` this took about 1.3 seconds; a
+    slow disk can need several times that. If it does not get a lock within five
+    seconds, it gives up and changes no table: run it again.
   - **If it fails with "rows are held by work that goes on"**, somebody held some of
     these rows for more than a minute. All others are done, and the log names those that
-    are left. It is safe to run again.
+    are left. It is safe to run again. That holds for whatever stops the marking: no table
+    was changed by then, so 0.90.0 can also be started again as it is, without a downgrade.
     - **Compose:** `migrate` runs once, and the backend does not start before it went
       well. Run `docker compose up -d` again.
     - **Helm:** the init container `migrate` starts again by itself until the rows are

@@ -27,7 +27,7 @@ is not 'on'. Either policy is enough, and each asks for the organisation.
 Of the changes to tables, `world_event` comes last: adding the column locks it for all, until
 the index is built.
 
-After them, in transactions of their own: what an agent kept of a colleague's words, before
+Before them, in transactions of their own: what an agent kept of a colleague's words, before
 runs were marked for that (`oc8.data_rights.touched.COLLEAGUES`). It must not be told to
 strangers either. Which runs looked at the map is known, by the audit or by what a run was
 started from, but not what they were told: all of them get the entry. So do the runs that were
@@ -37,7 +37,13 @@ the memories, lessons, files and board rows made in any of them, and lessons wor
 colleague's note on an answer, reason for a refusal or correction in somebody else's chat. A
 few rows at a time, as in 0189, and what has the entry already is not written again. Rows that
 somebody holds are tried again for a while. If any are left, the migration fails when all
-others are done, as a stranger could be told what they hold. It can be run again.
+others are done, as a stranger could be told what they hold. It can be run again, and as
+no table was changed by then, whatever stops it leaves the database to the version before.
+
+What is stored may be older or restored, and of any shape. A row that says it was told
+something, and not in a way anybody can tell what, gets the entry (as
+`oc8.data_rights.private_work.pins_nobody_can_tell` has it for private words); one that says
+nothing does not. A mark that is no object is kept beside the new one, under `was`.
 
 No statistics on the tenant, as for the tables of the map (0195).
 
@@ -179,37 +185,59 @@ _POLICIES = {
 }
 
 
+#: How deep the values below are looked through. Postgres fails on some that it can store.
+_DEEPEST = 1000
 #: What each run says of itself, a page at a time: the whole would take several times what is
-#: kept of it. The context is unpacked once, not for each key. An id a call names is of
-#: anything, and of any organisation, and written as `uuid.UUID` takes it, a file's with
-#: `file:` too (`oc8.agent.run_files`): a model wrote it.
-_RUNS = r"""
-    SELECT r.id::text AS id, r.tenant_id, r.created_at,
+#: kept of it. The context is unpacked once, by the `||`, not for each key. An id a call names
+#: is of anything, and of any organisation, and written as `uuid.UUID` takes it, a file's with
+#: `file:` too (`oc8.agent.run_files`): a model wrote it. Where the arguments are a text, any
+#: id in it. `pinned`: null for a pin that nobody can tell what it quotes.
+_RUNS = rf"""
+    SELECT r.id::text AS id, r.tenant_id, extract(epoch FROM r.created_at)::float8 AS began,
         c->>'parent_run_id' AS parent, c->>'wake_of_run_id' AS wake_of,
         CASE r.source WHEN 'decision' THEN c->>'decision_of_run_id' END AS decision_of,
         c->>'chat_session_id' AS chat, c->>'__flow_run_root' AS flow,
-        CASE jsonb_typeof(c->'conversation') WHEN 'object' THEN c->>'conversation' END AS talk,
-        ARRAY(SELECT jsonb_path_query(c, '$.context_manifest[*].id') #>> '{}'
-              UNION SELECT jsonb_path_query(c, '$.toolCalls[*].arguments.** ? (
+        -- By what its messages are found (`oc8.data_rights.touched._runs_told_in_conversation`).
+        CASE WHEN c->'conversation'->>'login_id' ~* '^[0-9a-f-]{{36}}$' THEN jsonb_build_array(
+            c->'conversation'->>'source', lower(c->'conversation'->>'login_id'),
+            c->'conversation'->>'key')::text END AS talk,
+        ARRAY(
+            SELECT CASE WHEN pin->>'kind' IN ('run','chat_session','file','approval',
+                'responsibility') THEN coalesce(pin->>'id', '') END
+            FROM jsonb_path_query(c, '$.context_manifest[*]') AS pin
+            WHERE (c->'context_manifest') <> 'null' AND (pin->>'kind' IN ('agent','department',
+                'skill','flow','knowledge_base','data_source','source_file','thing')) IS NOT TRUE
+        ) AS pinned,
+        ARRAY(SELECT jsonb_path_query(c, '$.toolCalls[*].arguments.**{{0 to {_DEEPEST}}} ? (
                   @.type() == "string" && @ like_regex
-              "^\\s*([a-z_]+:)*[{]?[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}[}]?\\s*$" flag "i"
-              )') #>> '{}') AS named,
+              "^\\s*([a-z_]+:)*[{{]?[0-9a-f]{{8}}-?([0-9a-f]{{4}}-?){{3}}[0-9a-f]{{12}}[}}]?\\s*$"
+              flag "i")') #>> '{{}}'
+              UNION ALL SELECT (regexp_matches(said #>> '{{}}',
+                  '[0-9a-f]{{8}}-?(?:[0-9a-f]{{4}}-?){{3}}[0-9a-f]{{12}}', 'gi'))[1]
+              FROM (SELECT jsonb_path_query(c, '$.toolCalls[*] ? (@.type() == "string")')
+                    UNION ALL
+                    SELECT jsonb_path_query(c, '$.toolCalls[*].arguments ? (@.type() == "string")')
+              ) AS texts (said)) AS named,
         -- Only a run a person starts can be started from a thing (`oc8.world.given`).
         (r.source = 'manual' AND c->>'thing_given' = 'given') IS TRUE
         -- `oc8.runtime.approval_resume.rejection_text`.
         OR (c @? '$.resolved_tool_approvals[*] ? (
-            @.decision == "reject" && (exists(@.edited_to) || @.reason like_regex "[^ ]"))') IS TRUE
+            @.type() != "object" && @.type() != "null"
+            || @.decision == "reject" && (exists(@.edited_to) || @.reason like_regex "[^ ]"
+                || @.reason.type() != "string" && @.reason.type() != "null"))') IS TRUE
+        OR (c @? '$.toolCalls[*].arguments.**{{{_DEEPEST}}}') IS TRUE
             AS told
     FROM (SELECT * FROM agent_run WHERE id > :after ORDER BY id LIMIT :page) AS r
-    CROSS JOIN LATERAL (SELECT r.context || '{}' AS c OFFSET 0) AS unpacked
+    CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(r.context) WHEN 'object' THEN r.context || '{{}}'
+        ELSE '{{}}' END AS c OFFSET 0) AS unpacked
     ORDER BY r.id
 """
 _PAGE = 2000
 #: Runs of a flow that do not say so, as those from before they did (`__flow_run_root`): the
 #: stages it names (`oc8.data_rights.touched.named_runs`), and its items, by the batch.
-_OF_FLOWS = """
-    SELECT tenant_id, id::text AS flow, named #>> '{}' AS run FROM flow_run
-    CROSS JOIN LATERAL jsonb_path_query(context, '$.**.run_id') AS named
+_OF_FLOWS = f"""
+    SELECT tenant_id, id::text AS flow, named #>> '{{}}' AS run FROM flow_run
+    CROSS JOIN LATERAL jsonb_path_query(context, '$.**{{0 to {_DEEPEST}}}.run_id') AS named
     UNION
     SELECT b.tenant_id, b.flow_run_id::text, r.id::text FROM agent_batch b
     JOIN agent_run r ON r.tenant_id = b.tenant_id AND r.idempotency_key LIKE 'batch:%'
@@ -234,12 +262,20 @@ _TOLD_THEMSELVES = """
     JOIN approval_request a ON r.idempotency_key = 'decision:' || a.id
     WHERE r.source = 'decision' AND a.reason ~ '[^[:space:]]'
 """
-#: The flows sent back with a person's words, and when that was.
-_SENT_BACK = """
-    SELECT f.tenant_id, f.id::text AS flow, a.decided_at FROM flow_run f
+#: The flows sent back with a person's words, and when that was. And those that nobody can
+#: tell it of.
+_SENT_BACK = f"""
+    SELECT f.tenant_id, f.id::text AS flow, extract(epoch FROM a.decided_at)::float8 AS at
+    FROM flow_run f
     CROSS JOIN LATERAL jsonb_path_query(f.context, '$.__history.*[*] ? (
-        @.reason_source == "approval" && @.reason like_regex "[^ ]")') AS round
+        @.reason_source == "approval" && (@.reason like_regex "[^ ]"
+            || @.reason.type() != "string" && @.reason.type() != "null"))') AS round
     LEFT JOIN approval_request a ON a.id::text = round->>'approval_id'
+    UNION ALL
+    SELECT tenant_id, id::text, NULL FROM flow_run
+    WHERE context @? '$.__history[*] ? (@.type() != "object" && @.type() != "null")'
+       OR context @? '$.__history.*[*] ? (@.type() != "object" && @.type() != "null")'
+       OR context @? '$.**{{{_DEEPEST}}}'
 """
 _NAMED = """
     SELECT id::text, tenant_id, owner_id::text AS run, NULL AS flow FROM file_attachment
@@ -288,11 +324,12 @@ _FLOWS = """
 _BOARD_ROWS = "SELECT id FROM data_board_batch WHERE run_id = ANY(:runs)"
 
 
-def _bare(named: str) -> str:
+def _id(named: str | None) -> str | None:
+    """As `oc8.ids.uuid_or_none` reads it, None when it is no id."""
     try:
-        return str(uuid.UUID(named.strip().rpartition(":")[2]))
-    except ValueError:  # What is pinned may be called otherwise.
-        return named
+        return str(uuid.UUID(named or ""))
+    except ValueError:
+        return None
 
 
 def _told() -> tuple[list[uuid.UUID], list[uuid.UUID]]:
@@ -324,34 +361,42 @@ def _told() -> tuple[list[uuid.UUID], list[uuid.UUID]]:
         after = uuid.UUID(page[-1].id)
         for run in page:
             tenant = tenants.setdefault(run.tenant_id, run.tenant_id)
-            runs[run.id] = tenant, run.created_at.timestamp()
-            for link in (run.parent, run.wake_of, run.decision_of):
-                if link:
-                    hearers[link].append(run.id)
-            if run.parent:
-                hearers[run.id].append(run.parent)
-            for place in (run.chat, run.flow, run.talk):
+            runs[run.id] = tenant, run.began
+            links = [link for link in (run.parent, run.wake_of, run.decision_of) if link]
+            within = [place for place in (run.chat, run.flow) if place]
+            quoted = [*links, *run.pinned]
+            for told_by in map(_id, quoted):
+                if told_by:
+                    hearers[told_by].append(run.id)
+            if parent := _id(run.parent):
+                hearers[run.id].append(parent)
+            for place in (*map(_id, within), run.talk):
                 if place:
                     hearers[place].append(run.id)
                     places[run.id].append(place)
-            for named in run.named:
-                hearers[_bare(named)].append(run.id)
-            if run.told:
-                hears(None, run.id, runs[run.id][1])
+            for named in set(run.named):
+                if bare := _id(named.strip().rpartition(":")[2]):
+                    hearers[bare].append(run.id)
+            # It goes on from something, and nobody can tell from what.
+            if run.told or None in map(_id, [*quoted, *within]):
+                hears(None, run.id, run.began)
 
     def of(tenant: uuid.UUID, run_id: str) -> bool:
         return run_id in runs and runs[run_id][0] == tenant
 
-    for tenant, flow, run_id in bind.execute(sa.text(_OF_FLOWS)):
-        if of(tenant, run_id):
+    for tenant, flow, named in bind.execute(sa.text(_OF_FLOWS)):
+        # What a flow was started with may have a `run_id` that is none of ours.
+        if (run_id := _id(named)) and of(tenant, run_id):
             hearers[flow].append(run_id)
             places[run_id].append(flow)
     ids = [named for named in hearers if named not in runs]
     for one in bind.execute(sa.text(_NAMED), {"named": ids}).all():
+        behind = [told_by for told_by in (_id(one.run), _id(one.flow)) if told_by]
         for run_id in [id_ for id_ in hearers[one.id] if of(one.tenant_id, id_)]:
-            for told_by in (one.run, one.flow):
-                if told_by:
-                    hearers[told_by].append(run_id)
+            for told_by in behind:
+                hearers[told_by].append(run_id)
+            if not behind:  # A card that does not say whose it is.
+                hears(None, run_id, runs[run_id][1])
     for _tenant, run_id, by, flow in bind.execute(sa.text(_HANDED)):
         for told_by in (by, flow):
             if told_by:
@@ -362,14 +407,19 @@ def _told() -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     for tenant, flow, key in bind.execute(sa.text(started)):
         kind, _, rest = key.partition(":")
         if kind in ("agent_run", "flow_run"):
-            begins[rest.partition(":")[0]].append(flow)
             of_flow[flow] = tenant
+            if ended := _id(rest.partition(":")[0]):
+                begins[ended].append(flow)
+            else:
+                hears(tenant, flow, -math.inf)
 
-    for (told,) in bind.execute(sa.text(_TOLD_THEMSELVES)):
-        if told in runs:
+    for (named,) in bind.execute(sa.text(_TOLD_THEMSELVES)):
+        if (told := _id(named)) in runs:
             hears(None, told, runs[told][1])
+        elif named and not told:
+            log.warning("0201: an audit entry of a look at the map names no run")
     for row in bind.execute(sa.text(_SENT_BACK)):
-        hears(row.tenant_id, row.flow, row.decided_at.timestamp() if row.decided_at else -math.inf)
+        hears(row.tenant_id, row.flow, -math.inf if row.at is None else row.at)
     # A place that turns out to have it earlier is looked at again.
     while waiting:
         place_of, who = waiting.popleft()
@@ -393,12 +443,15 @@ def _told() -> tuple[list[uuid.UUID], list[uuid.UUID]]:
 
 
 def _mark_what_was_kept() -> None:
-    """Ends the transaction: a run may be held for long, and nobody waits for the tables."""
+    """Ends the transaction: a run may be held for long, and no table is locked meanwhile."""
     with op.get_context().autocommit_block():
         op.execute("SET statement_timeout = 0")
+        # Compiling the query of each page takes longer than it saves.
+        op.execute("SET jit = off")
         try:
             _mark_told_by_the_map()
         finally:
+            op.execute("RESET jit")
             op.execute("RESET statement_timeout")
 
 
@@ -435,7 +488,14 @@ def _add_entry(
     mark = json.dumps({"data_areas": [_COLLEAGUES]})
     lacks = f"id = ANY(:ids) AND NOT coalesce({seen}, '{{}}') @> :mark"
     without = sa.text(f"SELECT id FROM {table} WHERE {lacks}")
-    old = f"coalesce({column}->'{at}', '{{}}')" if at else f"coalesce({column}, '{{}}')"
+
+    def as_object(value: str) -> str:
+        return (
+            f"CASE coalesce(jsonb_typeof({value}), 'null') WHEN 'object' THEN {value} "
+            f"WHEN 'null' THEN '{{}}' ELSE jsonb_build_object('was', {value}) END"
+        )
+
+    old = f"({as_object(f"{column}->'{at}'" if at else column)})"
     new = f"""{old} || jsonb_build_object(
             'data_areas', (
                 SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")
@@ -444,7 +504,7 @@ def _add_entry(
                     THEN {old}->'data_areas' ELSE '[]' END || to_jsonb(CAST(:entry AS text))
                 ) AS e))"""
     if at:
-        new = f"{column} || jsonb_build_object('{at}', {new})"
+        new = f"({as_object(column)}) || jsonb_build_object('{at}', {new})"
     add = sa.text(f"""
         UPDATE {table} SET {column} = {new}
         WHERE id IN (SELECT id FROM {table} WHERE {lacks} FOR UPDATE SKIP LOCKED)
@@ -455,15 +515,16 @@ def _add_entry(
         for start in range(0, len(ids), _BATCH):
             some = {"ids": ids[start : start + _BATCH], "mark": mark, "entry": _COLLEAGUES}
             done += bind.execute(add, some).rowcount
+        if time.monotonic() > until:
+            left = bind.execute(without, {"ids": ids, "mark": mark}).scalars()
+            return [f"{table} {id_}" for id_ in left]
         if done < len(ids):
-            if time.monotonic() > until:
-                left = bind.execute(without, {"ids": ids, "mark": mark}).scalars()
-                return [f"{table} {id_}" for id_ in left]
             time.sleep(1)
     return []
 
 
 def upgrade() -> None:
+    _mark_what_was_kept()
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("ALTER TABLE world_note ADD COLUMN IF NOT EXISTS shared_from text")
     op.execute("ALTER TABLE world_note DROP CONSTRAINT IF EXISTS ck_world_note_shared_from")
@@ -506,7 +567,6 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_world_event_stored ON world_event (tenant_id, stored_at, id)"
     )
-    _mark_what_was_kept()
 
 
 def downgrade() -> None:
