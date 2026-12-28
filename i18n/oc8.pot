@@ -215,6 +215,9 @@ msgstr ""
 msgid "{n} to {d}"
 msgstr ""
 
+msgid "{n} with something new"
+msgstr ""
+
 msgid "{name} ({n} of {all} can ask)"
 msgstr ""
 
@@ -485,6 +488,39 @@ msgstr ""
 msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
 msgstr ""
 
+msgid "a new appointment is added"
+msgstr ""
+
+msgid "a new company is added"
+msgstr ""
+
+msgid "a new document is added"
+msgstr ""
+
+msgid "a new invoice is added"
+msgstr ""
+
+msgid "a new order is added"
+msgstr ""
+
+msgid "a new person is added"
+msgstr ""
+
+msgid "a new product is added"
+msgstr ""
+
+msgid "a new project is added"
+msgstr ""
+
+msgid "a new sales opportunity is added"
+msgstr ""
+
+msgid "a new support ticket is added"
+msgstr ""
+
+msgid "a new task is added"
+msgstr ""
+
 msgid "A newer shipped version is available"
 msgstr ""
 
@@ -558,6 +594,12 @@ msgid "A system is switched off or restricted for this department."
 msgstr ""
 
 msgid "A system needs a login chosen for this agent first. Set it up under Connections."
+msgstr ""
+
+msgid "a task is cancelled"
+msgstr ""
+
+msgid "a task is completed"
 msgstr ""
 
 msgid "A template only — it ticks boxes now and is not stored. There is no inheritance."
@@ -1067,6 +1109,9 @@ msgstr ""
 msgid "Also update the {count} agents that use this skill"
 msgstr ""
 
+msgid "Also use my own login while I am away"
+msgstr ""
+
 msgid "Always (no condition)"
 msgstr ""
 
@@ -1143,6 +1188,21 @@ msgid "An endpoint either reads or modifies, not both:"
 msgstr ""
 
 msgid "An entry is at most {n} characters; that one was not added."
+msgstr ""
+
+msgid "an invoice is cancelled"
+msgstr ""
+
+msgid "an invoice is confirmed"
+msgstr ""
+
+msgid "an invoice is paid"
+msgstr ""
+
+msgid "an order is cancelled"
+msgstr ""
+
+msgid "an order is confirmed"
 msgstr ""
 
 msgid "Analytics"
@@ -1557,6 +1617,9 @@ msgid "At most {n} per hour"
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
+msgstr ""
+
+msgid "At this entry"
 msgstr ""
 
 msgid "At which entry?"
@@ -4028,7 +4091,16 @@ msgstr ""
 msgid "Enabling…"
 msgstr ""
 
+msgid "End"
+msgstr ""
+
 msgid "End schedule"
+msgstr ""
+
+msgid "End this watch?"
+msgstr ""
+
+msgid "Ended"
 msgstr ""
 
 msgid "Endpoint to test"
@@ -4925,6 +4997,9 @@ msgstr ""
 msgid "If that is right, take it over: oc8 reads once more, and whoever is missing there goes from here. Typed entries stay."
 msgstr ""
 
+msgid "If the entry is gone or you may no longer see it, your watch says the same in both cases:"
+msgstr ""
+
 msgid "If this archive was taken on a different oc8 instance, restoring it also replaces every member and role this company has with the source instance's — including your own membership. Because those rows carry sign-in identities from the source instance's own login provider, this can remove your own access to this company."
 msgstr ""
 
@@ -5144,6 +5219,15 @@ msgstr ""
 msgid "It is about to be read again."
 msgstr ""
 
+msgid "it is cancelled"
+msgstr ""
+
+msgid "it is completed"
+msgstr ""
+
+msgid "it is confirmed"
+msgstr ""
+
 msgid "it is incomplete or contradicts itself; change it or describe it differently."
 msgstr ""
 
@@ -5156,6 +5240,9 @@ msgstr ""
 msgid "It is not known whether the entry was saved. Please look in the list whether it is there."
 msgstr ""
 
+msgid "it is paid"
+msgstr ""
+
 msgid "It is then gone for everybody. This cannot be taken back."
 msgstr ""
 
@@ -5166,6 +5253,9 @@ msgid "it names a system or action this agent does not have."
 msgstr ""
 
 msgid "It takes effect when you publish this version."
+msgstr ""
+
+msgid "It then no longer starts the agent, and is gone from here."
 msgstr ""
 
 msgid "It then no longer uses the personal accounts of {name}."
@@ -5942,6 +6032,9 @@ msgstr ""
 msgid "My unsaved changes"
 msgstr ""
 
+msgid "My watches"
+msgstr ""
+
 msgid "My work"
 msgstr ""
 
@@ -6149,6 +6242,12 @@ msgstr ""
 msgid "newly opened"
 msgstr ""
 
+msgid "News at your watches"
+msgstr ""
+
+msgid "News can take about ten minutes to arrive. You are only told of what you may see then."
+msgstr ""
+
 msgid "Next"
 msgstr ""
 
@@ -6263,10 +6362,16 @@ msgstr ""
 msgid "No clear answer came back. Look at the notes of the entry whether your sentence is there before you share it again."
 msgstr ""
 
+msgid "No clear answer came back. Look under “My watches” in the company overview whether it is there before you try again."
+msgstr ""
+
 msgid "No clear answer came back. Look under Activity whether the run has started before you try again."
 msgstr ""
 
 msgid "No comparison"
+msgstr ""
+
+msgid "No condition"
 msgstr ""
 
 msgid "No connected data sources yet — create one first from the Sources tab, or skip this step."
@@ -6417,6 +6522,9 @@ msgid "No login set up yet"
 msgstr ""
 
 msgid "No login yet — connect one."
+msgstr ""
+
+msgid "No longer allow"
 msgstr ""
 
 msgid "No longer updated"
@@ -6881,6 +6989,9 @@ msgstr ""
 msgid "Nothing to fix"
 msgstr ""
 
+msgid "Nothing to show. What happens stands here for 30 days."
+msgstr ""
+
 msgid "Nothing under this filter. Your other departments still have work."
 msgstr ""
 
@@ -6969,6 +7080,9 @@ msgid "oc8 did not understand this. Please describe it differently, e.g. with th
 msgstr ""
 
 msgid "oc8 does not connect to this address: it cannot be found, or it is internal. The operator of oc8 can allow an internal address with OC8_OUTBOUND_ALLOWED_PRIVATE."
+msgstr ""
+
+msgid "oc8 is watching this now."
 msgstr ""
 
 msgid "oc8 keeps names, status, dates and a few details such as an email address or an amount. It does not keep notes, attachments or full texts. For the overview, oc8 only reads."
@@ -7118,6 +7232,9 @@ msgstr ""
 msgid "Only if (optional)"
 msgstr ""
 
+msgid "Only if it is open"
+msgstr ""
+
 msgid "Only if: {condition}"
 msgstr ""
 
@@ -7188,6 +7305,15 @@ msgid "Only visible to you"
 msgstr ""
 
 msgid "Only web searches, only for you, for this agent."
+msgstr ""
+
+msgid "Only while linked: {what}"
+msgstr ""
+
+msgid "Only while this is linked to it, or to its company, person or project (optional)"
+msgstr ""
+
+msgid "Only while this is linked to the entry (optional)"
 msgstr ""
 
 msgid "Only you and Oscar read what you write here."
@@ -7293,6 +7419,9 @@ msgid "Optional. Choose who this is in oc8. Others are not told."
 msgstr ""
 
 msgid "Options, separated by commas"
+msgstr ""
+
+msgid "or"
 msgstr ""
 
 msgid "Or answer freely …"
@@ -9452,6 +9581,9 @@ msgstr ""
 msgid "Solution proposal"
 msgstr ""
 
+msgid "Some things you may see only through your own login to a system. If you agree, oc8 looks there in your name, also at night. If not, you are not told of those things."
+msgstr ""
+
 msgid "Some tools are turned off for this department"
 msgstr ""
 
@@ -9501,6 +9633,9 @@ msgid "Something is missing in the login. Complete it under Connections."
 msgstr ""
 
 msgid "Something may still be missing here."
+msgstr ""
+
+msgid "Something new since {when}"
 msgstr ""
 
 msgid "Something went wrong"
@@ -9569,6 +9704,9 @@ msgstr ""
 msgid "Start after any of them"
 msgstr ""
 
+msgid "start an agent"
+msgstr ""
+
 msgid "Start data"
 msgstr ""
 
@@ -9579,6 +9717,9 @@ msgid "Start from"
 msgstr ""
 
 msgid "Start run"
+msgstr ""
+
+msgid "Start watching"
 msgstr ""
 
 msgid "Start with the tested version"
@@ -9606,6 +9747,9 @@ msgid "Starts"
 msgstr ""
 
 msgid "Starts after"
+msgstr ""
+
+msgid "Starts:"
 msgstr ""
 
 msgid "State"
@@ -9977,6 +10121,12 @@ msgstr ""
 msgid "Technical view"
 msgstr ""
 
+msgid "tell me"
+msgstr ""
+
+msgid "Tell me when …"
+msgstr ""
+
 msgid "Temperature"
 msgstr ""
 
@@ -10203,6 +10353,9 @@ msgid "The agent you chose can no longer be started. Choose another one."
 msgstr ""
 
 msgid "The agent's basic setting asks for approval for this kind of action."
+msgstr ""
+
+msgid "The agent's department can read this task. The agent only starts if both of you may see the entry."
 msgstr ""
 
 msgid "The agent's guardrails never allow this action."
@@ -10754,6 +10907,18 @@ msgstr ""
 msgid "The start value is a JSON list: [\"a\", \"b\"] or [{\"name\": \"a\"}]. 1 to 1000 items."
 msgstr ""
 
+msgid "the status changes"
+msgstr ""
+
+msgid "the status of a sales opportunity changes"
+msgstr ""
+
+msgid "the status of a support ticket changes"
+msgstr ""
+
+msgid "the status of a task changes"
+msgstr ""
+
 msgid "The status of an agent handoff changed."
 msgstr ""
 
@@ -10850,6 +11015,9 @@ msgstr ""
 msgid "then"
 msgstr ""
 
+msgid "Then …"
+msgstr ""
+
 msgid "Then only who manages the users sees this page. What was read from Microsoft is deleted. What was typed stays."
 msgstr ""
 
@@ -10863,6 +11031,9 @@ msgid "There is no agent you may start. Create one under Agents, or ask whoever 
 msgstr ""
 
 msgid "There is no answer right now. oc8 tries again by itself."
+msgstr ""
+
+msgid "There is no connection. Nothing was saved. Try again once it is back."
 msgstr ""
 
 msgid "There is no connection. Nothing was shared. Try again once it is back."
@@ -11609,6 +11780,9 @@ msgstr ""
 msgid "to hire an assistant, like any agent."
 msgstr ""
 
+msgid "To my watches"
+msgstr ""
+
 msgid "To the agents"
 msgstr ""
 
@@ -12302,6 +12476,12 @@ msgstr ""
 msgid "Was cancelled"
 msgstr ""
 
+msgid "Watch"
+msgstr ""
+
+msgid "Watch this list"
+msgstr ""
+
 msgid "We could not tell which account you signed in with. Please try again."
 msgstr ""
 
@@ -12425,6 +12605,9 @@ msgstr ""
 msgid "What every scheduled run is told to do. A scheduled run gets this task on its own, without the conversation you are reading — change it under Schedule on the Configuration tab."
 msgstr ""
 
+msgid "What happened"
+msgstr ""
+
 msgid "What happens if you agree"
 msgstr ""
 
@@ -12507,6 +12690,12 @@ msgid "What the template gives this agent"
 msgstr ""
 
 msgid "What this role is for"
+msgstr ""
+
+msgid "When …"
+msgstr ""
+
+msgid "When {this}"
 msgstr ""
 
 msgid "When a run is rejected, corrected or rated poorly, the agent draws a lesson from it and remembers it. Each agent's editors see its lessons on its Memory tab; each person sees Oscar's under Notes."
@@ -12809,6 +12998,9 @@ msgstr ""
 msgid "you"
 msgstr ""
 
+msgid "You already have as many watches as you can. End one of them first."
+msgstr ""
+
 msgid "You are editing the original text. Translations are not updated."
 msgstr ""
 
@@ -12819,6 +13011,12 @@ msgid "You are not allowed to do this."
 msgstr ""
 
 msgid "You are not assigned to a department"
+msgstr ""
+
+msgid "You are not watching anything yet. Open an entry or choose a list, then press “Watch”."
+msgstr ""
+
+msgid "You are then no longer told, and what it has found is gone from here."
 msgstr ""
 
 msgid "You can also type the field:"
@@ -13065,6 +13263,9 @@ msgid "Your own accounts that are no longer read"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."
+msgstr ""
+
+msgid "Your own login may be used for this while you are away."
 msgstr ""
 
 msgid "Your password"

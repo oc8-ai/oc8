@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CircleQuestionMark,
   DatabaseZap,
+  Eye,
   LayoutDashboard,
   Lightbulb,
   ShieldQuestionMark,
@@ -31,6 +32,7 @@ import {
   useNotifications,
   useUnreadCount,
 } from "@/lib/notifications-api";
+import { useReadWatchesAnew } from "@/lib/world-watch-api";
 
 const KIND_ICON = {
   "approval.created": ShieldQuestionMark,
@@ -52,6 +54,8 @@ const KIND_ICON = {
   "world.source_stopped": Unplug,
   // One of the person's own logins: links to their connections.
   "world.own_stopped": Unplug,
+  // Says only that something is new: links to the watch in the company overview.
+  "world.watch": Eye,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {
@@ -70,6 +74,7 @@ export function useOpenNotification(onDone?: () => void) {
   const t = useT();
   const navigate = useNavigate();
   const markRead = useMarkRead();
+  const readWatchesAnew = useReadWatchesAnew();
   return (n: Notification) => {
     if (!n.read) {
       markRead.mutate(n.id, {
@@ -84,6 +89,8 @@ export function useOpenNotification(onDone?: () => void) {
     }
     // Only an in-app path: never an absolute or protocol-relative URL.
     if (/^\/(?![/\\])/.test(n.link)) navigate({ href: n.link });
+    // The page it leads to may be the one that is open.
+    if (n.kind === "world.watch") readWatchesAnew();
     onDone?.();
   };
 }

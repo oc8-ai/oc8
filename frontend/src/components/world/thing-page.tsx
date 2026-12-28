@@ -2,7 +2,7 @@
 // below or beside. In one column on a phone, in the order of importance.
 import { useEffect, useRef, useState } from "react";
 import { Link, useCanGoBack, useRouter } from "@tanstack/react-router";
-import { ArrowLeft, Bot, RefreshCw } from "lucide-react";
+import { ArrowLeft, Bot, Eye, RefreshCw } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
@@ -30,6 +30,8 @@ import { NotesSection } from "./thing-notes";
 import { QueriesSection } from "./thing-queries";
 import { ReadersSection } from "./thing-readers";
 import { DetailsSection, HistorySection, LinkedSection, OpenSection } from "./thing-sections";
+import { WatchDialog } from "./watch-dialog";
+import { eventGroups } from "./watch-texts";
 import {
   heldUpText,
   inOrder,
@@ -49,7 +51,12 @@ export function ThingPage({ refId }: { refId: string }) {
         {(state) =>
           // Also open to who has only something of their own: no thing is theirs to see.
           state.on && isUuid(refId) ? (
-            <Loaded refId={refId} mayCorrect={state.mayCorrect} own={state.own} />
+            <Loaded
+              refId={refId}
+              mayCorrect={state.mayCorrect}
+              own={state.own}
+              kinds={state.kinds}
+            />
           ) : (
             <NothingHere />
           )
@@ -113,7 +120,18 @@ function NothingHere({
   );
 }
 
-function Loaded({ refId, mayCorrect, own }: { refId: string; mayCorrect: boolean; own: boolean }) {
+function Loaded({
+  refId,
+  mayCorrect,
+  own,
+  kinds,
+}: {
+  refId: string;
+  mayCorrect: boolean;
+  own: boolean;
+  /** Those the person may see. */
+  kinds: string[];
+}) {
   const t = useT();
   const query = useWorldThing(refId);
   // Also while it only waits to be read: there is no connection.
@@ -121,6 +139,9 @@ function Loaded({ refId, mayCorrect, own }: { refId: string; mayCorrect: boolean
   const correcting = useCorrecting(isReading);
   const mayStart = useMaySomewhere()("run:start");
   const [commissioning, setCommissioning] = useState(false);
+  const [watching, setWatching] = useState(false);
+  const target = query.data && ({ on: "thing", thing: query.data, refId } as const);
+  const canWatch = target !== undefined && eventGroups(target, kinds).length > 0;
   // Also when it was here a moment ago: what was read then is not theirs to see now.
   const gone = refusalCode(query.error) === "nothing_to_see";
   const failed = query.isError && !query.isFetching;
@@ -146,6 +167,7 @@ function Loaded({ refId, mayCorrect, own }: { refId: string; mayCorrect: boolean
             own={own}
             correcting={mayCorrect ? correcting : null}
             onCommission={mayStart ? () => setCommissioning(true) : null}
+            onWatch={canWatch ? () => setWatching(true) : null}
           />
         </>
       ) : (
@@ -153,8 +175,16 @@ function Loaded({ refId, mayCorrect, own }: { refId: string; mayCorrect: boolean
           {failed ? <LoadFailed onRetry={retry} /> : <LoadingLine text={heldUp ?? undefined} />}
         </Notice>
       )}
-      {/* Here, so that both outlive a thing that is read anew. */}
+      {/* Here, so that they outlive a thing that is read anew. */}
       <CommissionDialog refId={refId} open={commissioning} onOpenChange={setCommissioning} />
+      {target && canWatch && (
+        <WatchDialog
+          target={target}
+          kinds={kinds}
+          open={watching && !gone}
+          onOpenChange={setWatching}
+        />
+      )}
       {correcting.dialog}
     </>
   );
@@ -168,6 +198,7 @@ function Thing({
   own,
   correcting,
   onCommission,
+  onWatch,
 }: {
   thing: WorldThing;
   refId: string;
@@ -177,6 +208,7 @@ function Thing({
   own: boolean;
   correcting: ReturnType<typeof useCorrecting> | null;
   onCommission: (() => void) | null;
+  onWatch: (() => void) | null;
 }) {
   const { records } = thing;
   const kinds = inOrder([
@@ -186,7 +218,13 @@ function Thing({
     records.length > 1 || records.some((one) => one.facts.length > 0) || kinds.includes("person");
   return (
     <>
-      <Head thing={thing} refId={refId} isFetching={isFetching} onCommission={onCommission} />
+      <Head
+        thing={thing}
+        refId={refId}
+        isFetching={isFetching}
+        onCommission={onCommission}
+        onWatch={onWatch}
+      />
       <OpenSection thing={thing} />
       <div
         className={cn(
@@ -238,11 +276,13 @@ function Head({
   refId,
   isFetching,
   onCommission,
+  onWatch,
 }: {
   thing: WorldThing;
   refId: string;
   isFetching: boolean;
   onCommission: (() => void) | null;
+  onWatch: (() => void) | null;
 }) {
   const t = useT();
   const standing = useStanding();
@@ -313,6 +353,12 @@ function Head({
             <Button type="button" variant="outline" onClick={onCommission}>
               <Bot aria-hidden />
               {t("Commission an agent", "Agenten beauftragen")}
+            </Button>
+          )}
+          {onWatch && (
+            <Button type="button" variant="outline" onClick={onWatch}>
+              <Eye aria-hidden />
+              {t("Watch", "Beobachten")}
             </Button>
           )}
         </div>

@@ -40,6 +40,7 @@ export function NotificationSettings() {
       "Your own accounts that are no longer read",
       "Eigene Konten, die nicht mehr gelesen werden",
     ),
+    "world.watch": t("News at your watches", "Neues bei deinen Beobachtungen"),
   };
 
   const current = (kind: NotificationKind): NotificationSetting =>

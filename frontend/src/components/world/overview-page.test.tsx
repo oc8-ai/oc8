@@ -87,6 +87,7 @@ beforeEach(() => {
       return { ...state, directory };
     }
     if (path === "/world/sources") return sources;
+    if (path === "/world/watches") return [];
     if (path.startsWith("/i18n")) return { locales: [] };
     return answer(path);
   });
@@ -184,6 +185,12 @@ describe("the address", () => {
     expect(overviewSearch({ q: 4711 })).toEqual({ q: "4711" });
     expect(overviewSearch({ q: "a\0b" })).toEqual({ q: "ab" });
     expect(overviewSearch({ q: "x".repeat(500) }).q).toHaveLength(200);
+  });
+
+  it("keeps the watch a notice leads to, and nothing that is none", () => {
+    const watch = "00000000-0000-4000-8000-000000000011";
+    expect(overviewSearch({ watch })).toEqual({ watch });
+    expect(overviewSearch({ watch: "x" })).toEqual({});
   });
 
   it("takes one character where that is a whole name", () => {

@@ -580,6 +580,65 @@ test("sharing a sentence out of a mail fits the phone, also while an entry is se
   expect(await overflowing(tab)).toEqual([]);
 });
 
+const WATCHES = [
+  { on: { kind: "thing", record: WORLD_CARD, listKind: null }, state: "on", name: LONG },
+  { on: { kind: "list", record: null, listKind: "ticket" }, state: "on", name: null },
+  { on: { kind: "thing", record: null, listKind: null }, state: "nothing_found", name: null },
+].map((one, n) => ({
+  ...one,
+  id: `00000000-0000-4000-8000-00000000090${n}`,
+  events: ["created", "status_changed"].map((what) => ({ kind: "ticket", what })),
+  openOnly: n === 1,
+  link: { kind: "deal", open: true },
+  ownLogin: n === 0,
+  newSince: n === 0 ? MINUTES_AGO : null,
+  agent: n === 1 ? { id: AGENT_ID, name: LONG } : null,
+}));
+const mayStart = (): Record<string, Fixture> => {
+  const permissions = [...PERMISSIONS, "run:start"];
+  return {
+    ...pageFixtures(),
+    "/governance": {
+      ...(pageFixtures()["/governance"] as Record<string, unknown>),
+      permissions,
+      callerPermissions: permissions,
+    },
+  };
+};
+
+test("making a watch at an entry fits the phone, and its button can be reached", async ({
+  page: tab,
+}) => {
+  await signedInWithMockApi(tab, { ...mayStart(), "/agents/startable": [] });
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await tab.getByRole("button", { name: "Watch", exact: true }).click();
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: "a new support ticket is added" }).check();
+  await dialog.getByRole("radio", { name: "start an agent" }).check();
+  await expect(dialog.getByText(/There is no agent/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Start watching" }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Start watching" })).toBeInViewport();
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await overflowing(tab)).toEqual([]);
+});
+
+test("somebody's watches fit the phone", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, {
+    ...pageFixtures(),
+    "/world/watches": WATCHES,
+    "/world/watches/*/news": {
+      lines: WORLD_THING.history,
+      cursor: "c1",
+      silent: [LONG],
+      byOwnLogin: true,
+    },
+  });
+  await tab.goto(`/overview?watch=${WATCHES[0].id}`);
+  const watches = tab.getByRole("region", { name: "My watches" });
+  await expect(watches.getByRole("button", { name: "Load more" })).toBeVisible();
+  expect(await overflowing(tab)).toEqual([]);
+});
+
 /** What a system answers live: more columns than fit, with long values. */
 const WIDE_ANSWER = {
   system: "warenwirtschaft",

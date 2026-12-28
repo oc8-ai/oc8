@@ -3,12 +3,13 @@
 // searches, the best fit first.
 import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
-import { Lock } from "lucide-react";
+import { Eye, Lock } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
 import { DirectoryLink } from "@/components/directory/directory-link";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMay } from "@/lib/governance-hooks";
 import { useLang, useT } from "@/lib/i18n";
@@ -21,11 +22,13 @@ import {
   type WorldState,
 } from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
+import { MyWatches } from "./my-watches";
 import { NotOn, Notice, OverviewGate } from "./overview-gate";
 import type { OverviewSearch, OverviewTab } from "./overview-search";
 import { OwnDay } from "./own-day";
 import { SearchBox } from "./search-box";
 import { useStanding } from "./thing-parts";
+import { WatchDialog } from "./watch-dialog";
 import {
   canBeOpen,
   formatCount,
@@ -119,9 +122,13 @@ function Things({
   const switchable = kind === undefined || canBeOpen(kind);
   const onlyOpen = switchable && search.open === true;
   const [said, say] = useState<Said | null>(null);
+  const [watching, setWatching] = useState(false);
+  // Only what a list holds can be watched, not what a word finds.
+  const listed = word ? undefined : kind;
 
   return (
     <div className="space-y-4">
+      <MyWatches key={search.watch} led={search.watch} />
       <Panel className="space-y-3 p-4">
         <SearchBox word={word} onWord={(q) => onChange((now) => ({ ...now, q }))} />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -152,6 +159,12 @@ function Things({
               {t("Only open", "Nur offene")}
             </Chip>
           )}
+          {listed !== undefined && (
+            <Button type="button" variant="outline" size="sm" onClick={() => setWatching(true)}>
+              <Eye aria-hidden />
+              {t("Watch this list", "Diese Liste beobachten")}
+            </Button>
+          )}
         </div>
       </Panel>
       {word ? (
@@ -160,6 +173,15 @@ function Things({
         kind !== undefined && <Listed kind={kind} onlyOpen={onlyOpen} say={say} />
       )}
       <Results said={said} />
+      {listed !== undefined && (
+        <WatchDialog
+          key={`${listed} ${onlyOpen}`}
+          target={{ on: "list", listKind: listed, openOnly: onlyOpen }}
+          kinds={kinds}
+          open={watching}
+          onOpenChange={setWatching}
+        />
+      )}
     </div>
   );
 }
