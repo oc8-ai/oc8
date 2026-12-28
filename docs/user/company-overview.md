@@ -492,7 +492,9 @@ overdue or did *not* happen. Your own mails, appointments and chats cannot be wa
 overview, you find them through your notification settings and can still end them.
 
 In the web chat, Oscar can list your watches and prepare a new one or the end of one:
-he shows a card, and nothing starts or ends until you press the button on it.
+he shows a card, and nothing starts or ends until you press the button on it. A watch
+that uses your own login or starts an agent he cannot prepare: you make it on the page.
+In a messenger he only tells you what you watch and what can be watched.
 
 ### When you are told
 
@@ -529,8 +531,8 @@ name, also at night.
 Instead of telling you, a watch can start an agent with a task you write.
 
 - **Which agents:** those you may start and whose triggers you may manage. These are your
-  own personal agents, and for administrators and department managers those they look
-  after. Not Oscar, and no agent whose model runs on a subscription that only a person
+  own personal agents, and for administrators and department managers all agents except
+  other people's personal ones. You also need the right to open the overview. Not Oscar, and no agent whose model runs on a subscription that only a person
   may start.
 - **You need a role given to you in oc8 itself**, under [Users](ui/users.md). Rights that
   come only from your sign-in do not count, because nobody is signed in when the agent
@@ -539,14 +541,19 @@ Instead of telling you, a watch can start an agent with a task you write.
   count for this, not even with a tick. If the agent may not see it, it does not start: you
   get one notice, and the watch says that the agent finds nothing.
 - **Whoever may read the agent's runs reads your task in your own words**, and sees that
-  the agent was started. They are not told who watches, nor what.
+  the agent was started. The run does not say who watches. Whoever may read it and see
+  the entry as well can find the entry in what the agent did.
 - Several changes to one entry that wait together start it once. A watch starts it **at
   most ten times an hour**. More waits its turn, for a day at the longest.
 - What the agent changes does not start it again, and neither does what another agent does
-  that a watch started. While such an agent works, a start can wait for up to half an hour,
-  and what a person changes at the same entry just then may not start one either.
-- Your rights are asked again at every start. **If the agent is paused, or you may no longer
-  start it**, the watch says so. What happens meanwhile is not caught up.
+  that a watch started. While such an agent works, a start can wait for up to half an hour.
+  If a person changes the same entry within about five minutes of such an agent, oc8 can
+  take that for the agent's doing and start nothing.
+- Your rights are asked again at every start. **If the agent is paused, you may no longer
+  start it, or its model now runs on a subscription that only a person may start**, only
+  you are told, at the watch. What happens meanwhile is not caught up.
+- **If the agent is deleted, the watch ends**, and it stays ended when the agent is
+  restored. Make it anew then.
 
 ## The source behind a sentence
 
@@ -701,7 +708,7 @@ done, and employees' expenses appear as supplier invoices.
 | `world:correct` | Answering "same" or "different" | Administrators, department managers, heads of departments |
 | `world:manage` | Switching systems on and off | Administrators |
 | `member:manage` | Switching Who's who on and off, and its entries | Administrators |
-| `trigger:manage` with `run:start` | Letting a watch start an agent | Administrators, department managers for their agents, everybody for their own personal agents |
+| `trigger:manage` with `run:start` and `world:view` | Letting a watch start an agent | Administrators and department managers for all agents except other people's personal ones, everybody for their own personal agents |
 
 **A role you built yourself needs `world:view`.** Without it these people do not
 see the menu item, and agents cannot search the overview for them either. To

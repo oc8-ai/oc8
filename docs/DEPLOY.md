@@ -1174,16 +1174,22 @@ connections themselves.
   [Share a sentence](user/company-overview.md#share-a-sentence) and
   [Watch something](user/company-overview.md#watch-something). **One migration** (0201),
   no new environment variables, no changed capa, Helm chart 0.40.0.
-  - **Stop the workers first.** The migration marks what agents kept of colleagues'
-    words, so that it is not told to people from outside. A worker of 0.90.0 that still
-    runs goes on storing such things without the mark, and can hold rows the migration
-    needs.
+  - **Stop the app first, also the backend.** oc8 is away from then until the new
+    version has started, for everybody: plan a time for it. The migration marks what
+    agents kept of colleagues' words, so that it is not told to people from outside.
+    Whatever of 0.90.0 still runs, the backend as much as the workers, goes on storing
+    such things without the mark, and nothing marks them later. It can also hold rows
+    the migration needs. Back up the database once all of it has stopped.
     - **Compose:** `docker compose stop backend worker ingestion-worker scheduler`,
       then update as usual.
-    - **Helm** (release and namespace `oc8`): `kubectl -n oc8 scale --replicas=0
-      deploy/oc8-worker deploy/oc8-ingestion-worker deploy/oc8-scheduler`, wait until
-      these pods are gone, then `helm upgrade`. Check that all pods are back
-      afterwards, and scale up those that are not.
+    - **Helm** (release and namespace `oc8`):
+      1. `kubectl -n oc8 scale --replicas=0 deploy/oc8-backend deploy/oc8-worker
+         deploy/oc8-ingestion-worker deploy/oc8-scheduler`
+      2. Wait until these pods are gone.
+      3. `helm upgrade`. The new backend pod migrates before it starts, and the others
+         wait for it.
+      4. Check that all four are back with as many pods as before, and scale up those
+         that are not.
   - **What it locks:** first it changes tables. Until that is done nobody can write to
     `trigger`, `org_member` and `world_event`, nor read `world_event`, `world_note` and
     `credential`. With a million rows in `world_event` this took about 1.3 seconds; a
@@ -1216,7 +1222,7 @@ connections themselves.
       2. `docker compose run --rm migrate alembic downgrade 0200`
       3. Check out 0.90.0, then `docker compose up -d --build`
     - **Helm:**
-      1. Scale the workers to 0 as for the upgrade. The backend stays for now, as the
+      1. Scale the workers to 0 as for the upgrade, but not the backend: it stays for now, as the
          next command needs its pod, but nobody may reach it:
          `kubectl -n oc8 scale --replicas=0 deploy/oc8-caddy`, or with an Ingress
          instead of Caddy `kubectl -n oc8 delete ingress oc8` (`helm upgrade` makes it
