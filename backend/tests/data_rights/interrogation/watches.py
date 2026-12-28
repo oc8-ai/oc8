@@ -5,6 +5,7 @@ learns what they watch."""
 
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import json
 import uuid
@@ -244,7 +245,7 @@ async def _a_join(o: Org) -> None:
     chart = await drawn(o, "contacts", "support")
     await chart.second_database()
     await o.w.release(o.sales, "branch", {"contacts", "support"})
-    await chart.on("shop", of="odoo", target="a third place")
+    await chart.second_database("shop")
     here = await chart.ref("Solar21")
     between = await chart.secret("Solar 21", FIRM, system="shop")
     there = await chart.ref("Solar GmbH", system="branch")
@@ -347,6 +348,34 @@ async def _field(o: Org) -> None:
     await watches(o, "dora", "task", "task:done", **AWAY)
     async with nothing_comes(o, "dora"):
         await happens(chart, task, "done", params={"field": "state", "to": "1_done"})
+        await looks(o, chart=chart)
+
+
+@attempt("watches-only-open-ones-by-a-hidden-state", "dora", "watch-field", logins=[DORA])
+async def _open_alone(o: Org) -> None:
+    """She watches the open ones. Her login shows the task, and not whether it is open."""
+    chart = await drawn(o)
+    await watches(o, "dora", "task", "task:created", openOnly=True, **AWAY)
+    async with nothing_comes(o, "dora"):
+        task = await chart.ref("Roof", TASK, is_open=True)
+        (await chart.shows(DORA, task)).unknown_fields = {"state"}
+        await happens(chart, task)
+        await looks(o, chart=chart)
+
+
+@attempt("watches-a-condition-by-a-hidden-state", "dora", "watch-ways", logins=[DORA])
+async def _open_order(o: Org) -> None:
+    """The ticket and whose it is are released. Her login shows the order, and not that it is
+    open."""
+    chart = await drawn(o, "contacts", "support")
+    firm, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    order = await chart.ref("S1", ORDER, is_open=True)
+    for one in (ticket, order):
+        await chart.link(one, firm)
+    (await chart.shows(DORA, order)).unknown_fields = {"state"}
+    await watches(o, "dora", "ticket", **OPEN_ORDER, **AWAY)
+    async with nothing_comes(o, "dora"):
+        await happens(chart, ticket)
         await looks(o, chart=chart)
 
 
@@ -636,6 +665,28 @@ async def _when(o: Org) -> None:
     await o.get("dora", f"{WATCHES}/{watch}/news")
     if after[0] != after[1]:
         o.given_away.append(f"it comes later by a hidden one: {after}")
+
+
+@attempt("watches-when-many-hidden-ones-came-after", "dora", "watch-parts", logins=[DORA])
+async def _many_after(o: Org) -> None:
+    """More than are asked about at once, as after an import. Told of hers a turn later she
+    would know that there are."""
+    chart = await drawn(o)
+    hers, hidden = await chart.ref("T1", TICKET), await chart.secret("T2", TICKET)
+    await chart.shows(DORA, hers)
+    watch = await watches(o, "dora", "ticket", MOVED, **AWAY)
+    await happens(chart, hers, "status_changed")
+    await run.tick(o.tenant)
+    for _ in range(telling.HITS_AT_ONCE + 1):
+        await happens(chart, hidden, "status_changed")
+    await run.tick(o.tenant)
+    assert len(await waiting(o)) > telling.HITS_AT_ONCE + 1
+    await _came_before_the_last_turn(o)
+    o.begin()
+    await telling.tick(o.tenant)
+    await o.work()
+    if await told(o, "dora") != [watch]:
+        o.given_away.append("many hidden ones put off the one she sees")
 
 
 async def _came_before_the_last_turn(o: Org) -> None:
@@ -951,7 +1002,11 @@ async def _live(o: Org) -> None:
     await _maras(o)
     async with _listens(o, "mara"):
         await looks(o)
-    assert any(where.startswith("the socket") for where, _ in o.shown), o.shown
+    # That one is `watches-in-a-push-and-the-list-of-notices`.
+    o.pushes.clear()
+    heard = [text for where, text in o.shown if where.startswith("the socket")]
+    said = [ast.literal_eval(one)["data"] for one in heard]
+    assert o.opened or said == [{"kind": "world.watch"}], heard
 
 
 def _in_a_messenger(messenger: Messenger) -> None:

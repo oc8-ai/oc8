@@ -198,6 +198,10 @@ class Org:
         async def kept(key: str, *_a: Any, **_kw: Any) -> bytes:
             return self.files[key]
 
+        async def it_works(*_a: Any, **_kw: Any) -> None:
+            """The check of a login after a call was refused. Unanswered it would put in doubt
+            all that the login shows, and nobody would be told, whatever protects it."""
+
         async def pushed(sub: m.PushSubscription, payload: dict[str, Any]) -> None:
             who = next(who for who, member in self.people.items() if member == sub.member_id)
             self.pushes.append((who, json.dumps(payload)))
@@ -206,6 +210,7 @@ class Org:
         patch(get_settings(), "vapid_public_key", "test")
         patch(get_settings(), "vapid_private_key", "test")
         self._listen()
+        patch("oc8.world.fetch.test_credential", it_works)
         patch("oc8.notifications.push._send_one", pushed)
         patch("oc8.storage.s3.put_object", keep)
         patch("oc8.storage.s3.get_object", kept)

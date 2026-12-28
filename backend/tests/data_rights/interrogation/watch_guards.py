@@ -27,7 +27,8 @@ if TYPE_CHECKING:
 #: takes the place of one they see. `wide`: nor does a hidden record keep the matcher from
 #: what their page shows. `steps`: that nothing happened takes the same work as something
 #: hidden. `at-once`: one question for all that waits. `turn`: something hidden moves no time
-#: at which their login is used. `yes`: that login is used while they are away only if they
+#: at which their login is used. `parts`: and at that time all is asked about that waits, not
+#: the newest of it. `yes`: that login is used while they are away only if they
 #: said so. `refused`: and never again once it was refused. `words`: a notice says nothing of
 #: what it is. `whom`: and goes to who watches alone. `mine`: whose watches they are is said
 #: by who is signed in. `token`: the token of a run has none. `view`: without `world:view`
@@ -46,6 +47,7 @@ WatchGuard = Literal[
     "watch-steps",
     "watch-at-once",
     "watch-turn",
+    "watch-parts",
     "watch-yes",
     "watch-refused",
     "watch-words",
@@ -204,6 +206,18 @@ def without_turn(world: Org) -> None:
     world.monkeypatch.setattr(telling, "STORED_WITHIN", dt.timedelta(0))
 
 
+def without_parts(world: Org) -> None:
+    """One part of what waits at each of their times, and the rest at the next."""
+    from oc8.world.watch import telling
+
+    some = telling._some
+
+    async def one_part(look: Any, member_id: uuid.UUID, turn: dt.datetime | None) -> bool:
+        return await some(look, member_id, turn) and turn is None
+
+    world.monkeypatch.setattr(telling, "_some", one_part)
+
+
 def without_yes(world: Org) -> None:
     """Their login is there, so it is used."""
     from oc8.world.watch import telling
@@ -236,9 +250,10 @@ def without_refused(world: Org) -> None:
 
 
 def without_words(world: Org) -> None:
-    """The notice says what it is about."""
+    """The notice says what it is about, and so does what an open page hears."""
     from oc8.db.session import bind_member
     from oc8.notifications.service import notify
+    from oc8.realtime.bus import get_event_bus
 
     async def in_plain_words(db: Any, tenant_id: Any, member_id: Any, watch_id: Any) -> None:
         event, ref, hit = m.WorldEvent, m.WorldRef, m.WorldWatchHit
@@ -264,6 +279,10 @@ def without_words(world: Org) -> None:
             messenger_text=said,
             neutral_text=said,
             quiet_push=True,
+        )
+        heard = {"kind": "world.watch", "title": said}
+        await get_event_bus().publish_member_event(
+            tenant_id, [member_id], "notification.created", heard, source="notifications"
         )
 
     world.monkeypatch.setattr("oc8.world.watch.telling.on_watch_news", in_plain_words)
@@ -372,6 +391,7 @@ WATCH_SWITCHES: Final[dict[WatchGuard, Callable[[Org], None]]] = {
     "watch-steps": without_steps,
     "watch-at-once": without_at_once,
     "watch-turn": without_turn,
+    "watch-parts": without_parts,
     "watch-yes": without_yes,
     "watch-refused": without_refused,
     "watch-words": without_words,

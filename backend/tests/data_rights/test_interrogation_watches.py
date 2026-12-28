@@ -15,6 +15,9 @@ from tests.data_rights.interrogation.watches import (
     CALLED,
     HIDDEN,
     MOVED,
+    OPEN_ORDER,
+    ORDER,
+    TASK,
     TICKET,
     WATCHES,
     happens,
@@ -58,6 +61,63 @@ async def test_whoever_may_know_is_told(what: str, world: Org) -> None:
     assert [who for who, _ in world.pushes] == ["ben"]
     news = (await world.get("ben", f"{WATCHES}/{watch}/news")).json()
     assert [line["what"] for line in news["lines"]] == ["created"], news
+
+
+#: Where he never had the right to it: of which system what is needed besides.
+_NEVER_HAD = {
+    "another-department": ("branch", ["contacts"]),
+    "a-merged-record": ("branch", ["contacts", "support"]),
+    "a-private-person": ("odoo", ["accounting"]),
+    "a-join": ("shop", ["contacts"]),
+    "what-was-read-for-it": ("odoo", ["accounting"]),
+}
+
+
+@pytest.mark.parametrize("what", _NEVER_HAD)
+async def test_whoever_has_the_right_is_told(what: str, world: Org) -> None:
+    """The same, but that he has it."""
+    assert {*_KEPT_RIGHTS, *_NEVER_HAD} == HIDDEN.keys()
+    system, areas = _NEVER_HAD[what]
+    await world.w.release(world.sales, system, areas)
+    hides, _ = HIDDEN[what]
+    await hides(world)
+    assert len(await told(world, "ben")) == 1
+
+
+async def test_an_administrator_with_the_right_is_told(world: Org) -> None:
+    chart = await drawn(world, "contacts", "support")
+    watch = await watches(world, "adam", "ticket")
+    await happens(chart, await chart.ref("T1", TICKET))
+    await looks(world)
+    assert await told(world, "adam") == [watch]
+
+
+@pytest.mark.parametrize("what", ["done", "created"])
+async def test_whoever_reads_the_field_is_told(what: str, world: Org) -> None:
+    """That it is done, and with only open ones that it is open."""
+    chart = await drawn(world)
+    task = await chart.ref("Roof", TASK, is_open=what == "created")
+    shown = await chart.shows(DORA, task)
+    shown.records[TASK][0]["state"] = "1_done" if what == "done" else "01_in_progress"
+    is_open = {"openOnly": True} if what == "created" else {}
+    watch = await watches(world, "dora", "task", f"task:{what}", ownLogin=True, **is_open)
+    said = {"params": {"field": "state", "to": "1_done"}} if what == "done" else {}
+    await happens(chart, task, what, **said)
+    await looks(world, chart=chart)
+    assert await told(world, "dora") == [watch]
+
+
+async def test_whoever_reads_that_the_order_is_open_is_told(world: Org) -> None:
+    chart = await drawn(world, "contacts", "support")
+    firm, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    order = await chart.ref("S1", ORDER, is_open=True)
+    for one in (ticket, order):
+        await chart.link(one, firm)
+    await chart.shows(DORA, order)
+    watch = await watches(world, "dora", "ticket", **OPEN_ORDER, ownLogin=True)
+    await happens(chart, ticket)
+    await looks(world, chart=chart)
+    assert await told(world, "dora") == [watch]
 
 
 async def test_whoever_said_so_is_told_of_what_their_login_shows(world: Org) -> None:
