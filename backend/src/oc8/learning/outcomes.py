@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.temporary import in_temporary_chat
 from oc8.db.session import tenant_session
+from oc8.ids import uuid_or_none
 from oc8.learning import background
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT
 
@@ -84,14 +85,32 @@ _AGENT_ERRORS = (
 
 
 #: Signals whose detail is a colleague's words: the note of a rating, the reason of a
-#: refusal. A correction in the chat is of whoever asked; the rest nobody wrote.
+#: refusal. A correction in the chat may be of whoever asked; the rest nobody wrote.
 _BY_A_COLLEAGUE = frozenset({"feedback_down", "approval_rejected"})
 
 
-def say_colleagues_words(outcomes: Iterable[m.RunOutcome]) -> bool:
-    """Whether what is worded from `outcomes` is of a colleague's words
-    (`data_rights.touched.COLLEAGUES`)."""
-    return any(one.detail and one.kind in _BY_A_COLLEAGUE for one in outcomes)
+async def of_a_colleague(
+    db: AsyncSession, run: m.AgentRun, outcomes: Iterable[m.RunOutcome]
+) -> bool:
+    """Whether what is worded from the `outcomes` of `run` is of a colleague's words
+    (`data_rights.touched.COLLEAGUES`). A correction is, if somebody else wrote it than the
+    turn `run` answered: a colleague may write into a member's chat."""
+    from oc8.chat.told import turn_writer
+
+    said = [one for one in outcomes if one.detail]
+    if any(one.kind in _BY_A_COLLEAGUE for one in said):
+        return True
+    corrected = [one for one in said if one.kind == "chat_correction"]
+    if not corrected:
+        return False
+    context = run.context or {}
+    session_id = uuid_or_none(context.get("chat_session_id"))
+    session = await db.get(m.ChatSession, session_id) if session_id is not None else None
+    if session is None or session.tenant_id != run.tenant_id:
+        return True
+    writer = await turn_writer(db, context, session=session)
+    # One that names nobody is the member's.
+    return any((one.actor_member_id or session.member_id) != writer for one in corrected)
 
 
 def _trimmed(detail: str | None) -> str | None:

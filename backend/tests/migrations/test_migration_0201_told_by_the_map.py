@@ -99,9 +99,15 @@ class Kept:
         return self._add("memory_record", store_id=uuid.uuid4(), written_by=uuid.uuid4(), **values)
 
     def outcome(
-        self, run: uuid.UUID, lesson: uuid.UUID, kind: str = "feedback_down", detail: Any = None
+        self,
+        run: uuid.UUID,
+        lesson: uuid.UUID,
+        kind: str = "feedback_down",
+        detail: Any = None,
+        by: uuid.UUID | None = None,
     ) -> None:
         said = {"kind": kind, "detail": detail, "verdict": "bad", "agent_id": uuid.uuid4()}
+        said["actor_member_id"] = by
         self._add("run_outcome", run_id=run, lesson_record_id=lesson, **said)
 
     def file(self, run: uuid.UUID, mark: Any = None, owner: str = "agent_run") -> uuid.UUID:
@@ -144,6 +150,12 @@ class Kept:
     def batch(self, flow: uuid.UUID | None) -> uuid.UUID:
         of = {"agent_id": uuid.uuid4(), "created_by": uuid.uuid4(), "name": "a", "columns": "[]"}
         return self._add("agent_batch", flow_run_id=flow, token_cap=1, **of)
+
+    def chat(self, member: uuid.UUID) -> uuid.UUID:
+        return self._add("chat_session", member_id=member, agent_id=uuid.uuid4(), title="a")
+
+    def message(self, chat: uuid.UUID, by: uuid.UUID | None) -> uuid.UUID:
+        return self._add("chat_message", session_id=chat, role="user", author_member_id=by)
 
     def handoff(self, source: uuid.UUID | None, target: uuid.UUID, flow: Any = None) -> None:
         ids = ("handoff_type_id", "source_department_id", "target_department_id", "created_by")
@@ -202,6 +214,8 @@ def kept(pg_url: str) -> Iterator[Kept]:
             "approval_request",
             "handoff",
             "agent_batch",
+            "chat_message",
+            "chat_session",
             "run_outcome",
         ):
             conn.execute(sa.text(f"DELETE FROM {table} WHERE tenant_id = :t"), {"t": one.tenant})
@@ -296,6 +310,21 @@ def test_who_heard_it_from_such_a_run_is_marked_too(kept: Kept) -> None:
     assert kept.marked() == marked
 
 
+@pytest.mark.parametrize("written", ["{}", "file:{}", " file:{} ", "{{{}}}", "urn:uuid:{}"])
+@pytest.mark.parametrize("how", [str, lambda id_: str(id_).upper(), lambda id_: id_.hex])
+def test_an_id_a_call_names_is_known_however_it_is_written(
+    kept: Kept, written: str, how: Any
+) -> None:
+    """As the tools read it (`uuid.UUID`, `oc8.agent.run_files`)."""
+    looked = kept.run(read="world.read")
+    file = kept.file(looked)
+    calls = [{"arguments": {"files": [written.format(how(file))]}}]
+    told = kept.run(source="cron", toolCalls=calls)
+    kept.run(source="cron", toolCalls=[{"arguments": {"text": f"Not an id: {file} is a file"}}])
+    _mark(kept)
+    assert kept.marked() == {looked, file, told}
+
+
 def test_nor_does_it_leave_a_flow_or_a_conversation_out(kept: Kept) -> None:
     flow = kept.flow()
     early = kept.run(source="flow", __flow_run_root=flow)
@@ -376,12 +405,36 @@ def test_a_lesson_of_a_colleagues_words_is_marked(kept: Kept) -> None:
     for kind, detail in (
         ("feedback_down", None),
         ("feedback_down", " "),
-        ("chat_correction", "No"),
         ("run_failed", "No"),
     ):
         kept.outcome(run, kept.memory(run), kind, detail)
     _mark(kept)
     assert kept.marked() == {rated, refused, better}
+
+
+def test_a_correction_in_a_chat_is_marked_if_somebody_else_wrote_it(kept: Kept) -> None:
+    owner, other = uuid.uuid4(), uuid.uuid4()
+    chat = kept.chat(owner)
+    marked = set()
+    for author, by, strange in (
+        (None, owner, False),
+        (owner, None, False),
+        (owner, other, True),
+        (other, other, False),
+        (other, owner, True),
+    ):
+        run = kept.run(chat_session_id=chat, reply_to_message_id=kept.message(chat, author))
+        lesson = kept.memory(run)
+        kept.outcome(run, lesson, "chat_correction", "No, net", by)
+        marked |= {lesson} if strange else set()
+    # Work started from the chat says for whom.
+    run = kept.run(chat_session_id=chat, for_member=other)
+    kept.outcome(run, kept.memory(run), "chat_correction", "No, net", other)
+    # Nobody can tell any more whose turn it was.
+    gone = kept.memory(None)
+    kept.outcome(uuid.uuid4(), gone, "chat_correction", "No, net", owner)
+    _mark(kept)
+    assert kept.marked() == {*marked, gone}
 
 
 def test_a_flow_that_goes_on_tells_its_next_round(kept: Kept, pg_url: str) -> None:

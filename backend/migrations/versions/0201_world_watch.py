@@ -32,10 +32,10 @@ started from, but not what they were told: all of them get the entry. So do the 
 told directly why somebody decided so, whoever heard it from one of them along a link that is
 stored (`_told`), the flows any of them is of, as what comes next in a flow asks the flow, and
 the memories, lessons, files and board rows made in any of them, and lessons worded from a
-colleague's note on an answer or reason for a refusal. A few rows at a time, as in 0189, and
-what has the entry already is not written again. Rows that somebody holds are tried again for
-a while. If any are left, the migration fails when all others are done, as a stranger could
-be told what they hold. It can be run again.
+colleague's note on an answer, reason for a refusal or correction in somebody else's chat. A
+few rows at a time, as in 0189, and what has the entry already is not written again. Rows that
+somebody holds are tried again for a while. If any are left, the migration fails when all
+others are done, as a stranger could be told what they hold. It can be run again.
 
 No statistics on the tenant, as for the tables of the map (0195).
 
@@ -49,14 +49,13 @@ Revises: 0200
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import logging
+import math
 import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -177,19 +176,20 @@ _POLICIES = {
 }
 
 
-#: What each run says of itself. The context is unpacked once, not for each key. An id a call
-#: names is of anything, and of any organisation: a model wrote it.
+#: What each run says of itself, a page at a time: the whole would take several times what is
+#: kept of it. The context is unpacked once, not for each key. An id a call names is of
+#: anything, and of any organisation, and written as `uuid.UUID` takes it, a file's with
+#: `file:` too (`oc8.agent.run_files`): a model wrote it.
 _RUNS = r"""
-    SELECT r.id::text AS id, r.tenant_id, r.created_at, r.source, r.task_id,
-        CASE WHEN r.idempotency_key LIKE 'batch:%'
-            THEN split_part(r.idempotency_key, ':', 2) END AS batch,
+    SELECT r.id::text AS id, r.tenant_id, r.created_at,
         c->>'parent_run_id' AS parent, c->>'wake_of_run_id' AS wake_of,
         CASE r.source WHEN 'decision' THEN c->>'decision_of_run_id' END AS decision_of,
         c->>'chat_session_id' AS chat, c->>'__flow_run_root' AS flow,
         CASE jsonb_typeof(c->'conversation') WHEN 'object' THEN c->>'conversation' END AS talk,
         ARRAY(SELECT jsonb_path_query(c, '$.context_manifest[*].id') #>> '{}'
               UNION SELECT jsonb_path_query(c, '$.toolCalls[*].arguments.** ? (
-                  @.type() == "string" && @ like_regex "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                  @.type() == "string" && @ like_regex
+              "^\\s*([a-z_]+:)*[{]?[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}[}]?\\s*$" flag "i"
               )') #>> '{}') AS named,
         -- Only a run a person starts can be started from a thing (`oc8.world.given`).
         (r.source = 'manual' AND c->>'thing_given' = 'given') IS TRUE
@@ -197,16 +197,30 @@ _RUNS = r"""
         OR (c @? '$.resolved_tool_approvals[*] ? (
             @.decision == "reject" && (exists(@.edited_to) || @.reason like_regex "[^ ]"))') IS TRUE
             AS told
-    FROM agent_run r CROSS JOIN LATERAL (SELECT r.context || '{}' AS c OFFSET 0) AS unpacked
+    FROM (SELECT * FROM agent_run WHERE id > :after ORDER BY id LIMIT :page) AS r
+    CROSS JOIN LATERAL (SELECT r.context || '{}' AS c OFFSET 0) AS unpacked
+    ORDER BY r.id
 """
+_PAGE = 2000
 #: Runs of a flow that do not say so, as those from before they did (`__flow_run_root`): the
 #: stages it names (`oc8.data_rights.touched.named_runs`), and its items, by the batch.
 _OF_FLOWS = """
-    SELECT tenant_id, id::text AS flow, named #>> '{}' AS run, NULL AS batch FROM flow_run
+    SELECT tenant_id, id::text AS flow, named #>> '{}' AS run FROM flow_run
     CROSS JOIN LATERAL jsonb_path_query(context, '$.**.run_id') AS named
     UNION
-    SELECT tenant_id, flow_run_id::text, NULL, id::text FROM agent_batch
-    WHERE flow_run_id IS NOT NULL
+    SELECT b.tenant_id, b.flow_run_id::text, r.id::text FROM agent_batch b
+    JOIN agent_run r ON r.tenant_id = b.tenant_id AND r.idempotency_key LIKE 'batch:%'
+        AND split_part(r.idempotency_key, ':', 2) = b.id::text
+    WHERE b.flow_run_id IS NOT NULL
+"""
+#: The run that works on what was handed over, a run it was handed over by, and the flow.
+_HANDED = """
+    SELECT h.tenant_id, r.id::text AS run, by.id::text AS by, h.flow_run_id::text AS flow
+    FROM handoff h
+    JOIN agent_run r ON r.tenant_id = h.tenant_id AND r.task_id = h.target_task_id
+        AND r.source = 'handoff'
+    LEFT JOIN agent_run by ON by.tenant_id = h.tenant_id AND by.task_id = h.source_task_id
+        AND by.created_at <= r.created_at
 """
 #: Beside those that say so themselves: by the audit, and what a decision's run was made of.
 _TOLD_THEMSELVES = """
@@ -231,8 +245,9 @@ _NAMED = """
     SELECT id::text, tenant_id, payload->>'run_id', payload->>'flow_run_id' FROM approval_request
     WHERE id::text = ANY(:named)
 """
-#: And lessons worded from a colleague's note or reason, whatever their run was told
-#: (`oc8.learning.outcomes.say_colleagues_words`). One put in other words says which it was
+#: And lessons worded from a colleague's note or reason, or from a correction by somebody
+#: else than whose turn it was, whatever their run was told
+#: (`oc8.learning.outcomes.of_a_colleague`). One put in other words says which it was
 #: before (`oc8.learning.proposals`).
 _MEMORIES = """
     WITH RECURSIVE kept AS (
@@ -242,6 +257,17 @@ _MEMORIES = """
            OR id IN (SELECT lesson_record_id FROM run_outcome WHERE run_id = ANY(:runs)
                OR kind IN ('feedback_down', 'approval_rejected')
                   AND detail ~ '[^[:space:]]')
+           OR id IN (
+               SELECT o.lesson_record_id FROM run_outcome o
+               LEFT JOIN agent_run r ON r.id = o.run_id
+               LEFT JOIN chat_session s ON s.id::text = r.context->>'chat_session_id'
+               LEFT JOIN chat_message c ON c.id::text = r.context->>'reply_to_message_id'
+                   AND c.session_id = s.id
+               WHERE o.kind = 'chat_correction' AND o.lesson_record_id IS NOT NULL
+                 AND coalesce(o.actor_member_id, s.member_id)::text IS DISTINCT FROM coalesce(
+                     c.author_member_id::text,
+                     CASE WHEN c.id IS NULL THEN r.context->>'for_member' END,
+                     s.member_id::text))
         UNION
         SELECT n.id FROM memory_record n
         JOIN kept ON n.metadata->>'previous_record_id' = kept.id::text
@@ -256,115 +282,110 @@ _FLOWS = """
       ON f.tenant_id = place.tenant_id AND f.id::text = place.id
 """
 _BOARD_ROWS = "SELECT id FROM data_board_batch WHERE run_id = ANY(:runs)"
-_EVER = dt.datetime.min.replace(tzinfo=dt.UTC)
+
+
+def _bare(named: str) -> str:
+    try:
+        return str(uuid.UUID(named.strip().rpartition(":")[2]))
+    except ValueError:  # What is pinned may be called otherwise.
+        return named
 
 
 def _told() -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """The runs that were told a colleague's words, or may have been, and whoever heard it from
     one of them: as `oc8.data_rights.touched.inherit_areas` and `hand_up` pass on an entry. And
-    the flows that were, or that such a run is of. Of a
-    chat, a messenger conversation or a flow (a place) that is every run begun later. Rather one
-    too many: a run may have read the map after it handed something on."""
+    the flows that were, or that such a run is of. Of a chat, a messenger conversation or a
+    flow (a place) that is every run begun later. Rather one too many: a run may have read the
+    map after it handed something on."""
     bind = op.get_bind()
-    runs = {row.id: row for row in bind.execute(sa.text(_RUNS))}
-    #: By run or place: the runs it told, and the places all of whose runs it told.
-    tells: defaultdict[Any, set[str]] = defaultdict(set)
-    begins: defaultdict[Any, set[Any]] = defaultdict(set)
-    #: The runs of a place, and the places of a run.
-    of_place: defaultdict[Any, set[str]] = defaultdict(set)
-    places: defaultdict[str, set[Any]] = defaultdict(set)
+    #: Whose each run is, and when it began.
+    runs: dict[str, tuple[uuid.UUID, float]] = {}
+    tenants: dict[uuid.UUID, uuid.UUID] = {}
+    #: By the id of a run, or what a place is called: who hears of it.
+    hearers: defaultdict[str, list[str]] = defaultdict(list)
+    #: The places a run is of, and the flows that the end of a run or a flow started.
+    places: defaultdict[str, list[str]] = defaultdict(list)
+    begins: defaultdict[str, list[str]] = defaultdict(list)
+    #: Since when each has it: a run (its organisation is None here) or a place.
+    since: dict[tuple[uuid.UUID | None, str], float] = {}
+    waiting: deque[tuple[uuid.UUID | None, str]] = deque()
 
-    def goes_to(teller: str | None, run: Any) -> None:
-        if teller in runs and runs[teller].tenant_id == run.tenant_id:
-            tells[teller].add(run.id)
+    def hears(tenant: uuid.UUID | None, who: str, when: float) -> None:
+        if (tenant, who) not in since or when < since[tenant, who]:
+            since[tenant, who] = when
+            waiting.append((tenant, who))
 
-    named_by: defaultdict[tuple[uuid.UUID, str], list[Any]] = defaultdict(list)
-    by_task: defaultdict[Any, list[Any]] = defaultdict(list)
-    for run in runs.values():
-        for link in (run.parent, run.wake_of, run.decision_of):
-            goes_to(link, run)
-        if run.parent in runs:
-            goes_to(run.id, runs[run.parent])
-        for place in (run.chat, run.flow, run.talk):
-            if place:
-                of_place[run.tenant_id, place].add(run.id)
-                places[run.id].add((run.tenant_id, place))
-        for named in run.named:
-            goes_to(named, run)
-            of_place[run.tenant_id, named].add(run.id)
-            named_by[run.tenant_id, named].append(run)
-        by_task[run.tenant_id, run.task_id].append(run)
+    after = uuid.UUID(int=0)
+    while page := bind.execute(sa.text(_RUNS), {"after": after, "page": _PAGE}).all():
+        after = uuid.UUID(page[-1].id)
+        for run in page:
+            tenant = tenants.setdefault(run.tenant_id, run.tenant_id)
+            runs[run.id] = tenant, run.created_at.timestamp()
+            for link in (run.parent, run.wake_of, run.decision_of):
+                if link:
+                    hearers[link].append(run.id)
+            if run.parent:
+                hearers[run.id].append(run.parent)
+            for place in (run.chat, run.flow, run.talk):
+                if place:
+                    hearers[place].append(run.id)
+                    places[run.id].append(place)
+            for named in run.named:
+                hearers[_bare(named)].append(run.id)
+            if run.told:
+                hears(None, run.id, runs[run.id][1])
 
-    by_batch: defaultdict[Any, list[Any]] = defaultdict(list)
-    for run in runs.values():
-        by_batch[run.tenant_id, run.batch].append(run)
-    for tenant, flow, named, batch in bind.execute(sa.text(_OF_FLOWS)):
-        one = runs.get(named)
-        for run in by_batch.get((tenant, batch), ()) if batch else (one,):
-            if run is not None and run.tenant_id == tenant:
-                of_place[tenant, flow].add(run.id)
-                places[run.id].add((tenant, flow))
+    def of(tenant: uuid.UUID, run_id: str) -> bool:
+        return run_id in runs and runs[run_id][0] == tenant
 
-    ids = list({named for _tenant, named in named_by})
-    for one in bind.execute(sa.text(_NAMED), {"named": ids}):
-        for run in named_by.get((one.tenant_id, one.id), ()):
-            goes_to(one.run, run)
-            if one.flow:
-                of_place[one.tenant_id, one.flow].add(run.id)
-    handed = "SELECT tenant_id, source_task_id, target_task_id, flow_run_id::text FROM handoff"
-    for tenant, source, target, flow in bind.execute(sa.text(handed)):
-        for run in by_task.get((tenant, target), ()) if target is not None else ():
-            if run.source != "handoff":
-                continue
-            for teller in by_task.get((tenant, source), ()) if source is not None else ():
-                if teller.created_at <= run.created_at:
-                    goes_to(teller.id, run)
-            if flow:
-                of_place[tenant, flow].add(run.id)
+    for tenant, flow, run_id in bind.execute(sa.text(_OF_FLOWS)):
+        if of(tenant, run_id):
+            hearers[flow].append(run_id)
+            places[run_id].append(flow)
+    ids = [named for named in hearers if named not in runs]
+    for one in bind.execute(sa.text(_NAMED), {"named": ids}).all():
+        for run_id in [id_ for id_ in hearers[one.id] if of(one.tenant_id, id_)]:
+            for told_by in (one.run, one.flow):
+                if told_by:
+                    hearers[told_by].append(run_id)
+    for _tenant, run_id, by, flow in bind.execute(sa.text(_HANDED)):
+        for told_by in (by, flow):
+            if told_by:
+                hearers[told_by].append(run_id)
     # `oc8.collab.flow_finished`: what an ending started says so by its key.
     started = "SELECT tenant_id, id::text, trigger_key FROM flow_run WHERE trigger_key IS NOT NULL"
+    of_flow = {}
     for tenant, flow, key in bind.execute(sa.text(started)):
         kind, _, rest = key.partition(":")
-        by = rest.partition(":")[0]
-        if kind == "agent_run" and by in runs and runs[by].tenant_id == tenant:
-            begins[by].add((tenant, flow))
-        elif kind == "flow_run":
-            begins[tenant, by].add((tenant, flow))
-
-    #: Since when each has it. A place that turns out to have it earlier is looked at again.
-    since: dict[Any, dt.datetime] = {}
-    waiting: deque[Any] = deque()
-
-    def hears(who: Any, when: dt.datetime) -> None:
-        if who not in since or when < since[who]:
-            since[who] = when
-            waiting.append(who)
+        if kind in ("agent_run", "flow_run"):
+            begins[rest.partition(":")[0]].append(flow)
+            of_flow[flow] = tenant
 
     for (told,) in bind.execute(sa.text(_TOLD_THEMSELVES)):
         if told in runs:
-            hears(told, runs[told].created_at)
-    for run in runs.values():
-        if run.told:
-            hears(run.id, run.created_at)
+            hears(None, told, runs[told][1])
     for row in bind.execute(sa.text(_SENT_BACK)):
-        hears((row.tenant_id, row.flow), row.decided_at or _EVER)
+        hears(row.tenant_id, row.flow, row.decided_at.timestamp() if row.decided_at else -math.inf)
+    # A place that turns out to have it earlier is looked at again.
     while waiting:
-        who = waiting.popleft()
-        for run_id in tells[who]:
-            hears(run_id, runs[run_id].created_at)
-        for place in places[who] if who in runs else ():
-            hears(place, runs[who].created_at)
-        for place in begins[who]:
-            hears(place, _EVER)
-        for run_id in of_place[who]:
-            if runs[run_id].created_at >= since[who]:
-                hears(run_id, runs[run_id].created_at)
-    marked = [who for who in since if who not in runs]
+        place_of, who = waiting.popleft()
+        tenant = place_of or runs[who][0]
+        for run_id in hearers.get(who, ()):
+            # To a run named by another every time, in a place who came later.
+            if of(tenant, run_id) and (place_of is None or runs[run_id][1] >= since[place_of, who]):
+                hears(None, run_id, runs[run_id][1])
+        if place_of is None:
+            for place in places.get(who, ()):
+                hears(tenant, place, runs[who][1])
+        for flow in begins.get(who, ()):
+            if of_flow[flow] == tenant:
+                hears(tenant, flow, -math.inf)
+    marked = [(tenant, who) for tenant, who in since if tenant is not None]
     flows = bind.execute(
         sa.text(_FLOWS),
-        {"tenants": [tenant for tenant, _place in marked], "ids": [place for _t, place in marked]},
+        {"tenants": [tenant for tenant, _ in marked], "ids": [place for _, place in marked]},
     )
-    return [uuid.UUID(who) for who in since if who in runs], list(flows.scalars())
+    return [uuid.UUID(who) for tenant, who in since if tenant is None], list(flows.scalars())
 
 
 def _mark_what_was_kept() -> None:

@@ -105,18 +105,25 @@ async def test_a_lesson_is_compared_with_what_its_asker_could_recall(
 
 
 @pytest.mark.parametrize(
-    ("kind", "detail", "marked"),
+    ("kind", "detail", "by", "marked"),
     [
-        ("feedback_down", "The sums first, please", True),
-        ("approval_rejected", "The sums first, please", True),
-        ("feedback_down", None, False),
-        # The words of whoever asked, which the run has of them.
-        ("chat_correction", "The sums first, please", False),
-        ("run_failed", "McpToolError('No')", False),
+        ("feedback_down", "The sums first, please", "ben", True),
+        ("approval_rejected", "The sums first, please", "ben", True),
+        ("feedback_down", None, "ben", False),
+        # The words of whoever asked, which the run has of them, and of somebody else who
+        # may write into the chat.
+        ("chat_correction", "The sums first, please", "anna", False),
+        ("chat_correction", "The sums first, please", "ben", True),
+        ("run_failed", "McpToolError('No')", None, False),
     ],
 )
 async def test_a_lesson_of_a_colleagues_words_says_so(
-    office: Office, monkeypatch: pytest.MonkeyPatch, kind: Any, detail: str | None, marked: bool
+    office: Office,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Any,
+    detail: str | None,
+    by: str | None,
+    marked: bool,
 ) -> None:
     run_id, w = await office.asked_by(office.anna), office.world
     model = FakeComplete(answer(json.dumps({"lesson": LESSON, "reason": "Sums came late."})))
@@ -124,7 +131,7 @@ async def test_a_lesson_of_a_colleagues_words_says_so(
     async with w.app_session(w.tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
         run.state = "done"
-        actor = office.ben if kind != "run_failed" else None
+        actor = getattr(office, by) if by else None
         await write_signal(db, run, kind=kind, verdict="bad", detail=detail, actor_member_id=actor)
     async with w.app_session(w.tenant) as db:
         written = await reflect_on_run(db, run_id=run_id)
