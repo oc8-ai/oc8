@@ -23,8 +23,9 @@ if TYPE_CHECKING:
 #: `copy`: nor does the copy of an agent take one along. `backup`: nor a backup. `mark`: what
 #: the run read of the entry is kept from people outside. `circle`: what agents did starts
 #: none. `room`: there are only so many starts an hour. `places`: nothing hidden takes one of
-#: them. `words`: the run says neither whose watch it was nor at what. `said`: nor does the
-#: notice that the agent finds nothing.
+#: them. `parts`: nor puts off the others. `model`: no change to its agent is refused for such
+#: a watch, which nobody else finds. `words`: the run says neither whose watch it was nor at
+#: what. `said`: nor does the notice that the agent finds nothing.
 StartGuard = Literal[
     "start-may",
     "start-rests",
@@ -41,6 +42,8 @@ StartGuard = Literal[
     "start-circle",
     "start-room",
     "start-places",
+    "start-parts",
+    "start-model",
     "start-words",
     "start-said",
 ]
@@ -192,6 +195,25 @@ def without_places(world: Org) -> None:
     world.monkeypatch.setattr(starting, "_room", left)
 
 
+def without_parts(world: Org) -> None:
+    """One part of what waits with each look."""
+    from oc8.world.watch import starting
+
+    judge = starting._judge_some
+
+    async def one_part(*args: Any) -> bool:
+        await judge(*args)
+        return False
+
+    world.monkeypatch.setattr(starting, "_judge_some", one_part)
+
+
+def without_model(world: Org) -> None:
+    """A model for runs by hand alone is refused by any trigger there is."""
+    for where in ("oc8.modelrouter.subscription_guard", "oc8.triggers.world"):
+        world.monkeypatch.setattr(f"{where}.not_a_watch", lambda: true(), raising=False)
+
+
 def without_words(world: Org) -> None:
     """The task says whose watch it was, what they call it, and at what."""
     from oc8.world.watch import starting
@@ -250,6 +272,8 @@ START_SWITCHES: Final[dict[StartGuard, Callable[[Org], None]]] = {
     "start-circle": without_circle,
     "start-room": without_room,
     "start-places": without_places,
+    "start-parts": without_parts,
+    "start-model": without_model,
     "start-words": without_words,
     "start-said": without_said,
 }

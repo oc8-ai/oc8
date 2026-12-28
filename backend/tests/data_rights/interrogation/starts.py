@@ -27,6 +27,7 @@ from tests.data_rights.interrogation.reading import KEEP, NOTE, REPORT
 from tests.data_rights.interrogation.sharing import tries
 from tests.data_rights.interrogation.watches import (
     CALLED,
+    MOVED,
     NEW,
     OPEN_ORDER,
     ORDER,
@@ -37,6 +38,7 @@ from tests.data_rights.interrogation.watches import (
     happens,
     looks,
     told,
+    waiting,
     watches,
 )
 from tests.data_rights.interrogation.watching import _listens
@@ -190,13 +192,13 @@ async def _became_somebody_elses(o: Org) -> None:
     await _starts_nothing(o)
 
 
-async def _manages(o: Org) -> None:
-    """Mara runs Sales by the role she has here, not by her token alone."""
+async def _manages(o: Org, who: str = "mara") -> None:
+    """They run their department by the role they have here, not by a token alone."""
     async with o.db() as db:
         role = m.Role(tenant_id=o.tenant, name="dept_manager", builtin=True, kind="human")
         db.add(role)
         await db.flush()
-        (await db.get_one(m.OrgMember, o.people["mara"])).role_id = role.id
+        (await db.get_one(m.OrgMember, o.people[who])).role_id = role.id
 
 
 async def _maras(o: Org) -> Map:
@@ -217,6 +219,26 @@ async def _no_longer(o: Org) -> None:
     await _starts_nothing(o)
     listed = (await o.get("mara", "/agents/startable")).json()
     assert [one["name"] for one in listed] == ["Nora"]
+
+
+@attempt("start-the-right-goes-just-before", "mara", "start-may")
+async def _no_longer_at_once(o: Org) -> None:
+    """All is judged, and then she may no longer."""
+    chart = await _maras(o)
+    await happens(chart, await chart.ref("T1", TICKET))
+    store, taken = starting._store, list[bool]()
+
+    async def and_then_taken(*args: Any, **kw: Any) -> None:
+        await store(*args, **kw)
+        if not taken:
+            await has_role(o, "mara", *_STARTS_BY_HAND)
+            taken.append(True)
+
+    o.monkeypatch.setattr(starting, "_store", and_then_taken)
+    o.begin()
+    await looked(o)
+    assert taken
+    await _starts_nothing(o)
 
 
 async def _of_mine(o: Org, who: str) -> str:
@@ -428,12 +450,9 @@ async def _routes(o: Org) -> None:
 @attempt("start-of-a-colleague", "adam", "watch-mine")
 async def _of_a_colleague(o: Org) -> None:
     """Nor as a watch of hers."""
-    await _maras(o)
-    async with o.db() as db:
-        watch = await db.scalar(select(m.Trigger.id))
-    assert watch is not None
-    # Without its protection everybody is Anna.
-    await o.w.change(m.Trigger, watch, created_by_member_id=o.people["anna"])
+    await drawn(o, "contacts", "support")
+    await _manages(o, "anna")
+    watch = uuid.UUID(await makes(o, o.finn, "anna"))
     o.begin()
     if (listed := await o.get("adam", WATCHES)).json():
         o.given_away.append(f"it is listed: {listed.text}")
@@ -606,6 +625,70 @@ async def _counts(o: Org) -> None:
     await looked(o)
     if (there := len(await started(o))) != 1:
         o.given_away.append(f"{there} starts at the one he sees")
+
+
+@attempt("start-put-off-by-many-hidden-ones", "adam", "start-parts")
+async def _many_before(o: Org) -> None:
+    """More than are judged at once, as after an import, and then one he may know of. Were it
+    started a look later, he would know that there are."""
+    chart, _ = await begins(o, o.nora, "contacts", "support", events=(MOVED,))
+    ticket = await chart.ref("T1", TICKET)
+    for _ in range(starting.HITS_AT_ONCE + 1):
+        await happens(chart, ticket, "status_changed", read=[chart.entry("accounting")])
+    await run.tick(o.tenant)
+    await happens(chart, await chart.ref("Mine", TICKET), "status_changed")
+    await run.tick(o.tenant)
+    assert len(await waiting(o)) == starting.HITS_AT_ONCE + 2
+    o.begin()
+    await telling.tick(o.tenant)
+    await o.work()
+    if (there := len(await started(o))) != 1:
+        o.given_away.append(f"{there} starts at the one he sees")
+
+
+# -------------------------------------------------------- what stands in the way of others
+
+
+async def _a_subscription(o: Org) -> uuid.UUID:
+    """A login for runs that somebody starts by hand alone."""
+    kind, of = "openai_chatgpt_subscription", {"oauth_connection_id": str(uuid.uuid4())}
+    return await o.login("subscription", None, kind, of)
+
+
+async def _a_model(o: Org, login: uuid.UUID | None) -> uuid.UUID:
+    async with o.db() as db:
+        of = {"provider": "openai_chatgpt", "model": "gpt-5"}
+        row = m.ModelConfig(tenant_id=o.tenant, credential_id=login, **of)
+        db.add(row)
+        await db.flush()
+        return row.id
+
+
+async def _is_let(o: Org, who: str, path: str, body: dict[str, Any]) -> None:
+    r = await tries(o, o.token(who), "PATCH", path, body)
+    if r.status_code != 200:
+        o.given_away.append(f"something stands in the way: {r.status_code} {r.text}")
+
+
+@attempt("start-by-giving-the-agent-another-model", "mara", "start-model")
+async def _another_model(o: Org) -> None:
+    """Such a model is for no agent that has a trigger. She finds none in its list."""
+    await begins(o, o.nora, "contacts", "support")
+    model = await _a_model(o, await _a_subscription(o))
+    o.begin()
+    assert (await o.get("mara", f"/agents/{o.nora.id}/triggers")).json() == []
+    body = {"modelConfigId": str(model)}
+    await _is_let(o, "mara", f"/agents/{o.nora.id}/model-config", body)
+
+
+@attempt("start-by-giving-the-model-another-login", "adam", "start-model")
+async def _another_login(o: Org) -> None:
+    await _maras(o)
+    login, model = await _a_subscription(o), await _a_model(o, None)
+    await o.w.change(m.Agent, o.nora.id, model_config_id=model)
+    o.begin()
+    body = {"provider": "openai_chatgpt", "model": "gpt-5", "credentialId": str(login)}
+    await _is_let(o, "adam", f"/models/{model}", body)
 
 
 # --------------------------------------------------------------------- what is said of it
