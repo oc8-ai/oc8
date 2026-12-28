@@ -421,11 +421,12 @@ async def test_it_is_started_by_nothing_but_the_watch(o: Org) -> None:
 async def test_what_the_agent_did_itself_does_not_start_it(o: Org) -> None:
     chart = await _chart(o)
     await _made(o, o.nora)
+    noras, finns = await _run_of(o, o.nora), await _run_of(o, o.finn)
     by_nora, by_finn, by_a_person = [await _happens(chart, name) for name in ("T1", "T2", "T3")]
-    await _touch(o, chart, by_nora, await _run_of(o, o.nora), "created")
+    await _touch(o, chart, by_nora, noras, "created")
     # Finn was not started by a watch, and that somebody read it changes nothing.
-    await _touch(o, chart, by_finn, await _run_of(o, o.finn), "created")
-    await _touch(o, chart, by_a_person, await _run_of(o, o.nora), "read")
+    await _touch(o, chart, by_finn, finns, "created")
+    await _touch(o, chart, by_a_person, noras, "read")
     await _looks(o)
     assert sorted(await _things(o)) == sorted([str(by_finn), str(by_a_person)])
 
@@ -433,10 +434,10 @@ async def test_what_the_agent_did_itself_does_not_start_it(o: Org) -> None:
 async def test_what_was_handed_on_by_the_agent_is_its_own_doing(o: Org) -> None:
     chart = await _chart(o)
     await _made(o, o.nora)
-    ticket = await _happens(chart)
     parent = await _run_of(o, o.nora)
     context = {"task": "x", "parent_run_id": str(parent)}
     child = await _run_of(o, o.finn, source="delegation", context=context)
+    ticket = await _happens(chart)
     await _touch(o, chart, ticket, child, "created")
     await _looks(o)
     assert await _things(o) == []
@@ -445,7 +446,6 @@ async def test_what_was_handed_on_by_the_agent_is_its_own_doing(o: Org) -> None:
 async def test_what_was_handed_over_by_the_agent_is_its_own_doing(o: Org) -> None:
     chart = await _chart(o)
     await _made(o, o.nora)
-    ticket = await _happens(chart)
     async with o.db() as db:
         tasks = [
             m.Task(
@@ -472,24 +472,116 @@ async def test_what_was_handed_over_by_the_agent_is_its_own_doing(o: Org) -> Non
         ids = [task.id for task in tasks]
     await _run_of(o, o.nora, task_id=ids[0])
     run = await _run_of(o, o.finn, source="handoff", task_id=ids[1])
+    ticket = await _happens(chart)
     await _touch(o, chart, ticket, run, "created")
     await _looks(o)
     assert await _things(o) == []
 
 
-async def test_two_agents_do_not_start_each_other(o: Org) -> None:
+@pytest.mark.parametrize("how_many", [2, 3])
+async def test_agents_do_not_start_each_other(o: Org, how_many: int) -> None:
     chart = await _chart(o)
-    for agent in (o.nora, o.finn):
+    agents = [o.nora, o.finn, await o.agent("Mia", o.sales)][:how_many]
+    for agent in agents:
         await _made(o, agent)
     first = await _happens(chart)
     await _looks(o)
     runs = await _runs(o)
-    assert sorted(run.agent_id for run in runs) == sorted([o.nora.id, o.finn.id])
+    assert sorted(run.agent_id for run in runs) == sorted(agent.id for agent in agents)
     await o.work()
     for run in runs:
         await _touch(o, chart, await _happens(chart, f"by {run.id}"), run.id, "created")
     await _looks(o)
-    assert await _things(o) == [str(first)] * 2
+    assert await _things(o) == [str(first)] * how_many
+
+
+CHANGED = {"kind": "ticket", "what": "status_changed"}
+
+
+async def _changes(chart: Map, ref: uuid.UUID, **ago: float) -> None:
+    await chart.event(ref, "status_changed", at=dt.datetime.now(dt.UTC) - dt.timedelta(**ago))
+
+
+@pytest.mark.parametrize("agent_was_first", [True, False])
+async def test_what_a_person_does_near_the_agents_work_starts_it(
+    o: Org, agent_was_first: bool
+) -> None:
+    """A change of the agent accounts for the event next to it and no other."""
+    chart = await _chart(o)
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
+    await _made(o, o.nora, events=[CHANGED])
+    run = await _run_of(o, o.nora)
+    agents, persons = ({"minutes": 4}, {"minutes": 2})[:: 1 if agent_was_first else -1]
+    await _touch(o, chart, ticket, run, **agents)
+    await _changes(chart, ticket, **agents)
+    await _looks(o)
+    assert await _things(o) == []
+    await _changes(chart, ticket, **persons)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+
+
+async def test_what_was_stored_before_the_agent_began_is_not_its_doing(o: Org) -> None:
+    chart = await _chart(o)
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
+    await _made(o, o.nora, events=[CHANGED])
+    await _changes(chart, ticket)
+    run = await _run_of(o, o.nora)
+    await _touch(o, chart, ticket, run)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+    # Nor does its change count for that one, though its own is told of much later.
+    await _change(
+        o, m.WorldTouch, (await _touches(o))[0].id, at=func.now() - dt.timedelta(minutes=1)
+    )
+    await _changes(chart, ticket, minutes=-3)
+    await _looks(o)
+    assert await _things(o) == [str(ticket)]
+
+
+@pytest.mark.parametrize("action", ["changed", "created"])
+async def test_only_who_made_an_entry_is_why_it_is_new(o: Org, action: str) -> None:
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    run = await _run_of(o, o.nora)
+    ticket = await _happens(chart)
+    await _touch(o, chart, ticket, run, action)
+    await _looks(o)
+    assert await _things(o) == ([] if action == "created" else [str(ticket)])
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{}, {"entity": "sale.order"}, {"target": "elsewhere"}, {"connection": True}, {"late": 6}],
+    ids=lambda other: next(iter(other), "same"),
+)
+async def test_a_change_of_something_else_does_not_count(o: Org, other: dict[str, Any]) -> None:
+    """Of an entry with the same id, in another system, or at another time."""
+    chart = await _chart(o)
+    ticket = await chart.ref("T1", "helpdesk.ticket", is_open=True)
+    await _made(o, o.nora, events=[CHANGED])
+    await _touch(o, chart, ticket, await _run_of(o, o.nora))
+    [touch] = await _touches(o)
+    fields = {name: value for name, value in other.items() if name in ("entity", "target")}
+    if "connection" in other:
+        async with o.db() as db:
+            was = await db.get_one(m.McpConnection, touch.connection_id)
+            more = m.McpConnection(
+                tenant_id=o.tenant, name="other", server_url=was.server_url, config=dict(was.config)
+            )
+            db.add(more)
+            await db.flush()
+            fields["connection_id"] = more.id
+    if fields:
+        await _change(o, m.WorldTouch, touch.id, **fields)
+    await _changes(chart, ticket, minutes=-other.get("late", 0))
+    await _looks(o)
+    assert await _things(o) == ([str(ticket)] if other else [])
+
+
+async def _touches(o: Org) -> list[m.WorldTouch]:
+    async with o.db() as db:
+        return list(await db.scalars(select(m.WorldTouch)))
 
 
 async def test_an_agent_at_work_is_waited_for(o: Org, monkeypatch: pytest.MonkeyPatch) -> None:

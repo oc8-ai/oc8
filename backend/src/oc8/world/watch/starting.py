@@ -12,8 +12,9 @@ fitted somebody's watch, and reads the task in its maker's words. Not what it wa
 watches.
 
 What agents did after such a start starts none: neither the agent itself again, nor two each
-other. A run is known by the record it touched and the time, so in doubt a change that a
-person made right then does not start one either."""
+other. A run is known by the record it touched and the time (`touches.runs_behind`). In doubt
+nothing is started: a person's change goes unnoticed if it was the nearest to one an agent
+made within the interval a source is read in, as where the agent changed what makes no news."""
 
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from oc8.triggers.scheduler import fire_trigger
 from oc8.triggers.world import FINDS_NOTHING, is_watch
 from oc8.world.given import THING_KEY
 from oc8.world.sight import SeenRef, world_sight
-from oc8.world.touches import touching_runs, with_all_behind
+from oc8.world.touches import runs_behind, with_all_behind
 from oc8.world.watch import store
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
 from oc8.world.watch.whom import why_not
@@ -65,7 +66,6 @@ class _Waiting:
     id: uuid.UUID
     event_id: uuid.UUID
     ref_id: uuid.UUID
-    happened_at: dt.datetime
     stored_at: dt.datetime
     created_at: dt.datetime
 
@@ -169,7 +169,7 @@ async def _waiting(
     """The oldest first."""
     hit, event = m.WorldWatchHit, m.WorldEvent
     rows = await db.execute(
-        select(hit.id, event.id, event.ref_id, event.happened_at, event.stored_at, hit.created_at)
+        select(hit.id, event.id, event.ref_id, event.stored_at, hit.created_at)
         .join(event, event.id == hit.event_id)
         .where(hit.trigger_id == trigger_id, hit.told_at.is_(None))
         .where(hit.id > after if after is not None else true())
@@ -226,7 +226,7 @@ async def _judged(
 
 
 async def _is_of_agents(db: AsyncSession, one: _Waiting, agent_id: uuid.UUID) -> bool:
-    for run in await touching_runs(db, one.ref_id, one.happened_at):
+    for run in await runs_behind(db, one.event_id):
         if await _is_in_the_circle(db, run, agent_id):
             return True
     return False
