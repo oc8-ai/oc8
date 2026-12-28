@@ -711,10 +711,16 @@ async def _holders(db: AsyncSession, tenant_id: uuid.UUID, permission: str) -> l
         .where(m.OrgMember.tenant_id == tenant_id, m.OrgMember.deleted_at.is_(None))
         .order_by(m.OrgMember.id)
     )
+    # Of a member it hangs on their role alone, assigned or else of the token
+    # (`authority_for_member`), so each is asked about once.
+    holds: dict[uuid.UUID | str | None, bool] = {}
     found = []
     for member in list(members):
-        authority = await authority_for_member(db, member, token_role=member.last_token_role)
-        if permission in authority.tenant_wide:
+        role = member.role_id or member.last_token_role
+        if role not in holds:
+            authority = await authority_for_member(db, member, token_role=member.last_token_role)
+            holds[role] = permission in authority.tenant_wide
+        if holds[role]:
             found.append(member.id)
     return found
 
