@@ -3,22 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.authz.scope import subject_uuid_for
-from oc8.directory import source
+from oc8.directory import source, sync
 from oc8.directory.hiding import entry_key, hide
-from oc8.notifications import delivery, events
-from oc8.realtime import emit
+from oc8.notifications import delivery, events, service
+from oc8.world.own.contract import ScopeMissing
 from oc8.world.sources import login_edited
 from tests.backup.test_oscar_chats_stay_out import _export
 from tests.directory.test_source import (
+    MINUTE,
     _accept,
     _admin,
     _many,
@@ -31,12 +33,13 @@ from tests.directory.there import DAY, NOW, Fetching
 pytestmark = pytest.mark.asyncio
 
 KIND = "directory.changed_over"
+HOUR = dt.timedelta(hours=1)
 ELSEWHERE = "22222222-2222-4222-8222-222222222222"
 
 
-async def _settled() -> None:
-    while emit._after_commit_tasks:
-        await asyncio.gather(*list(emit._after_commit_tasks))
+async def _delivered() -> None:
+    while service._background_tasks:
+        await asyncio.gather(*list(service._background_tasks))
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +51,7 @@ async def sent(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[dict[str, 
 
     monkeypatch.setattr(delivery, "deliver", deliver)
     yield calls
-    await _settled()
+    await _delivered()
 
 
 @pytest.fixture
@@ -66,9 +69,17 @@ async def _hide_somebody(one: Fetching) -> None:
         await hide(db, one.acme.tenant, entry_key("microsoft", "gone"))
 
 
-async def _told(one: Fetching) -> list[m.MemberNotification]:
-    """What was told since it was last looked, which is read then."""
-    await _settled()
+async def _changed_at(one: Fetching) -> dt.datetime | None:
+    async with one.acme.app_session(one.acme.tenant) as db:
+        found: dt.datetime | None = await db.scalar(select(m.DirectoryChangedOver.changed_at))
+        return found
+
+
+async def _told(one: Fetching, *, after: dt.timedelta = HOUR) -> list[m.MemberNotification]:
+    """What the scheduler tells so long after the change, which is read then."""
+    changed = await _changed_at(one)
+    await sync.tell_changed_over(one.acme.tenant, now=(changed or NOW) + after)
+    await _delivered()
     async with one.acme.app_session(one.acme.tenant) as db:
         row = m.MemberNotification
         rows = list(await db.scalars(select(row).where(row.read_at.is_(None))))
@@ -125,6 +136,7 @@ async def test_who_manages_the_members_is_told_once(
     [told] = await _told(fetching)
     assert (told.kind, told.member_id, told.link) == (KIND, admin, "/directory")
     assert [(one["kind"], one["member_ids"]) for one in sent] == [(KIND, [admin])]
+    assert await _told(fetching) == [] and await _changed_at(fetching) is None
     # Neither how many nor who.
     said = str((told.title, told.body))
     assert not any(one.isdigit() for one in said) and "Person 0" not in said
@@ -177,26 +189,127 @@ async def test_a_change_that_was_taken_back_tells_nobody(
     assert await _told(fetching) == []
 
 
-async def test_nobody_waits_until_all_members_were_looked_at(
-    fetching: Fetching, admin: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+async def test_one_notice_once_the_new_list_is_there(
+    fetching: Fetching, admin: uuid.UUID, sent: list[dict[str, Any]]
 ) -> None:
-    """Each is looked at on their own, which takes long with 20,000."""
     fetching.there.people_ = _many(3)
     await fetching.read()
     await _hide_somebody(fetching)
-    looking, go_on, holders = asyncio.Event(), asyncio.Event(), events._holders
+    await _lead_elsewhere(fetching, say=True)
+    during: list[Any] = []
+
+    async def before(n: int) -> None:
+        during.append(await _told(fetching, after=MINUTE))
+
+    fetching.there.before = before
+    assert await _told(fetching, after=MINUTE) == []
+    assert await fetching.read(NOW + MINUTE) == "ready"
+    assert during and not any(during)
+    assert len(await _told(fetching, after=MINUTE)) == 1
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("how", ["failed", "needs_consent"])
+async def test_it_does_not_wait_for_ever(fetching: Fetching, admin: uuid.UUID, how: str) -> None:
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    await _hide_somebody(fetching)
+    await _lead_elsewhere(fetching, say=True)
+    fetching.there.fail(RuntimeError() if how == "failed" else ScopeMissing())
+    assert await fetching.read() == how
+    if how == "failed":
+        assert await _told(fetching, after=HOUR - MINUTE) == []
+        assert len(await _told(fetching, after=HOUR)) == 1
+    else:
+        # Not read before somebody consents.
+        assert len(await _told(fetching, after=MINUTE)) == 1
+
+
+async def test_nobody_is_told_once_nobody_is_hidden_any_more(
+    fetching: Fetching, admin: uuid.UUID
+) -> None:
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    async with fetching.acme.app_session(fetching.acme.tenant) as db:
+        await db.execute(delete(m.DirectoryHidden))
+    assert await _changed_at(fetching) is not None
+    assert await _told(fetching) == [] and await _changed_at(fetching) is None
+
+
+async def test_what_breaks_off_is_told_the_next_time(
+    fetching: Fetching, admin: uuid.UUID, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError
+
+    with monkeypatch.context() as patched:
+        patched.setattr(events, "notify", broken)
+        with pytest.raises(RuntimeError):
+            await _told(fetching)
+    assert await _changed_at(fetching) is not None
+    assert len(await _told(fetching)) == len(sent) == 1
+
+
+async def test_it_changes_again_while_is_looked_who_to_tell(
+    fetching: Fetching, admin: uuid.UUID, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    """Each member is looked at on their own, which takes long with 20,000. Nobody who
+    changes the list waits for that."""
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    holders = events._holders
 
     async def slow(*asked: Any) -> list[uuid.UUID]:
-        looking.set()
-        await go_on.wait()
+        async with asyncio.timeout(20):
+            await _switch(fetching, False)
         return await holders(*asked)
 
-    monkeypatch.setattr(events, "_holders", slow)
-    async with asyncio.timeout(20):
-        await _switch(fetching, False)
-        await looking.wait()
-        # Neither is anything of the directory held meanwhile.
-        await _switch(fetching, True)
-        assert await fetching.read(NOW + DAY) == "ready"
-        go_on.set()
-        assert {one.kind for one in await _told(fetching)} == {KIND}
+    with monkeypatch.context() as patched:
+        patched.setattr(events, "_holders", slow)
+        assert await _told(fetching) == []
+    assert await _changed_at(fetching) is not None
+    assert len(await _told(fetching)) == len(sent) == 1
+
+
+async def test_two_who_tell_at_once_tell_once(
+    fetching: Fetching, admin: uuid.UUID, sent: list[Any]
+) -> None:
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(3)
+    await fetching.read()
+    changed = await _changed_at(fetching)
+    assert changed is not None
+    await asyncio.gather(
+        *(sync.tell_changed_over(fetching.acme.tenant, now=changed + HOUR) for _ in range(3))
+    )
+    await _delivered()
+    assert len(sent) == 1
+
+
+async def test_the_runner_tells(
+    fetching: Fetching, admin: uuid.UUID, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> None:
+    monkeypatch.setattr(sync, "TICK_S", 0.05)
+    await _hide_somebody(fetching)
+    fetching.there.people_ = _many(2)
+    stop = asyncio.Event()
+
+    def ours() -> list[Any]:
+        # The runner looks at every organisation there is, those of other tests too.
+        return [one for one in sent if one["tenant_id"] == fetching.acme.tenant]
+
+    running = asyncio.create_task(sync.run_directory_sync(stop))
+    try:
+        async with asyncio.timeout(20):
+            while not ours():  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+    finally:
+        stop.set()
+        await running
+    assert len(ours()) == 1 and await _changed_at(fetching) is None

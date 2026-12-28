@@ -701,6 +701,10 @@ async def department_administrators(db: AsyncSession, tenant_id: uuid.UUID) -> l
     return await _holders(db, tenant_id, perm(DEPARTMENT, MANAGE))
 
 
+async def member_managers(db: AsyncSession, tenant_id: uuid.UUID) -> list[uuid.UUID]:
+    return await _holders(db, tenant_id, perm(MEMBER, MANAGE))
+
+
 async def _holders(db: AsyncSession, tenant_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
     """The live members who hold `permission` tenant-wide, as the gate of its
     routes decides it, by their stored row and last token."""
@@ -786,34 +790,30 @@ async def on_own_source_stopped(
     await _guarded(db, f"stopped own source {source_id}", _hook)
 
 
-async def tell_directory_changed_over(tenant_id: uuid.UUID) -> None:
-    """Tell those who manage the members that "Who's who" is another list now. Called
-    after the change, in a transaction of its own (`directory.source`). It says neither
-    who is hidden nor how many are."""
-    from oc8.db.session import tenant_session
-
-    async def _hook() -> None:
-        await notify(
-            db,
-            tenant_id=tenant_id,
-            member_ids=await _holders(db, tenant_id, perm(MEMBER, MANAGE)),
-            kind="directory.changed_over",
-            # One unread row per person, however often it changes.
-            subject_id=tenant_id,
-            title=(
-                "The list in “Who's who” has changed",
-                "Die Liste in „Wer ist wer“ hat sich geändert",
-            ),
-            body=(
-                "People are hidden there: please check it.",
-                "Dort sind Personen ausgeblendet: Bitte prüfe sie.",
-            ),
-            link="/directory",
-            classification="internal",
-        )
-
-    async with tenant_session(tenant_id) as db:
-        await _guarded(db, f"the changed directory of {tenant_id}", _hook)
+async def on_directory_changed_over(
+    db: AsyncSession, tenant_id: uuid.UUID, managers: list[uuid.UUID]
+) -> None:
+    """Tell those who manage the members that "Who's who" is another list now. It says
+    neither who is hidden nor how many are. Not contained: the transaction is this
+    notice's own (`directory.sync`), and is repeated if it fails."""
+    await notify(
+        db,
+        tenant_id=tenant_id,
+        member_ids=managers,
+        kind="directory.changed_over",
+        # One unread row per person, however often it changes.
+        subject_id=tenant_id,
+        title=(
+            "The list in “Who's who” has changed",
+            "Die Liste in „Wer ist wer“ hat sich geändert",
+        ),
+        body=(
+            "People are hidden there: please check it.",
+            "Dort sind Personen ausgeblendet: Bitte prüfe sie.",
+        ),
+        link="/directory",
+        classification="internal",
+    )
 
 
 async def on_agents_wait_for_a_decision(

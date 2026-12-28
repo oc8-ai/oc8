@@ -38,7 +38,7 @@ from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
 from oc8.directory.hiding import one_at_a_time, settle
-from oc8.directory.source import fetched_people, forget, tell_if_changed_over
+from oc8.directory.source import fetched_people, forget, note_change_over
 from oc8.secrets.service import store_secret
 from oc8.world.touches import forget_backfill
 
@@ -184,7 +184,7 @@ async def restore_from_archive(
     await settle(db, tenant_id)
     # Whoever was fetched went, and a reading that is under way must not write.
     await forget(db, tenant_id)
-    await tell_if_changed_over(db, tenant_id, known_before=fetched_before)
+    await note_change_over(db, tenant_id, known_before=fetched_before)
 
     # This instance's own identity and licensing are not the archive's to
     # set -- only the display fields move.

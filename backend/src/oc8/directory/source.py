@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -245,23 +246,37 @@ def _due(row: m.DirectorySource) -> None:
 # ------------------------------------------------------------------- what empties it
 
 
-async def tell_if_changed_over(
-    db: AsyncSession, tenant_id: uuid.UUID, *, known_before: int
-) -> None:
+async def note_change_over(db: AsyncSession, tenant_id: uuid.UUID, *, known_before: int) -> None:
     """After each step that may have changed what was fetched. `known_before`:
     `fetched_people` before it. With somebody fetched "Who's who" is another list than
     without (`directory.read`), in which who was hidden as an entry may stand as a member.
-    Under `one_at_a_time`.
-
-    Told once the transaction is committed, and apart from it: to find out who manages the
-    members takes long where there are many."""
-    from oc8.notifications.events import tell_directory_changed_over
-    from oc8.realtime.emit import publish_after_commit
-
+    Under `one_at_a_time`. Who is to know is told later (`sync.tell_changed_over`)."""
     if (known_before > 0) is (await fetched_people(db, tenant_id) > 0):
         return
-    if await db.scalar(select(hidden_keys(tenant_id).exists())):
-        publish_after_commit(db, lambda: tell_directory_changed_over(tenant_id))
+    if not await anybody_hidden(db, tenant_id):
+        return
+    # Not the time the transaction began: each change has its own.
+    noted = insert(m.DirectoryChangedOver).values(
+        tenant_id=tenant_id, changed_at=func.clock_timestamp()
+    )
+    await db.execute(
+        noted.on_conflict_do_update(
+            index_elements=["tenant_id"], set_={"changed_at": noted.excluded.changed_at}
+        )
+    )
+
+
+async def anybody_hidden(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    return bool(await db.scalar(select(hidden_keys(tenant_id).exists())))
+
+
+async def first_reading_ahead(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Whether it is due or under way, or failed and is tried again. Not while it waits
+    for somebody's consent."""
+    if not await switched_on(db, tenant_id) or await way(db, tenant_id) is None:
+        return False
+    row = await state_of(db, tenant_id)
+    return row is None or (row.read_at is None and row.state != "needs_consent")
 
 
 async def forget(db: AsyncSession, tenant_id: uuid.UUID) -> None:
@@ -277,7 +292,7 @@ async def forget(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     await db.execute(
         delete(row).where(row.tenant_id == tenant_id).execution_options(synchronize_session=False)
     )
-    await tell_if_changed_over(db, tenant_id, known_before=known)
+    await note_change_over(db, tenant_id, known_before=known)
 
 
 async def login_removed(db: AsyncSession, login: m.OAuthConnection | m.Credential) -> None:
