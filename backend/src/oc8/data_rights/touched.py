@@ -318,9 +318,9 @@ async def note_knowledge(db: AsyncSession, run: m.AgentRun, *labels: str | None)
 
     found = strictest(*labels)
     if found == "confidential":
-        await take_over(db, run, {CONFIDENTIAL_KNOWLEDGE})
+        await take_over(db, run, {CONFIDENTIAL_KNOWLEDGE}, readers=())
     elif found == "restricted":
-        await take_over(db, run, {RESTRICTED_KNOWLEDGE})
+        await take_over(db, run, {RESTRICTED_KNOWLEDGE}, readers=())
 
 
 async def knowledge_not_said(
@@ -656,7 +656,7 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
     if by_event and not (ctx.get(FLOW_AREAS_KEY) or {}).get(_SAYS_PRIVATE_KEY):
         mark |= TOLD_IN_PRIVATE
     if by_event and not (ctx.get(FLOW_AREAS_KEY) or {}).get(SAYS_KNOWLEDGE_KEY):
-        mark |= Mark(await knowledge_there_is(db))
+        mark |= Mark(await knowledge_there_is(db), readers=frozenset())
     # The named ones too: `flow_agent_runs` leaves out one that is gone.
     return mark | await runs_mark(db, await flow_agent_runs(db, flow_run) | named_runs(ctx))
 

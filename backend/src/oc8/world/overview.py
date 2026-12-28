@@ -158,7 +158,7 @@ async def _overview(
     if said is None:
         return None
     # Before anybody gets a word of it.
-    await take_over(db, run, made_from - of_systems(made_from))
+    await take_over(db, run, made_from - of_systems(made_from), readers=())
     return said if await _first_time(db, run, key, ctx) else None
 
 
