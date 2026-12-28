@@ -394,6 +394,28 @@ async def test_after_its_end_the_person_can_allow_it_again(
         assert old.revoked_at == old.expires_at
 
 
+async def test_one_without_an_end_never_counts_in_it(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """An older version of oc8 answers the offer while two of them run: it writes no end, and
+    the row would outlive the update for good."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await _main(db, office)
+        old = await grant(db, office, session_id=row.id)
+        old.expires_at = None
+        await db.flush()
+        assert await active_grants(db, session_id=row.id) == []
+        assert await active_grant(db, session_id=row.id, tool_key="things") is None
+        cards = await member_direct_access_cards(db, member_id=office.member_id)
+        assert old.approval_id not in [c.id for c in cards]
+        # It does not stand in the way of a new one either.
+        card = await _allow(db, office, row.id)
+        (given,) = await active_grants(db, session_id=row.id)
+        assert given.approval_id == card and given.expires_at is not None
+
+
 async def test_a_grant_elsewhere_stays(app_session: AppSessionFactory, redis_url: str) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:

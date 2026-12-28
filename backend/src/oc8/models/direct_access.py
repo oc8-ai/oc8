@@ -18,12 +18,14 @@ from sqlalchemy import (
     and_,
     func,
     or_,
+    select,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, aliased, mapped_column
 
 from oc8.db.base import Base
 from oc8.models._mixins import PkMixin, TenantMixin
+from oc8.models.chat import ChatSession
 
 
 class DirectAccessGrant(Base, PkMixin, TenantMixin):
@@ -71,11 +73,20 @@ class DirectAccessGrant(Base, PkMixin, TenantMixin):
 def grant_counts() -> ColumnElement[bool]:
     """Whether a grant counts at this moment: the one condition of every
     reader. Not `now()`, which is when the transaction began: a turn may work
-    in one for longer than the grant has left."""
+    in one for longer than the grant has left. One without an end never counts
+    in the main conversation, whoever wrote it (a version that knows no end,
+    during an update): that chat is never deleted, so it would be for good."""
+    main = aliased(ChatSession)
     return and_(
         DirectAccessGrant.revoked_at.is_(None),
         or_(
-            DirectAccessGrant.expires_at.is_(None),
             DirectAccessGrant.expires_at > func.clock_timestamp(),
+            and_(
+                DirectAccessGrant.expires_at.is_(None),
+                ~select(main.id)
+                .where(main.id == DirectAccessGrant.chat_session_id, main.main.is_(True))
+                .correlate(DirectAccessGrant)
+                .exists(),
+            ),
         ),
     )

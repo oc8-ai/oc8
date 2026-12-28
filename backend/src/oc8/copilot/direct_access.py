@@ -589,7 +589,8 @@ async def resolve_direct_access_approval(
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")
             if await active_grant(db, session_id=session.id, tool_key=key) is None:
-                # One that ended by itself still holds the unique index.
+                # One that ended by itself still holds the unique index; so does one
+                # without an end that does not count (`grant_counts`).
                 await db.execute(
                     update(m.DirectAccessGrant)
                     .where(
@@ -597,7 +598,7 @@ async def resolve_direct_access_approval(
                         m.DirectAccessGrant.tool_key == key,
                         m.DirectAccessGrant.revoked_at.is_(None),
                     )
-                    .values(revoked_at=m.DirectAccessGrant.expires_at)
+                    .values(revoked_at=func.coalesce(m.DirectAccessGrant.expires_at, func.now()))
                     .execution_options(synchronize_session=False)
                 )
                 db.add(
