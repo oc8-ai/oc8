@@ -8581,11 +8581,11 @@ msgstr "Vous n'êtes informé que de ce que vous avez le droit de voir à ce mom
 msgid "News that only your own login shows can take longer, up to a few hours in a large company."
 msgstr "Les nouveautés que seul votre propre accès montre peuvent prendre plus de temps, jusqu'à quelques heures dans une grande entreprise."
 
-msgid "A system no longer accepts your own login, so you are not told what only it shows."
-msgstr "Un système n'accepte plus votre propre accès : vous n'êtes donc pas informé de ce que lui seul montre."
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Un système n'a pas accepté votre propre accès. Tant que ce n'est pas réglé, vous n'êtes pas informé de ce que lui seul montre."
 
-msgid "Renew it under Connections"
-msgstr "Renouvelez-le sous Connexions"
+msgid "Test it again or renew it under Connections"
+msgstr "Testez-le à nouveau ou renouvelez-le sous Connexions"
 
 msgid "It starts nothing right now, because the agent is paused."
 msgstr "Elle ne lance rien pour l'instant, car l'agent est en pause."
@@ -8607,3 +8607,27 @@ msgstr "Vous ne voyez ceci que par votre propre accès, et aucun agent n'est lan
 
 msgid "There is no agent left that a watch may start. Choose “tell me” instead."
 msgstr "Il n'y a plus d'agent pouvant être lancé automatiquement. Choisissez plutôt d'être informé vous-même."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Une partie de votre choix n'est plus proposée. Vérifiez votre choix."
+
+msgid "No longer offered"
+msgstr "N'est plus proposé"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "Impossible de charger si un agent peut être lancé."
+
+msgid "A watch can no longer start {agent}."
+msgstr "{agent} ne peut plus être lancé automatiquement."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Cette liste n'existe plus telle que vous l'avez choisie. Fermez ceci et choisissez à nouveau une liste."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Un élément choisi n'est plus proposé. Modifiez-le ci-dessus pour continuer."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "« {what} » ne peut plus être choisi comme condition."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "Le fait que ce soit ouvert ne peut plus être une condition. Décochez pour continuer."

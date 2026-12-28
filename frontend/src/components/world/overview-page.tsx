@@ -156,6 +156,8 @@ function Things({
   const onlyOpen = switchable && search.open === true;
   const [said, say] = useState<Said | null>(null);
   const [watching, setWatching] = useState(false);
+  // As it was when the button was pressed: the form never turns into one for another list.
+  const [watched, setWatched] = useState<{ listKind: string; openOnly: boolean } | null>(null);
   const { openedBy, onCloseAutoFocus } = useReturnFocus();
   // Only what a list holds can be watched, not what a word finds.
   const listed = word ? undefined : kind;
@@ -200,6 +202,7 @@ function Things({
               size="sm"
               onClick={(event) => {
                 openedBy(event.currentTarget);
+                setWatched({ listKind: listed, openOnly: onlyOpen });
                 setWatching(true);
               }}
             >
@@ -215,10 +218,14 @@ function Things({
         kind !== undefined && <Listed kind={kind} onlyOpen={onlyOpen} say={say} />
       )}
       <Results said={said} />
-      {listed !== undefined && (
+      {watched && (
         <WatchDialog
-          key={`${listed} ${onlyOpen}`}
-          target={{ on: "list", listKind: listed, openOnly: onlyOpen }}
+          key={`${watched.listKind} ${watched.openOnly}`}
+          target={{ on: "list", ...watched }}
+          isGone={
+            !kinds.includes(watched.listKind) ||
+            (watched.openOnly && !openKinds.includes(watched.listKind))
+          }
           open={watching}
           onOpenChange={setWatching}
           onCloseAutoFocus={onCloseAutoFocus}

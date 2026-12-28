@@ -59,6 +59,9 @@ msgstr ""
 msgid "“{path}” lies under another field of the action; a call never has both"
 msgstr ""
 
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr ""
+
 msgid "“Who's who” is switched off. You can switch it on under “Manage”."
 msgstr ""
 
@@ -614,6 +617,9 @@ msgstr ""
 msgid "A system cannot report amounts, so it cannot take an amount limit."
 msgstr ""
 
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr ""
+
 msgid "A system is no longer connected or not released for this department."
 msgstr ""
 
@@ -621,9 +627,6 @@ msgid "A system is switched off or restricted for this department."
 msgstr ""
 
 msgid "A system needs a login chosen for this agent first. Set it up under Connections."
-msgstr ""
-
-msgid "A system no longer accepts your own login, so you are not told what only it shows."
 msgstr ""
 
 msgid "a task is cancelled"
@@ -654,6 +657,9 @@ msgid "A value with both ' and \" fits no quote: edit it here."
 msgstr ""
 
 msgid "A virtual router that picks among your connected models by task complexity."
+msgstr ""
+
+msgid "A watch can no longer start {agent}."
 msgstr ""
 
 msgid "Abort the call in flight and end the run now"
@@ -6626,6 +6632,9 @@ msgstr ""
 msgid "No longer allow"
 msgstr ""
 
+msgid "No longer offered"
+msgstr ""
+
 msgid "No longer updated"
 msgstr ""
 
@@ -8600,9 +8609,6 @@ msgstr ""
 msgid "Rendering took too long."
 msgstr ""
 
-msgid "Renew it under Connections"
-msgstr ""
-
 msgid "Repeat"
 msgstr ""
 
@@ -9779,10 +9785,16 @@ msgstr ""
 msgid "Something new since {when}"
 msgstr ""
 
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr ""
+
 msgid "Something went wrong"
 msgstr ""
 
 msgid "Something went wrong."
+msgstr ""
+
+msgid "Something you chose is no longer offered. Change it above to go on."
 msgstr ""
 
 msgid "Source not available"
@@ -10307,6 +10319,9 @@ msgstr ""
 msgid "Test failed"
 msgstr ""
 
+msgid "Test it again or renew it under Connections"
+msgstr ""
+
 msgid "Test now"
 msgstr ""
 
@@ -10362,6 +10377,9 @@ msgid "That did not work. Please try again."
 msgstr ""
 
 msgid "That earlier version of the dashboard does not exist."
+msgstr ""
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
 msgstr ""
 
 msgid "That link did not name an object I can pin, so this is a new chat."
@@ -11631,6 +11649,9 @@ msgid "This limit does not work: enter a positive number that differs from the c
 msgstr ""
 
 msgid "This link is invalid or has expired."
+msgstr ""
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
 msgstr ""
 
 msgid "This log's tamper-proof seal is missing or does not match."
@@ -12921,6 +12942,9 @@ msgid "Where the money goes"
 msgstr ""
 
 msgid "Where this person stands, and at which level."
+msgstr ""
+
+msgid "Whether an agent can be started could not be loaded."
 msgstr ""
 
 msgid "Which account should it use?"

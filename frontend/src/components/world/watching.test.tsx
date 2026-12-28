@@ -144,6 +144,8 @@ const agent = (id: string, name: string, byWatch = true) => ({
   byWatch,
 });
 let agents: unknown;
+let kinds: string[];
+let openKinds: string[];
 
 const orThrow = (answer: unknown) => {
   if (answer instanceof Error) throw answer;
@@ -164,6 +166,8 @@ beforeEach(() => {
     ],
   };
   permissions = ["world:view", "run:start"];
+  kinds = ["company", "deal", "invoice", "ticket"];
+  openKinds = ["deal", "invoice", "ticket"];
   watches = [];
   news = page([line()]);
   agents = [agent("a1", "Mia"), agent("a2", "Tom", false)];
@@ -177,8 +181,8 @@ beforeEach(() => {
         on: true,
         own: false,
         mayCorrect: false,
-        kinds: ["company", "deal", "invoice", "ticket"],
-        openKinds: ["deal", "invoice", "ticket"],
+        kinds,
+        openKinds,
         directory: false,
       };
     }
@@ -692,6 +696,187 @@ describe("a new watch", () => {
   });
 });
 
+describe("what was chosen and is no longer offered", () => {
+  const CONDITION = "Only while this is linked to the entry (optional)";
+  const condition = () => screen.getByRole<HTMLSelectElement>("combobox", { name: CONDITION });
+  const readAnew = () => act(() => client.invalidateQueries());
+  const BLOCKED = "Something you chose is no longer offered. Change it above to go on.";
+  /** It says so, and a press makes nothing. */
+  const isBlocked = async () => {
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(BLOCKED));
+    expect(save()).toHaveAttribute("aria-disabled", "true");
+    const before = made().length;
+    fireEvent.click(save());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(made()).toHaveLength(before);
+  };
+  const isFree = () => {
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(BLOCKED);
+    expect(save()).toHaveAttribute("aria-disabled", "false");
+  };
+
+  it.each([
+    ["with others left", [{ kind: "company", hasOpen: false }]],
+    ["with none left", []],
+  ])("a condition stays and blocks, also after a refusal, %s", async (_n, links) => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.change(condition(), { target: { value: "deal" } });
+    post.mockImplementation(async () => {
+      choices = { ...(choices as object), links };
+      throw refused(422, { code: "not_offered" });
+    });
+    fireEvent.click(save());
+    await isBlocked();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Something of what you chose is no longer offered.",
+    );
+    expect(condition()).toHaveValue("deal");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "“Sales opportunity” can no longer be chosen as a condition.",
+    );
+    fireEvent.change(condition(), { target: { value: "" } });
+    isFree();
+    post.mockResolvedValue(watch());
+    fireEvent.click(save());
+    await waitFor(() => expect(made()).toHaveLength(2));
+    expect(made()[1][1]).toMatchObject({ link: null, events: [STATUS] });
+  });
+
+  it("that a condition has to be open stays and blocks", async () => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.change(condition(), { target: { value: "deal" } });
+    choices = { ...(choices as object), links: [{ kind: "deal", hasOpen: false }] };
+    await readAnew();
+    await isBlocked();
+    const open = screen.getByRole("checkbox", { name: "Only if it is open" });
+    expect(open).toBeChecked();
+    fireEvent.click(open);
+    isFree();
+  });
+
+  it.each([
+    ["one of two", [{ kind: "ticket", what: ["status_changed"] }]],
+    ["with nothing left", []],
+  ])("an event stays ticked and blocks: %s", async (_n, events) => {
+    choices = { events: [{ kind: "ticket", what: ["status_changed", "closed"] }], links: [] };
+    await show(THING);
+    await openIt();
+    tick("it is closed");
+    if (events.length > 0) tick("the status changes");
+    choices = { events, links: [] };
+    await readAnew();
+    await isBlocked();
+    const gone = within(screen.getByRole("group", { name: "No longer offered" }));
+    expect(gone.getByRole("checkbox", { name: "it is closed" })).toBeChecked();
+    if (events.length === 0) return;
+    fireEvent.click(gone.getByRole("checkbox", { name: "it is closed" }));
+    expect(screen.queryByRole("group", { name: "No longer offered" })).toBeNull();
+    isFree();
+  });
+
+  it("an event of a kind that is gone says which kind it was", async () => {
+    await show(THING);
+    await openIt();
+    choices = {
+      events: [
+        { kind: "ticket", what: ["status_changed"] },
+        { kind: "invoice", what: ["paid"] },
+      ],
+      links: [],
+    };
+    await readAnew();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "an invoice is paid" }));
+    choices = { events: [{ kind: "ticket", what: ["status_changed"] }], links: [] };
+    await readAnew();
+    await isBlocked();
+    const gone = within(screen.getByRole("group", { name: "No longer offered" }));
+    expect(gone.getByRole("checkbox", { name: "an invoice is paid" })).toBeChecked();
+  });
+
+  it.each([
+    ["the list", () => (kinds = ["company", "invoice"])],
+    ["that only open ones count", () => (openKinds = ["deal"])],
+  ])("%s: it stays the same form and blocks", async (_n, lose) => {
+    choices = {
+      events: [{ kind: "ticket", what: ["created", "status_changed"] }],
+      links: [],
+    };
+    await show(`${TICKETS}&open=true`);
+    await openIt("Watch this list");
+    tick(NEW_TICKET);
+    lose();
+    await act(() =>
+      client.invalidateQueries({ predicate: ({ queryKey }) => queryKey.includes("state") }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "This list is no longer there as you chose it. Close this and choose a list again.",
+      ),
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Support tickets · Only open");
+    expect(screen.getByRole("checkbox", { name: NEW_TICKET })).toBeChecked();
+    expect(save()).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(save());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(made()).toHaveLength(0);
+  });
+
+  const withAgent = async () => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.click(await screen.findByRole("radio", { name: "start an agent" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), {
+      target: { value: "a1" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "What is to be done?" }), {
+      target: { value: "Write to them" },
+    });
+  };
+  const isStillAgent = () => {
+    expect(screen.getByRole("radio", { name: "start an agent" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Agent" })).toHaveValue("a1");
+    expect(screen.getByRole("combobox", { name: "Agent" })).toHaveTextContent("Mia");
+    expect(screen.getByRole("textbox", { name: "What is to be done?" })).toHaveValue(
+      "Write to them",
+    );
+  };
+
+  it.each([
+    ["removed", () => [agent("a3", "Lea")]],
+    ["no longer for a watch", () => [agent("a1", "Mia", false), agent("a3", "Lea")]],
+  ])("an agent stays by name and blocks: %s", async (_n, left) => {
+    await withAgent();
+    agents = left();
+    await readAnew();
+    await act(() => client.invalidateQueries({ queryKey: ["startable-agents"] }));
+    await isBlocked();
+    isStillAgent();
+    expect(screen.getByRole("dialog")).toHaveTextContent("A watch can no longer start Mia.");
+    fireEvent.change(screen.getByRole("combobox", { name: "Agent" }), { target: { value: "a3" } });
+    isFree();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("Mia");
+  });
+
+  it("the right to start agents: it does not turn into one that tells them", async () => {
+    await withAgent();
+    permissions = ["world:view"];
+    await readAnew();
+    await isBlocked();
+    isStillAgent();
+    expect(screen.getByText(/There is no agent left that a watch may start/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "tell me" }));
+    isFree();
+    fireEvent.click(save());
+    await waitFor(() => expect(made()).toHaveLength(1));
+    expect(made()[0][1]).toMatchObject({ ownLogin: false });
+  });
+});
+
 describe("a watch that starts an agent", () => {
   const chooseAgent = async () =>
     fireEvent.click(await screen.findByRole("radio", { name: "start an agent" }));
@@ -826,6 +1011,21 @@ describe("a watch that starts an agent", () => {
     },
   );
 
+  it("does not carry a refusal over to telling them instead", async () => {
+    post.mockRejectedValue(refused(404, { code: "agent_not_found" }));
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    await chooseAgent();
+    fireEvent.change(await screen.findByRole("textbox", { name: "What is to be done?" }), {
+      target: { value: "x" },
+    });
+    fireEvent.click(save());
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "tell me" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
   it("says so when the agent can no longer be started", async () => {
     post.mockRejectedValue(refused(403, "x"));
     await show(THING);
@@ -846,6 +1046,9 @@ describe("a watch that starts an agent", () => {
     await show(THING);
     await openIt();
     expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Whether an agent can be started could not be loaded."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/There is no agent/)).toBeNull();
   });
 });
@@ -1028,8 +1231,12 @@ describe("my watches", () => {
   });
 
   it.each([
-    ["en", "A system no longer accepts your own login", "Renew it under Connections"],
-    ["de", "Ein System nimmt deinen eigenen Zugang nicht mehr an", "Unter Verbindungen erneuern"],
+    ["en", "A system did not accept your own login", "Test it again or renew it under Connections"],
+    [
+      "de",
+      "Ein System hat deinen eigenen Zugang nicht angenommen",
+      "Unter Verbindungen erneut testen oder erneuern",
+    ],
   ] as const)("say when the own login is refused, and where to renew it (%s)", async (...one) => {
     const [lang, text, link] = one;
     watches = [watch({ ownLogin: true, ownLoginRefused: true })];
@@ -1045,7 +1252,7 @@ describe("my watches", () => {
     watches = [watch({ ownLoginRefused: true }), watch({ id: W2, ownLogin: true })];
     await show(`/overview?watch=${W1}`);
     await screen.findByRole("button", { name: "No longer allow" });
-    expect(screen.queryByText(/no longer accepts/)).toBeNull();
+    expect(screen.queryByText(/did not accept/)).toBeNull();
   });
 
   it("are not looked at where only the old ones are shown", async () => {

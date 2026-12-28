@@ -3928,11 +3928,11 @@ msgstr "Du får kun besked om det, du må se på det tidspunkt."
 msgid "News that only your own login shows can take longer, up to a few hours in a large company."
 msgstr "Nyheder, som kun dit eget login viser, kan tage længere tid, op til et par timer i en stor virksomhed."
 
-msgid "A system no longer accepts your own login, so you are not told what only it shows."
-msgstr "Et system accepterer ikke længere dit eget login, så du får ikke besked om det, som kun det viser."
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Et system accepterede ikke dit eget login. Indtil det er løst, får du ikke besked om det, som kun det viser."
 
-msgid "Renew it under Connections"
-msgstr "Forny det under Forbindelser"
+msgid "Test it again or renew it under Connections"
+msgstr "Test det igen, eller forny det under Forbindelser"
 
 msgid "It starts nothing right now, because the agent is paused."
 msgstr "Den starter ikke noget lige nu, fordi agenten er sat på pause."
@@ -3954,3 +3954,27 @@ msgstr "Du ser kun dette via dit eget login, og det starter ingen agent. Få bes
 
 msgid "There is no agent left that a watch may start. Choose “tell me” instead."
 msgstr "Der er ikke længere nogen agent, der må startes automatisk. Vælg at få besked selv i stedet."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Noget af det, du har valgt, tilbydes ikke længere. Se på dit valg igen."
+
+msgid "No longer offered"
+msgstr "Tilbydes ikke længere"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "Det kunne ikke indlæses, om en agent kan startes."
+
+msgid "A watch can no longer start {agent}."
+msgstr "{agent} kan ikke længere startes automatisk."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Denne liste findes ikke længere, som du valgte den. Luk dette, og vælg en liste igen."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Noget, du har valgt, tilbydes ikke længere. Ret det ovenfor for at fortsætte."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "“{what}” kan ikke længere vælges som betingelse."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "At det er åbent, kan ikke længere være en betingelse. Fjern fluebenet for at fortsætte."

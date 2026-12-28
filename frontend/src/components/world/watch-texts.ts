@@ -17,11 +17,14 @@ export interface EventGroup {
   events: WatchEvent[];
 }
 
+/** The kind of the entry itself; a list has none. */
+export const ownKindOf = (target: WatchTarget) =>
+  target.on === "thing" &&
+  (target.thing.records.find((one) => one.refId === target.refId)?.kind ?? target.thing.kind);
+
 /** What there is to choose, by kind: at a thing itself first, then at what is linked. */
 export function eventGroups(target: WatchTarget, { events }: WatchChoices): EventGroup[] {
-  const own =
-    target.on === "thing" &&
-    (target.thing.records.find((one) => one.refId === target.refId)?.kind ?? target.thing.kind);
+  const own = ownKindOf(target);
   const kinds = inOrder(events.map((one) => one.kind));
   return [...kinds.filter((kind) => kind === own), ...kinds.filter((kind) => kind !== own)].map(
     (kind) => ({

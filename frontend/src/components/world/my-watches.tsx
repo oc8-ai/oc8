@@ -277,14 +277,17 @@ function Watch({
         {watch.ownLogin && watch.ownLoginRefused && isFound && (
           <p>
             {t(
-              "A system no longer accepts your own login, so you are not told what only it shows.",
-              "Ein System nimmt deinen eigenen Zugang nicht mehr an. Was nur er zeigt, erfährst du deshalb nicht.",
+              "A system did not accept your own login. Until that is settled you are not told what only it shows.",
+              "Ein System hat deinen eigenen Zugang nicht angenommen. Bis das geklärt ist, erfährst du nicht, was nur er zeigt.",
             )}{" "}
             <Link
               to="/connections"
               className="underline underline-offset-2 transition hover:text-foreground"
             >
-              {t("Renew it under Connections", "Unter Verbindungen erneuern")}
+              {t(
+                "Test it again or renew it under Connections",
+                "Unter Verbindungen erneut testen oder erneuern",
+              )}
             </Link>
           </p>
         )}
