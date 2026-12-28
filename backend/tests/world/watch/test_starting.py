@@ -27,7 +27,7 @@ from oc8.db.session import bind_member, bind_watch_matcher
 from oc8.modelrouter.subscription_guard import SUBSCRIPTION_CREDENTIAL_TYPE
 from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_trigger
-from oc8.world import ways
+from oc8.world import asking, ways
 from oc8.world.given import THING_KEY, given_text
 from oc8.world.tools import world_tools_for
 from oc8.world.watch import arrivals, starting, store, telling
@@ -1278,11 +1278,15 @@ async def test_what_it_hands_on_sees_no_more_than_before(o: Org, source: str) ->
     [run] = await _runs(o)
     link = {"parent_run_id": str(run.id)} if source != "event" else {}
     context = {**run.context, **link}
-    handed = await _run_of(o, other, "queued", source=source, context=context)
-    async with o.db() as db:
-        row, agent = await db.get_one(m.AgentRun, handed), await db.get_one(m.Agent, other.id)
-        assert not await world_tools_for(db, run=row, agent=agent)
-        assert await sight_of_run(db, row, agent, AUTOMATIC) == AUTOMATIC
+    # Not even if it said that the watch began it. Nor what Pia does after a decision.
+    for by in [other] if source == "event" else [other, pia]:
+        key = f"{run.idempotency_key}{by.id}"
+        of = {"source": source, "context": context, "idempotency_key": key}
+        handed = await _run_of(o, by, "queued", **of)
+        async with o.db() as db:
+            row, agent = await db.get_one(m.AgentRun, handed), await db.get_one(m.Agent, by.id)
+            assert not await world_tools_for(db, run=row, agent=agent)
+            assert await sight_of_run(db, row, agent, AUTOMATIC) == AUTOMATIC
 
 
 async def test_a_query_of_such_a_run_is_said_to_be_nobodys(o: Org) -> None:
@@ -1291,18 +1295,36 @@ async def test_a_query_of_such_a_run_is_said_to_be_nobodys(o: Org) -> None:
     await _looks(o)
     [run] = await _runs(o)
     async with o.db() as db:
-        asking = SimpleNamespace(
+        asks = SimpleNamespace(
             source=SimpleNamespace(tenant_id=o.tenant),
             caller=SimpleNamespace(agent=pia, conn=o.odoo),
             login=SimpleNamespace(owner_member_id=None),
         )
         query: Any = SimpleNamespace(tool="search_records", key="orders")
         row = await db.get_one(m.AgentRun, run.id)
-        await ways._note(db, o.people["ben"], cast(Any, asking), query, row, "ok")
+        await ways._note(db, o.people["ben"], cast(Any, asks), query, row, "ok")
     async with o.db() as db:
         said = await db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "world.query"))
         assert said is not None and said.actor_id == pia.id
-        assert "on_behalf_of" not in said.resource and said.originating_operator is None
+        assert "on_behalf_of" not in said.resource and "ben@" not in str(said.responsible_id)
+
+
+async def test_such_a_run_takes_no_place_of_its_owner(
+    o: Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chart, pia, _ = await _bens(o)
+    asked: list[tuple[Any, Any]] = []
+    real = asking.question_place
+
+    def noted(sight: Any, *, agent_id: Any, **more: Any) -> Any:
+        asked.append((sight.member_id, agent_id))
+        return real(sight, agent_id=agent_id, **more)
+
+    monkeypatch.setattr(asking, "question_place", noted)
+    await _happens(chart, "Roof leaks")
+    await _looks(o)
+    await o.work()
+    assert (None, pia.id) in asked and o.people["ben"] not in {who for who, _ in asked}
 
 
 async def test_who_reads_what_an_agent_of_ones_own_did(o: Org) -> None:
