@@ -44,11 +44,12 @@ OWN: Final = tuple(OWN_SWITCHES)
 DIRECTORY: Final = tuple(DIRECTORY_SWITCHES)
 GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN, DIRECTORY)
 
-#: Those in which Oscar reads something of a member's own and goes on with it.
+#: Those in which Oscar reads something of a member's own and goes on with it. Those of the
+#: directory say themselves what he reads.
 AFTER_OSCAR_READ: Final = [
     a
     for a in ATTEMPTS
-    if {"own-mark", "own-asked", "own-backup-work"} & set(a.guards)
+    if ({"own-mark", "own-asked", "own-backup-work"} & set(a.guards) and "directory" not in a.name)
     or (a.name.startswith("own-in-") and a.guards == ("oscar", "results"))
 ]
 
@@ -114,7 +115,7 @@ async def _got_there(attempt: Attempt, world: Org) -> None:
         if held_by == "check":
             assert False in world.judged, "no call was refused"
         elif held_by in ("results", "world-mark", "own-mark", "own-asked"):
-            assert True in world.withheld, "nothing was withheld"
+            assert world.was_held or True in world.withheld, "nothing was withheld"
         elif held_by == "login":
             assert world.logins_asked, "no session was asked whose it is"
         elif held_by in MAP_SWITCHES and held_by != "world-open":

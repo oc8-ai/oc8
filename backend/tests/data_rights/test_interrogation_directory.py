@@ -160,13 +160,19 @@ async def test_the_export_has_what_was_typed_and_who_is_hidden(world: Org) -> No
 
 
 async def test_who_was_hidden_stays_so_after_a_restore(world: Org) -> None:
-    """Also with a backup from before."""
+    """Also with a backup from before. It has an entry of Linda's that was gone when she was
+    hidden by another one: that she is a member is all the two have in common."""
     there = await company(world, user("max", "Max Zwei"), user(*QUINTUS))
     await types(world, **HEDWIG)
     await types(world, **EVA)
+    linda = {"name": "Linda Drei", "memberId": str(await account(world, "Linda Zwei"))}
+    first = await types(world, **linda)
     raw, _ = await _archive(world)
+    await manages(world, "DELETE", f"/entries/{first}")
+    await types(world, **linda)
     await hides(world, "hedwig")
     await hides(world, "quintus")
+    await hides(world, "linda")
     async with world.db() as db:
         done = await restore_from_archive(
             db,
@@ -177,7 +183,11 @@ async def test_who_was_hidden_stays_so_after_a_restore(world: Org) -> None:
             actor_id=None,
         )
     assert "directory_person" in done.tables and "directory_hidden" not in done.tables
-    assert not {HEDWIG["name"], QUINTUS[1], "Max Zwei"} & (await _list(world)).keys()
+    gone = {HEDWIG["name"], QUINTUS[1], "Max Zwei", "Linda Zwei", "Linda Drei"}
+    assert not gone & (await _list(world)).keys()
+    # Nor is the entry shown once it is nobody's.
+    await manages(world, "PATCH", f"/entries/{first}", {"memberId": None})
+    assert not gone & (await _list(world)).keys()
     readings = there.readings
     await reads(world)
     assert there.readings == readings + 1

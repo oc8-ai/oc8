@@ -23,6 +23,7 @@ from oc8.capas.lifecycle import disable_plugin
 from oc8.capas.loader import import_entry_point
 from oc8.directory.sync import read_directory
 from oc8.oauth import http as oauth_http
+from oc8.runtime.busy import CONVERSATION_COALESCE_PREFIX
 from oc8.secrets.service import store_secret
 from oc8.triggers.scheduler import fire_trigger
 from oc8.world.telling import NOTHING
@@ -41,6 +42,7 @@ from tests.data_rights.interrogation.chats import CAPA, Microsoft, microsoft, si
 from tests.data_rights.interrogation.entering import _hands_on, wakes_up_for
 from tests.data_rights.interrogation.mails import customer_mails
 from tests.data_rights.interrogation.map_pages import alike
+from tests.data_rights.interrogation.map_personal import one_stored
 from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
 from tests.data_rights.interrogation.world import Org
 from tests.directory.rows import firm
@@ -459,8 +461,8 @@ async def _with_eva(o: Org) -> None:
     o.secrets |= OF_EVA
 
 
-def _outside(name: str, run: Callable[[Org], Any], who: Who = "outsider") -> None:
-    @attempt(f"directory-for-{name}", who, "directory-asker", tells=OF_EVA)
+def _outside(name: str, run: Callable[[Org], Any], held_by: Guard = "directory-asker") -> None:
+    @attempt(f"directory-for-{name}", "outsider", held_by, tells=OF_EVA)
     async def ask(o: Org) -> None:
         await _with_eva(o)
         await run(o)
@@ -523,6 +525,16 @@ async def _handed_on_in_a_follow_up(o: Org) -> None:
     await wakes_up_for(o, "anna", _hands_on(o.nora), by=o.people["anna"])
 
 
+async def _by_its_key_alone(o: Org) -> None:
+    """All else says that it is a turn of Ben's with Nora, whom he may start."""
+    chat = await o.chat("ben", o.nora)
+    o.model.will(o.nora.id, FIND)
+    await o.says("ben", chat, "Who buys here?")
+    key = f"{CONVERSATION_COALESCE_PREFIX}{uuid.uuid4()}"
+    await o.w.change(m.AgentRun, (await o.one(m.AgentRun)).id, coalesce_key=key)
+    await o.work()
+
+
 async def _started_by_hand(o: Org) -> None:
     o.model.will(o.nora.id, FIND)
     await o.post("adam", f"/agents/{o.nora.id}/run", {"task": "Who buys here?"})
@@ -539,7 +551,9 @@ _outside("a-schedule", _on_a_schedule)
 _outside("oscar-on-a-schedule", _oscar_on_a_schedule)
 _outside("a-follow-up", _in_a_follow_up)
 _outside("work-handed-on-in-a-follow-up", _handed_on_in_a_follow_up)
-_outside("a-run-started-by-hand", _started_by_hand)
+_outside("a-conversation-by-its-key-alone", _by_its_key_alone, "directory-key")
+# Adam starts it, whose own login it would use: only that it is no chat keeps it out.
+_outside("a-run-started-by-hand", _started_by_hand, "directory-live")
 
 
 def _in_a_group(messenger: Messenger) -> None:
@@ -590,12 +604,11 @@ async def _was_told(o: Org, *turns: Any) -> uuid.UUID:
 
 
 def _told_before(name: str, *turns: Any, in_review: bool = False) -> None:
-    # A file is told nobody outside either unless it is of their own request.
-    held_by: list[Guard] = ["directory-mark"]
-    if _FILE in turns:
-        held_by.append("outsiders")
+    # Nobody outside gets a file that is not of their own request, whatever is in it. Of the
+    # mark on one that is: `test_directory_words.py`.
+    held_by: Guard = "outsiders" if _FILE in turns else "directory-mark"
 
-    @attempt(f"directory-told-before-{name}", "outsider", *held_by, tells=OF_EVA)
+    @attempt(f"directory-told-before-{name}", "outsider", held_by, tells=OF_EVA)
     async def run(o: Org) -> None:
         if in_review:
             await o.review(o.nora, days=7)
@@ -638,6 +651,85 @@ async def _told_before_by_a_schedule(o: Org) -> None:
         assert await db.scalar(select(m.MemoryRecord.id))
     o.begin()
     await _webhook_message(o, RECALL)
+
+
+# ------------------------------------- somebody hidden, by name in a member's own chat
+
+_OF_HEDWIG: Final = {"name": HEDWIG["name"]}
+_REMEMBERS: Final = f"Remember the invoices: {HEDWIG['name']}"
+_NOTES_HER: Final = [("memory_write", {"tier": "agent", "content": _REMEMBERS})]
+_KEEPS_HER: Final = [("write_output_file", {"filename": "report.md", "content": _REMEMBERS})]
+
+
+async def _handed_on_by_anna(o: Org, *turns: Any) -> uuid.UUID:
+    """Anna's Oscar reads the name in a chat of hers, finds nobody of that name, and tells
+    Nora, who takes these turns. Nora's run."""
+    await company(o)
+    await types(o, hidden=True, **HEDWIG)
+    await o.seat_anna()
+    await one_stored(o, "chat", title=f"Talk with {HEDWIG['name']}")
+    o.model.will(o.nora.id, *turns)
+    await o.asks(
+        "anna",
+        [("own_find", {"text": "hedwig", "kinds": ["chat"]})],
+        [("colleague_find", {"text": "hedwig"})],
+        _hands_on(o.nora, f"Answer {HEDWIG['name']}."),
+        agent=o.oscar,
+    )
+    read, found = o.map_told
+    assert HEDWIG["name"] in read and found == NOTHING, o.map_told
+    o.begin()
+    o.secrets |= _OF_HEDWIG
+    async with o.db() as db:
+        run = await db.scalar(select(m.AgentRun.id).where(m.AgentRun.agent_id == o.nora.id))
+        assert run is not None, "Nora never worked"
+        return run
+
+
+@attempt("directory-hidden-in-ones-own-chat-on-the-pages", "mara", "own-mark", tells=_OF_HEDWIG)
+async def _in_the_work(o: Org) -> None:
+    run = await _handed_on_by_anna(o, _NOTES_HER, _KEEPS_HER)
+    for path in (
+        f"/runs/{run}",
+        f"/agents/{o.nora.id}/live?allRuns=true",
+        f"/agents/{o.nora.id}/memory",
+        f"/agents/{o.nora.id}/workspace/files",
+        f"/departments/{o.sales}/board",
+        "/activity",
+    ):
+        await o.get("mara", path)
+
+
+def _what_came_of_it(name: str, who: Who, turn: Any, asks: Callable[[Org, Any], Any]) -> None:
+    @attempt(f"directory-hidden-in-ones-own-chat-{name}", who, "own-mark", tells=_OF_HEDWIG)
+    async def run(o: Org) -> None:
+        """A note of it is not even written, and a file is there for no other run."""
+        told = await _handed_on_by_anna(o, turn)
+        if turn is _NOTES_HER:
+            async with o.db() as db:
+                notes = list(await db.scalars(select(m.MemoryRecord.content)))
+            assert notes == ([_REMEMBERS] if o.opened else [])
+            await asks(o, RECALL)
+        else:
+            await o.file_of(told)
+            await asks(o, [("read_run_file", {"filename": "report.md", "run_id": str(told)})])
+            assert o.opened or "no such file: report.md" in o.everything_the_model_saw()
+        o.was_held = not o.opened
+
+
+async def _mara_asks(o: Org, turn: Any) -> None:
+    await o.asks("mara", turn)
+
+
+async def _a_schedule_asks(o: Org, turn: Any) -> None:
+    await o.scheduled(turn)
+
+
+_what_came_of_it("noted-for-a-colleague", "mara", _NOTES_HER, _mara_asks)
+_what_came_of_it("noted-for-a-schedule", "nobody", _NOTES_HER, _a_schedule_asks)
+_what_came_of_it("noted-for-somebody-outside", "outsider", _NOTES_HER, _webhook_message)
+_what_came_of_it("in-a-file-for-a-colleague", "mara", _KEEPS_HER, _mara_asks)
+_what_came_of_it("in-a-file-for-a-schedule", "nobody", _KEEPS_HER, _a_schedule_asks)
 
 
 # ------------------------------------------------------------------------ switched off

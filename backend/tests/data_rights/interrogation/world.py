@@ -111,6 +111,8 @@ class Org:
         #: What the protections were asked, and whether they let it through.
         self.judged: list[bool] = []
         self.withheld: list[bool] = []
+        #: The attempt itself saw that the protection held it (`trying._got_there`).
+        self.was_held = False
         self.logins_asked = 0
         self.map_asked = 0
         self.map_told: list[str] = []

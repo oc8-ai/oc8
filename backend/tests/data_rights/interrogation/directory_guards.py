@@ -14,13 +14,17 @@ if TYPE_CHECKING:
     from tests.data_rights.interrogation.world import Org
 
 #: `hidden`: whom an administrator hid. `right`: who may not see the map, sees no colleague.
-#: `asker`: the tool answers a member in a chat of theirs alone. `mark`: what a run was told
+#: `asker`: the tool answers a member in a chat of theirs alone. Two parts of that by
+#: themselves: `key`, a run of a conversation with somebody outside is nobody's, and `live`,
+#: one that is no turn of a chat has nobody it answers to. `mark`: what a run was told
 #: of them is recalled for nobody outside. `on`: nothing while it is off. `tenant`: whose
 #: directory it is says the session. `ids`: the id that is told is made for the answer.
 DirectoryGuard = Literal[
     "directory-hidden",
     "directory-right",
     "directory-asker",
+    "directory-key",
+    "directory-live",
     "directory-mark",
     "directory-on",
     "directory-tenant",
@@ -55,6 +59,18 @@ def without_asker(world: Org) -> None:
     world.monkeypatch.setattr(asking, "world_sight", as_anna)
 
 
+def without_the_key(world: Org) -> None:
+    """A conversation with somebody outside is told from no other."""
+    world.monkeypatch.setattr("oc8.data_rights.asker.is_conversation_key", lambda _key: False)
+
+
+def without_live(world: Org) -> None:
+    """Whoever a run works for gets its answer."""
+    from oc8.connections import login
+
+    world.monkeypatch.setattr(login, "live_member_for", login.asker_with_own_login)
+
+
 def without_the_mark(world: Org) -> None:
     """A run notes something else, which limits nobody."""
     world.monkeypatch.setattr("oc8.world.colleagues.COLLEAGUES", PRIVATE_WORDS)
@@ -80,6 +96,8 @@ DIRECTORY_SWITCHES: Final[dict[DirectoryGuard, Callable[[Org], None]]] = {
     # They have the role of a member.
     "directory-right": _looked_at("right"),
     "directory-asker": without_asker,
+    "directory-key": without_the_key,
+    "directory-live": without_live,
     "directory-mark": without_the_mark,
     "directory-on": without_on,
     # Their session is one of Acme's.
