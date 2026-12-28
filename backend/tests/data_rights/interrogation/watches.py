@@ -881,7 +881,9 @@ def _telling_takes_as_long(who: Who) -> None:
 async def _waits_alone(o: Org, who: str, watch: str, events: list[uuid.UUID]) -> None:
     """These, and since a while. What the matcher left is cleared, as without an order it
     leaves nothing."""
-    hit, since = m.WorldWatchHit, dt.datetime.now(dt.UTC) - telling.AGAIN_AFTER
+    # By the last of their times, whenever that was.
+    waited = telling.AGAIN_AFTER + telling.STORED_WITHIN
+    hit, since = m.WorldWatchHit, dt.datetime.now(dt.UTC) - waited
     async with o.db() as db:
         await bind_member(db, o.people[who])
         await db.execute(delete(hit))

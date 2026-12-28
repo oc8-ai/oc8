@@ -201,8 +201,12 @@ def without_turn(world: Org) -> None:
     def key(member_id: uuid.UUID, _turn: dt.datetime) -> str:
         return f"oc8:watch_turn:{member_id}"
 
+    async def nothing(*_: Any) -> bool:
+        return False
+
     world.monkeypatch.setattr(telling, "_turn", lambda at, _member_id: at)
     world.monkeypatch.setattr(telling, "_turn_key", key)
+    world.monkeypatch.setattr(telling, "_is_left", nothing)
     world.monkeypatch.setattr(telling, "STORED_WITHIN", dt.timedelta(0))
 
 
@@ -337,7 +341,7 @@ def without_choices(world: Org) -> None:
 
 def without_offered(world: Org) -> None:
     """Whatever somebody asks for can be watched."""
-    world.monkeypatch.setattr("oc8.api.v1.world_watch._is_offered", lambda *_: True)
+    world.monkeypatch.setattr("oc8.api.v1.world_watch.is_offered", lambda *_: True)
 
 
 def without_gone(world: Org) -> None:
