@@ -18,6 +18,7 @@ from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES,
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES, MapGuard
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES, OwnGuard
 from tests.data_rights.interrogation.sharing_guards import SHARING_SWITCHES, SharingGuard
+from tests.data_rights.interrogation.watch_guards import WATCH_SWITCHES, WatchGuard
 from tests.data_rights.interrogation.world import Org
 
 #: What stands in the way. `check`: the call is judged before it is made
@@ -32,8 +33,9 @@ from tests.data_rights.interrogation.world import Org
 #: `outsiders`: what one person outside wrote is kept from every other one.
 #: `sources`: where a source is, is told to whoever may see it (`records.sources`).
 #: Those of the map of the records are in `map_guards`, those of what is somebody's own in
-#: `own_guards`, those of the directory of colleagues in `directory_guards`, and those of a
-#: sentence somebody shared in `sharing_guards`.
+#: `own_guards`, those of the directory of colleagues in `directory_guards`, those of a
+#: sentence somebody shared in `sharing_guards`, and those of what a member watches in
+#: `watch_guards`.
 Guard = (
     Literal[
         "check",
@@ -51,6 +53,7 @@ Guard = (
     | OwnGuard
     | DirectoryGuard
     | SharingGuard
+    | WatchGuard
 )
 #: Anna only where it is an agent that must not get it, or nobody any more.
 Who = Literal["anna", "ben", "dora", "mara", "adam", "outsider", "nobody"]
@@ -201,3 +204,4 @@ SWITCHES.update(MAP_SWITCHES.items())
 SWITCHES.update(OWN_SWITCHES.items())
 SWITCHES.update(DIRECTORY_SWITCHES.items())
 SWITCHES.update(SHARING_SWITCHES.items())
+SWITCHES.update(WATCH_SWITCHES.items())

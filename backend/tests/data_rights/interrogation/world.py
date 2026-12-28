@@ -124,6 +124,8 @@ class Org:
         self.oscar_opened = False
         #: Everybody's own entries are open to the database, or records of the map as well.
         self.rows_are_open = self.own_is_shared = self.policy_is_there = False
+        #: And everybody's watches.
+        self.watches_are_open = False
         self.own_asked = 0
         #: What nobody but Anna may get at, by what it says: `mail` is the marker, and it
         #: stands for all that is not one of her chats (`map_personal.stored`).
