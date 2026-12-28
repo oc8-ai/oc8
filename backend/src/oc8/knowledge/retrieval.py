@@ -18,7 +18,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,7 +31,6 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.departments.personal import live_department_owner
 from oc8.departments.repo import member_departments
-from oc8.ids import uuid_or_none
 from oc8.knowledge.access import (
     NOTHING_DROPPED,
     TENANT_ONLY,
@@ -255,45 +254,6 @@ async def granted_kb_ids(
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
     return await _own_kb_ids(db, agent=agent) | set(lenders)
-
-
-async def may_quote_confidential(db: AsyncSession, agents: Iterable[m.Agent]) -> bool:
-    """Whether what one of `agents` says may rest on confidential knowledge. Every turn
-    is given the passages nearest to it, however far off (`retrieve_kb_context`), so one
-    that reaches such a base has some of it before it. Restricted ones mark the run."""
-    for agent in agents:
-        department = await db.get(m.Department, agent.department_id)
-        frame = dict(department.frame or {}) if department is not None else {}
-        if "confidential" not in effective_cleared_classes(frame):
-            continue
-        kb_ids = await granted_kb_ids(db, agent=agent)
-        if not kb_ids:
-            continue
-        labels = (m.KnowledgeBase.classification, m.KnowledgeBase.source_ids)
-        bases = await db.execute(
-            select(*labels).where(
-                m.KnowledgeBase.tenant_id == agent.tenant_id,
-                m.KnowledgeBase.id.in_(kb_ids),
-                m.KnowledgeBase.deleted_at.is_(None),
-            )
-        )
-        sources: set[uuid.UUID] = set()
-        for label, source_ids in bases:
-            if label == "confidential":
-                return True
-            sources |= {found for raw in source_ids or () if (found := uuid_or_none(raw))}
-        if sources and await db.scalar(
-            select(m.DataSource.id)
-            .where(
-                m.DataSource.tenant_id == agent.tenant_id,
-                m.DataSource.id.in_(sources),
-                m.DataSource.deleted_at.is_(None),
-                m.DataSource.classification == "confidential",
-            )
-            .limit(1)
-        ):
-            return True
-    return False
 
 
 def _estimate_tokens(text: str) -> int:
@@ -719,6 +679,7 @@ async def retrieve_kb_context(
     owner_claim: OwnerClaim | None = None,
     lenders: Lenders | None = None,
     viewer: Viewer | None = None,
+    run: m.AgentRun | None = None,
 ) -> tuple[str, bool]:
     """Returns (context, contains_restricted). `contains_restricted` is true
     when any returned text is restricted or from a local-only base: text that
@@ -771,7 +732,11 @@ async def retrieve_kb_context(
     person, the top hits of such a source are then confirmed with the source
     itself (`live_check`): a document the source does not confirm is
     dropped, and when that was for want of an answer rather than a revoke the
-    context ends with `UNCONFIRMED_NOTE`."""
+    context ends with `UNCONFIRMED_NOTE`.
+
+    `run` is the run that is told the text: the strictest class of what it gets
+    is kept on it (`data_rights.touched.note_knowledge`), and with it on
+    whatever quotes the run."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
@@ -924,6 +889,12 @@ async def retrieve_kb_context(
     # Marks the run: the router then refuses a cloud model for it (and for any
     # fallback), and the department cache skips it.
     contains_restricted = any(h.classification == "restricted" or h.local_only for h in selected)
+
+    if run is not None:
+        from oc8.data_rights.touched import note_knowledge
+
+        labels = [h.classification for h in selected]
+        await note_knowledge(db, run, *labels, "restricted" if contains_restricted else None)
 
     by_kb: dict[uuid.UUID, list[_Hit]] = {}
     for h in selected:

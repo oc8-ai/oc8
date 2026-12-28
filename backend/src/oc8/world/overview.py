@@ -39,6 +39,7 @@ from oc8.data_rights.touched import (
     entries_of,
     is_unasked,
     of_a_release,
+    of_systems,
     reader_and_entry,
     readers_of,
     system_key,
@@ -157,7 +158,7 @@ async def _overview(
     if said is None:
         return None
     # Before anybody gets a word of it.
-    await take_over(db, run, made_from & {COLLEAGUES})
+    await take_over(db, run, made_from - of_systems(made_from))
     return said if await _first_time(db, run, key, ctx) else None
 
 

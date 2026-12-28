@@ -1176,7 +1176,10 @@ connections themselves.
     somebody's own login or on confidential knowledge now need "confidential". Raise it in
     the capa's setup if you want them there. Answers, questions and notices that rest on
     restricted or local-only content are never sent any more, also with "restricted";
-    approval cards still follow the setting alone. See
+    approval cards still follow the setting alone. Chats and agents' notes from
+    before the upgrade do not say which knowledge they rest on. Where you have a knowledge
+    base or a source marked confidential, restricted or local-only, or a remote index, an
+    answer that follows in such a chat or recalls such a note counts as resting on it. See
     [Approval channels](user/governance-and-approvals.md#approval-channels).
   - **A channel capa of your own or of a third party** needs the method `is_direct`, or
     nothing is sent on it any more. The log names it: "has no `is_direct`". The shipped

@@ -120,6 +120,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         private_chats,
     )
     from oc8.data_rights.touched import (
+        CONFIDENTIAL_KNOWLEDGE,
         OUTSIDE_WORDS,
         PRIVATE_WORDS,
         entries_of,
@@ -134,6 +135,13 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     pinned = Pinned(runs=set(pins.get("run", ())))
     if pins_nobody_can_tell(context.get("context_manifest")):
         pinned.entries.add(PRIVATE_WORDS)
+    # Its name, and maybe a summary, are in the task. A restricted one is only a kind
+    # there (`manifest_text`), and what is read of either is noted then.
+    if any(
+        isinstance(entry, Mapping) and entry.get("classification") == "confidential"
+        for entry in context.get("context_manifest") or ()
+    ):
+        pinned.entries.add(CONFIDENTIAL_KNOWLEDGE)
     if not pins:
         return pinned
     tenant = run.tenant_id

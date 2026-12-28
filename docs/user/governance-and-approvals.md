@@ -423,11 +423,15 @@ setup. Oscar's own words count as sensitive as what he read for them:
 | What Oscar read | Shown on a channel set to |
 |-----------------|---------------------------|
 | Nothing of the kinds below | internal or higher |
-| Data that needs a release, or that was read with your own login; an agent in this chat can use a confidential knowledge base | confidential or higher |
+| Data that needs a release, or that was read with your own login; confidential knowledge | confidential or higher |
 | Restricted or local-only content | never |
 
 Otherwise you get a hint with a link to the chat. With "internal", many answers about
 your mails or business data therefore arrive as a hint only.
+
+What an agent read for him counts too, and so do the earlier answers in the chat. If
+something is too sensitive for the channel, the answers after it arrive as a hint as
+well. If you start a new chat in oc8, the messenger goes on in that one.
 
 A linked member can also write or send a voice message to the Assistant
 there; see [Voice messages on Telegram and WhatsApp](ui/oscar.md#voice-messages-on-telegram-and-whatsapp).

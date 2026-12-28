@@ -613,7 +613,9 @@ async def on_clarification_created(
     door (the app, or the executor's reply on Telegram) already carries it."""
 
     async def _hook() -> None:
+        from oc8.channels.replies import classification_of
         from oc8.data_rights.results import for_one_alone
+        from oc8.knowledge.embedding_policy import strictest
 
         chat = await _chat_asker(db, run)
         if chat is not None:
@@ -649,9 +651,7 @@ async def on_clarification_created(
             link=link,
             # What an agent asks can quote anything it has read; the push
             # carries neutral words only, like a restricted notice.
-            classification=(
-                "restricted" if (run.context or {}).get("contains_restricted") else "confidential"
-            ),
+            classification=strictest("confidential", await classification_of(db, run)),
             neutral_text=_NEUTRAL_QUESTION,
             messenger=chat is None,
         )

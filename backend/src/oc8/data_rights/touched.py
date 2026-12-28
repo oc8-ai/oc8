@@ -21,6 +21,11 @@ the same key, and a file in `data_rights` those its run had when it was kept:
   somebody said no to a call or how they answered a question. That
   limits nobody inside; whoever may be outside never gets it.
 
+* `oc8/knowledge:confidential`, `oc8/knowledge:restricted` (`KNOWLEDGE_MARKS`): it
+  holds knowledge of that class, by the strictest label of what was read. That limits
+  nobody who may see the work; only a messenger must be cleared for it
+  (`channels.replies`).
+
 `<system>` is the system itself (`system_key`), never its name, which another
 one may have later. Entries are only ever added: a database trigger (migration
 0186) keeps them through every write of a run's whole context. Who may see what
@@ -108,7 +113,17 @@ PRIVATE_WORDS: Final = "oc8/private:words"
 #: what the map told of them. Of no system: who may not look there still sees the
 #: work of who may.
 COLLEAGUES: Final = "oc8/directory:people"
-_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES})
+#: The entries of what holds knowledge above the usual class. Of no system, and they
+#: withhold nothing from who sees the work.
+CONFIDENTIAL_KNOWLEDGE: Final = "oc8/knowledge:confidential"
+RESTRICTED_KNOWLEDGE: Final = "oc8/knowledge:restricted"
+KNOWLEDGE_MARKS: Final = frozenset({CONFIDENTIAL_KNOWLEDGE, RESTRICTED_KNOWLEDGE})
+#: In a run's context: its entries would say if it held such knowledge
+#: (`RunRepository.create`). One without it is older than these entries.
+SAYS_KNOWLEDGE_KEY: Final = "says_knowledge"
+_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES}) | KNOWLEDGE_MARKS
+#: Those that limit nobody, not even who is outside: `recallable` asks for no more.
+_LIMIT_NOBODY: Final = frozenset({PRIVATE_WORDS}) | KNOWLEDGE_MARKS
 #: In the context a run is made with: its task quotes what a colleague wrote.
 COLLEAGUES_KEY: Final = "colleagues_words"
 #: In what `FLOW_AREAS_KEY` holds: it would say if it had `PRIVATE_WORDS`.
@@ -293,6 +308,54 @@ async def take_over(
         await append_data_areas(db, run, sorted(entries), readers=sorted(said), unasked=unasked)
 
 
+async def note_knowledge(db: AsyncSession, run: m.AgentRun, *labels: str | None) -> None:
+    """Record the class of knowledge `run` is told, the strictest of `labels`: before
+    the model gets a word of it."""
+    # Deferred: the knowledge package imports this one.
+    from oc8.knowledge.embedding_policy import strictest
+
+    found = strictest(*labels)
+    if found == "confidential":
+        await take_over(db, run, {CONFIDENTIAL_KNOWLEDGE})
+    elif found == "restricted":
+        await take_over(db, run, {RESTRICTED_KNOWLEDGE})
+
+
+async def knowledge_not_said(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None]
+) -> frozenset[str]:
+    """What these runs may hold of such knowledge without saying so: they are older than
+    its entries, or gone. All there is of it here, as nobody can tell what they read; a
+    remote index may label its hits itself. `contains_restricted` is older, and says it."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return frozenset()
+    base, source = m.KnowledgeBase, m.DataSource
+    # Deleted ones too: they were read when they were there.
+    held = await db.execute(
+        select(base.classification, base.local_only, base.index_type != "internal")
+        .distinct()
+        .union_all(select(source.classification, literal(False), literal(False)).distinct())
+    )
+    here: set[str] = set()
+    for label, local_only, remote in held:
+        if local_only or label == "restricted":
+            here.add(RESTRICTED_KNOWLEDGE)
+        elif remote or label == "confidential":
+            here.add(CONFIDENTIAL_KNOWLEDGE)
+    if not here:
+        return frozenset()
+    context = m.AgentRun.context
+    says = set(
+        await db.scalars(
+            select(m.AgentRun.id).where(
+                one_of(m.AgentRun.id, ids), context[SAYS_KNOWLEDGE_KEY].astext == "true"
+            )
+        )
+    )
+    return frozenset(here) if ids - says else frozenset()
+
+
 async def take_over_private_words(db: AsyncSession, run: m.AgentRun) -> None:
     """`run` is told words out of a private conversation."""
     await take_over(db, run, TOLD_IN_PRIVATE.entries, readers=())
@@ -398,8 +461,9 @@ def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
 
 async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> frozenset[str]:
     """The entries of these runs together, as stored now. One that is older than
-    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`), and
-    one older than `PRIVATE_WORDS`, or gone, as holding them."""
+    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`), one
+    older than `PRIVATE_WORDS`, or gone, as holding them, and one older than
+    `KNOWLEDGE_MARKS`, or gone, as holding what there is (`knowledge_not_said`)."""
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
@@ -411,6 +475,8 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
         say = select(m.AgentRun.id).where(these, m.AgentRun.says_private_words.is_(True))
         if ids - set(await db.scalars(say)):
             entries |= {PRIVATE_WORDS}
+    if not entries >= KNOWLEDGE_MARKS:
+        entries |= await knowledge_not_said(db, ids)
     return entries
 
 
@@ -430,7 +496,7 @@ async def distinct_entries(
 
 def holds_only(stored: ColumnElement[Any], allowed: Collection[str]) -> ColumnElement[bool]:
     """The queried row has no entry beside `allowed` that limits anybody."""
-    return _is_within(stored, {*allowed, PRIVATE_WORDS})
+    return _is_within(stored, {*allowed, *_LIMIT_NOBODY})
 
 
 def _is_within(stored: ColumnElement[Any], entries: Collection[str]) -> ColumnElement[bool]:

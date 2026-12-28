@@ -277,48 +277,6 @@ async def test_a_fixed_notice_quotes_nothing_and_is_sent_as_it_is(world: _World)
     assert world.said == [("old", "This needs an approval before I can continue -- see oc8.")]
 
 
-@pytest.mark.parametrize(
-    ("base", "source", "told"),
-    [
-        ("internal", None, True),
-        ("confidential", None, False),
-        ("internal", "confidential", False),
-    ],
-)
-async def test_an_agent_that_reads_confidential_knowledge(
-    world: _World, base: str, source: str | None, told: bool
-) -> None:
-    await world.open()
-    async with world.app_session(world.tenant) as db:
-        agent = await db.get_one(m.Agent, world.agent)
-        kb = m.KnowledgeBase(
-            tenant_id=world.tenant, name="Prices", embedding_model="m", classification=base
-        )
-        db.add(kb)
-        await db.flush()
-        db.add(
-            m.KnowledgeGrant(
-                tenant_id=world.tenant,
-                kb_id=kb.id,
-                grantee_type="department",
-                grantee_id=agent.department_id,
-            )
-        )
-        if source is not None:
-            listed = m.DataSource(
-                tenant_id=world.tenant,
-                name="List",
-                connector_type="upload",
-                classification=source,
-            )
-            db.add(listed)
-            await db.flush()
-            kb.source_ids = [str(listed.id)]
-    await world.runs()
-    [(_, text)] = world.said
-    assert (text == ANSWER) is told
-
-
 async def test_a_capa_that_cannot_say_whether_an_account_is_direct_gets_nothing(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:

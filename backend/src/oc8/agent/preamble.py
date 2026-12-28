@@ -862,6 +862,7 @@ async def build_run_preamble(
         lenders=lenders,
         # Only the person this answer goes back to; anyone else is nobody.
         viewer=await viewer_for_run(db, run),
+        run=run,
     )
     if kb_ctx:
         _per_turn(kb_ctx)

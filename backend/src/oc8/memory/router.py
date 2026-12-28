@@ -29,6 +29,7 @@ from oc8.data_rights.touched import (
     PRIVATE_WORDS,
     READ_BY_KEY,
     entries_of,
+    knowledge_not_said,
     may_be_outside,
     readers_of,
     run_entries,
@@ -235,6 +236,8 @@ async def _pass_on_areas(
     entries.discard(PRIVATE_WORDS)
     if run is not None and await _may_be_from_outside(db, notes):
         entries.add(OUTSIDE_WORDS)
+    if run is not None:
+        entries |= await knowledge_not_said(db, {note.source_run_id for note in notes})
     if run is not None and entries:
         readers = {said for note in notes for said in readers_of(note.record_metadata)}
         await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
