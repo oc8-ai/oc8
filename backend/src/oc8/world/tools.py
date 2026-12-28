@@ -687,6 +687,7 @@ def _noted(one: read.Note) -> dict[str, Any]:
         at=_time(one.at),
         by_agent=clean(one.agent) or "an agent" if one.by_agent else None,
         by_person=None if one.by_agent else clean(one.person) or "a person",
+        from_their_own=one.shared_from,
     )
 
 

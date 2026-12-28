@@ -1,0 +1,374 @@
+"""A sentence a member shares out of their own appointments, mails and chats: a note at a
+record, of whose origin only the kind is known."""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import logging
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import delete, func, select
+
+from oc8 import models as m
+from oc8.auth.principal import PrincipalKind
+from oc8.auth.provider import get_identity_provider
+from oc8.copilot.profile import offboard_member
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
+from oc8.world import given, notes, read
+from oc8.world.tool_schemas import MAP_TOOLS
+from tests.connections.helpers import api
+from tests.data_rights.rights import ALL_ODOO
+from tests.world.chart import Chart, ago
+from tests.world.own.test_api import _entry, _source
+from tests.world.test_asking import _of
+from tests.world.test_note_origin import _begins, _starts
+from tests.world.test_notes import BEN, _asked, _corrects, _get, _notes, _stored
+from tests.world.test_page_api import ANNA
+from tests.world.test_sight import _agent
+from tests.world.test_tools import Through, _in_process, _inside, _run_of, through  # noqa: F401
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
+
+KINDS = ("appointment", "mail", "chat")
+WORDS = "They want to cancel"
+SUBJECT = "Kündigung Vertrag 4711"
+SENDER = "eva@solar21.example"
+REFUSED = (422, {"detail": {"code": "no_own_source"}})
+
+
+async def _share(
+    chart: Chart, ref: uuid.UUID, kind: str | None = "mail", who: str = ANNA, **more: Any
+) -> Any:
+    sent = {"text": WORDS, "sharedFrom": kind, **more}
+    return await _asked(chart, "POST", f"/things/{ref}/notes", who, json=sent)
+
+
+async def _with_a_mail(chart: Chart, *areas: str) -> tuple[uuid.UUID, m.WorldOwnSource]:
+    """Anna, who has one mail."""
+    anna = await chart.person("anna", *(areas or ("contacts",)))
+    of = await _source(chart, anna, feed="mail")
+    await _entry(chart, of, SENDER, kind="mail", title=SUBJECT)
+    return anna, of
+
+
+# ------------------------------------------------------------------------- what is shared
+
+
+async def test_a_sentence_is_shared_with_its_kind(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    await chart.person("ben", "contacts")
+    made = await _share(chart, firm)
+    assert made.status_code == 201, made.text
+    assert (made.json()["sharedFrom"], made.json()["mine"]) == ("mail", True)
+    [his] = await _notes(chart, firm, BEN)
+    assert his == made.json() | {"mine": False, "mayDelete": False}
+    assert (his["text"], his["person"], his["sharedFrom"]) == (WORDS, ANNA, "mail")
+
+
+async def test_nothing_else_of_the_entry_is_taken_kept_or_said(
+    chart: Chart, caplog: pytest.LogCaptureFixture
+) -> None:
+    firm = await chart.ref("Solar21")
+    anna, of = await _with_a_mail(chart)
+    entry = await _entry(chart, of, SENDER, kind="mail", title=SUBJECT)
+    more = {"entryId": str(entry), "sourceId": str(of.id), "title": SUBJECT, "sender": SENDER}
+    with caplog.at_level(logging.DEBUG):
+        made = await _share(chart, firm, **more)
+        refused = await _share(chart, firm, "chat", **more)
+    assert (made.status_code, refused.status_code) == (201, 422)
+    [row] = await _stored(chart)
+    kept = {column.name: getattr(row, column.name) for column in m.WorldNote.__table__.columns}
+    told = {
+        name: value
+        for name, value in kept.items()
+        if value is not None and name not in ("id", "created_at", "tenant_id")
+    }
+    place = {name: told.pop(name) for name in ("system_key", "target", "entity", "record_id")}
+    assert all(place.values())
+    assert told == {"text": WORDS, "by_agent": False, "member_id": anna, "shared_from": "mail"}
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        events = await db.scalars(
+            select(m.AuditEvent).where(m.AuditEvent.action.startswith("world.note"))
+        )
+        [event] = events.all()
+        audits = [json.dumps(one) for one in await db.scalars(select(m.AuditEvent.resource))]
+    # Not even that it was shared, or from what.
+    assert event.resource == {"note_id": str(row.id)}
+    for secret in more.values():
+        for place_told in (made.text, refused.text, caplog.text, *audits):
+            assert secret not in place_told
+
+
+@pytest.mark.parametrize("first", [None, "mail", "chat"])
+@pytest.mark.parametrize("then", [None, "mail", "chat"])
+async def test_the_same_words_again_are_one_note_with_the_origin_last_sent(
+    chart: Chart, first: str | None, then: str | None
+) -> None:
+    firm = await chart.ref("Solar21")
+    _, of = await _with_a_mail(chart)
+    await _entry(chart, of, kind="chat")
+    before = (await _share(chart, firm, first)).json()
+    again = await _share(chart, firm, then)
+    assert (again.status_code, again.json()) == (201, before | {"sharedFrom": then})
+    # What is refused changes nothing.
+    assert (await _share(chart, firm, "appointment")).status_code == 422
+    assert [one.shared_from for one in await _stored(chart)] == [then]
+    assert [one["sharedFrom"] for one in await _notes(chart, firm)] == [then]
+
+
+async def test_later_the_same_words_are_another_note(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    first = (await _share(chart, firm)).json()["id"]
+    await chart.acme.change(m.WorldNote, uuid.UUID(first), created_at=ago(minutes=10))
+    assert (await _share(chart, firm, None)).json()["id"] != first
+    assert {one.shared_from for one in await _stored(chart)} == {None, "mail"}
+
+
+async def test_shared_twice_at_the_same_time_is_one_note(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    write, both = notes.write, asyncio.Barrier(2)
+
+    async def together(*args: Any, **kw: Any) -> Any:
+        async with asyncio.timeout(20):
+            await both.wait()
+        return await write(*args, **kw)
+
+    monkeypatch.setattr(notes, "write", together)
+    one, other = await asyncio.gather(_share(chart, firm), _share(chart, firm))
+    assert one.status_code == other.status_code == 201 and one.json() == other.json()
+    assert [one.shared_from for one in await _stored(chart)] == ["mail"]
+
+
+async def test_a_shared_sentence_has_the_limits_of_a_note(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    for words in ("", "x" * 1001, "password=Hunter2-Hunter2"):
+        refused = await _share(chart, firm, text=words)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "bad_note")
+    assert not await _stored(chart)
+
+
+# --------------------------------------------------------------------- from what of theirs
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_only_a_kind_they_have_an_entry_of(chart: Chart, kind: str) -> None:
+    firm = await chart.ref("Solar21")
+    anna = await chart.person("anna", "contacts")
+    ben = await chart.person("ben", "contacts")
+    # Ben's is no help to Anna.
+    await _entry(chart, await _source(chart, ben), kind=kind)
+    answers = [await _share(chart, firm, one) for one in KINDS]
+    assert [(one.status_code, one.json()) for one in answers] == [REFUSED] * 3
+    of = await _source(chart, anna)
+    await _entry(chart, of, kind=kind)
+    answers = [await _share(chart, firm, one) for one in KINDS]
+    assert [one.status_code == 201 for one in answers] == [one == kind for one in KINDS]
+    assert len(await _stored(chart)) == 1
+
+
+@pytest.mark.parametrize("state", ["offered", "filling", "live", "paused", "off"])
+@pytest.mark.parametrize("has", ["nothing", "an entry", "a cancelled one", "one long ago"])
+async def test_what_their_page_shows_is_the_measure(chart: Chart, state: str, has: str) -> None:
+    """A source that is paused still shows what was read of it."""
+    firm = await chart.ref("Solar21")
+    anna = await chart.person("anna", "contacts")
+    of = await _source(chart, anna, state=state)
+    fields: dict[str, Any] = {"kind": "mail", "ends_at": None}
+    if has == "one long ago":
+        fields["starts_at"] = ago(days=91)
+    if has != "nothing":
+        await _entry(chart, of, cancelled=has == "a cancelled one", **fields)
+    shown = (await _get(chart, "/own/entries?kind=mail"))["entries"]
+    assert bool(shown) is (has == "an entry" and state != "off")
+    made = await _share(chart, firm)
+    assert made.status_code == (201 if shown else 422), made.text
+
+
+async def test_without_a_source_a_hidden_record_is_answered_like_any(chart: Chart) -> None:
+    firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
+    await chart.person("anna", "contacts")
+    answers = [await _share(chart, one) for one in (firm, order, uuid.uuid4())]
+    assert [(one.status_code, one.json()) for one in answers] == [REFUSED] * 3
+    ben = await chart.person("ben", "contacts")
+    await _entry(chart, await _source(chart, ben), kind="mail")
+    answers = [await _share(chart, one, who=BEN) for one in (order, uuid.uuid4())]
+    assert [(one.status_code, one.text) for one in answers] == [
+        (404, '{"detail":{"code":"nothing_to_see"}}')
+    ] * 2
+    assert not await _stored(chart)
+
+
+# -------------------------------------------------------------------- who cannot share
+
+
+async def test_no_token_but_a_persons_shares(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    sent = {"text": WORDS, "sharedFrom": "mail"}
+    tokens: tuple[tuple[PrincipalKind, int], ...] = (
+        ("agent", 403),
+        ("plugin", 403),
+        ("operator", 201),
+    )
+    for kind, status in tokens:
+        token = get_identity_provider().mint(
+            tenant_id=chart.acme.tenant,
+            subject=ANNA,
+            role="org_admin",
+            kind=kind,
+            scopes=["world:view"],
+        )
+        async with api() as client:
+            got = await client.post(
+                f"/api/v1/world/things/{firm}/notes",
+                headers={"Authorization": f"Bearer {token}"},
+                json=sent,
+            )
+        assert got.status_code == status, (kind, got.text)
+    assert len(await _stored(chart)) == 1
+
+
+async def test_an_agent_cannot_say_that_its_note_was_shared(
+    chart: Chart,
+    through: Through,  # noqa: F811
+) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    origin = {"shared_from": "mail", "sharedFrom": "mail", "from_their_own": "mail"}
+    call = {"ref": str(firm), "text": WORDS, **origin}
+    await through(chart, run_id, agent, "world_note", call)
+    assert [one.shared_from for one in await _stored(chart)] in ([None], [])
+    for tool in MAP_TOOLS:
+        assert not origin.keys() & tool.parameters["properties"].keys()
+
+
+async def test_oscar_shares_nothing_out_of_a_conversation(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    begun = await _begins(chart, "oscar")
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, begun)
+        oscar = await db.get_one(m.Agent, run.agent_id)
+    call = {"ref": str(firm), "text": WORDS, "shared_from": "mail"}
+    said = await _in_process(chart, await _starts(chart, begun), oscar, "world_note", call)
+    assert said.startswith("ERROR: No note can be written"), said
+    assert not await _stored(chart)
+
+
+# ------------------------------------------------------------------------- who reads it
+
+
+async def test_whoever_sees_the_record_reads_it_and_nobody_else(chart: Chart) -> None:
+    order = await chart.ref("S1", "sale.order")
+    await _with_a_mail(chart, *ALL_ODOO)
+    await chart.person("ben", "contacts")
+    note_id = (await _share(chart, order)).json()["id"]
+    assert (await _asked(chart, "GET", f"/things/{order}", BEN)).status_code == 404
+    refused = await _asked(chart, "DELETE", f"/notes/{note_id}", BEN)
+    assert (refused.status_code, refused.json()) == (404, {"detail": {"code": "nothing_to_see"}})
+    agent = await _agent(chart, *ALL_ODOO)
+    await chart.acme.release_agent(agent, "odoo", {"contacts", "sales"}, None)
+    async with chart.asks(OUTSIDE, agent) as (db, sight):
+        thing = await read.view(db, sight, order)
+        assert thing is None or (thing.notes, thing.more_notes) == ([], False)
+
+
+async def test_agents_read_from_what_it_was_shared(
+    chart: Chart,
+    through: Through,  # noqa: F811
+) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    await _share(chart, firm)
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    [note] = _inside(await through(chart, run_id, agent, "world_look", {"ref": str(firm)}))["notes"]
+    assert (note["note"], note["by_person"], note["from_their_own"]) == (WORDS, ANNA, "mail")
+
+
+async def test_after_leaving_the_sentence_stays_without_a_name(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    anna, _ = await _with_a_mail(chart)
+    ben = await chart.person("ben", "contacts")
+    await _share(chart, firm)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        (await db.get_one(m.OrgMember, anna)).deleted_at = dt.datetime.now(dt.UTC)
+        await offboard_member(db, tenant_id=chart.acme.tenant, member_id=anna)
+    [note] = await _notes(chart, firm, BEN)
+    assert (note["text"], note["person"], note["sharedFrom"]) == (WORDS, None, "mail")
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    seen = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+    assert _inside(seen)["notes"][0]["by_person"] == "a person" and ANNA not in seen
+    # Who may correct the overview can still take it away.
+    assert (await _asked(chart, "DELETE", f"/notes/{note['id']}", BEN)).status_code == 403
+    await _corrects(chart, ben)
+    assert (await _asked(chart, "DELETE", f"/notes/{note['id']}", BEN)).status_code == 204
+    assert not await _stored(chart)
+
+
+async def test_it_stays_when_the_mailbox_is_disconnected(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    _, of = await _with_a_mail(chart)
+    await _share(chart, firm)
+    assert (await _asked(chart, "POST", f"/own/sources/{of.id}/off", ANNA)).status_code == 200
+    [note] = await _notes(chart, firm)
+    assert (note["sharedFrom"], note["mayDelete"]) == ("mail", True)
+    assert (await _share(chart, firm, text="Another")).status_code == 422
+
+
+# ----------------------------------------------------------------------- taking it back
+
+
+async def test_taken_back_it_is_gone_from_the_page_the_tools_and_what_a_run_is_given(
+    chart: Chart,
+    through: Through,  # noqa: F811
+) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    ben = await chart.person("ben", "contacts")
+    note_id = (await _share(chart, firm)).json()["id"]
+    agent = await _agent(chart, *ALL_ODOO)
+    chat = await _run_of(chart, agent, ben)
+    context = {given.THING_KEY: str(firm), "originating_operator": BEN, "on_behalf_of": str(ben)}
+
+    async def told() -> list[bool]:
+        started = await _run_of(chart, agent, source="manual", context=context)
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            text = await given.given_text(db, await db.get_one(m.AgentRun, started))
+        assert text is not None and "Solar21" in text
+        looked = await through(chart, chat, agent, "world_look", {"ref": str(firm)})
+        assert _inside(looked)["name"] == "Solar21"
+        page = json.dumps(await _get(chart, f"/things/{firm}", BEN))
+        return [WORDS in one for one in (page, looked, text)]
+
+    assert await told() == [True] * 3
+    assert (await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)).status_code == 204
+    assert await told() == [False] * 3
+
+
+async def test_the_author_takes_it_back_without_seeing_the_record(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    ben = await chart.person("ben", "contacts")
+    await _corrects(chart, ben)
+    note_id = (await _share(chart, firm)).json()["id"]
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        await db.execute(delete(m.DataAreaRelease))
+    assert (await _asked(chart, "GET", f"/things/{firm}", ANNA)).status_code == 404
+    # Who may correct the overview has to see the record.
+    assert (await _asked(chart, "DELETE", f"/notes/{note_id}", BEN)).status_code == 404
+    assert (await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)).status_code == 204
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert await db.scalar(select(func.count()).select_from(m.WorldNote)) == 0

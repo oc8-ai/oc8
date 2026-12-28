@@ -248,7 +248,8 @@ def _written_note(one: read.Note) -> dict[str, Any]:
     """The word of a person or an agent, which the line has to say."""
     by = "by_agent" if one.by_agent else "by_person"
     who = one.agent if one.by_agent else one.person
-    return _set(at=one.at.date(), **{by: who or "yes"}) | {"text": one_line(one.text, _NOTE_CHARS)}
+    said = _set(at=one.at.date(), **{by: who or "yes"}, from_their_own=one.shared_from)
+    return said | {"text": one_line(one.text, _NOTE_CHARS)}
 
 
 def _facts(one: read.Record) -> dict[str, Any]:

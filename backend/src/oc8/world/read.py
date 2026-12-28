@@ -195,6 +195,8 @@ class Note:
     agent: str | None
     #: The asker wrote it.
     mine: bool
+    #: A person shared it out of what is their own: the kind of entry, all that is known.
+    shared_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -746,6 +748,7 @@ async def _told_notes(
             person=names.get(row.member_id) if row.member_id is not None else None,
             agent=names.get(row.agent_id) if row.agent_id is not None else None,
             mine=row.member_id is not None and row.member_id == sight.member_id,
+            shared_from=row.shared_from,
         )
         for row in rows
     ]

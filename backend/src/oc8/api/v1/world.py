@@ -70,6 +70,7 @@ from oc8.world.asking import (
     take_query,
 )
 from oc8.world.joins import MapBusy, correct, withdraw
+from oc8.world.own.read import shows_any
 from oc8.world.own.sources import has_any
 from oc8.world.paging import Place, sealed, unsealed
 from oc8.world.preview import preview
@@ -455,7 +456,8 @@ def _note(one: read.Note, may_delete: bool = False) -> WorldNoteDTO:
 async def write_note(
     ref_id: uuid.UUID, body: WriteWorldNoteRequest, db: DbSession, principal: CurrentPrincipal
 ) -> WorldNoteDTO:
-    """At this record of the thing: whoever sees it sees the note."""
+    """At this record of the thing: whoever sees it sees the note. `sharedFrom` is for the
+    person alone, and only if they have such an entry of their own now."""
     try:
         words = notes.cleaned(body.text)
     except ValueError as exc:
@@ -466,10 +468,16 @@ async def write_note(
             raise nothing()
         if (wait := await notes.take_place(sight.member_id)) is not None:
             raise too_many(wait)
+        kind = body.shared_from
+        # Before the record: what is said then has nothing to do with it.
+        if kind is not None and not await shows_any(db, sight, kind):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"code": "no_own_source"})
         at = await read.spot(db, sight, ref_id)
         if at is None:
             raise nothing(sight.silent)
-        made = await notes.write(db, at.name, words, actor=principal, member_id=sight.member_id)
+        made = await notes.write(
+            db, at.name, words, actor=principal, member_id=sight.member_id, shared_from=kind
+        )
         return _note(await read.as_note(db, sight, made, at))
 
 
