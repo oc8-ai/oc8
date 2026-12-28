@@ -1950,6 +1950,8 @@ NAMES_THE_TABLES = {
     # Whether a source holds anything, and its state, for whoever set it up.
     "world/preview.py",
     "api/v1/world.py",
+    # Which sources are read just now: of others nobody would hear.
+    "world/watch/choices.py",
     # Told of a source that stopped.
     "notifications/events.py",
     # The tables themselves, and what of them goes into a backup.
@@ -1960,7 +1962,7 @@ NAMES_THE_TABLES = {
     "backup/oscar.py",
     "backup/tables.py",
 }
-OF_SOURCES_ONLY = {"api/v1/world.py", "notifications/events.py"}
+OF_SOURCES_ONLY = {"api/v1/world.py", "notifications/events.py", "world/watch/choices.py"}
 
 
 _OF_RECORDS = ("Ref", "Key", "Link", "Join", "Correction", "Event", "Touch")

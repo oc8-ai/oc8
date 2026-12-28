@@ -39,7 +39,7 @@ import {
   sharedFromText,
   writerName,
 } from "./own-texts";
-import { useMaybeShared } from "./maybe-shared";
+import { useMaybeShared, type MaybeShared } from "./maybe-shared";
 import { useReturnFocus } from "./return-focus";
 import { SearchBox } from "./search-box";
 import { BUTTON, LIST, Note } from "./thing-parts";
@@ -230,7 +230,17 @@ function ShareDialog({
   const [sharedAt, setSharedAt] = useState<Target | null>(null);
   const [isOffline, setIsOffline] = useState(false);
   const maybe = useMaybeShared();
-  const mayBeThere = maybe.all.length > 0;
+  // What got no clear answer here. It stays when it is found behind this dialog, which lies
+  // over it, until it was shared for sure or the person puts it away.
+  const [unclear, setUnclear] = useState<MaybeShared[]>([]);
+  const isSame = (a: MaybeShared, b: MaybeShared) => a.refId === b.refId && a.text === b.text;
+  const settle = (one: MaybeShared) => {
+    maybe.settle(one);
+    setUnclear((now) => now.filter((other) => !isSame(one, other)));
+  };
+  const isThere = unclear.filter((one) => !maybe.all.some((other) => isSame(one, other)));
+  const mayBeThere = maybe.all.length > 0 || unclear.length > 0;
+  const field = useRef<HTMLTextAreaElement>(null);
   const write = useWriteNote(target?.refId ?? "", kind);
   // A click may come before the button knows that it is on its way.
   const isOnItsWay = useRef(false);
@@ -260,13 +270,16 @@ function ShareDialog({
     const one = { refId: target.refId, name: target.name, text: words };
     try {
       await write.mutateAsync(words);
-      maybe.settle(one);
+      settle(one);
       if (isSeen.current) setSharedAt(target);
       else toast.success(sharedText(target, t));
       // What was typed since is not in it.
       setText((now) => (now === text ? "" : now));
     } catch (error) {
-      if (isUnclear(error)) maybe.add(one);
+      if (isUnclear(error)) {
+        maybe.add(one);
+        setUnclear((now) => [...now.filter((other) => !isSame(one, other)), one]);
+      }
       // Said below, or here if nobody would see it there.
       if (!isSeen.current) toast.error(refusalText(error, kind, mayBeThere, t));
     } finally {
@@ -308,6 +321,7 @@ function ShareDialog({
                   {t("Your sentence", "Dein Satz")}
                 </label>
                 <Textarea
+                  ref={field}
                   id={id}
                   rows={3}
                   value={text}
@@ -364,16 +378,17 @@ function ShareDialog({
               {isGone && <p className="text-sm">{nothingText(t)}</p>}
               {/* An answer that was not clear just now says it itself. */}
               {!(write.isError && isUnclear(write.error)) &&
-                maybe.all.map((one) => (
-                  <p key={`${one.refId} ${one.text}`} className="text-sm [overflow-wrap:anywhere]">
-                    {fill(
-                      t(
-                        "No clear answer came back before: “{text}” may already stand at {name}. Look under “What you have shared” on “My day”.",
-                        "Vorhin kam keine klare Antwort: „{text}“ steht vielleicht schon bei {name}. Sieh unter „Was du geteilt hast“ in „Mein Tag“ nach.",
-                      ),
-                      { text: inShort(one.text), name: plainText(one.name) },
-                    )}
-                  </p>
+                [...maybe.all, ...isThere].map((one) => (
+                  <Earlier
+                    key={`${one.refId} ${one.text}`}
+                    one={one}
+                    isThere={isThere.includes(one)}
+                    onDone={() => {
+                      settle(one);
+                      // The button goes, and the focus with it.
+                      field.current?.focus();
+                    }}
+                  />
                 ))}
               {(isOffline || write.isError) && (
                 <p role="alert" className="text-sm text-destructive">
@@ -406,6 +421,43 @@ function ShareDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One that got no clear answer. `isThere`: it was found meanwhile. */
+function Earlier({
+  one,
+  isThere,
+  onDone,
+}: {
+  one: MaybeShared;
+  isThere: boolean;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const id = useId();
+  return (
+    <div className="space-y-1.5">
+      <p id={id} className="text-sm [overflow-wrap:anywhere]">
+        {fill(
+          isThere
+            ? t(
+                "No clear answer came back before, but “{text}” stands at {name}.",
+                "Vorhin kam keine klare Antwort, aber „{text}“ steht bei {name}.",
+              )
+            : t(
+                "No clear answer came back before: “{text}” may already stand at {name}. Look under “What you have shared” on “My day”.",
+                "Vorhin kam keine klare Antwort: „{text}“ steht vielleicht schon bei {name}. Sieh unter „Was du geteilt hast“ in „Mein Tag“ nach.",
+              ),
+          { text: inShort(one.text), name: plainText(one.name) },
+        )}
+      </p>
+      <button type="button" aria-describedby={id} onClick={onDone} className={BUTTON}>
+        {isThere
+          ? t("Do not show again", "Nicht mehr zeigen")
+          : t("I have looked", "Ich habe nachgesehen")}
+      </button>
+    </div>
   );
 }
 

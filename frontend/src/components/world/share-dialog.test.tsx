@@ -556,11 +556,14 @@ describe("when it does not work", () => {
 describe("a sentence that may be there", () => {
   const MAYBE = /“x y” may already stand at Solar21 GmbH/;
   /** One that got no clear answer. */
-  const unclear = async (where: "day" | "thing" = "day") => {
+  const unclear = async (where: "day" | "thing" = "day", there = () => {}) => {
     await show(where);
     await openIt();
     type("x y");
-    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    post.mockImplementation(async () => {
+      there();
+      throw new TypeError("Failed to fetch");
+    });
     fireEvent.click(send());
     expect(await screen.findByRole("alert")).toHaveTextContent("No clear answer came back");
   };
@@ -598,6 +601,61 @@ describe("a sentence that may be there", () => {
     expect(dialog()).not.toHaveTextContent("Nothing was shared");
     expect(dialog()).toHaveTextContent(MAYBE);
     expect(field()).toHaveValue("x y");
+  });
+
+  it.each(["day", "thing"] as const)(
+    "is never called not shared where it was found behind the dialog: %s",
+    async (where) => {
+      await unclear(where, () => {
+        mine = () => ({ notes: [own({ text: "x y" })], cursor: null });
+        opened = thing({ notes: [note({ text: "x y" })] });
+      });
+      // It stands behind the dialog, which the person has not seen.
+      const behind = { hidden: true, name: /^Take back/ };
+      expect(await screen.findByRole("button", behind)).toBeInTheDocument();
+      act(() => onlineManager.setOnline(false));
+      fireEvent.click(send());
+      const alert = () => screen.getByRole("alert");
+      await waitFor(() => expect(alert()).toHaveTextContent("There is no connection"));
+      expect(dialog()).not.toHaveTextContent("Nothing was shared");
+      expect(dialog()).toHaveTextContent(/“x y” stands at Solar21 GmbH/);
+      act(() => onlineManager.setOnline(true));
+      post.mockRejectedValue(refused(422, { code: "no_own_entry" }));
+      fireEvent.click(send());
+      await waitFor(() => expect(alert()).toHaveTextContent("There is no mail of yours"));
+      expect(dialog()).not.toHaveTextContent("Nothing was shared");
+      post.mockResolvedValue(note({ text: "x y" }));
+      fireEvent.click(send());
+      await screen.findByRole("link", { name: /“What you have shared”/ });
+      await close();
+      await openIt();
+      expect(dialog()).not.toHaveTextContent("“x y”");
+    },
+  );
+
+  it("is not settled by the same words at an entry that cannot be shown", async () => {
+    await unclear();
+    mine = () => ({ notes: [own({ text: "x y", thing: null })], cursor: null });
+    await close();
+    await act(() => client.invalidateQueries());
+    await screen.findByRole("button", { name: "Take back" });
+    await openIt();
+    expect(dialog()).toHaveTextContent(MAYBE);
+  });
+
+  it("can be put away by who has looked, and the focus stays in the dialog", async () => {
+    await unclear();
+    await close();
+    await openIt();
+    fireEvent.click(within(dialog()).getByRole("button", { name: "I have looked" }));
+    expect(dialog()).not.toHaveTextContent(MAYBE);
+    expect(field()).toHaveFocus();
+    await close();
+    await openIt();
+    expect(dialog()).not.toHaveTextContent(MAYBE);
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(send());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was shared");
   });
 
   it("is still told of after the dialog was closed, also at another entry", async () => {
