@@ -764,6 +764,9 @@ class _Channel:
         self._caps = ChannelCapabilities(max_classification=ceiling)
         self.said: list[tuple[str, str]] = []
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return self._caps
 

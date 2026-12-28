@@ -53,6 +53,9 @@ class FakeChannel:
     delivered: list[tuple[str, ApprovalNotice]] = field(default_factory=list)
     said: list[tuple[str, str]] = field(default_factory=list)
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return self.caps
 

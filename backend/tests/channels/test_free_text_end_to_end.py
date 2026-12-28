@@ -67,6 +67,9 @@ class FakeChannel:
             return None
         return ChannelFreeText(text=text, external_id=str(sender_id), direct=True)
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification=self._max_classification)
 

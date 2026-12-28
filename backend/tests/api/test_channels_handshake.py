@@ -32,6 +32,9 @@ class FakeChannel:
     channel_id: str = CHANNEL
     asked: list[dict[str, str]] = field(default_factory=list)
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification="internal")
 
@@ -59,6 +62,9 @@ class PlainChannel:
     """A channel without the optional handshake."""
 
     channel_id: str = CHANNEL
+
+    def is_direct(self, external_id: str) -> bool:
+        return True
 
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification="internal")

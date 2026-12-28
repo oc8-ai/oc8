@@ -67,6 +67,9 @@ class _FakeChannel:
         self.fail = fail
         self.said: list[tuple[str, str]] = []
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return self._caps
 
@@ -237,6 +240,9 @@ async def test_failures_never_raise_and_realtime_still_publishes(
     monkeypatch.setattr(push, "_send_one", _boom)
 
     class _BrokenChannel(_FakeChannel):
+        def is_direct(self, external_id: str) -> bool:
+            return True
+
         def capabilities(self) -> ChannelCapabilities:
             raise RuntimeError("plugin broken")
 

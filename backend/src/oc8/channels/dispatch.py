@@ -187,10 +187,37 @@ _WAS_ASKED: Final = "Eine Freigabe"
 
 
 def may_be_sent(impl: Any, external_id: str) -> bool:
-    """False for a linked account that is a group (`is_direct`, `channels.base`):
-    such links were made before a direct chat was asked for."""
+    """Only to a linked account that is a chat with one person alone (`is_direct`,
+    `channels.base`): whatever goes out here is for that person. Links with a group were
+    made before a direct chat was asked for. A capa that cannot say it is sent nothing."""
     is_direct = getattr(impl, "is_direct", None)
-    return is_direct is None or is_direct(external_id) is True
+    if is_direct is None:
+        _warn_of_capa_without_is_direct(impl)
+        return False
+    return is_direct(external_id) is True
+
+
+def has_to_be_linked_again(impl: Any, external_id: str) -> bool:
+    """Whether the account is known to be a group. Linking again helps neither where the
+    channel is gone nor where its capa cannot say so."""
+    return getattr(impl, "is_direct", None) is not None and not may_be_sent(impl, external_id)
+
+
+#: The kinds of channel that were warned of in this process.
+_CANNOT_SAY_DIRECT: set[str] = set()
+
+
+def _warn_of_capa_without_is_direct(impl: Any) -> None:
+    kind = f"{type(impl).__module__}.{type(impl).__qualname__}"
+    if kind in _CANNOT_SAY_DIRECT:
+        return
+    _CANNOT_SAY_DIRECT.add(kind)
+    logger.warning(
+        "channel %s (%s) has no `is_direct`, so nothing is sent on it; "
+        "see docs/developer/plugin-types.md",
+        getattr(impl, "channel_id", "unknown"),
+        kind,
+    )
 
 
 async def _may_not_read(

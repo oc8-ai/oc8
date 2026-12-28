@@ -47,7 +47,7 @@ from oc8.authz.authority import granted_for_member
 from oc8.authz.permissions import APPROVAL_DECIDE_ANY, CHANNEL, MANAGE, VIEW, perm
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
 from oc8.channels.binding import issue_code, revoke
-from oc8.channels.dispatch import may_be_sent, process_inbound
+from oc8.channels.dispatch import has_to_be_linked_again, process_inbound
 from oc8.channels.registry import channels_for_tenant
 from oc8.db.session import tenant_session
 from oc8.events import webhooks
@@ -204,7 +204,7 @@ async def list_bindings(db: DbSession, principal: CurrentPrincipal) -> list[Bind
             channel=r.channel,
             user_id=str(r.user_id),
             bound=True,
-            needs_relink=not may_be_sent(channels.get(r.channel), r.external_id or ""),
+            needs_relink=has_to_be_linked_again(channels.get(r.channel), r.external_id or ""),
             created_at=r.created_at.isoformat(),
         )
         for r in rows

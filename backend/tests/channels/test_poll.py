@@ -37,6 +37,9 @@ class FakePollChannel:
     to_return: list[tuple[list[dict[str, Any]], int]] = field(default_factory=list)
     calls: list[int] = field(default_factory=list)
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification="public")
 
@@ -144,6 +147,9 @@ async def test_a_channel_with_no_poll_method_is_skipped(app_session: AppSessionF
     class WebhookOnly:
         channel_id = "webhook-only"
 
+        def is_direct(self, external_id: str) -> bool:
+            return True
+
         def capabilities(self) -> ChannelCapabilities:
             return ChannelCapabilities(max_classification="public")
 
@@ -177,6 +183,9 @@ async def test_one_channel_erroring_does_not_stop_a_sibling_channel(
 
     class BrokenPoll:
         channel_id = "broken"
+
+        def is_direct(self, external_id: str) -> bool:
+            return True
 
         def capabilities(self) -> ChannelCapabilities:
             return ChannelCapabilities(max_classification="public")
