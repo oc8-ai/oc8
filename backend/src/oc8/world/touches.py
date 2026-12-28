@@ -60,7 +60,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, SessionTransaction, defer
+from sqlalchemy.orm import Session, SessionTransaction, aliased, defer
 from sqlalchemy.util import await_only
 
 from oc8 import models as m
@@ -80,6 +80,7 @@ from oc8.authz.scope import DecisionActor
 from oc8.capas.manifest import BULK_TOOLS
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.collab.flow_context import FLOW_ROOT_KEY
+from oc8.connections.causal import causal_ancestors
 from oc8.data_rights.decide import login_key
 from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.data_rights.touched import (
@@ -741,6 +742,64 @@ async def _changes(
         )
         for row in found
     ]
+
+
+async def touching_runs(
+    db: AsyncSession, ref_id: uuid.UUID, at: dt.datetime
+) -> Sequence[m.AgentRun]:
+    """The runs that made or changed the record about then, whichever connection read it.
+    The clock of its system may differ, and it is read only so often."""
+    from oc8.world.sync import INTERVAL
+
+    touch, ref, source = m.WorldTouch, m.WorldRef, m.WorldSource
+    through = aliased(m.WorldSource)
+    runs = (
+        select(touch.run_id)
+        .join(source, source.tenant_id == touch.tenant_id)
+        .join(ref, and_(ref.source_id == source.id, ref.id == ref_id))
+        .join(
+            through,
+            and_(
+                through.connection_id == touch.connection_id,
+                through.system_key == source.system_key,
+                through.target == source.target,
+            ),
+        )
+        .where(
+            touch.target == source.target,
+            touch.entity == ref.entity,
+            touch.record_id == ref.record_id,
+            touch.action != "read",
+            touch.at.between(at - INTERVAL, at + INTERVAL),
+        )
+    )
+    return (await db.scalars(select(m.AgentRun).where(m.AgentRun.id.in_(runs)))).all()
+
+
+async def with_all_behind(db: AsyncSession, run: m.AgentRun) -> list[m.AgentRun]:
+    """The run and those it works for, however its work was handed on: by an agent, a
+    decision, a handoff or a flow."""
+    found: dict[uuid.UUID, m.AgentRun] = {}
+    left, flows, seen = {run.id}, set[uuid.UUID](), set[uuid.UUID]()
+    for _ in range(_HANDED_ON):
+        runs = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, left)))
+        left = set()
+        for one in runs.all():
+            found[one.id] = one
+            async for before in causal_ancestors(db, one, through_decisions=True):
+                left.add(before.id)
+            behind = await _handed_by(db, one.id)
+            if behind is not None:
+                left, flows = left | behind[0], flows | behind[1]
+        for flow_id in flows - seen:
+            behind = await _behind_flows(db, {flow_id})
+            if behind is not None:
+                left, flows = left | behind[0], flows | behind[1]
+            seen.add(flow_id)
+        left -= found.keys()
+        if not left and flows <= seen:
+            break
+    return list(found.values())
 
 
 async def _tasks(db: AsyncSession, *where: ColumnElement[bool]) -> list[Event]:

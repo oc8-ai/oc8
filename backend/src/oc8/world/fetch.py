@@ -309,14 +309,16 @@ async def open_sessions(
     logins: Mapping[uuid.UUID, tuple[m.WorldSource, Login, str]],
     *,
     deadline: float,
-) -> set[uuid.UUID]:
+    checks_login: bool = False,
+) -> dict[uuid.UUID, str]:
     """Open a session for each of these logins that has none, all at the same time, so
     that no question pays for it. Returns the sources that did not come to one by
-    `deadline`. The kind of record named with a login is one it is asked about: a system
-    signs somebody in with their first call. As `look`, it asks without a connection to
-    the database."""
+    `deadline`, and why (`world.problems`). The kind of record named with a login is one it
+    is asked about: a system signs somebody in with their first call. `checks_login`: where
+    that is refused, find out at once whether the login is why, so that it is not tried any
+    further. As `look`, it asks without a connection to the database."""
     bound = await lendable(db)
-    failed: set[uuid.UUID] = set()
+    failed: dict[uuid.UUID, str] = {}
     ready: dict[uuid.UUID, tuple[m.McpConnection, WorldDecl, dict[str, Any]]] = {}
     for source_id, (source, login, _) in logins.items():
         try:
@@ -324,7 +326,7 @@ async def open_sessions(
             ready[source_id] = conn, world, await _launch(db, conn, integration, login)
         except WorldProblem as exc:
             logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
-            failed.add(source_id)
+            failed[source_id] = exc.code
 
     async def one(source_id: uuid.UUID) -> None:
         conn, world, launch = ready[source_id]
@@ -337,13 +339,21 @@ async def open_sessions(
             arguments |= world.page.fixed
             await _call(conn, launch, world.list_tool, arguments, deadline=deadline)
         except _Refused:
-            pass  # An answer: this kind is not open to the login.
+            # An answer, if the login works: this kind is not open to it.
+            if checks_login:
+                try:
+                    await _own_check(logins[source_id][1], deadline)
+                except LoginRefused as exc:
+                    logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
+                    failed[source_id] = exc.code
+                except WorldProblem:
+                    pass
         except WorldProblem as exc:
             logger.info("map: %s does not say what a login sees: %s", source_id, exc.code)
-            failed.add(source_id)
+            failed[source_id] = exc.code
         except Exception as exc:
             logger.warning("map: no session for %s: %s", source_id, type(exc).__name__)
-            failed.add(source_id)
+            failed[source_id] = "unreachable"
 
     async with lent(db, bound):
         await asyncio.gather(*(one(source_id) for source_id in ready))
@@ -351,14 +361,19 @@ async def open_sessions(
 
 
 async def look(
-    db: AsyncSession, questions: Sequence[Question], *, deadline: float
+    db: AsyncSession,
+    questions: Sequence[Question],
+    *,
+    deadline: float,
+    refused: set[uuid.UUID] | None = None,
 ) -> list[Shown | None]:
     """The answer to each, None where there is none by `deadline`. All are asked at
     the same time, and one page each unless the login is shown more: how long it takes
     tells nothing of the records it is not shown. Never raises for a system.
 
     What the organisation's login turned out not to know (`without_optional`) says
-    nothing of this one: every field is asked for.
+    nothing of this one: every field is asked for. `refused` gets the sources whose system
+    does not take the login.
 
     `db` gives its connection back while the systems are asked, so its transaction ends:
     `NotLendable` for one that has written anything."""
@@ -426,7 +441,7 @@ async def look(
             left += retried if level == "required" else ()
             now = [n for n in left if n not in same]
             found = await asyncio.gather(*(ask(n, level) for n in now))
-            refused = sorted(same)
+            closed = sorted(same)
             for n, answer in zip(now, found, strict=True):
                 if isinstance(answer, Shown):
                     answers[n] = answer
@@ -441,21 +456,23 @@ async def look(
                 is_refusal = isinstance(answer, _Refused) and answer.clearly
                 answers[n] = Shown(None) if is_refusal else None
                 if is_refusal or isinstance(answer, Incomplete):
-                    refused.append(n)
+                    closed.append(n)
             if level == "whole":
                 # A login that shows one kind works.
                 works = {questions[n].source.id for n, a in enumerate(answers) if a and a.level}
-                for source_id in {questions[n].source.id for n in refused} - works:
+                for source_id in {questions[n].source.id for n in closed} - works:
                     try:
                         await _own_check(logins[source_id], deadline)
                     except WorldProblem as exc:
                         code = exc.code
                         logger.info("map: %s does not say what a login sees: %s", source_id, code)
-                        refused = [n for n in refused if questions[n].source.id != source_id]
+                        if refused is not None and code == "login_refused":
+                            refused.add(source_id)
+                        closed = [n for n in closed if questions[n].source.id != source_id]
                         retried.difference_update(by_source[source_id])
                         for n in by_source[source_id]:
                             answers[n] = None
-            left = refused
+            left = closed
     for source_id in ready:
         # The address may have changed while the system answered.
         try:

@@ -33,7 +33,13 @@ async def forget_login(db: AsyncSession, login: Login) -> None:
 async def login_edited(db: AsyncSession, login: Login) -> None:
     """After a login's values changed: if it has another account now, nothing of the old
     one stays. A feed that stopped goes on, and a pass that is at it with the old values
-    says nothing more of the login."""
+    says nothing more of the login. Whoever asks with it while its member is away tries it
+    again (`own.refused`)."""
+    if isinstance(login, m.Credential):
+        login.refused_at = None
+        # A new password alone changes nothing else of the row.
+        login.updated_at = dt.datetime.now(dt.UTC)
+        await db.flush()
     await _begin_anew(db, login, m.WorldOwnSource.account != account_of(login))
     if login.owner_member_id is None:
         return

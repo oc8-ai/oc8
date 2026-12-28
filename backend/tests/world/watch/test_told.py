@@ -24,9 +24,9 @@ from tests.world.chart import ENTITIES, NOW, Chart, ago
 from tests.world.test_page_api import ANNA
 from tests.world.test_read import _call
 from tests.world.test_shared_notes import _loses_the_right
-from tests.world.watch.test_run import _statements
 from tests.world.watch.test_store import BEN, NOTHING, _asked, _made
 from tests.world.watch.watching import Watching
+from tests.world.watch.watching import statements as _statements
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
@@ -282,6 +282,31 @@ async def test_who_may_not_look_at_the_map_is_told_nothing_while_away(chart: Cha
     assert not await may_look(anna)
 
 
+async def test_nothing_is_refused_for_good_while_a_system_is_silent(chart: Chart) -> None:
+    """Neither what the event holds nor what it rests on can be judged then."""
+    ticket = await chart.ref("T1", TICKET)
+    anna = await chart.person("anna", "contacts")
+    await chart.acme.change(m.OrgMember, anna, last_token_role="member")
+    await chart.acme.credential(owner=anna)
+    await chart.opens(ticket)
+    on = await _on(chart)
+    hits = [
+        (on, await _event(chart, ticket, read=[chart.entry("sales")])),
+        (on, uuid.uuid4()),
+    ]
+
+    async def answers() -> list[knows.Answer]:
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            sight = await sight_while_away(db, anna, own_login=True)
+            assert sight is not None
+            return await may_know(db, sight, [on], hits)
+
+    assert await answers() == ["no", "no"]
+    await chart.forget()
+    chart.bridge.fails = RuntimeError("away")
+    assert await answers() == ["unknown", "unknown"]
+
+
 async def test_the_own_login_is_asked_only_if_they_said_so(chart: Chart) -> None:
     ticket = await chart.ref("T1", TICKET)
     anna = await chart.person("anna", "contacts")
@@ -468,21 +493,42 @@ async def test_neither_time_nor_questions_tell_how_much_is_hidden(chart: Chart) 
     assert [some[0][1] > 0 for some in seen.values()] == [False, False, True, True]
 
 
-async def test_no_time_tells_what_of_it_is_hidden(chart: Chart) -> None:
-    """The record, or what was read for the event."""
+async def test_no_time_tells_that_something_hidden_happened(chart: Chart) -> None:
+    """No hit at all, one whose record is hidden, and one for which something hidden was
+    read: with and without a condition, on a thing and on a list."""
     firm = await chart.ref("Solar21")
     ben = await chart.person("ben", "contacts", "support")
-    seen = []
-    for ticket, read_for in (({"entry": chart.entry("sales")}, {}), ({}, {"read": True})):
-        there = await chart.ref("T1", TICKET, **ticket)
-        await chart.link(there, firm, "concerns")
-        marks = {name: [chart.entry("sales")] for name in read_for}
-        watch = str(await Watching(chart).on(firm, "ticket:created", member=ben))
-        await _tell(chart, ben, watch, await _event(chart, there, **marks))
+    hidden = await chart.ref("T1", TICKET, entry=chart.entry("sales"))
+    shown = await chart.ref("T2", TICKET)
+    for ticket in (hidden, shown):
+        await chart.link(ticket, firm, "concerns")
+    read_for = await _event(chart, shown, read=[chart.entry("sales")])
+    seen: dict[str, list[int]] = defaultdict(list)
+    link = {"link_kind": "order", "link_open": True}
+    for what, name in ((firm, "thing"), ("ticket", "list")):
+        for asked in ({}, link):
+            for hits in ((), (await _event(chart, hidden),), (read_for,)):
+                watch = await Watching(chart).on(what, "ticket:created", member=ben, **asked)
+                await _tell(chart, ben, str(watch), *hits)
+                with _statements() as statements:
+                    assert await _news(chart, str(watch), BEN) == EMPTY
+                seen[f"{name} {bool(asked)}"].append(len(statements))
+                await _asked(chart, "DELETE", f"/{watch}", BEN)
+    assert [len(set(some)) for some in seen.values()] == [1] * 4, dict(seen)
+
+
+async def test_my_watches_cost_the_same_whatever_happened(chart: Chart) -> None:
+    ticket = await chart.ref("T1", TICKET, entry=chart.entry("sales"))
+    ben = await chart.person("ben", "contacts", "support")
+    watch = str(await Watching(chart).on("ticket", "ticket:created", member=ben))
+    counted = []
+    for _ in range(2):
         with _statements() as statements:
-            assert await _news(chart, watch, BEN) == EMPTY
-        seen.append(len(statements))
-    assert seen[0] == seen[1]
+            [one] = (await _asked(chart, "GET", who=BEN))[1]
+        assert (one["state"], one["newSince"]) == ("on", None)
+        counted.append(len(statements))
+        await _tell(chart, ben, watch, await _event(chart, ticket), told_at=None)
+    assert counted[0] == counted[1]
 
 
 async def test_one_order_they_see_is_enough_for_any_number_of_hits(chart: Chart) -> None:

@@ -432,10 +432,13 @@ async def trigger_asker(db: AsyncSession, trigger: m.Trigger) -> Asker:
     somebody: a pushed event may be part of a conversation though its capa
     does not declare it."""
     from oc8.events import github
+    from oc8.triggers.world import is_watch
 
     if trigger.kind == "webhook":
         return webhook_asker(trigger)
     if trigger.kind != "event":
+        return AUTOMATIC
+    if is_watch(trigger):
         return AUTOMATIC
     source, event_type = trigger.event_source or "", trigger.event_type or ""
     spec = await polled_event_spec(db, source, event_type)

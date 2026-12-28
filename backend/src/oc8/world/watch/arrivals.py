@@ -4,6 +4,8 @@ each once: also what is stored late, by a transaction that began long before."""
 from __future__ import annotations
 
 import datetime as dt
+import logging
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Final
@@ -14,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.world.joins import Name
+
+logger = logging.getLogger(__name__)
 
 #: Behind the clock: it may be set back a little.
 GRACE: Final = dt.timedelta(seconds=2)
@@ -32,6 +36,43 @@ _WRITING_SINCE: Final = text("""
         AND held.mode = 'RowExclusiveLock' AND held.granted
         AND held.pid IS DISTINCT FROM pg_backend_pid()
 """)
+
+
+#: Whoever writes for longer holds up every organisation, and that is logged so often.
+_LONG: Final = dt.timedelta(minutes=5)
+_AGAIN_S: Final = 600.0
+
+
+@dataclass
+class _Held:
+    """What this process knows of the wait."""
+
+    #: Since when all that is known is that somebody writes; and when it was last logged.
+    unseen_since: float | None = None
+    warned_at: float | None = None
+
+    def note(self, clock: dt.datetime, writing: dt.datetime | None) -> None:
+        now = time.monotonic()
+        if writing is None or writing != _UNSEEN:
+            self.unseen_since = None
+        elif self.unseen_since is None:
+            self.unseen_since = now
+        if writing is None:
+            return
+        age = clock - writing
+        if self.unseen_since is not None:
+            age = dt.timedelta(seconds=now - self.unseen_since)
+        if age < _LONG or (self.warned_at is not None and now < self.warned_at + _AGAIN_S):
+            return
+        self.warned_at = now
+        logger.warning(
+            "watches: nothing is matched, as a transaction has been writing events for %d min",
+            age.total_seconds() // 60,
+        )
+
+
+_UNSEEN: Final = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+_held: Final = _Held()
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +108,7 @@ async def settled(db: AsyncSession) -> dt.datetime:
     keeps what it saw of the others, and before the events are read."""
     clock: dt.datetime = (await db.execute(select(func.clock_timestamp()))).scalar_one()
     writing: dt.datetime | None = await db.scalar(_WRITING_SINCE)
+    _held.note(clock, writing)
     return min(clock - GRACE, writing) if writing is not None else clock - GRACE
 
 

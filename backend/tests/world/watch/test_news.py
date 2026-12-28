@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import delete, select
 
 from oc8 import models as m
+from oc8.world.sync import _filled_to
 from oc8.world.write import LONG_AGO
 from tests.world.source import Bridge, Company
 from tests.world.test_sync import INVOICE, LEAD, ORDER, PARTNER, TASK, Erp, invoice, partner, thing
@@ -158,6 +159,22 @@ async def test_an_old_record_the_filling_missed_is_no_news(erp: Erp) -> None:
     await erp.night()
     assert set(await erp.refs(LEAD)) == {1, 2, 3}
     assert await news(erp) == set()
+
+
+async def test_one_changed_before_the_filling_ended_is_no_news(erp: Erp) -> None:
+    """Whatever it says of when it was made: the filling could have read it."""
+    await erp.quiet()
+    old = (erp.clock - dt.timedelta(days=3)).isoformat()
+    erp.bridge.records[LEAD] = [made(erp, 1, write_date=old)]
+    await erp.night()
+    assert set(await erp.refs(LEAD)) == {1}
+    assert await news(erp) == set()
+
+
+async def test_a_filling_has_its_whole_last_second() -> None:
+    """Systems tell the time by the second, and by parts of it."""
+    at = _filled_to({"live": {}, "filled_to": 100})
+    assert at is not None and 100.99 < at.timestamp() < 101
 
 
 async def test_a_map_from_before_goes_on(erp: Erp) -> None:
