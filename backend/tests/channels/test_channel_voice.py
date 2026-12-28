@@ -751,8 +751,8 @@ async def test_the_sender_is_authorized_again_when_the_job_runs(
 async def test_a_sender_revoked_during_the_transcription_gets_no_turn(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, channel_of: Any
 ) -> None:
-    """The check is repeated after the transcription, quietly: the echo is
-    out, but no turn starts and no second refusal is sent."""
+    """The check is repeated after the transcription, quietly and before the
+    echo: the account may be somebody else's by now."""
     from oc8.modelrouter.adapters._openai_audio import Transcript
     from oc8.modelrouter.adapters.openai_compatible import OpenAICompatibleAdapter
 
@@ -770,7 +770,7 @@ async def test_a_sender_revoked_during_the_transcription_gets_no_turn(
     await _inbound(app_session, tenant, impl, _voice(1))
     assert await _run_jobs() == 1
 
-    assert _said(impl) == [f"🎤 {_WORDS}"]
+    assert _said(impl) == []
     assert await _runs(app_session, tenant) == []
 
 
