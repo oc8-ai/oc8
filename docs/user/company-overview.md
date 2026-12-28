@@ -549,6 +549,7 @@ Instead of telling you, a watch can start an agent with a task you write.
   most ten times an hour**. More waits its turn, for a day at the longest.
 - What the agent changes does not start it again, and neither does what another agent does
   that a watch started. While such an agent works, a start can wait for up to half an hour.
+  The same goes while more than 200 runs of agents wait or work in your company.
   If a person changes the same entry within about five minutes after such an agent, oc8
   can take that for the agent's doing and start nothing. With your own personal agent
   that also goes for everything that happens at the entry while the agent works on it.
