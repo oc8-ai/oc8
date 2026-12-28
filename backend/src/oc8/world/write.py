@@ -30,6 +30,9 @@ Named = tuple[str, str]
 #: How many steps up from an address or person the record it belongs to is looked
 #: for. A system may have them in a circle.
 MOST_STEPS: Final = 6
+#: When what was there before the map was filled "arrived" (`WorldEvent.stored_at`): the
+#: watches never come upon it.
+LONG_AGO: Final = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 @dataclass
@@ -56,18 +59,32 @@ async def write(
     *,
     entities: dict[str, EntityDecl],
     areas: Mapping[str, str],
+    filled_to: Mapping[str, dt.datetime | None],
     asked_at: dt.datetime,
     now: dt.datetime,
 ) -> Written:
     """`records`: each with its entity, all asked for at `asked_at` or later. One
-    that waits for another record to name it, and that none names, is left out."""
+    that waits for another record to name it, and that none names, is left out.
+    `filled_to`: by entity, up to where its first filling goes; what was made until then is
+    no news. None: it did not begin yet."""
     done = Written()
 
     async def store(some: Sequence[tuple[str, Translated]]) -> None:
         for entity in dict.fromkeys(entity for entity, _ in some):
             of_it = {t.ref["record_id"]: t for name, t in some if name == entity}
             entry = f"{source.system_key}:{areas[entity]}"
-            await _store(db, source, entity, entities[entity], of_it, entry, asked_at, now, done)
+            await _store(
+                db,
+                source,
+                entity,
+                entities[entity],
+                of_it,
+                entry,
+                filled_to.get(entity),
+                asked_at,
+                now,
+                done,
+            )
 
     await store([(entity, t) for entity, t in records if not t.waits])
     waiting = {(entity, t.ref["record_id"]): t for entity, t in records if t.waits}
@@ -221,6 +238,7 @@ async def _store(
     decl: EntityDecl,
     records: dict[str, Translated],
     entry: str,
+    filled_to: dt.datetime | None,
     asked_at: dt.datetime,
     now: dt.datetime,
     done: Written,
@@ -258,7 +276,7 @@ async def _store(
             db.add(ref)
             refs[record_id] = ref
             done.new.append(ref)
-            events += _created(source, ref, t, asked_at)
+            events += _created(source, ref, t, filled_to, asked_at)
         else:
             events += _happened(source, ref, decl, t, asked_at)
             if ref.name != t.ref["name"]:
@@ -277,7 +295,11 @@ async def _store(
     done.changed += changed.values()
     await _resolve(db, source, of_them.keys(), of_them.keys() - before)
     if events:
-        await db.execute(insert(m.WorldEvent).values(events).on_conflict_do_nothing())
+        # The time of what is news is the database's, as it is written.
+        news = [event for event in events if "stored_at" not in event]
+        for some in (news, [event for event in events if "stored_at" in event]):
+            if some:
+                await db.execute(insert(m.WorldEvent).values(some).on_conflict_do_nothing())
 
 
 def _change(ref: m.WorldRef, decl: EntityDecl, now: dict[str, Any]) -> bool:
@@ -409,14 +431,28 @@ async def _resolve(
 
 
 def _created(
-    source: m.WorldSource, ref: m.WorldRef, t: Translated, now: dt.datetime
+    source: m.WorldSource,
+    ref: m.WorldRef,
+    t: Translated,
+    filled_to: dt.datetime | None,
+    now: dt.datetime,
 ) -> Iterable[dict[str, Any]]:
+    """A filling reads nothing that changed after `filled_to`, so by that and not by the way
+    it came is told what is new: the changes are read beside a filling, and an old record
+    may come by any way. A change of a record that is stored is always news."""
     at = ref.created_there
     if at is None or at < now - KEPT_FOR:
         return
+    is_news = filled_to is not None and min(at, ref.changed_there) > filled_to
     for watched in t.events:
         if not watched.field:
-            yield _event(source, ref, watched, at, {})
+            happened = _event(source, ref, watched, at, _was_open(ref.is_open))
+            yield happened if is_news else {**happened, "stored_at": LONG_AGO}
+
+
+def _was_open(*states: bool | None) -> dict[str, Any]:
+    """For the watches of what is open: later the record says only what it is then."""
+    return {"was_open": True} if any(states) else {}
 
 
 def _happened(
@@ -435,6 +471,8 @@ def _happened(
             was, known = ref.facts.get(watched.field), watched.field in ref.facts
         if known and _is_event(watched, was, moved=moved):
             params = {"field": watched.field, "from": was, "to": watched.value}
+            # Also of the change that closed it.
+            params |= _was_open(ref.is_open, t.ref.get("is_open"))
             yield _event(source, ref, watched, at, params)
 
 
