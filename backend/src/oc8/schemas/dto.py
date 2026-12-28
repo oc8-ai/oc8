@@ -4229,6 +4229,14 @@ class WorldSuggestedDTO(CamelModel):
     by_own_login: bool
 
 
+class WorldWatchEventDTO(CamelModel):
+    """What happens to a record of this kind. For a thing that is one linked to it as well:
+    a ticket of a customer."""
+
+    kind: Kind
+    what: EventCode
+
+
 class WorldWatchLinkDTO(CamelModel):
     """Only while something of this kind is linked: `open`, only an open one."""
 
@@ -4250,7 +4258,8 @@ class WorldWatchDTO(CamelModel):
 
     id: uuid.UUID
     on: WorldWatchOnDTO
-    events: list[EventCode]
+    #: Sorted, each once.
+    events: list[WorldWatchEventDTO]
     open_only: bool
     link: WorldWatchLinkDTO | None
     #: In their own words.
@@ -4269,7 +4278,8 @@ class WorldWatchCreateDTO(CamelModel):
 
     ref_id: uuid.UUID | None = None
     list_kind: Kind | None = None
-    events: list[EventCode] = Field(min_length=1)
+    #: On a list all of its kind.
+    events: list[WorldWatchEventDTO] = Field(min_length=1)
     open_only: bool = False
     link: WorldWatchLinkDTO | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
@@ -4284,6 +4294,8 @@ class WorldWatchCreateDTO(CamelModel):
             raise ValueError("is on one thing or on one list")
         if self.open_only and self.list_kind is None:
             raise ValueError("only a list can be of the open ones")
+        if self.list_kind is not None and any(one.kind != self.list_kind for one in self.events):
+            raise ValueError("on a list only something of its kind can happen")
         if (self.agent_id is None) != (self.task is None):
             raise ValueError("an agent is started with a task")
         if self.own_login and self.agent_id is not None:

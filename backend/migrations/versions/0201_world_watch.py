@@ -7,7 +7,8 @@ mark of the directory.
   which may be days old then. What is there already arrived with this migration. A new one
   has the clock's time, not that of its transaction, which may have begun long before it
   wrote anything: `flow_finished._open_since` does not see it until then.
-- `world_watch`: what a member watches. Theirs alone, by the policy of 0197.
+- `world_watch`: what a member watches. Theirs alone, by the policy of 0197. `events` has
+  texts like "ticket:created": the kind of record and what happens to it.
 - `world_watch_hit`: what happened at a watch, or at a trigger that is one, to be told and
   told. Ids and times only. It is of the member whose watch it is or who made the trigger,
   by the foreign keys (for the trigger `uq_trigger_creator`): nobody else can add one, and

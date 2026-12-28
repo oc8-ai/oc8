@@ -75,7 +75,7 @@ async def _event(db: AsyncSession, tenant: uuid.UUID) -> uuid.UUID:
 
 def _watch(tenant: uuid.UUID, member: uuid.UUID, **fields: Any) -> m.WorldWatch:
     on = {"system_key": "x", "target": "0" * 64, "entity": "partner", "record_id": _RECORD}
-    thing = {"kind": "thing", **on, "events": ["created"]}
+    thing = {"kind": "thing", **on, "events": ["ticket:created"]}
     return m.WorldWatch(**{"tenant_id": tenant, "member_id": member, **thing, **fields})
 
 
@@ -217,7 +217,7 @@ async def test_nobody_watches_for_another_member(
         ({"list_kind": "ticket"}, "ck_world_watch_on"),
         ({"kind": "list"}, "ck_world_watch_on"),
         ({"events": []}, "ck_world_watch_events"),
-        ({"events": ["created", None]}, "ck_world_watch_events"),
+        ({"events": ["ticket:created", None]}, "ck_world_watch_events"),
         ({"link_kind": "deal"}, "ck_world_watch_link"),
         ({"link_open": True}, "ck_world_watch_link"),
         ({"name": "n" * 201}, "ck_world_watch_name"),

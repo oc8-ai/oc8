@@ -77,7 +77,7 @@ _OVERRIDES: dict[tuple[str, str], Any] = {
     # On a list, and what fits it is of the watch, not of a trigger as well.
     ("world_watch", "kind"): "list",
     ("world_watch", "list_kind"): "company",
-    ("world_watch", "events"): ["created"],
+    ("world_watch", "events"): ["company:created"],
     ("world_watch_hit", "trigger_id"): None,
 }
 

@@ -51,6 +51,7 @@ class WorldWatch(Base, PkMixin, TenantMixin):
     open_only: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    #: Each a kind of record and what happens to it: "ticket:created".
     events: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
     link_kind: Mapped[str | None] = mapped_column(Text)
     link_open: Mapped[bool | None] = mapped_column(Boolean)

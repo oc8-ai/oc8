@@ -156,7 +156,7 @@ def test_the_way_there_and_back_with_rows_of_every_kind(pg_url: str) -> None:
                 conn.execute(
                     sa.text(
                         f"INSERT INTO world_watch (id, tenant_id, member_id, kind, {on}, events) "
-                        f"VALUES (:id, :t, :m, :kind, {value}, '{{created}}')"
+                        f"VALUES (:id, :t, :m, :kind, {value}, '{{ticket:created}}')"
                     ),
                     {**ids, "id": watch, "kind": kind},
                 )
