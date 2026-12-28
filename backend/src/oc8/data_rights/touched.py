@@ -16,6 +16,9 @@ the same key, and a file in `data_rights` those its run had when it was kept:
   conversation, or may (`data_rights.private_work`). That limits nobody at all;
   only what others read is not written out of it (`world.notes`).
 
+* `oc8/directory:people` (`COLLEAGUES`): it holds what the directory told of
+  colleagues. That limits nobody inside; whoever may be outside never gets it.
+
 `<system>` is the system itself (`system_key`), never its name, which another
 one may have later. Entries are only ever added: a database trigger (migration
 0186) keeps them through every write of a run's whole context. Who may see what
@@ -99,7 +102,10 @@ OUTSIDE_WORDS: Final = "oc8/outside:words"
 #: The entry of what may hold words out of a private conversation. Of no system,
 #: and it withholds nothing.
 PRIVATE_WORDS: Final = "oc8/private:words"
-_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS})
+#: The entry of what the directory told of colleagues (`world.colleagues`). Of no
+#: system: who may not look there still sees the work of who may.
+COLLEAGUES: Final = "oc8/directory:people"
+_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES})
 #: In what `FLOW_AREAS_KEY` holds: it would say if it had `PRIVATE_WORDS`.
 _SAYS_PRIVATE_KEY: Final = "says_private_words"
 #: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
@@ -506,8 +512,12 @@ async def runs_mark(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> Ma
     unasked = run_mark()[UNASKED_KEY].astext.is_not_distinct_from("true")
     rows = await db.execute(
         select(m.AgentRun.agent_id, func.bool_or(unasked))
-        # An agent that only heard private words read nothing.
-        .where(one_of(m.AgentRun.id, ids), run_is_marked(), not_(holds_only(run_mark(), ())))
+        # An agent that only heard private words, or of colleagues, read nothing.
+        .where(
+            one_of(m.AgentRun.id, ids),
+            run_is_marked(),
+            not_(holds_only(run_mark(), {COLLEAGUES})),
+        )
         .group_by(m.AgentRun.agent_id)
     )
     by_agent = {agent_id: bool(some) for agent_id, some in rows}

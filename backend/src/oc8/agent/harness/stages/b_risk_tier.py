@@ -81,6 +81,7 @@ _CONTROL_READ: frozenset[str] = frozenset(
         # with a model; changes nothing. The dispatch is the gate.
         "guardrail_setup",
         # Read what the asker may see; a query of `world_ask` is judged as the call it is.
+        "colleague_find",
         "own_find",
         "world_ask",
         "world_connect",

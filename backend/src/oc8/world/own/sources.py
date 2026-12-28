@@ -5,9 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from oc8.db.base import uuid7
 from oc8.db.session import bind_member
 from oc8.world.own import gone
 from oc8.world.own.contract import RegisteredFeed
+from oc8.world.own.daily import Daily, asked_for
 from oc8.world.own.gone import Login
 from oc8.world.own.store import account_of
 
@@ -99,6 +100,8 @@ async def connected(db: AsyncSession, login: Login) -> None:
     for key, feed in (await feeds_of(db, login)).items():
         if opens(login, feed):
             await _add(db, login, key, state="filling")
+        elif feed.optional:
+            await _add(db, login, key, state="offered", problem="scope_missing")
         else:
             await _add(db, login, key, state="paused", problem="scope_missing")
 
@@ -117,8 +120,11 @@ async def offer(db: AsyncSession, tenant_id: uuid.UUID) -> None:
         *await db.scalars(select(credential).where(credential.owner_member_id.in_(here))),
     ]
     for login in logins:
-        for key in _matching(registered, login):
-            await _add(db, login, key, state="offered")
+        for key, feed in _matching(registered, login).items():
+            if feed.optional and not opens(login, feed):
+                await _add(db, login, key, state="offered", problem="scope_missing")
+            else:
+                await _add(db, login, key, state="offered")
 
 
 async def _add(db: AsyncSession, login: Login, key: str, **fields: str) -> None:
@@ -163,6 +169,8 @@ class OwnSource:
     problem: str | None
     read_at: dt.datetime | None
     login: Login | None
+    #: It is read now, or as soon as the runner gets to it. Said only by `switch`.
+    is_due: bool = False
 
 
 async def _shown(db: AsyncSession, row: m.WorldOwnSource) -> OwnSource:
@@ -193,13 +201,67 @@ async def switch(
     tenant_id: uuid.UUID,
     member_id: uuid.UUID,
     on: bool,
+    now: dt.datetime,
 ) -> OwnSource | None:
     """For the member themselves. None: there is none, or it is somebody else's."""
     source = await _held(db, source_id, tenant_id=tenant_id, member_id=member_id)
     if source is None:
         return None
-    await (switch_on if on else switch_off)(db, source)
-    return await _shown(db, source)
+    if on and source.state not in ("filling", "live") and await _is_closed(db, source):
+        return replace(await _shown(db, source), problem="scope_missing")
+    if on:
+        await switch_on(db, source, now=now)
+    else:
+        await switch_off(db, source)
+    return replace(await _shown(db, source), is_due=_is_due(source, now))
+
+
+def _is_due(source: m.WorldOwnSource, now: dt.datetime) -> bool:
+    """Whether it is its turn now, or a pass is at it."""
+    if source.state not in ("filling", "live"):
+        return False
+    if source.claimed_until is not None and source.claimed_until > now:
+        return True
+    return Daily.of(source.token).is_due(now, source.next_at)
+
+
+async def _is_closed(db: AsyncSession, source: m.WorldOwnSource) -> bool:
+    """Whether it is one that a login need not open, and this one does not."""
+    login = await login_of(db, source)
+    feed = (await feeds_of(db, login)).get(source.feed) if login is not None else None
+    return login is not None and feed is not None and feed.optional and not opens(login, feed)
+
+
+async def look(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, now: dt.datetime
+) -> bool:
+    """The member looks at what is theirs: of the feeds that wait for this
+    (`when_looked_at`) those are due that were not just read, and that no pass is at.
+    Whether one of them is due now, or being read."""
+    whose = {"tenant_id": tenant_id, "member_id": member_id}
+    registered = await _registered(db)
+    if not any(feed.when_looked_at for _, feed in registered):
+        return False
+    is_reading = False
+    for one in await listed(db, **whose):
+        if one.login is None:
+            continue
+        feed = _matching(registered, one.login).get(one.feed)
+        if feed is None or not feed.when_looked_at:
+            continue
+        source = await _held(db, one.id, **whose)
+        if source is None or source.state not in ("filling", "live"):
+            continue
+        is_claimed = source.claimed_until is not None and source.claimed_until > now
+        daily = Daily.of(source.token)
+        if not is_claimed and not daily.was_just_read(now, source.read_at):
+            daily = replace(daily, asked=True)
+            await bind_member(db, member_id)
+            source.token, source.next_at = daily.in_(source.token), None
+            await db.flush()
+            await bind_member(db, None)
+        is_reading = is_reading or _is_due(source, now)
+    return is_reading
 
 
 async def _held(
@@ -233,15 +295,37 @@ async def has_any(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUI
 
 
 async def not_all_here(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> set[str]:
-    """Which of "filling" and "paused" an account of the member's is."""
+    """Which of "filling" and "paused" an account of the member's is. One without the
+    service misses nothing."""
     row = m.WorldOwnSource
     await bind_member(db, member_id)
     states = await db.scalars(
         select(row.state)
         .where(row.tenant_id == tenant_id, row.member_id == member_id)
         .where(row.state.in_(("filling", "paused")))
+        .where(row.problem.is_distinct_from("no_service"))
     )
     found = set(states)
+    await bind_member(db, None)
+    return found
+
+
+async def chats_read_at(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> dt.datetime | None:
+    """From when the member's chats are, of several lists the oldest. None: there are none."""
+    row, entry = m.WorldOwnSource, m.WorldOwnEntry
+    await bind_member(db, member_id)
+    has_chats = (
+        select(entry.id)
+        .where(entry.source_id == row.id, entry.member_id == member_id, entry.kind == "chat")
+        .exists()
+    )
+    found: dt.datetime | None = await db.scalar(
+        select(func.min(row.read_at)).where(
+            row.tenant_id == tenant_id, row.member_id == member_id, row.state != "off", has_chats
+        )
+    )
     await bind_member(db, None)
     return found
 
@@ -253,13 +337,17 @@ async def _as_it_is(db: AsyncSession, source: m.WorldOwnSource) -> bool:
     return await _held(db, source.id, **whose) is not None
 
 
-async def switch_on(db: AsyncSession, source: m.WorldOwnSource) -> None:
+async def switch_on(db: AsyncSession, source: m.WorldOwnSource, *, now: dt.datetime) -> None:
     """The member wants it read. `source`: as read with its member bound."""
     if not await _as_it_is(db, source) or source.state in ("filling", "live"):
         return
     await bind_member(db, source.member_id)
-    source.state = "filling"
+    source.state, source.token = "filling", asked_for(source.token)
     source.problem = source.next_at = source.claimed_until = None
+    # Off and on again is no way round the wait of a look: it is read once that is over.
+    again_at = Daily.of(source.token).asked_again_at()
+    if again_at is not None and again_at > now:
+        source.next_at = again_at
     await db.flush()
     await bind_member(db, None)
 
@@ -274,11 +362,13 @@ async def switch_off(db: AsyncSession, source: m.WorldOwnSource) -> None:
 
 __all__ = [
     "OwnSource",
+    "chats_read_at",
     "connected",
     "feeds_of",
     "has_any",
     "listed",
     "login_of",
+    "look",
     "offer",
     "opens",
     "switch",

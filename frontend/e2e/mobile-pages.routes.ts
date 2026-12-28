@@ -8,6 +8,7 @@ export const PAGES: [path: string, title: string][] = [
   ["/workspace", "My work"],
   ["/oscar", "Oscar"],
   ["/overview", "Company overview"],
+  ["/directory", "Who's who"],
   ["/departments", "Departments"],
   ["/agents", "Agents"],
   ["/skills", "Skills"],

@@ -31,6 +31,7 @@ from oc8.api.deps import (
 from oc8.authz.permissions import DEPARTMENT, MANAGE, VIEW, WORLD, WORLD_CORRECT, perm
 from oc8.authz.scope import APPROVAL_VIEW
 from oc8.data_rights.asker import subject_asker
+from oc8.directory.read import switched_on
 from oc8.schemas.dto import (
     NamedDTO,
     WorldAnswerDTO,
@@ -331,13 +332,19 @@ async def show_state(request: Request, db: DbSession, principal: CurrentPrincipa
     if member_id is not None and principal.kind == "operator":
         own = await has_any(db, tenant_id=principal.tenant_id, member_id=member_id)
     if not await holds(request, db, principal, perm(WORLD, VIEW)):
-        return WorldStateDTO(on=False, may_correct=False, kinds=[], own=own)
+        return WorldStateDTO(on=False, may_correct=False, kinds=[], own=own, directory=False)
     may_correct = await _may_correct(request, db, principal)
     kinds = list[str]()
     if await db.scalar(select(m.WorldSource.id).limit(1)) is not None:
         sight = await world_sight(db, asker=asker, agent=None, own_login=True)
         kinds = sorted(sight.shows)
-    return WorldStateDTO(on=bool(kinds), may_correct=may_correct, kinds=kinds, own=own)
+    return WorldStateDTO(
+        on=bool(kinds),
+        may_correct=may_correct,
+        kinds=kinds,
+        own=own,
+        directory=await switched_on(db, principal.tenant_id),
+    )
 
 
 async def _may_correct(request: Request, db: AsyncSession, principal: CurrentPrincipal) -> bool:

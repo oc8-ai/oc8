@@ -174,10 +174,10 @@ def create_app(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        """Names of customers and members' own mails are not left on a disk after signing
-        out. Here, and not at each route, so that refusals and errors have it too."""
+        """Names of customers and colleagues and members' own mails are not left on a disk
+        after signing out. Here, and not at each route, so that refusals and errors have it too."""
         response = await call_next(request)
-        if request.url.path.startswith("/api/v1/world/"):
+        if request.url.path.startswith(("/api/v1/world/", "/api/v1/directory")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

@@ -1,9 +1,11 @@
-"""What a capa hands over of a member's own appointments and mails (`add_own_feed`).
+"""What a capa hands over of a member's own appointments, mails and chats
+(`add_own_feed`).
 
 A feed talks to one kind of login and says what it finds. Core stores it, cuts it,
 decides when to ask, and shows it to that member alone.
 
-A feed never hands over a text of a mail or an appointment, a preview or an attachment.
+A feed never hands over a text of a mail, an appointment or a chat, a preview or an
+attachment.
 It drops them while it reads the answer, before anything else sees it, and puts neither
 them nor a subject or an address into a log line. Core names an error by its class only.
 
@@ -12,6 +14,10 @@ UTC are the same moment. An all-day appointment is no moment but days, and has t
 days wherever its owner is. Take the dates its system says and hand over
 `days(first, after)`, `after` being the day after the last. Never turn the midnight an
 all-day appointment begins at into UTC: in Berlin that is the evening before.
+
+A chat (`kind="chat"`) is one entry, whatever is written in it: `starts_at` is the time of
+its last message, `title` its topic or "", and its people have the role `with`, without
+the member themselves.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ OwnProblem = Literal[
     "login_incomplete",
     "login_refused",
     "no_mailbox",
+    "no_service",
     "scope_missing",
     # Tried again by itself.
     "busy",
@@ -68,6 +75,8 @@ class OwnLogin:
     credential_type: str | None = None
     #: Of an OAuth login `access_token`; of another one its values, passwords included.
     fields: Mapping[str, str] = field(default_factory=dict, repr=False)
+    #: What an OAuth login was granted, as its provider names it. Empty: not known.
+    scopes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,6 +110,11 @@ class NoMailbox(Exception):
     nothing; that it has one now is for its member to say."""
 
 
+class NoSuchService(Exception):
+    """The account has no such service at all, such as no Teams. Nothing is missing then,
+    so nobody is told; that it has one now is for its member to say."""
+
+
 class Busy(Exception):
     """The system asks for a pause, of so many seconds if it said."""
 
@@ -131,8 +145,13 @@ class OwnFeed(Protocol):
         the time its capa is switched off.
 
         May raise `ResyncRequired` (the token is no longer taken: core begins without
-        one), `LoginRefused`, `ScopeMissing`, `NoMailbox` and `Busy`. Everything else is
-        tried again later.
+        one), `LoginRefused`, `ScopeMissing`, `NoMailbox`, `NoSuchService` and `Busy`.
+        Everything else is tried again later.
+
+        A feed registered with `when_looked_at` is always asked for everything: a token
+        leads on within one reading and is dropped at its end. While entries of it are
+        stored, a reading that brings none, and `ScopeMissing`, count as an error that
+        passes.
 
         A call is cancelled after a minute. Let `CancelledError` pass: a feed that keeps
         it is left behind, what it says is dropped, and it is not called again in this
@@ -150,6 +169,12 @@ class RegisteredFeed:
     credential_type: str | None = None
     needs_scopes: tuple[str, ...] = ()
     reads: Callable[[Mapping[str, Any]], bool] | None = None
+    #: Its system may not be asked all the time: it is read once a night and when its
+    #: member looks (`own.daily`), each time as a whole.
+    when_looked_at: bool = False
+    #: A login need not open it. One that does not has it offered, and nobody is told that
+    #: something is missing.
+    optional: bool = False
 
     def opened_by(self, scopes: list[str]) -> bool:
         """Providers name a scope with its resource before it, or without. Nothing is
@@ -176,6 +201,7 @@ __all__ = [
     "Kind",
     "LoginRefused",
     "NoMailbox",
+    "NoSuchService",
     "OwnChange",
     "OwnFeed",
     "OwnGone",

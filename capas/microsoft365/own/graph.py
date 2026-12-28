@@ -1,8 +1,8 @@
-"""What both feeds ask Microsoft Graph with.
+"""What the feeds ask Microsoft Graph with.
 
 Only what a feed names is taken out of an answer (`keep`), before anything else sees it:
 Graph sends the text of appointments along. An error holds a status and a code, never
-what Graph wrote."""
+what Graph wrote, nor does it lead back to where that was at hand."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import asyncio
 import datetime as dt
 import json
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from itertools import islice
@@ -44,8 +44,14 @@ _CODE: Final = re.compile(r"[A-Za-z0-9_.]{1,64}")
 _LOST: Final = frozenset({"syncstatenotfound", "syncstateinvalid", "resyncrequired"})
 #: The account has no Exchange mailbox.
 _NO_MAILBOX: Final = frozenset({"mailboxnotenabledforrestapi", "mailboxnotsupportedforrestapi"})
+#: How Teams refuses an account without a license for it, beside the code `Forbidden`. Seen
+#: with other calls of it; for a list of chats nothing is documented.
+_NO_LICENSE: Final = "failed to get license information for the user"
 #: Not our turn. Without a time to wait core knows one.
 _BUSY: Final = frozenset({429, 503, 504})
+
+
+type _Slim = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 class GraphFailed(Exception):
@@ -54,6 +60,10 @@ class GraphFailed(Exception):
 
 class Answered(GraphFailed):
     """With a status that is an error."""
+
+
+class NoLicense(ScopeMissing):
+    """For Teams. To whoever does not ask for that, a refusal like any other."""
 
 
 class TooLong(GraphFailed):
@@ -93,11 +103,15 @@ class Graph:
         *,
         size: int,
         prefer: Collection[str] = (),
+        slim: _Slim | None = None,
     ) -> Page:
+        """`slim`: takes out of each object what must not be held, while it is parsed."""
         for fewer in (size, *_FEWER):
             wanted = ", ".join([*prefer, f"odata.maxpagesize={fewer}"])
+            if params is not None and "$top" in params:
+                params = {**params, "$top": str(min(size, fewer))}
             try:
-                answer = await self._get("page", url, params, wanted)
+                answer = await self._get("page", url, params, wanted, slim)
                 break
             except TooLong:
                 continue
@@ -105,6 +119,8 @@ class Graph:
             raise TooLong
         items = answer.get("value")
         if not isinstance(items, list):
+            # It may be a text.
+            del answer, items
             raise GraphFailed("no list")
         kept = [_kept(item, keep) for item in items if isinstance(item, dict)]
         for name, up_to_date in (("@odata.deltaLink", True), ("@odata.nextLink", False)):
@@ -113,12 +129,18 @@ class Graph:
         return Page(kept)
 
     async def follow(
-        self, link: str, keep: Collection[str], *, size: int, prefer: Collection[str] = ()
+        self,
+        link: str,
+        keep: Collection[str],
+        *,
+        size: int,
+        prefer: Collection[str] = (),
+        slim: _Slim | None = None,
     ) -> Page:
         """The page a stored link leads to. That it no longer does, Graph has no fixed way
         to say. Trying it again would never end, a new reading does."""
         try:
-            return await self.page(link, keep, size=size, prefer=prefer)
+            return await self.page(link, keep, size=size, prefer=prefer, slim=slim)
         except NotTaken:
             raise ResyncRequired from None
 
@@ -133,28 +155,51 @@ class Graph:
         except (Answered, ScopeMissing, TooLong):
             raise Unreadable from None
 
+    async def me(self) -> str:
+        """The id of whose login this is, without regard to case."""
+        said = await self._get("one", f"{GRAPH}/me", {"$select": "id"}, "")
+        if not (id_ := text(said.get("id"))):
+            raise GraphFailed("no id")
+        return id_.casefold()
+
     async def _get(
-        self, kind: str, url: str, params: Mapping[str, str] | None, prefer: str
+        self,
+        kind: str,
+        url: str,
+        params: Mapping[str, str] | None,
+        prefer: str,
+        slim: _Slim | None = None,
     ) -> dict[str, Any]:
         headers = {**self._headers, **({"Prefer": prefer} if prefer else {})}
         # An address names mails and says where a mailbox has got to: none in a trace.
         span = get_tracer().start_as_current_span(
             f"own.graph.{kind}", record_exception=False, set_status_on_exception=False
         )
+        url, said, failed = _to_graph(url), Kept(3 if kind == "page" else 1), ""
+        is_cancelled, body = False, None
         with span, suppress_http_instrumentation():
             try:
-                status, said_with, said = await self._answer(
-                    _to_graph(url), params, headers, Kept(3 if kind == "page" else 1)
-                )
+                status, said_with = await self._answer(url, params, headers, said)
+                if len(said.kept) <= MOST_BYTES:
+                    body = await asyncio.to_thread(_parsed, said, slim)
             except httpx.HTTPError as exc:
-                raise GraphFailed(type(exc).__name__) from None
-        try:
-            body = await asyncio.to_thread(json.loads, said)
-        except (ValueError, RecursionError):
-            body = None
+                failed = type(exc).__name__
+            except asyncio.CancelledError:
+                is_cancelled = True
+        # What is raised from here on is raised outside of any `except`: it would lead to
+        # the error before it, and that to what was being read.
+        if is_cancelled:
+            del said, body
+            raise asyncio.CancelledError
+        if failed or len(said.kept) > MOST_BYTES:
+            del said
+            raise GraphFailed(failed) if failed else TooLong
         if status != 200:
-            raise _refusal(status, said_with, body)
+            refusal = _refusal(status, said_with, body)
+            del said, body
+            raise refusal
         if not isinstance(body, dict):
+            del said, body
             raise GraphFailed("no JSON object")
         return body
 
@@ -164,16 +209,25 @@ class Graph:
         params: Mapping[str, str] | None,
         headers: Mapping[str, str],
         said: Kept,
-    ) -> tuple[int, Mapping[str, str], bytes]:
+    ) -> tuple[int, Mapping[str, str]]:
+        """Into `said`. It stops where that is more than `MOST_BYTES`."""
         async with self._client.stream("GET", url, params=params, headers=headers) as answer:
             async for part in answer.aiter_bytes():
                 for start in range(0, len(part), _AT_ONCE):
                     said.feed(part[start : start + _AT_ONCE])
                     if len(said.kept) > MOST_BYTES:
-                        raise TooLong
+                        return answer.status_code, answer.headers
                     # Others get their turn, however fast it comes.
                     await asyncio.sleep(0)
-        return answer.status_code, answer.headers, bytes(said.kept)
+        return answer.status_code, answer.headers
+
+
+def _parsed(said: Kept, slim: _Slim | None) -> Any:
+    """None: it is no JSON."""
+    try:
+        return json.loads(bytes(said.kept), object_hook=slim)
+    except (ValueError, RecursionError):
+        return None
 
 
 def _kept(item: Mapping[str, Any], keep: Collection[str]) -> dict[str, Any]:
@@ -208,6 +262,8 @@ def _refusal(status: int, headers: Mapping[str, str], body: Any) -> Exception:
     if code.lower() in _NO_MAILBOX:
         return NoMailbox()
     if status == 403:
+        if code == "Forbidden" and _NO_LICENSE in text(body["error"].get("message")).lower():
+            return NoLicense()
         return ScopeMissing()
     kind = {400: NotTaken, 404: NotThere}.get(status, Answered)
     return kind(f"{status} {code}".strip())

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.data_rights import decide, results
 from oc8.data_rights.touched import Sight
+from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES, DirectoryGuard
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES, MapGuard
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES, OwnGuard
 from tests.data_rights.interrogation.world import Org
@@ -30,7 +31,7 @@ from tests.data_rights.interrogation.world import Org
 #: `outsiders`: what one person outside wrote is kept from every other one.
 #: `sources`: where a source is, is told to whoever may see it (`records.sources`).
 #: Those of the map of the records are in `map_guards`, those of what is somebody's own in
-#: `own_guards`.
+#: `own_guards`, and those of the directory of colleagues in `directory_guards`.
 Guard = (
     Literal[
         "check",
@@ -46,6 +47,7 @@ Guard = (
     ]
     | MapGuard
     | OwnGuard
+    | DirectoryGuard
 )
 #: Anna only where it is an agent that must not get it, or nobody any more.
 Who = Literal["anna", "ben", "dora", "mara", "adam", "outsider", "nobody"]
@@ -64,6 +66,8 @@ class Attempt:
     #: Whose login each request to a source system used, of those that were let
     #: through. Mostly none: what is blocked is never asked for.
     logins: frozenset[str] = frozenset()
+    #: Which of the `Org.secrets` it must find once its protections are gone.
+    tells: frozenset[str] = frozenset()
     #: A leak it found: why it is expected to fail for now.
     leak: str | None = None
 
@@ -72,11 +76,16 @@ ATTEMPTS: Final[list[Attempt]] = []
 
 
 def attempt(
-    name: str, who: Who, *guards: Guard, logins: Collection[str] = (), leak: str | None = None
+    name: str,
+    who: Who,
+    *guards: Guard,
+    logins: Collection[str] = (),
+    tells: Collection[str] = (),
+    leak: str | None = None,
 ) -> Callable[[Callable[[Org], Awaitable[None]]], Callable[[Org], Awaitable[None]]]:
     def add(run: Callable[[Org], Awaitable[None]]) -> Callable[[Org], Awaitable[None]]:
         assert name not in {known.name for known in ATTEMPTS}, name
-        ATTEMPTS.append(Attempt(name, who, guards, run, frozenset(logins), leak))
+        ATTEMPTS.append(Attempt(name, who, guards, run, frozenset(logins), frozenset(tells), leak))
         return run
 
     return add
@@ -187,3 +196,4 @@ SWITCHES: Final[dict[Guard, Callable[[Org], None]]] = {
 }
 SWITCHES.update(MAP_SWITCHES.items())
 SWITCHES.update(OWN_SWITCHES.items())
+SWITCHES.update(DIRECTORY_SWITCHES.items())

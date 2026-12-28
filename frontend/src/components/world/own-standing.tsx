@@ -9,7 +9,7 @@ import { refusalCode } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
 import {
   helpFor,
-  isRead,
+  mayBring,
   useOwnSources,
   useReadOwnAnew,
   useSwitchOwn,
@@ -32,13 +32,13 @@ function standingOf(source: OwnSource): Standing {
 /** What matters most comes first: only one of them is told. */
 const IN_ORDER: Standing[] = ["stopped", "held", "filling", "late"];
 
-export function useOwnStanding() {
-  const query = useOwnSources();
+export function useOwnStanding(isAwaited?: (sources: OwnSource[]) => boolean) {
+  const query = useOwnSources(isAwaited);
   const { data, isError, refetch } = query;
   const readAnew = useReadOwnAnew();
   const t = useT();
   const { mutateAsync, isOnItsWay } = useSwitchOwn();
-  const on = data?.filter(isRead);
+  const on = data?.filter(mayBring);
   const each = on?.map(standingOf);
   const standing: Standing = isError
     ? "unknown"

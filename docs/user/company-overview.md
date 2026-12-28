@@ -10,8 +10,9 @@ never writes to a system for the overview.
 
 **Odoo** is the only system that can be taken in. Capas you build yourself
 cannot. Beside it, everybody can have
-[their own appointments and mails](#your-own-appointments-and-mails) shown, to
-themselves alone.
+[their own appointments, mails and Teams chats](#your-own-appointments-and-mails)
+shown, to themselves alone. And [Who's who](#whos-who) lists who works at your
+company.
 
 | You want to | Read |
 |-------------|------|
@@ -19,7 +20,8 @@ themselves alone.
 | Know why a colleague sees more | [Who sees what](#who-sees-what) |
 | Leave a note for others | [Notes](#notes) |
 | Have Oscar or an agent work with an entry | [Ask Oscar](#ask-oscar-about-an-entry), [Commission an agent](#commission-an-agent) |
-| See your own appointments and mails here | [Your own appointments and mails](#your-own-appointments-and-mails) |
+| See your own appointments, mails and Teams chats here | [Your own appointments and mails](#your-own-appointments-and-mails) |
+| Know who works in which department | [Who's who](#whos-who) |
 | Set it up | [Switch a system on](#switch-a-system-on), [Rights](#rights) |
 
 ## What is in it
@@ -148,14 +150,15 @@ person the agent worked for. A deleted note is gone for everybody.
 ## Your own appointments and mails
 
 If your own mailbox is connected, oc8 shows your appointments and mails next to
-the customers they have to do with. **Only you see them.** Not your colleagues,
+the customers they have to do with. Your Teams chats can be there too, if you
+[add them](#teams-chats). **Only you see them.** Not your colleagues,
 not your manager, not an administrator, and no agent except Oscar when he answers
 you.
 
 | Where | What you find |
 |-------|---------------|
-| **Company overview** | Today, the next 7 days and your latest mails |
-| **The page of a company or person** | **Only you see this**: what is coming up with them, and mails and past appointments |
+| **Company overview** | Today, the next 7 days, your latest mails and your latest chats |
+| **The page of a company or person** | **Only you see this**: what is coming up with them, and mails, chats and past appointments |
 
 An entry belongs to a company or person when somebody who took part has the
 address, or the company's domain, that stands in the connected system, and you may
@@ -167,12 +170,15 @@ see it there. Domains of public mail providers do not count.
 |--|--------|--------------|
 | **Appointments** | Title, time, place, who takes part, whether it was cancelled, the link | The description, attachments |
 | **Mails** | Subject, sender, recipients, time, the link if there is one | The text, a preview, attachments |
+| **Teams chats** | Topic, with whom, time of the last message, the link | What was written, not even the last message |
 
 - Mails of the last **90 days** from the inbox and the sent folder, and
   appointments from 90 days ago to **180 days** ahead, from your main calendar.
   What is older is deleted.
+- Teams chats in which somebody wrote in the last **90 days**.
 - oc8 only reads. Nothing changes in your mailbox, and no mail is marked as read.
-- It looks for news about every ten minutes. Each night everything is read again.
+- It looks for new mails and appointments about every ten minutes. Each night
+  everything is read again. Teams chats are read [less often](#teams-chats).
 - Titles and subjects are in oc8's database as readable text, like other content.
   Whoever runs the server can read the database.
 - They are **not in a backup**. After a restore they are read again once your
@@ -180,12 +186,13 @@ see it there. Domains of public mail providers do not count.
 
 ### Switch it on and off
 
-It works with **Outlook** (Microsoft 365: calendar and mails) and with mailboxes
-over **IMAP** (mails only). Gmail, POP3, JMAP and CalDAV are not included yet.
+It works with **Outlook** (Microsoft 365: calendar and mails), with **Teams**
+(your chats) and with mailboxes over **IMAP** (mails only). Gmail, POP3, JMAP and
+CalDAV are not included yet.
 
 - An account you connect as **your own** from now on is read by itself.
 - For one you connected earlier, open **Connections** and choose **Switch on**
-  under **Your calendar and mails**.
+  under **Your calendar, mails and chats**.
 - **Switch off** deletes what oc8 stored of it. The account stays connected. Off
   stays off, also when you sign in to it again.
 - **Disconnecting** the account, or leaving the organisation, deletes everything
@@ -199,13 +206,44 @@ over **IMAP** (mails only). Gmail, POP3, JMAP and CalDAV are not included yet.
 | **There is no answer right now** | The provider does not answer. oc8 tries again by itself |
 | **Paused**, with **Connect again** | The provider refuses the login. Sign in again |
 | **This account has no mailbox** | Your account has no mailbox at Microsoft |
+| **Sign in again to add your chats** | Your sign-in does not allow it yet. See [Teams chats](#teams-chats) |
+| **This account has no Teams chats** | Your account has no Teams |
 
 If an account gets no further for 24 hours, oc8 pauses it and tells you once.
+
+### Teams chats
+
+oc8 reads your chats only if you allow it when you sign in to Microsoft:
+
+1. Under **Connections**, **Your calendar, mails and chats**, choose **Sign in
+   again** at your Teams chats. The dialog opens with **Teams chats** ticked. When
+   you connect an account for the first time, tick it yourself.
+2. Sign in. Your chats are then read by themselves.
+
+Signing in with **Teams as me** ticked allows it too: your chats are then read by
+themselves, also without the tick at **Teams chats**. If your sign-in already allowed
+it before oc8 could list chats, there is **Switch on** instead.
+
+**If Microsoft refuses,** your company does not let people allow this by
+themselves. Ask your Microsoft administrator to
+[approve it](../MICROSOFT365.md#teams-chats-in-the-company-overview), or sign in
+without the tick. Your mails and appointments go on as before.
+
+- **When they are read:** once a night, when you open your chats in the company
+  overview (tab **My day** if there are two tabs), and when you choose **Refresh**
+  there, but not again within 15 minutes. Microsoft does not allow oc8 to ask all
+  the time. **As of** says from when the list is.
+- **Which ones:** chats with one person and group chats. Not the chats of meetings,
+  not those you have hidden, and no channels.
+- A chat without a topic shows with whom it is.
+- If you sign in again without the tick, and nothing else in the sign-in allows it,
+  oc8 deletes the chats it stored.
 
 ### Oscar and your appointments and mails
 
 Ask him: "When did I last write with Solar21?" or "What is on tomorrow?" He
-searches subjects, people and times. He does not know the text.
+searches subjects, people and times, of your Teams chats too. He does not know the
+text. Of chats he says from when the list is.
 
 - He looks only **when you ask**, not in a follow-up of his own.
 - "I can't find anything" does not mean there is nothing.
@@ -226,11 +264,105 @@ you, but not for what, and not what he found.
 ### Limits
 
 - A single appointment or mail that oc8 cannot read is left out.
+- Of very many Teams chats, only about the 2,400 newest are read. Of a chat, 250
+  people are kept at most.
 - When a series of appointments is changed several times in a short while, an old
   day can stay for up to about 75 minutes.
 - Of a mail folder, the newest 500,000 mails are read at most.
 - If a company's domain belongs to more than 5,000 records, a match can be missing.
 - Only the first eight words of a search count.
+
+## Who's who
+
+**Who's who** in the sidebar (German: *Wer ist wer*) lists the people of your
+company with **name, department and job title**, and nothing else: no email
+address and no phone number. It is there once an administrator has switched it on,
+for everybody who may see the company overview.
+
+Search by any part of these three. Oscar and the agents can look there for you too:
+"Who is in purchasing?"
+
+### Who is listed
+
+| | Listed |
+|--|--------|
+| **Nobody was read from Microsoft yet** | Everybody in oc8, by name only, and whom an administrator typed |
+| **People were read from Microsoft** | These people, and whom an administrator typed. Who uses oc8 but is missing at Microsoft has to be typed |
+
+- From Microsoft come accounts that are switched on and belong to your
+  organisation. No guests. They are read once a day.
+- An account whose name is an email address, or has one in it, is not shown.
+- If somebody was typed and also comes from Microsoft, they show once if oc8 knows
+  that both are the same member of oc8. Otherwise they show twice: delete the typed
+  entry. oc8 never joins people by name.
+- A Microsoft account that several members have connected, such as a reception's, is
+  listed by itself. So are the accounts of somebody who has connected more than one.
+
+### For administrators
+
+Open **Who's who**, tab **Manage**. It is off until you **switch it on**.
+
+- **Microsoft:** the organisation's Microsoft 365 connection reads the people. It
+  needs the application permission `User.Read.All`
+  ([Microsoft 365](../MICROSOFT365.md#whos-who-the-people-of-your-company)).
+  **Read now** does not wait for the next day. If fewer than half of the
+  people are left, oc8 changes nothing and asks you first.
+- **Add somebody** types an entry. **In oc8** says which member it is; others are
+  not told. Email addresses are refused.
+- You can change and delete typed entries. Those from Microsoft can only be hidden.
+- If you delete the entry of a hidden person, their name is not kept. They stay
+  hidden as far as oc8 knows them by their Microsoft ID or their oc8 account.
+- **Switch off** deletes what was read from Microsoft. Typed entries, and who is
+  hidden, stay.
+- If the Microsoft 365 capa is switched off, the list stays as it was read last.
+  Whoever leaves the company meanwhile stays in it.
+
+**To hide somebody,** for people and agents alike:
+
+1. Search for their name under **Entries** and choose **Hide** at each entry that is
+   theirs, the one from Microsoft and the typed one. Hiding one hides the others only
+   if oc8 knows that they are the same person, and it never goes by the name.
+2. If they are a member of oc8, make sure that a typed entry says so: add or change
+   one, choose who it is **In oc8**, and hide it.
+
+Only an administrator hides somebody or shows them again. When a person signs in or
+the list is read anew, whoever is visible stays visible. The one exception: an account
+that is new in the list starts hidden if a hidden member has connected it, also a
+shared one.
+
+**Somebody hidden can still show again:**
+
+- when they first appear in a reading from Microsoft and oc8 does not know yet that it
+  is them
+- when they get a new Microsoft account
+- when they are removed from oc8 and come back
+- if you left out step 2: as a member, once the list shows the members of oc8 again.
+  That is so after Who's who was switched off, after the Microsoft connection was
+  removed, and after a restored backup until the next reading. It does not help that
+  they have signed in to Microsoft since.
+
+So after the first reading from Microsoft, and after each of these, look at the list
+and at who is hidden: above the entries, choose **Hidden**. **Show again** brings
+somebody back.
+
+The [audit log](ui/audit.md) notes that an entry was added, changed, hidden or
+deleted, not what it says. A backup contains the typed entries and who is hidden,
+not the people from Microsoft: they are read again.
+
+### What agents get of it
+
+- Oscar and the agents look there only in a chat with a member, and in work handed
+  on from it. Not in a follow-up of their own, not on a schedule or a trigger, and
+  never for people from outside.
+- They get the same three things as you, of at most 20 people at a time.
+- What an agent was told stays in that chat or run and in what it noted, also if
+  somebody is hidden afterwards.
+- Notes and files of such work, and of work handed on from it, are not used for people
+  from outside, nor where oc8 cannot tell who is asking. For members, and in work on a
+  schedule, agents can use them.
+- An agent that may send without an approval can also name a colleague in a mail to a
+  customer. If you do not want that, let a person
+  [approve](governance-and-approvals.md) what it sends.
 
 ## The same thing, or not
 
@@ -449,9 +581,10 @@ done, and employees' expenses appear as supplier invoices.
 
 | Right | What it opens | Who has it |
 |-------|---------------|------------|
-| `world:view` | The overview, its notes and the live questions | Every built-in role for people |
+| `world:view` | The overview, its notes and the live questions, and Who's who | Every built-in role for people |
 | `world:correct` | Answering "same" or "different" | Administrators, department managers, heads of departments |
 | `world:manage` | Switching systems on and off | Administrators |
+| `member:manage` | Switching Who's who on and off, and its entries | Administrators |
 
 **A role you built yourself needs `world:view`.** Without it these people do not
 see the menu item, and agents cannot search the overview for them either. To
@@ -474,7 +607,7 @@ organisation.
 
 ## API
 
-All paths are under `/api/v1/world`.
+All paths are under `/api/v1/world`, except those of Who's who.
 
 | Path | For |
 |------|-----|
@@ -487,8 +620,11 @@ All paths are under `/api/v1/world`.
 | `POST /things/{id}/notes`, `DELETE /notes/{id}` | Write and delete a note |
 | `GET /things/{id}/readers` | To whom it is released |
 | `GET /own/sources`, `POST /own/sources/{id}/on` and `/off` | Your own accounts |
-| `GET /own/entries` | Your own appointments and mails |
+| `GET /own/entries` | Your own appointments, mails and chats |
+| `POST /own/look` | Have your own chats read again |
 | `GET /suggestions`, `POST` and `DELETE /corrections` | Same or not |
+| `GET /api/v1/directory` | Who's who |
+| `/api/v1/directory/settings` and `/api/v1/directory/entries` | Switch it on and off; its entries |
 
 ## Related
 

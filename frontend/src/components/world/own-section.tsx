@@ -1,5 +1,5 @@
-// What the person themselves has to do with a thing: their appointments and mails with
-// somebody of it. Loaded by itself, so that nothing of the page waits for it.
+// What the person themselves has to do with a thing: their appointments, mails and
+// chats with somebody of it. Loaded by itself, so that nothing of the page waits for it.
 import { useState } from "react";
 import { Lock } from "lucide-react";
 
@@ -90,7 +90,7 @@ export function OwnSection({ refId }: { refId: string }) {
       {(past.length > 0 || before.hasNextPage) && (
         <div className="space-y-2">
           <h4 className="text-xs font-medium text-muted-foreground">
-            {t("Mails and past appointments", "Mails und frühere Termine")}
+            {t("Mails, chats and past appointments", "Mails, Chats und frühere Termine")}
           </h4>
           <OwnRows list={earlier.list} entries={past} />
           {before.hasNextPage && !before.isFetchNextPageError && (
@@ -111,7 +111,10 @@ export function OwnSection({ refId }: { refId: string }) {
       {/* One line is enough: that on the accounts, or that something may be missing. */}
       {nothing && !isTold(own.standing, true) && (
         <Nothing own={own} lists={queries} again>
-          {t("No appointments or mails of yours here.", "Hier hast du keine Termine oder Mails.")}
+          {t(
+            "No appointments, mails or chats of yours here.",
+            "Hier hast du keine Termine, Mails oder Chats.",
+          )}
         </Nothing>
       )}
       <StandingLine own={own} quiet />

@@ -1,4 +1,4 @@
-"""A member's own appointments and mails (`oc8.world.own`), for that member alone.
+"""A member's own appointments, mails and chats (`oc8.world.own`), for that member alone.
 
 Whose they are is said by the session and nothing else: no route takes a member, and a
 source or a cursor of somebody else is answered as one that does not exist. No right is
@@ -22,7 +22,14 @@ from oc8.api.v1.connections import integration_names
 from oc8.api.v1.world import Cursor, Paged, Text, nothing, sight_of, too_many
 from oc8.authz.permissions import VIEW, WORLD, perm
 from oc8.data_rights.asker import subject_asker
-from oc8.schemas.dto import OwnEntriesDTO, OwnEntryDTO, OwnSourceDTO, OwnTrouble
+from oc8.schemas.dto import (
+    OwnEntriesDTO,
+    OwnEntryDTO,
+    OwnLookDTO,
+    OwnSourceDTO,
+    OwnSwitchedOnDTO,
+    OwnTrouble,
+)
 from oc8.world.asking import SOON_S, own_place
 from oc8.world.own import read, sources
 
@@ -35,6 +42,7 @@ _TROUBLE: Final[Mapping[str, OwnTrouble]] = {
     "login_incomplete": "login_refused",
     "scope_missing": "scope_missing",
     "no_mailbox": "no_mailbox",
+    "no_service": "no_service",
     "unreachable": "not_reachable",
     "no_answer": "not_reachable",
     "busy": "not_reachable",
@@ -71,11 +79,13 @@ async def list_own_sources(db: DbSession, principal: CurrentPrincipal) -> list[O
     )
 
 
-@router.post("/sources/{source_id}/on", response_model=OwnSourceDTO, dependencies=_OWN)
+@router.post("/sources/{source_id}/on", response_model=OwnSwitchedOnDTO, dependencies=_OWN)
 async def switch_own_on(
     source_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
-) -> OwnSourceDTO:
-    """One that is paused goes on where it was; one that is read is left alone."""
+) -> OwnSwitchedOnDTO:
+    """One that is paused goes on where it was; one that is read is left alone. Where the
+    login lacks a scope for it, the answer says so and nothing changes. What is read only
+    when its member looks waits as after a look, also if it was off in between."""
     return await _switch(db, principal, source_id, on=True)
 
 
@@ -87,19 +97,38 @@ async def switch_own_off(
     return await _switch(db, principal, source_id, on=False)
 
 
+@router.post("/look", response_model=OwnLookDTO, dependencies=_OWN)
+async def look_at_own(db: DbSession, principal: CurrentPrincipal) -> OwnLookDTO:
+    """The person opened the page or wants it read again. What is read only then is due,
+    unless it just was. For a person alone: a timer or an agent that called this would ask
+    a system more often than it allows."""
+    member_id = await _member(db, principal)
+    if member_id is None:
+        raise nothing()
+    reading = await sources.look(
+        db, tenant_id=principal.tenant_id, member_id=member_id, now=dt.datetime.now(dt.UTC)
+    )
+    return OwnLookDTO(reading=reading)
+
+
 async def _switch(
     db: DbSession, principal: CurrentPrincipal, source_id: uuid.UUID, *, on: bool
-) -> OwnSourceDTO:
+) -> OwnSwitchedOnDTO:
     member_id = await _member(db, principal)
     if member_id is None:
         raise nothing()
     done = await sources.switch(
-        db, source_id, tenant_id=principal.tenant_id, member_id=member_id, on=on
+        db,
+        source_id,
+        tenant_id=principal.tenant_id,
+        member_id=member_id,
+        on=on,
+        now=dt.datetime.now(dt.UTC),
     )
     if done is None:
         raise nothing()
     [told] = await _told(db, [done])
-    return told
+    return OwnSwitchedOnDTO(**told.model_dump(), reading=done.is_due)
 
 
 async def _told(db: DbSession, found: list[sources.OwnSource]) -> list[OwnSourceDTO]:
@@ -139,7 +168,7 @@ async def list_own_entries(
     principal: CurrentPrincipal,
     ref: uuid.UUID | None = None,
     q: Annotated[Text, Query(max_length=200)] = "",
-    kind: Literal["appointment", "mail"] | None = None,
+    kind: Literal["appointment", "mail", "chat"] | None = None,
     since: Time = None,
     until: Time = None,
     order: Literal["asc", "desc"] = "desc",

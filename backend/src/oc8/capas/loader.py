@@ -26,6 +26,7 @@ from __future__ import annotations
 import importlib
 import logging
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from oc8.capas.contributions import PluginContributions, record
@@ -67,16 +68,10 @@ def import_entry_point(folder: str, spec: str) -> object:
     plugin's package after the plugin itself, so no two plugins ever shared
     a top-level module name.
 
-    Known limit: only the entry point's own top-level name is evicted, so a
-    plugin whose ``connector/`` imports a *sibling* top-level module from the
-    same folder (e.g. a bare ``helpers.py`` next to ``connector/``) leaks that
-    module and could still collide across plugins. Widening the filter to
-    "any introduced module whose ``__file__`` is under ``folder``" would close
-    it; that is deliberately out of scope here because no shipped plugin does
-    this, but the next person should not have to re-derive why. ``cli_harness``
-    is *not* an instance of this: it lives in its own directory, is never on a
-    plugin's own folder path, and is resolved through pytest's ``pythonpath``
-    (Task 7 keeps it there for exactly this reason).
+    What else the import found in the plugin's own folder goes too: an entry point
+    may use another package of the same plugin. ``cli_harness`` stays: it lives in
+    a directory of its own, on no plugin's folder path, and is resolved through
+    pytest's ``pythonpath`` (Task 7 keeps it there for exactly this reason).
     """
     module_path, _, attr = spec.partition(":")
     if not module_path or not attr:
@@ -109,8 +104,19 @@ def import_entry_point(folder: str, spec: str) -> object:
             pass
         introduced = set(sys.modules.keys()) - modules_before
         for name in introduced:
-            if name == top_level or name.startswith(f"{top_level}."):
+            if name.partition(".")[0] == top_level or _is_found_in(folder, name):
                 del sys.modules[name]
+
+
+def _is_found_in(folder: str, name: str) -> bool:
+    """By its name. One that a plugin has entered under another, to keep it, stays."""
+    top = name.partition(".")[0]
+    if not any((Path(folder) / one).exists() for one in (top, f"{top}.py")):
+        return False
+    module = sys.modules[name]
+    # A package without an `__init__` has no file.
+    places = [getattr(module, "__file__", None), *(getattr(module, "__path__", None) or ())]
+    return any(isinstance(one, str) and Path(one).is_relative_to(folder) for one in places)
 
 
 def _unsatisfied_requirements(requirements: list[str]) -> list[str]:

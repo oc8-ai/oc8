@@ -44,19 +44,28 @@ class Place:
 def sealed(place: Place, question: Sequence[object]) -> str:
     """`question`: whose it is, and everything the list was asked for with."""
     plain = _FORM.pack(place.is_open, (place.at - _EPOCH) // _MICROSECOND, place.id.bytes)
+    return sealed_bytes(plain, question)
+
+
+def sealed_bytes(plain: bytes, question: Sequence[object]) -> str:
+    """For a list that goes on by something else than a time."""
     found = _cipher().encrypt(_NONCE, plain, _about(question))
     return base64.urlsafe_b64encode(found).rstrip(b"=").decode()
 
 
 def unsealed(cursor: str, question: Sequence[object]) -> Place:
     """Raises ValueError for one that was not made for this question."""
+    is_open, at, id_ = _FORM.unpack(unsealed_bytes(cursor, question))
+    return Place(_EPOCH + at * _MICROSECOND, uuid.UUID(bytes=id_), is_open)
+
+
+def unsealed_bytes(cursor: str, question: Sequence[object]) -> bytes:
+    """Raises ValueError as `unsealed` does."""
     try:
         found = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
-        plain = _cipher().decrypt(_NONCE, found, _about(question))
+        return _cipher().decrypt(_NONCE, found, _about(question))
     except (InvalidTag, binascii.Error, ValueError):
         raise ValueError("no cursor of this list") from None
-    is_open, at, id_ = _FORM.unpack(plain)
-    return Place(_EPOCH + at * _MICROSECOND, uuid.UUID(bytes=id_), is_open)
 
 
 def _cipher() -> AESGCMSIV:
@@ -68,4 +77,4 @@ def _about(question: Sequence[object]) -> bytes:
     return "\0".join(str(part) for part in question).encode()
 
 
-__all__ = ["Place", "sealed", "unsealed"]
+__all__ = ["Place", "sealed", "sealed_bytes", "unsealed", "unsealed_bytes"]

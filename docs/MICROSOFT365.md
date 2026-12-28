@@ -106,6 +106,7 @@ not the secret; you want the *Value*.)
 | Read SharePoint / OneDrive files (also used by the knowledge base) | `Sites.Read.All`, `Files.Read.All` |
 | Also write, upload or replace those files | `Sites.ReadWrite.All`, `Files.ReadWrite.All` |
 | Let the knowledge base follow SharePoint permissions | `GroupMember.Read.All`, `User.Read.All`, plus **SharePoint** `Sites.Read.All` — see [below](#knowledge-that-follows-sharepoint-permissions) |
+| Show who works at your company under **Who's who** (name, department, job title) | `User.Read.All` — see [below](#whos-who-the-people-of-your-company) |
 | List a team's channels | `Team.ReadBasic.All` |
 | List a user's Teams chats | `Chat.Read.All` |
 | Search and read contacts | `Contacts.Read` |
@@ -292,6 +293,61 @@ in oc8 without their own login then see them too); see
 **Tools are not filtered.** This applies to the knowledge base only. An
 agent's Microsoft 365 tools on this connection read what the app can read. Use
 per-person logins where tools must respect each person's access.
+
+---
+
+## Who's who: the people of your company
+
+Under **Who's who** everybody who may see the company overview sees the name,
+department and job title of their colleagues, and nothing else. An
+administrator switches it on. oc8 then reads the people from Microsoft, with this
+app registration, once a day.
+
+It needs one **Application** permission: `User.Read.All` (Microsoft Graph).
+
+1. In the app registration: **API permissions** → **Add a permission** →
+   **Microsoft Graph** → **Application permissions** → `User.Read.All` →
+   **Add permissions**.
+2. **Grant admin consent for &lt;your organisation&gt;** (step 4). Until you do, oc8
+   says that a permission is missing.
+3. Back in oc8, choose **Read now**.
+
+- **Who is read:** accounts that are switched on and are members of your
+  organisation. No guests and no disabled accounts. A shared mailbox or a room
+  with an account that is switched on appears too: hide it in oc8.
+- **What is kept:** name, department, job title and Microsoft's own id of the
+  person. oc8 does not ask for an e-mail address. By that id oc8 knows a member
+  again who has connected their own Microsoft account.
+- **Shared accounts**, such as a reception's: if several members have connected
+  the same account, or one member has connected several accounts of your
+  organisation, oc8 joins none of these with a member. Each account is then
+  listed by itself, and so is what you typed for that member. If one of these
+  members is hidden, an account that is new in the list is hidden too. You see it
+  among the hidden and can show it. An account everybody sees already stays
+  visible.
+- **Only an administrator hides or shows somebody.** Nobody is hidden or shown
+  again because somebody connects or disconnects an account. So oc8 joins an
+  account with a member only while both are hidden or both are visible. Two
+  visible entries that are joined become one, under the name from Microsoft: if
+  Max connects only the reception's account, the list shows "Reception" and no
+  longer "Max". If you hide an entry from Microsoft that is not joined with a
+  member, hide what you typed for that person too, or
+  [add an entry for them](user/company-overview.md#for-administrators) and hide
+  that.
+- **Who is hidden** may have to be hidden again: after the first reading, after
+  switching off, after restoring a backup, and when somebody new appears in
+  Microsoft or gets a new account there. oc8 matches nobody by name, so have a
+  look at the list then
+  ([what helps](user/company-overview.md#for-administrators)).
+- **If a reading breaks off**, everything stays as it was, and oc8 tries again.
+- **If fewer than half of the people are left**, oc8 does not take that over and
+  asks an administrator first. If nobody is left, it cannot be taken over: switch
+  Who's who off if that is right.
+- **Who's who switched off, or the connection removed:** oc8 deletes what it has
+  read.
+- **The Microsoft 365 capa switched off:** the list stays as it was read last,
+  also with people who have left your company since. Nothing is read until the
+  capa is on again.
 
 ---
 
@@ -522,6 +578,38 @@ asked for before.
 The **Write in Teams as the person** skill tells the agent when to write as the
 person and when to leave it to a Teams bot. For a bot that answers in teams
 on its own, see [Microsoft Teams](user/integrations/teams.md).
+
+---
+
+## Teams chats in the company overview
+
+A person can have
+[their own Teams chats](user/company-overview.md#teams-chats) listed in oc8, to
+themselves and Oscar alone. The connect dialog has a **Teams chats** checkbox for
+it, off by default. Ticked, the connect asks for one **delegated** permission on top
+of the usual ones:
+
+| Delegated permission | Needed for | Admin consent |
+|---|---|---|
+| `Chat.ReadBasic` | listing the person's chats, with members, topic and the time of the last message | no |
+
+- **It cannot open a conversation.** Microsoft sends the last message along with the
+  list. oc8 drops its text while reading the answer and never stores it.
+- **Add it to the app registration** people sign in with: **API permissions** →
+  **Add a permission** → **Microsoft Graph** → **Delegated permissions** →
+  `Chat.ReadBasic`.
+- **Your organisation may ask for an administrator all the same.** Microsoft does
+  not require one for this permission, but many organisations do not let people
+  consent by themselves. A connect with the box ticked then fails until an
+  administrator consents (Entra admin center → Enterprise applications → the app →
+  **Permissions** → **Grant admin consent**).
+- **Without the box nothing changes.** A plain connect asks for exactly what it
+  asked for before, and a failed one leaves the present sign-in as it is.
+- **Existing connections reconnect** with the box ticked. A sign-in that holds
+  `Chat.Read` or `Chat.ReadWrite`, such as one with **Teams as me**, opens the list
+  too.
+- Consent by an administrator reads nobody's chats. Each person still signs in and
+  decides for themselves.
 
 ---
 

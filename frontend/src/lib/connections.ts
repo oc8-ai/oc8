@@ -78,6 +78,9 @@ export interface ScopeOption {
   help_translations?: Record<string, string>;
 }
 
+/** The option that lets oc8 read with whom a person chats in Teams (`ScopeOption.key`). */
+export const TEAMS_CHATS = "teams_chats";
+
 export interface Connection {
   id: string;
   kind: IntegrationKind;

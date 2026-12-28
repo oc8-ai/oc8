@@ -29,6 +29,8 @@ export interface WorldState {
   own: boolean;
   /** The kinds they may see, not those there are any of. */
   kinds: string[];
+  /** "Who's who" is switched on, and they may see it. */
+  directory: boolean;
 }
 
 export interface WorldCard {
@@ -291,7 +293,8 @@ export function useWorldState() {
     queryKey: [...WORLD_MAP, person, "state"],
     queryFn: () => api.get<WorldState>("/world/state"),
     // What is their own needs no right; of the map they are told nothing without it.
-    select: (state) => (may ? state : { ...state, on: false, mayCorrect: false, kinds: [] }),
+    select: (state) =>
+      may ? state : { ...state, on: false, mayCorrect: false, kinds: [], directory: false },
     enabled: person !== null,
     gcTime: 0,
     staleTime: (query) => (query.state.data?.on ? 5 * 60_000 : 30_000),

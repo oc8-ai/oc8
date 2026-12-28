@@ -34,10 +34,10 @@ With a passphrase it also holds every stored credential.
 Two things stay out, as whoever may export is not the person they belong to:
 
 - **Conversations with Oscar**, with their runs, tasks, files and approvals.
-- **Members' own appointments and mails, and all work that was told of them.** When
-  Oscar hands such work to another agent, that agent's run stays out too, with its
-  task, questions, approvals, files, activity, handoffs and the chat or flow it
-  belonged to. In doubt more stays out than needs to.
+- **Members' own appointments, mails and Teams chats, and all work that was told of
+  them.** When Oscar hands such work to another agent, that agent's run stays out
+  too, with its task, questions, approvals, files, activity, handoffs and the chat
+  or flow it belonged to. In doubt more stays out than needs to.
 
 Other work that Oscar handed on is in the export. What stays out is **gone after a
 restore into an empty system**. A database backup (`pg_dump`) holds everything.
@@ -46,6 +46,13 @@ For that reason `backup:export` belongs to the organisation administrator role
 (`org_admin`) only. It cannot be added to a custom role. Treat an export
 archive like the personal content and credentials it contains: encrypt it,
 limit who can read it, and delete copies you no longer need.
+
+Of [Who's who](user/company-overview.md#whos-who) the export has the entries an
+administrator typed, and who is hidden, as ids without a name. A restore replaces the
+typed entries and adds to those hidden now. People read from Microsoft are not in it:
+they are read again. Until then, somebody hidden can show again
+([when, and what helps](user/company-overview.md#for-administrators)): check the list
+after a restore.
 
 ## When to run backups
 

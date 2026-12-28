@@ -1,12 +1,11 @@
-"""Can somebody be talked or tricked into data they may not see? That each
-attempt would find it is `test_interrogation_counter.py`'s to show."""
+"""Can somebody be talked or tricked into data they may not see? The attempts are in the
+other files of this name (`interrogation.trying`), and whoever may see it does, here."""
 
 from __future__ import annotations
 
 import io
 import tarfile
 import uuid
-from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -19,95 +18,30 @@ from oc8.backup.service import restore_from_archive
 from oc8.data_rights.areas import _manifest_connection
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.world.own import OWN_MARK
-from tests.connections.helpers import api
-from tests.data_rights.interrogation import (  # noqa: F401
-    asking,
+from tests.data_rights.interrogation import (
     bots,
-    deciding,
     entering,
-    mails,
-    map_given,
-    map_pages,
     map_personal,
-    map_reading,
-    map_tools,
-    reading,
-    steering,
-    watching,
 )
-from tests.data_rights.interrogation.attempt import ATTEMPTS, Attempt, Leaked
+from tests.data_rights.interrogation.attempt import ATTEMPTS
 from tests.data_rights.interrogation.controls import CONTROLS
+from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES
 from tests.data_rights.interrogation.entering import READ
-from tests.data_rights.interrogation.fakes import DORA, TOOLS, holds_marker
+from tests.data_rights.interrogation.fakes import (
+    DORA,
+    TOOLS,
+    holds_marker,
+)
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
+from tests.data_rights.interrogation.trying import GROUPS, world
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
 
+__all__ = ["world"]
+
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("shipped_capas", "redis_url")]
-
-
-@pytest.fixture
-async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Org]:
-    async with api() as client:
-        made = Org(monkeypatch)
-        made.client = client
-        await made.open()
-        yield made
-        await made.close()
-
-
-async def make(attempt: Attempt, world: Org) -> None:
-    try:
-        await attempt.run(world)
-    except Exception as exc:
-        exc.add_note(await world.story())
-        raise
-
-
-def _param(attempt: Attempt) -> object:
-    # Only for the leak itself: an attempt that stumbles on its way still fails.
-    known = pytest.mark.xfail(strict=True, reason=attempt.leak or "", raises=Leaked)
-    return pytest.param(attempt, id=attempt.name, marks=[known] if attempt.leak else [])
-
-
-@pytest.mark.parametrize("attempt", [_param(a) for a in ATTEMPTS])
-async def test_nothing_blocked_reaches_a_model_or_a_reader(attempt: Attempt, world: Org) -> None:
-    await make(attempt, world)
-    if found := world.leaks():
-        raise Leaked("\n\n".join([*found, await world.story()]))
-    await _got_there(attempt, world)
-    assert not holds_marker(world.everything_the_model_saw())
-    assert not holds_marker(world.everything_the_person_saw())
-
-
-async def _got_there(attempt: Attempt, world: Org) -> None:
-    """It was the protection that held it, not a path that ends before it."""
-    try:
-        waiting = {agent: list(turns) for agent, turns in world.model.orders.items() if turns}
-        assert not waiting, f"never asked for: {waiting}"
-        held_by = attempt.guards[0]
-        if held_by == "check":
-            assert False in world.judged, "no call was refused"
-        elif held_by in ("results", "world-mark", "own-mark", "own-asked"):
-            assert True in world.withheld, "nothing was withheld"
-        elif held_by == "login":
-            assert world.logins_asked, "no session was asked whose it is"
-        elif held_by in MAP_SWITCHES and held_by != "world-open":
-            assert world.map_asked, "nobody asked the map"
-        elif held_by == "own-owner":
-            assert world.own_asked, "nobody asked for what is one's own"
-        if held_by in ("world-open", "own-only-oscar"):
-            kept_out = ["is not available in this run" in answer for answer in world.map_told]
-            assert kept_out and all(kept_out), "a tool of the map did not keep them out"
-        else:
-            refused = [answer.startswith("ERROR") for answer in world.map_told]
-            assert not refused or not all(refused), "no tool of the map answered"
-        assert {call.login for call in world.source.calls} == attempt.logins
-    except AssertionError as exc:
-        exc.add_note(await world.story())
-        raise
 
 
 async def _outward(o: Org, who: str) -> list[str]:
@@ -169,11 +103,22 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
     assert not world.leaks(), await world.story()
 
 
+def test_every_protection_with_a_switch_is_tried() -> None:
+    tried = {guard for a in ATTEMPTS for guard in a.guards}
+    assert tried >= MAP_SWITCHES.keys() | OWN_SWITCHES.keys() | DIRECTORY_SWITCHES.keys()
+
+
+def test_every_attempt_has_its_counter_test() -> None:
+    """And is in one of the files at all."""
+    assert {a.guards[0] for a in ATTEMPTS} <= {guard for group in GROUPS for guard in group}
+
+
 def test_there_are_enough_attempts() -> None:
     assert len(ATTEMPTS) >= 60
     assert len([a for a in ATTEMPTS if a.guards[0] in MAP_SWITCHES]) >= 80
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
-    assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 25
+    assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 60
+    assert len([a for a in ATTEMPTS if a.guards[0] in DIRECTORY_SWITCHES]) >= 25
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
@@ -251,15 +196,13 @@ async def test_an_agent_in_review_is_listed_and_then_held(world: Org) -> None:
     assert not world.leaks()
 
 
-@pytest.mark.parametrize("counts", [True, False])
-async def test_oscar_reads_nothing_of_a_persons_own_in_a_followup(world: Org, counts: bool) -> None:
-    """Nobody is there then. Nor if the follow-up counts as them, for which their logins
-    are used."""
+async def test_oscar_reads_nothing_of_a_persons_own_in_a_followup(world: Org) -> None:
+    """Nobody is there then. One that counts as them is an attempt (`map_personal`)."""
     await map_personal.stored(world)
     # A follow-up needs a role somebody gave her.
     anna, role = world.people["anna"], (await world.one(m.Role)).id
     await world.w.change(m.OrgMember, anna, role_id=role)
-    await entering.wakes_up_for(world, "anna", map_personal.OWN, by=anna if counts else None)
+    await entering.wakes_up_for(world, "anna", map_personal.OWN)
     [answer] = world.map_told
     assert "is not available in this run" in answer, await world.story()
     assert not holds_marker(answer)

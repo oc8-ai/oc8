@@ -2746,7 +2746,8 @@ class ConnectionDTO(CamelModel):
     incomplete: list[str] = []
     used_by: ConnectionUsedByDTO = ConnectionUsedByDTO()
     #: A sign-in only: the permissions it was granted (names, not tokens), so
-    #: a reconnect can keep the optional ones already switched on.
+    #: a reconnect can keep the optional ones already switched on. Empty for
+    #: another member's sign-in: that is not said, and not that it has none.
     scopes: list[str] = []
 
 
@@ -4234,23 +4235,27 @@ class WorldStateDTO(CamelModel):
     may_correct: bool
     #: The kinds they may see records of, not those there are any of.
     kinds: list[str]
-    #: They have calendars or mails of their own here (`/world/own`), seen by nobody else.
+    #: They have calendars, mails or chats of their own here (`/world/own`), seen by nobody else.
     own: bool
+    #: `/directory` opens to them. False also for who may not see it while it is on.
+    directory: bool
 
 
-#: Why one's own calendar or mailbox is not read, by what helps: to sign in again, to
-#: agree to more while doing so, to choose another account; the rest is tried again.
+#: Why something of one's own is not read, by what helps: to sign in again, to agree to
+#: more while doing so, to choose another account; `no_service` is no fault, the account
+#: just has none; the rest is tried again.
 OwnTrouble = Literal[
     "login_refused",
     "scope_missing",
     "no_mailbox",
+    "no_service",
     "not_reachable",
     "failed",
 ]
 
 
 class OwnSourceDTO(CamelModel):
-    """One calendar or mailbox of the person who asks."""
+    """One calendar, mailbox or list of chats of the person who asks."""
 
     id: uuid.UUID
     feed: str
@@ -4262,6 +4267,18 @@ class OwnSourceDTO(CamelModel):
     integration: str | None
     #: When it was last read: the entries may be others since.
     read_at: datetime | None
+
+
+class OwnSwitchedOnDTO(OwnSourceDTO):
+    #: It is due now, or being read. False where it was read a moment ago: it is read
+    #: again once that may be, without another word.
+    reading: bool
+
+
+class OwnLookDTO(CamelModel):
+    #: One of what is read only when its member looks is due now, or being read. False also
+    #: where they have none.
+    reading: bool
 
 
 class OwnPersonDTO(CamelModel):
@@ -4277,11 +4294,13 @@ class OwnThingDTO(CamelModel):
 
 
 class OwnEntryDTO(CamelModel):
-    """An appointment or a mail of the person who asks: its headers, never a text of it."""
+    """An appointment, a mail or a chat of the person who asks: its headers, never a text
+    of it."""
 
     id: uuid.UUID
-    kind: Literal["appointment", "mail"]
+    kind: Literal["appointment", "mail", "chat"]
     title: str
+    #: Of a chat the time of its last message.
     #: Of an all-day one midnight UTC of its first day and of the day after its last.
     starts_at: datetime
     ends_at: datetime | None
@@ -4398,3 +4417,59 @@ class WorldAnswerDTO(CamelModel):
     problem: Problem | None
     silent: list[str]
     by_own_login: bool
+
+
+class ColleagueDTO(CamelModel):
+    """All that is ever told of a colleague."""
+
+    id: uuid.UUID
+    name: str
+    department: str | None
+    job_title: str | None
+
+
+class ColleaguesDTO(CamelModel):
+    items: list[ColleagueDTO]
+    cursor: str | None
+
+
+class DirectorySourceDTO(CamelModel):
+    """Where people are fetched from: how far that is, in numbers alone."""
+
+    #: `waiting`: never read, or due. `ready`: the last reading was taken over.
+    #: `needs_consent`: the organisation has to grant the right to read it. `asks`: it had
+    #: fewer than half of the people known before, and is not taken over unless an
+    #: administrator says so. `failed`: it is tried again by itself. `not_enabled`: the
+    #: capa that read it is switched off; the list stays as it was read last.
+    state: Literal[
+        "waiting", "reading", "ready", "needs_consent", "asks", "failed", "not_enabled"
+    ]
+    #: The last one that was taken over.
+    read_at: datetime | None
+    people: int
+    #: Only with `asks`: how many the last reading had.
+    found: int | None
+
+
+class DirectorySettingsDTO(CamelModel):
+    enabled: bool
+    #: None: there is no login that could read a directory.
+    source: DirectorySourceDTO | None
+
+
+class DirectoryEntryDTO(CamelModel):
+    """For who manages the directory. No address, and not that a member is linked."""
+
+    id: uuid.UUID
+    #: None: a hidden person of whom no entry is left, typed or fetched. Only that they are
+    #: hidden is kept, so that they can be shown again.
+    name: str | None
+    department: str | None
+    job_title: str | None
+    hidden: bool
+    source: Literal["hand", "fetched"]
+
+
+class DirectoryEntriesDTO(CamelModel):
+    items: list[DirectoryEntryDTO]
+    cursor: str | None

@@ -21,6 +21,7 @@ from sqlalchemy import ColumnElement, String, and_, cast, not_, or_, select, tex
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.backup.directory import not_fetched
 from oc8.backup.errors import BackupError
 from oc8.backup.oscar import OSCAR_CHATS, left_out, not_oscars, without_oscars_ids
 from oc8.backup.secrets_envelope import encrypt_secrets
@@ -158,13 +159,15 @@ async def export_archive(
                 table.c.tenant_id == tenant_id,
                 *_not_of_a_temporary_chat(name, tenant_id),
                 *not_oscars(name, tenant_id),
+                *not_fetched(name),
             )
             .order_by(table.c.id)
         )
         rows = result.mappings().all()
         lines = [
             json.dumps(
-                serialize_row(table, without_oscars_ids(table, dict(row), out)), sort_keys=True
+                serialize_row(table, without_oscars_ids(table, dict(row), out)),
+                sort_keys=True,
             )
             for row in rows
         ]

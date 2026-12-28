@@ -285,6 +285,30 @@ async def test_it_says_that_an_account_is_not_all_here(
     assert OWN_MARK(anna) not in entries_of(await _context(chart, run_id))
 
 
+async def test_of_chats_it_says_from_when_the_list_is(chart: Chart) -> None:
+    anna, oscar = await chart.person("anna"), await _oscar(chart)
+    said = "Chats are not read all the time"
+    mails = await _feed(chart, anna, account="mails", read_at=NOW)
+    await _entry(chart, mails, kind="mail", title="Offer")
+    run_id = await _run_of(chart, oscar, anna)
+    assert said not in await _in_process(chart, run_id, oscar, "own_find", {})
+    first = NOW - dt.timedelta(hours=9)
+    for account, at in (("a", first), ("b", NOW)):
+        of = await _feed(chart, anna, feed="teams", account=account, read_at=at)
+        await _entry(chart, of, MAX, kind="chat", title="")
+    answer = await _in_process(chart, run_id, oscar, "own_find", {"kinds": ["chats"]})
+    found = _inside(answer)["own"]
+    assert [one["kind"] for one in found] == ["chat", "chat"]
+    # Of several lists the oldest.
+    assert said in answer and first.isoformat(timespec="minutes") in answer
+    # What has no topic is cited by its people.
+    context = await _context(chart, run_id)
+    assert {one["title"] for one in context["record_sources"]} >= {"max"}
+    # Also where nothing was found, but not where no chat was asked for.
+    assert said in await _in_process(chart, run_id, oscar, "own_find", {"text": "nobody"})
+    assert said not in await _in_process(chart, run_id, oscar, "own_find", {"kinds": ["mail"]})
+
+
 async def test_days_are_those_of_the_organisation(chart: Chart) -> None:
     """A day that is named as the end counts whole; what comes is told in turn."""
     anna, oscar = await chart.person("anna"), await _oscar(chart)
@@ -329,7 +353,7 @@ async def test_a_call_that_cannot_be_answered_says_why(
     async def said(**arguments: Any) -> str:
         return await _in_process(chart, run_id, oscar, "own_find", arguments)
 
-    assert "`kinds` takes only these: appointment, mail" in await said(kinds=["invoice"])
+    assert "`kinds` takes only these: appointment, mail, chat" in await said(kinds=["invoice"])
     assert "`since` has to be" in await said(since="yesterday")
     assert "`until` has to be" in await said(until="0001-01-01T00:00+14:00")
     assert "`ref` has to be" in await said(ref="Kunde")

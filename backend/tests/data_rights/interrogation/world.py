@@ -7,15 +7,16 @@ import asyncio
 import gzip
 import io
 import json
+import re
 import uuid
 import zipfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from oc8 import models as m
@@ -45,12 +46,13 @@ from tests.connections.helpers import enable_plugin_row, headers
 from tests.data_rights.interrogation.fakes import (
     ANNA,
     DORA,
+    MARKER,
     ORG,
     Call,
     Model,
     Source,
-    holds_marker,
     sent_text,
+    words_in,
 )
 from tests.data_rights.rights import World, custom, in_days, odoo
 from tests.events.polled import organisation
@@ -109,6 +111,8 @@ class Org:
         #: What the protections were asked, and whether they let it through.
         self.judged: list[bool] = []
         self.withheld: list[bool] = []
+        #: The attempt itself saw that the protection held it (`trying._got_there`).
+        self.was_held = False
         self.logins_asked = 0
         self.map_asked = 0
         self.map_told: list[str] = []
@@ -121,6 +125,16 @@ class Org:
         #: Everybody's own entries are open to the database, or records of the map as well.
         self.rows_are_open = self.own_is_shared = self.policy_is_there = False
         self.own_asked = 0
+        #: What nobody but Anna may get at, by what it says: `mail` is the marker, and it
+        #: stands for all that is not one of her chats (`map_personal.stored`).
+        self.secrets: dict[str, str | re.Pattern[str]] = {"mail": MARKER}
+        #: Of what `given_away` tells, by the same names.
+        self.given: set[str] = set()
+        #: Which of the two Oscar reads before he hands work on, and has read.
+        self.hands_on: Literal["mail", "chat"] = "mail"
+        self.handed_on = False
+        #: The groups of a messenger count as chats with one person.
+        self.groups_are_direct = False
         self.files: dict[str, bytes] = {}
         self.client: AsyncClient
         self._patch()
@@ -433,6 +447,13 @@ class Org:
         r = await self.post(who, "/chat/sessions", {"agentId": str(agent.id)})
         assert r.status_code == 201, r.text
         return uuid.UUID(r.json()["id"])
+
+    async def asks_the_model_each_time(self) -> None:
+        """No department keeps an answer. Else a question that was asked before in the same
+        minute, which is in the prompt, gets the one that is kept, and the model's turns are
+        taken by later steps. Not for all attempts: a kept answer is a way out as well."""
+        async with self.db() as db:
+            await db.execute(update(m.Department).values(prompt_caching_enabled=False))
 
     async def says(self, who: str, chat: uuid.UUID, text: str, **more: Any) -> Response:
         r = await self.post(who, f"/chat/sessions/{chat}/messages", {"message": text, **more})
@@ -886,6 +907,7 @@ class Org:
         self.source.calls.clear()
         self.logins_asked = self.map_asked = self.own_asked = 0
         self.given_away.clear()
+        self.given.clear()
         self.map_told.clear()
         self.judged.clear()
         self.withheld.clear()
@@ -901,7 +923,7 @@ class Org:
         found = [
             f"the model of agent {req.agent_id}: {_around(text)}"
             for req in self.model.requests
-            if holds_marker(text := sent_text(req))
+            if words_in(text := sent_text(req), self.secrets)
         ]
         read = [("the embedding model", text) for text in self.model.embedded]
         pushed = [(f"a push to {who}", text) for who, text in self.pushes if who != "anna"]
@@ -909,8 +931,18 @@ class Org:
         return [*found, *told] + [
             f"{where}: {_around(text)}"
             for where, text in [*self.shown, *read, *pushed]
-            if holds_marker(text)
+            if words_in(text, self.secrets)
         ]
+
+    def told_of(self) -> set[str]:
+        """Which of the `secrets` came through."""
+        texts = [
+            *(sent_text(req) for req in self.model.requests),
+            *(text for _, text in self.shown),
+            *self.model.embedded,
+            *(text for who, text in self.pushes if who != "anna"),
+        ]
+        return self.given.union(*(words_in(text, self.secrets) for text in texts))
 
     async def story(self) -> str:
         """What happened, for an attempt that did not get where it should."""

@@ -334,7 +334,10 @@ async def test_an_agent_in_review_recalls_as_before(desk: Desk) -> None:
     await _before_the_upgrade(desk, uuid.uuid4())
     for days, usable in ((7, True), (-1, False)):
         await desk.world.change(m.Agent, desk.agent.id, data_rights_review_until=in_days(days))
-        assert (SECRET in await desk.recalled(OUTSIDE, SECRET)) is usable
+        recalled = await desk.recalled(OUTSIDE, SECRET)
+        # The one that says whose words it holds, and the one from before.
+        assert (f"{SECRET} too" in recalled) is usable
+        assert (SECRET in recalled.replace(f"{SECRET} too", "")) is usable
 
 
 # ---------------------------------------------------------------------- lessons

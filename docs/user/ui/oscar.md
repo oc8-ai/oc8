@@ -101,8 +101,10 @@ you choose **Create selected**.
 ## Your appointments and mails
 
 If your own Outlook or IMAP mailbox is switched on for the company overview, ask
-Oscar about your appointments and mails. He searches subjects, people and times,
-never the text, only when you ask, and only for you. See
+Oscar about your appointments and mails. If you have added your Teams chats, he
+finds with whom you chatted, about which topic and when somebody last wrote. He
+searches subjects, people and times, never the text, only when you ask, and only
+for you. See
 [Your own appointments and mails](../company-overview.md#your-own-appointments-and-mails).
 
 ## Long chats
@@ -362,6 +364,12 @@ Ask by name, or choose **Ask Oscar about it** on the page of an entry. Under
 you read what the numbers in his answers mean.
 
 Oscar writes no notes there, because others would read them.
+
+## Your colleagues
+
+If your organisation has switched on [Who's who](../company-overview.md#whos-who),
+ask Oscar who works in a department or what somebody's job is. He knows name,
+department and job title, nothing else.
 
 ## Web search
 

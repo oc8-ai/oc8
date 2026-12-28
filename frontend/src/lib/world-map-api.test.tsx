@@ -100,10 +100,22 @@ describe("what was read", () => {
 describe("useWorldState", () => {
   it("tells who has no right to the map only of what is their own", async () => {
     may.mockReturnValue(false);
-    answer = () => ({ on: true, own: true, mayCorrect: true, kinds: ["company"] });
+    answer = () => ({
+      on: true,
+      own: true,
+      mayCorrect: true,
+      kinds: ["company"],
+      directory: true,
+    });
     const { result } = renderHook(() => useWorldState(), { wrapper });
     await waitFor(() =>
-      expect(result.current.data).toEqual({ on: false, own: true, mayCorrect: false, kinds: [] }),
+      expect(result.current.data).toEqual({
+        on: false,
+        own: true,
+        mayCorrect: false,
+        kinds: [],
+        directory: false,
+      }),
     );
   });
 

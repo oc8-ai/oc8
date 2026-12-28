@@ -261,19 +261,22 @@ def main() -> None:
 
         _serve(run_worker(get_ingestion_queue(), handler=ingest_job, recovery=recover_ingestion))
     elif args.command == "scheduler":
+        from oc8.directory.sync import run_directory_sync
         from oc8.events.sources import run_event_poller
         from oc8.triggers.scheduler import run_scheduler
         from oc8.world.own.sync import run_own_sync
         from oc8.world.sync import run_world_sync
 
         async def _schedule() -> None:
-            # Polled event sources, the map and members' own feeds tick in their own
-            # tasks, so a slow outside system never delays a schedule.
+            # Polled event sources, the map, members' own feeds and the company's
+            # directory tick in their own tasks, so a slow outside system never
+            # delays a schedule.
             stop = asyncio.Event()
             beside = [
                 asyncio.create_task(run_event_poller(stop)),
                 asyncio.create_task(run_world_sync(stop)),
                 asyncio.create_task(run_own_sync(stop)),
+                asyncio.create_task(run_directory_sync(stop)),
             ]
             try:
                 await run_scheduler()

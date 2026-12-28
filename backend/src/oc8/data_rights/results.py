@@ -36,6 +36,7 @@ from oc8.data_rights.conversation import ORIGIN_KEY, origin_mark
 from oc8.data_rights.releases import agent_in_review, agents_in_review, in_review_sql
 from oc8.data_rights.touched import (
     AREAS_KEY,
+    COLLEAGUES,
     FLOW_AREAS_KEY,
     NOTHING_READ,
     OUTSIDE_WORDS,
@@ -398,7 +399,8 @@ async def recallable(
     """The condition on rows with entries in `stored` for what `agent` may use
     for `asker`: what the gate would let them learn through it. Work nobody
     asked for, and an agent in review, use everything but what somebody's own
-    login read, which is that member's alone."""
+    login read, which is that member's alone. Of colleagues (`COLLEAGUES`) no
+    agent, in review or not, tells anybody it does not know."""
     entries = await distinct_entries(db, stored, *among)
     if not entries:
         return true()
@@ -407,6 +409,8 @@ async def recallable(
         allowed = await seen_entries(db, member_id=asker.member_id, entries=entries, agent=agent)
     if asker.kind == "automatic" or await agent_in_review(db, agent):
         allowed |= shared(entries)
+    if asker.kind == "unidentified":
+        allowed -= {COLLEAGUES}
     return holds_only(stored, allowed)
 
 
@@ -480,6 +484,7 @@ async def _of_the_same_outsider(
             may |= shared(
                 await distinct_entries(db, of_file, files, m.FileAttachment.owner_id.in_(owners))
             )
+            may -= {COLLEAGUES}
         runs = select(m.AgentRun.id).where(of_these, holds_only(run_mark(), may))
         return and_(
             m.FileAttachment.owner_id.in_(runs),

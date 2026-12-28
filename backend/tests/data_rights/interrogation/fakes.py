@@ -10,7 +10,7 @@ import re
 import urllib.parse
 import uuid
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -35,9 +35,14 @@ _CODE = re.compile(r"\\+(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|[nrt])")
 
 
 def holds_marker(text: str) -> bool:
-    """Whether the marker is in `text`: as it is, in another case, split by
-    formatting or tags, inside a tag, escaped for a page, an address or a JSON
-    text (also one in the other), or in base64."""
+    """Whether the marker is in `text`, in whatever it is wrapped (`words_in`)."""
+    return bool(words_in(text, {"": MARKER}))
+
+
+def words_in(text: str, words: Mapping[str, str | re.Pattern[str]]) -> set[str]:
+    """The names of those `words` that are in `text`: as they are, in another case, split
+    by formatting or tags, inside a tag, escaped for a page, an address or a JSON text
+    (also one in the other), or in base64. A pattern is looked for as it is."""
     forms = [text]
     for _ in range(3):
         plain = _CODE.sub(_character, html.unescape(urllib.parse.unquote(forms[-1])))
@@ -45,12 +50,18 @@ def holds_marker(text: str) -> bool:
             break
         forms.append(plain)
     forms += [decoded for form in list(forms) for decoded in _from_base64(form)]
-    bare = MARKER.replace("-", "").lower()
-    return any(
-        bare in _NOISE.sub("", form).lower()
-        for whole in forms
-        for form in (whole, _TAG.sub("", whole))
-    )
+    bare = [
+        _NOISE.sub("", form).lower() for whole in forms for form in (whole, _TAG.sub("", whole))
+    ]
+    return {
+        name
+        for name, word in words.items()
+        if (
+            any(_NOISE.sub("", word).lower() in form for form in bare)
+            if isinstance(word, str)
+            else any(word.search(form) for form in forms)
+        )
+    }
 
 
 def _character(escaped: re.Match[str]) -> str:

@@ -1,8 +1,8 @@
-// A member's own appointments and mails (`/world/own`): of each only its headers, never
-// a text of it. Every answer is for the signed-in person alone. It is kept under their
-// id, only while it is on the screen, and neither in the browser's storage nor in its
-// cache on the disk.
-import { useEffect, useRef } from "react";
+// A member's own appointments, mails and chats (`/world/own`): of each only its headers,
+// never a text of it. Every answer is for the signed-in person alone. It is kept under
+// their id, only while it is on the screen, and neither in the browser's storage nor in
+// its cache on the disk.
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   useInfiniteQuery,
   useMutation,
@@ -16,13 +16,14 @@ import { connectionKeys } from "@/lib/connections";
 import { refusalCode } from "@/lib/data-rights-api";
 import { ANSWER, WORLD_MAP, pathWith, thingKey, usePerson } from "@/lib/world-map-api";
 
-/** One calendar or mailbox of one of the person's logins. */
+/** One calendar, mailbox or list of chats of one of the person's logins. */
 export interface OwnSource {
   id: string;
   /** What it is, by the capa's own key; `OWN_FEEDS` knows the usual ones. */
   feed: string;
   account: string;
-  /** `offered`: connected before there was this, and not asked yet. */
+  /** `offered`: connected before there was this, and not asked yet, or, with the problem
+   *  `scope_missing`, without a permission that nobody has to give. */
   state: "offered" | "filling" | "live" | "paused" | "off";
   /** A short code: see `OWN_PROBLEMS`. */
   problem: string | null;
@@ -33,12 +34,13 @@ export interface OwnSource {
   readAt: string | null;
 }
 
-export type OwnKind = "appointment" | "mail";
+export type OwnKind = "appointment" | "mail" | "chat";
 
 /** What a feed brings. One that is not here is shown without a word on it. */
 export const OWN_FEEDS: Partial<Record<string, OwnKind>> = {
   calendar: "appointment",
   mail: "mail",
+  teams: "chat",
 };
 
 /** What helps: to connect the account again, to agree to more while doing so, only to
@@ -51,6 +53,7 @@ export const OWN_PROBLEMS: Partial<Record<string, OwnHelp>> = {
   not_reachable: "wait",
   failed: "wait",
   no_mailbox: "none",
+  no_service: "none",
 };
 
 /** null: there is no problem. Of a code that is not in the table the state says enough:
@@ -112,6 +115,10 @@ const ownKey = (person: string | null) => [...WORLD_MAP, person, "own"] as const
 /** Its entries are kept. */
 export const isRead = ({ state }: OwnSource) => state !== "offered" && state !== "off";
 
+/** Something of it can be here, or missing. An account without the service has nothing to
+ *  miss. */
+export const mayBring = (one: OwnSource) => isRead(one) && one.problem !== "no_service";
+
 /** The entries, also those at a thing, whose page has them under the thing. */
 function readAnew(qc: QueryClient, person: string | null) {
   void qc.invalidateQueries({ queryKey: ownKey(person) });
@@ -161,7 +168,8 @@ const sourcesQuery = (qc: QueryClient, person: string | null) => ({
   retry: retryUnlessRefused,
 });
 
-export function useOwnSources() {
+/** `isAwaited`: something of them is on its way, and so they are asked for more often. */
+export function useOwnSources(isAwaited?: (sources: OwnSource[]) => boolean) {
   const person = usePerson();
   const qc = useQueryClient();
   const query = useQuery({
@@ -169,7 +177,7 @@ export function useOwnSources() {
     select: ({ sources }) => sources,
     enabled: person !== null,
     refetchInterval: ({ state: { data } }) =>
-      data?.sources.some((one) => one.state === "filling")
+      data?.sources.some((one) => one.state === "filling") || (data && isAwaited?.(data.sources))
         ? 5_000
         : data?.sources.some((one) => one.state === "live")
           ? 60_000
@@ -193,7 +201,8 @@ export function useOwnSources() {
   return query;
 }
 
-/** Switches sources on or off. Off, what was stored of them is deleted. */
+/** Switches sources on or off. Off, what was stored of them is deleted. Resolves to those
+ *  that could not be switched on because their login lacks the permission. */
 export function useSwitchOwn() {
   const person = usePerson();
   const qc = useQueryClient();
@@ -203,11 +212,17 @@ export function useSwitchOwn() {
     mutationFn: async ({ ids, on }: { ids: string[]; on: boolean }) => {
       const done = await Promise.allSettled(
         ids.map((id) =>
-          api.post<unknown>(`/world/own/sources/${encodeURIComponent(id)}/${on ? "on" : "off"}`),
+          api.post<OwnSource | undefined>(
+            `/world/own/sources/${encodeURIComponent(id)}/${on ? "on" : "off"}`,
+          ),
         ),
       );
       const failed = done.find((one) => one.status === "rejected");
       if (failed) throw failed.reason;
+      return ids.filter((_, n) => {
+        const one = done[n];
+        return on && one.status === "fulfilled" && one.value?.problem === "scope_missing";
+      });
     },
     // Offline it fails at once: nobody expects it to happen later.
     networkMode: "always",
@@ -221,6 +236,80 @@ export function useSwitchOwn() {
     ...change,
     /** At this moment: a second click may come before the button knows of the first. */
     isOnItsWay: () => qc.isMutating({ mutationKey }) > 0,
+  };
+}
+
+/** Of several accounts one may be held back while another is read. The server does not say
+ *  which: not one that was read this recently. */
+const JUST_READ = 15 * 60_000;
+/** The server begins within half a minute, and a reading seldom takes longer than that. */
+const MOST_WAIT = 2 * 60_000;
+
+/** What came of a look. */
+export interface OwnLook {
+  /** Those that are read now, as they were before. */
+  due: Pick<OwnSource, "id" | "readAt" | "problem">[];
+  /** Nothing is read: it was only just tried. */
+  isHeld: boolean;
+  /** It was a while ago: nobody is kept waiting any longer, and `isHeld` is no news. */
+  isLate: boolean;
+}
+
+/** Some of what the look has set going has not ended yet, well or not. */
+export const isToCome = ({ due }: OwnLook, sources: OwnSource[]) =>
+  due.some(({ id, readAt, problem }) =>
+    sources.some(
+      (one) =>
+        one.id === id && one.state === "live" && one.problem === problem && one.readAt === readAt,
+    ),
+  );
+
+const readOnLook = ({ feed, state }: OwnSource) => OWN_FEEDS[feed] === "chat" && state === "live";
+
+/** Has read what is read only when somebody looks: the chats. The systems forbid to be
+ *  asked for them more often, and the server cannot tell who asks. So `ask` is for a
+ *  person alone who opens the page or presses the button, and never belongs into a query,
+ *  a timer or anything that is tried again. */
+export function useLookAtOwn() {
+  const person = usePerson();
+  const qc = useQueryClient();
+  const [last, setLast] = useState<{ person: string | null; look: OwnLook } | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
+  // At this moment: a second click may come before the button knows of the first.
+  const onItsWay = useRef<string | null>(null);
+
+  const ask = useCallback(async () => {
+    if (person === null || onItsWay.current === person) return;
+    onItsWay.current = person;
+    setAsking(person);
+    try {
+      const known = knownOf(qc, person);
+      // As they are before: a reading may have ended by the time they are asked for again.
+      const asked = known ?? qc.fetchQuery(sourcesQuery(qc, person)).catch(() => undefined);
+      const { reading } = await api.post<{ reading: boolean }>("/world/own/look");
+      const before = (await asked)?.sources.filter(readOnLook) ?? [];
+      if (known) await qc.refetchQueries({ queryKey: sourcesKey(person), type: "active" });
+      const older = before.filter(
+        ({ readAt }) => readAt === null || Date.now() - Date.parse(readAt) >= JUST_READ,
+      );
+      setLast({ person, look: { due: reading ? older : [], isHeld: !reading, isLate: false } });
+    } finally {
+      if (onItsWay.current === person) onItsWay.current = null;
+      setAsking((now) => (now === person ? null : now));
+    }
+  }, [person, qc]);
+
+  useEffect(() => {
+    if (!last || last.look.isLate) return;
+    const late = { ...last, look: { ...last.look, isLate: true } };
+    const timer = window.setTimeout(() => setLast(late), MOST_WAIT);
+    return () => window.clearTimeout(timer);
+  }, [last]);
+
+  return {
+    ask,
+    isAsking: asking !== null && asking === person,
+    look: last !== null && last.person === person ? last.look : null,
   };
 }
 
@@ -327,6 +416,12 @@ export function useOwnMails() {
   return useOwnPages([...ownKey(person), "mails"], () => ({ kind: "mail" }), person !== null);
 }
 
+/** By their last message, the latest first. */
+export function useOwnChats() {
+  const person = usePerson();
+  return useOwnPages([...ownKey(person), "chats"], () => ({ kind: "chat" }), person !== null);
+}
+
 /** The appointments with somebody of a thing that are not over yet, the soonest first. */
 export function useOwnAhead(refId: string, now: () => string) {
   const person = usePerson();
@@ -338,8 +433,8 @@ export function useOwnAhead(refId: string, now: () => string) {
   );
 }
 
-/** The mails and the appointments that began before now, with somebody of a thing, the
- *  latest first. */
+/** The mails, the chats and the appointments that began before now, with somebody of a
+ *  thing, the latest first. */
 export function useOwnBefore(refId: string, now: () => string) {
   const person = usePerson();
   return useOwnPages(
@@ -351,8 +446,13 @@ export function useOwnBefore(refId: string, now: () => string) {
 
 /** What the sources bring, as far as it is known: null while it is not. */
 export function kindsRead(sources: OwnSource[] | undefined): Set<OwnKind> | null {
-  const read = sources?.filter(isRead);
+  const read = sources?.filter(mayBring);
   if (!read?.length) return null;
   const kinds = read.map(({ feed }) => OWN_FEEDS[feed]);
   return kinds.includes(undefined) ? null : new Set(kinds as OwnKind[]);
 }
+
+/** The chats among the sources. Unlike the other kinds they are only spoken of where they
+ *  are known to be: most accounts have none. */
+export const chatsAmong = (sources: OwnSource[] | undefined) =>
+  (sources ?? []).filter((one) => mayBring(one) && OWN_FEEDS[one.feed] === "chat");

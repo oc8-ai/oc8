@@ -61,6 +61,7 @@ let me: { subject: string; memberId: string };
 let state: { on: boolean; mayCorrect: boolean; kinds: string[] };
 let sources: unknown[];
 let refusesState: number | null;
+let directory: boolean;
 /** What `/world/things` and `/world/search` answer. */
 let answer: (path: string) => unknown;
 
@@ -76,13 +77,14 @@ beforeEach(() => {
   state = { on: true, mayCorrect: false, kinds: ["company", "invoice", "person", "ticket"] };
   sources = [];
   refusesState = null;
+  directory = false;
   answer = () => page([card("a")]);
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return { ...me, role: "member", kind: "x" };
     if (path === "/governance") return { callerPermissions: permissions };
     if (path === "/world/state") {
       if (refusesState) throw refused(refusesState, "x");
-      return state;
+      return { ...state, directory };
     }
     if (path === "/world/sources") return sources;
     if (path.startsWith("/i18n")) return { locales: [] };
@@ -93,7 +95,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function show(address = "/overview", lang: "en" | "de" = "en") {
+async function show(address = "/overview", lang: "en" | "de" = "en", client?: QueryClient) {
   window.localStorage.setItem("oc8-lang", lang);
   const root = createRootRoute({ component: () => <Outlet /> });
   const list = Route.update({
@@ -111,13 +113,13 @@ async function show(address = "/overview", lang: "en" | "de" = "en") {
     routeTree: root.addChildren([list as never, thing, connections]),
     history: createMemoryHistory({ initialEntries: [address] }),
   });
-  renderRouter(router);
+  renderRouter(router, client);
   return router;
 }
 
-function renderRouter(router: unknown) {
+function renderRouter(router: unknown, client = new QueryClient()) {
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <LanguageProvider>
         <RouterProvider router={router as never} />
       </LanguageProvider>
@@ -128,6 +130,44 @@ function renderRouter(router: unknown) {
 const chip = (name: string) => screen.findByRole("button", { name });
 const box = () => screen.findByRole("searchbox");
 const type = async (text: string) => fireEvent.change(await box(), { target: { value: text } });
+
+describe("the way to who's who", () => {
+  const link = () => screen.queryByRole("link", { name: "Who's who" });
+  afterEach(() => {
+    // Nobody is counted for a link, and the state is asked for no more often than without.
+    const paths = get.mock.calls.map(([path]) => path as string);
+    expect(paths.filter((path) => path.startsWith("/directory"))).toEqual([]);
+    expect(paths.filter((path) => path === "/world/state")).toHaveLength(1);
+  });
+
+  it("is there while it is switched on", async () => {
+    directory = true;
+    await show();
+    await waitFor(() => expect(link()).toHaveAttribute("href", "/directory"));
+  });
+
+  it("is not there while it is off", async () => {
+    await show();
+    await box();
+    expect(link()).not.toBeInTheDocument();
+  });
+
+  it("goes with the right to it", async () => {
+    directory = true;
+    const client = new QueryClient();
+    await show("/overview", "en", client);
+    await waitFor(() => expect(link()).toBeInTheDocument());
+    permissions = [];
+    await act(() => client.invalidateQueries({ queryKey: ["governance"] }));
+    await waitFor(() => expect(link()).not.toBeInTheDocument());
+  });
+
+  it("is there for who can switch it on", async () => {
+    permissions = ["world:view", "member:manage"];
+    await show();
+    await waitFor(() => expect(link()).toBeInTheDocument());
+  });
+});
 
 describe("the address", () => {
   it("keeps what is asked and nothing else", () => {

@@ -29,6 +29,7 @@ from oc8.world.own.contract import (
     Busy,
     LoginRefused,
     NoMailbox,
+    NoSuchService,
     OwnChange,
     OwnGone,
     OwnToken,
@@ -39,6 +40,7 @@ from oc8.world.own.contract import (
 )
 from oc8.world.own.gone import login_edited
 from oc8.world.sync import run_world_sync
+from tests.capas.registry import as_it_was
 from tests.connections.helpers import enable_plugin_row
 from tests.world.own.feed import MAX, Feed, mail
 from tests.world.own.rows import NOW, login, source
@@ -105,24 +107,22 @@ class Own:
 def feed(shipped_capas: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[Feed]:
     """The feed "mail" of two shipped capas, in place of their own."""
     made = Feed()
-    before = dict(contributions._catalogue)
-    for name, login_type in (
-        (CAPA, {"provider": "microsoft", "needs_scopes": ("Mail.Read", "Mail.ReadWrite")}),
-        ("odoo_mcp", {"credential_type": "odoo_login"}),
-    ):
-        found = find_plugin(name)
-        assert found is not None and load_plugin(found)
-        contrib = PluginContributions(name)
-        contrib.add_own_feed("mail", made, **login_type)
-        contributions.record(contrib)
+    with as_it_was():
+        for name, login_type in (
+            (CAPA, {"provider": "microsoft", "needs_scopes": ("Mail.Read", "Mail.ReadWrite")}),
+            ("odoo_mcp", {"credential_type": "odoo_login"}),
+        ):
+            found = find_plugin(name)
+            assert found is not None and load_plugin(found)
+            contrib = PluginContributions(name)
+            contrib.add_own_feed("mail", made, **login_type)
+            contributions.record(contrib)
 
-    async def token(*_: Any, **__: Any) -> str:
-        return "access"
+        async def token(*_: Any, **__: Any) -> str:
+            return "access"
 
-    monkeypatch.setattr(tokens, "get_access_token", token)
-    yield made
-    contributions._catalogue.clear()
-    contributions._catalogue.update(before)
+        monkeypatch.setattr(tokens, "get_access_token", token)
+        yield made
 
 
 @pytest.fixture
@@ -697,7 +697,7 @@ async def test_a_source_that_gets_no_further_for_a_day_is_paused(own: Own) -> No
     # Who tries again has another day.
     async with own.acme.app_session(own.acme.tenant) as db:
         await bind_member(db, own.anna)
-        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id), now=own.clock)
     await _fail_for(own, 23)
     assert (await own.source()).state == "filling"
     own.feed.before = None
@@ -1021,6 +1021,8 @@ async def test_no_failure_quotes_an_entry(
         patched.setattr("oc8.notifications.events.notify", no_notice)
         own.feed.before = _raising(LoginRefused(MARKER))
         await fail()
+    own.feed.before = _raising(NoSuchService(MARKER))
+    await fail()
     # It did fail each time.
     assert set(problems) == {
         "unreachable",
@@ -1029,6 +1031,7 @@ async def test_no_failure_quotes_an_entry(
         "login_refused",
         "scope_missing",
         "no_mailbox",
+        "no_service",
     }
     assert "RuntimeError" in caplog.text and "failed" in caplog.text
     notices = " ".join(f"{one.title} {one.body}" for one in await own.notices())
@@ -1077,7 +1080,7 @@ async def test_a_new_login_is_switched_on_an_older_one_offered(acme: Company, fe
     async with acme.app_session(acme.tenant) as db:
         await bind_member(db, anna)
         rows = await db.scalars(select(m.WorldOwnSource).order_by(m.WorldOwnSource.account))
-        await sources.switch_on(db, rows.first())  # type: ignore[arg-type]
+        await sources.switch_on(db, rows.first(), now=NOW)  # type: ignore[arg-type]
     assert len(await sync.due_sources(acme.tenant, NOW + DAY)) == 2
 
 
@@ -1094,7 +1097,7 @@ async def test_a_source_that_was_read_before_a_page_came_is_switched_off(own: Ow
     assert (row.state, row.token, row.read_at, await own.entries()) == ("off", None, None, {})
     async with own.acme.app_session(own.acme.tenant) as db:
         await bind_member(db, own.anna)
-        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id))
+        await sources.switch_on(db, await db.get_one(m.WorldOwnSource, own.id), now=own.clock)
     await own.once()
     assert len(await own.entries()) == 6
 

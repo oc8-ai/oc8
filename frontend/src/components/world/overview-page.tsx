@@ -6,6 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { Lock } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
+import { DirectoryLink } from "@/components/directory/directory-link";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -52,9 +53,12 @@ type Change = (to: (now: OverviewSearch) => OverviewSearch) => void;
 
 export function OverviewPage({ search, onChange }: { search: OverviewSearch; onChange: Change }) {
   return (
-    <OverviewGate>
-      {(state) => <Overview state={state} search={search} onChange={onChange} />}
-    </OverviewGate>
+    <>
+      <DirectoryLink />
+      <OverviewGate>
+        {(state) => <Overview state={state} search={search} onChange={onChange} />}
+      </OverviewGate>
+    </>
   );
 }
 

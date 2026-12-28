@@ -10,11 +10,14 @@ from typing import Annotated, Any, Literal
 
 import jsonschema
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
+    BeforeValidator,
     ConfigDict,
     EmailStr,
     Field,
     StrictBool,
+    StrictInt,
     StrictStr,
     StringConstraints,
     field_validator,
@@ -23,6 +26,7 @@ from pydantic import (
 
 from oc8.capas.manifest import SCOPE_OPTION_KEY_PATTERN
 from oc8.chat.context.manifest import MAX_MESSAGE_REFS, MAX_PINNED_REFS
+from oc8.directory.texts import has_address, one_line
 from oc8.guardrails.model import ENTITY_PATTERN
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
@@ -1682,3 +1686,66 @@ class CorrectWorldRequest(CamelModel):
     a: uuid.UUID
     b: uuid.UUID
     verdict: Literal["same", "different"]
+
+
+class DirectorySettingsRequest(CamelModel):
+    enabled: StrictBool
+
+
+class AcceptDirectoryReadingRequest(CamelModel):
+    """`found`: how many people the reading had that is asked about. Not 0: a company
+    without anybody is not taken over, the directory is switched off instead."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    found: Annotated[StrictInt, Field(ge=1, le=2_000_000_000)]
+
+
+def _one_line(value: object) -> object:
+    """What nobody can read is nothing."""
+    if not isinstance(value, str):
+        return value
+    if "\0" in value:
+        raise ValueError("no NUL character is possible")
+    return one_line(value)
+
+
+def _no_address(value: str) -> str:
+    """Everybody sees these texts, and an address nobody."""
+    if has_address(value):
+        raise ValueError("no address, as everybody sees this")
+    return value
+
+
+_PersonName = Annotated[
+    str, BeforeValidator(_one_line), Field(max_length=200), AfterValidator(_no_address)
+]
+_PersonText = Annotated[
+    Annotated[str, Field(max_length=200), AfterValidator(_no_address)] | None,
+    BeforeValidator(_one_line),
+]
+
+
+class AddDirectoryEntryRequest(CamelModel):
+    """A colleague, typed by hand. `memberId` says who of oc8 it is, and is not given out
+    again. A member has one such entry at most."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _PersonName
+    department: _PersonText = None
+    job_title: _PersonText = None
+    member_id: uuid.UUID | None = None
+    hidden: StrictBool = False
+
+
+class ChangeDirectoryEntryRequest(CamelModel):
+    """What is left out stays. A fetched entry can only be hidden, or shown again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: _PersonName = ""
+    department: _PersonText = None
+    job_title: _PersonText = None
+    member_id: uuid.UUID | None = None
+    hidden: StrictBool = False

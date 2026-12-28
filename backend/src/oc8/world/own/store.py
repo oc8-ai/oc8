@@ -24,18 +24,19 @@ from oc8.world.keys import normalise
 
 logger = logging.getLogger(__name__)
 
-Kind = Literal["appointment", "mail"]
+Kind = Literal["appointment", "mail", "chat"]
 Role = Literal["from", "to", "with"]
 
-#: What is kept, and shown: by the end of an appointment and the time of a mail.
+#: What is kept, and shown: by the end of an appointment and the time of a mail
+#: or of the last message of a chat.
 KEPT_BACK: Final = dt.timedelta(days=90)
 KEPT_AHEAD: Final = dt.timedelta(days=180)
 #: Times beyond these are cut to them: an appointment may say that it never ends, and not
 #: every such time is one in UTC, or for the database.
 _FIRST: Final = dt.datetime(1900, 1, 1, tzinfo=dt.UTC)
 _LAST: Final = dt.datetime(2200, 1, 1, tzinfo=dt.UTC)
-#: Of one entry. A round letter has thousands.
-MOST_PEOPLE: Final = 200
+#: Of one entry: all of the largest chat Teams has. A round letter has thousands.
+MOST_PEOPLE: Final = 250
 #: A cut address leads elsewhere, so a longer one is left out.
 _URL_CHARS: Final = 2000
 #: The longest id that is kept as it is, and the longest address there can be. An index
@@ -61,7 +62,7 @@ class OwnChange:
     there: str
     kind: Kind
     title: str
-    #: Of an all-day appointment see `contract.days`.
+    #: Of a chat the time of its last message. Of an all-day appointment see `contract.days`.
     starts_at: dt.datetime
     ends_at: dt.datetime | None = None
     all_day: bool = False
@@ -205,6 +206,16 @@ async def remove_unread(db: AsyncSession, source: m.WorldOwnSource, reading: int
     )
 
 
+async def readings_held(
+    db: AsyncSession, source: m.WorldOwnSource, now: dt.datetime
+) -> frozenset[int]:
+    """The readings that brought what is stored and still in the window."""
+    entry = m.WorldOwnEntry
+    await bind_member(db, source.member_id)
+    held = select(entry.reading).where(entry.source_id == source.id, in_window(now))
+    return frozenset(await db.scalars(held.distinct()))
+
+
 async def _write(
     db: AsyncSession, source: m.WorldOwnSource, some: Sequence[_Row], reading: int
 ) -> None:
@@ -306,6 +317,7 @@ __all__ = [
     "account_of",
     "in_window",
     "put",
+    "readings_held",
     "remove",
     "remove_unread",
 ]

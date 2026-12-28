@@ -57,7 +57,7 @@ from oc8.data_rights.releases import (
     shared_names,
     team_departments,
 )
-from oc8.data_rights.touched import OUTSIDE_WORDS, UNPLACED, system_key, systems_in_use
+from oc8.data_rights.touched import COLLEAGUES, OUTSIDE_WORDS, UNPLACED, system_key, systems_in_use
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
@@ -303,6 +303,23 @@ class _Granted:
     themselves: bool = False
 
 
+async def may_open_world(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> bool:
+    """Whether the member `run` works for has `world:view` now."""
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
+    from oc8.data_rights.releases import live_member
+    from oc8.runtime.person import claimed_role
+
+    member = await live_member(db, member_id)
+    if member is None:
+        return False
+    # Without an assigned role the token says which, and only a web turn has one. No
+    # person has less than a member.
+    role = claimed_role(run, member.id) or MEMBER_ROLE
+    authority = await authority_for_member(db, member, token_role=role)
+    return perm(WORLD, VIEW) in authority.tenant_wide
+
+
 async def world_sight(
     db: AsyncSession,
     *,
@@ -373,7 +390,7 @@ async def world_sight(
     inside = member is not None or asker.kind == "automatic"
     marks = set(granted.opened.marks)
     if inside:
-        marks.add(OUTSIDE_WORDS)
+        marks |= {OUTSIDE_WORDS, COLLEAGUES}
     if member is not None and granted.themselves and own_login:
         marks |= {f"{key}:member:{member.id}" for key in releases.systems}
     themselves = agent is None or agent.is_tenant_assistant
@@ -1632,6 +1649,7 @@ __all__ = [
     "confirmed",
     "departments_shown",
     "known",
+    "may_open_world",
     "naming",
     "near",
     "newest",

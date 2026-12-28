@@ -15,9 +15,12 @@ from sqlalchemy import delete, select, update
 from oc8 import models as m
 from oc8.api.v1.world import Paged
 from oc8.auth.principal import Principal
+from oc8.auth.provider import get_identity_provider
 from oc8.data_rights.touched import AREAS_KEY
+from oc8.directory.read import DIRECTORY_SETTING
 from oc8.world import read
 from oc8.world.paging import Place, sealed, unsealed
+from tests.connections.helpers import api
 from tests.data_rights.rights import ALL_ODOO
 from tests.world.chart import NOW, Chart, ago
 from tests.world.test_read import _call, _hide, _many, statements
@@ -1232,8 +1235,8 @@ async def test_the_menu_is_told_what_there_is_without_asking_anybody(chart: Char
     await chart.acme.credential(owner=ben)
     await chart.person("eve")
     kinds = ["address", "company", "deal", "order", "person"]
-    anna = {"on": True, "mayCorrect": False, "kinds": kinds, "own": False}
-    empty = {"on": False, "mayCorrect": False, "kinds": [], "own": False}
+    anna = {"on": True, "mayCorrect": False, "kinds": kinds, "own": False, "directory": False}
+    empty = {"on": False, "mayCorrect": False, "kinds": [], "own": False, "directory": False}
 
     async def state(who: str, role: str = "member") -> Any:
         got = await _call(chart, "GET", "/state", f"{who}@acme.test", role)
@@ -1265,6 +1268,43 @@ async def test_a_head_of_a_department_may_correct(chart: Chart) -> None:
         assert got.json()["mayCorrect"] is may
 
 
+async def test_the_menu_knows_whether_there_is_a_directory(chart: Chart) -> None:
+    """Also without a map, and to nobody who may not see it."""
+    await chart.person("anna")
+    tenant, provider = chart.acme.tenant, get_identity_provider()
+
+    async def told(role: str = "member", kind: str = "operator") -> dict[str, Any]:
+        token = provider.mint(
+            tenant_id=tenant,
+            subject="anna@acme.test",
+            role=role,
+            kind=kind,
+        )
+        sent = {"Authorization": f"Bearer {token}"}
+        async with api() as client:
+            got = await client.get("/api/v1/world/state", headers=sent)
+            seen = await client.get("/api/v1/directory", headers=sent)
+        assert got.status_code == 200, got.text
+        # Exactly to whom the page itself opens.
+        assert got.json()["directory"] is (seen.status_code == 200), (role, kind)
+        return dict(got.json())
+
+    whose = [("member", "operator"), ("org_admin", "operator"), ("no_such_role", "operator")]
+    whose.append(("org_admin", "plugin"))
+    before = [await told(*one) for one in whose]
+    assert not any(one["directory"] for one in before)
+    async with chart.acme.app_session(tenant) as db:
+        org = await db.get(m.Organization, tenant)
+        if org is None:
+            org = m.Organization(id=tenant, slug=tenant.hex, name="Acme", settings={})
+            db.add(org)
+        org.settings = {**org.settings, DIRECTORY_SETTING: True}
+    after = [await told(*one) for one in whose]
+    assert [one["directory"] for one in after[:3]] == [True, True, False]
+    # Nothing else of it moves.
+    assert [{**one, "directory": False} for one in after] == before
+
+
 async def test_the_menu_costs_little(chart: Chart) -> None:
     """Without a map almost nothing, and never more for more records."""
     anna = await chart.person("anna", "contacts")
@@ -1279,10 +1319,10 @@ async def test_the_menu_costs_little(chart: Chart) -> None:
     few = await cost()
     for n in range(5):
         await chart.ref(f"F{n}")
-    assert await cost() == few <= 25
+    assert await cost() == few <= 26
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.WorldSource))
-    assert await cost() <= 9
+    assert await cost() <= 10
 
 
 # --------------------------------------------------------------- who else may see it
