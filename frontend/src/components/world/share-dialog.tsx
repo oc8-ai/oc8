@@ -289,6 +289,8 @@ function ShareDialog({
 
   const close = () => {
     onOpenChange(false);
+    // What was found is in sight now, and may be taken back.
+    setUnclear((now) => now.filter((one) => !isThere.includes(one)));
     if (isOnItsWay.current) return;
     setSharedAt(null);
     setIsOffline(false);

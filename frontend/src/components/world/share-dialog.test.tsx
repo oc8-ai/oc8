@@ -633,6 +633,26 @@ describe("a sentence that may be there", () => {
     },
   );
 
+  it("is not told to stand there once it was taken back", async () => {
+    let notes = [own({ text: "x y" })];
+    await unclear("day", () => {
+      mine = () => ({ notes, cursor: null });
+    });
+    const behind = { hidden: true, name: "Take back" };
+    await screen.findByRole("button", behind);
+    await close();
+    remove.mockImplementation(async () => {
+      notes = [];
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Take back" }));
+    const question = await screen.findByRole("alertdialog");
+    fireEvent.click(within(question).getByRole("button", { name: "Take back" }));
+    await screen.findByText("You have not shared anything.");
+    await openIt();
+    expect(dialog()).not.toHaveTextContent("“x y”");
+    expect(field()).toHaveValue("x y");
+  });
+
   it("is not settled by the same words at an entry that cannot be shown", async () => {
     await unclear();
     mine = () => ({ notes: [own({ text: "x y", thing: null })], cursor: null });
