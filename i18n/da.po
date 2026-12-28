@@ -3933,3 +3933,24 @@ msgstr "Et system accepterer ikke længere dit eget login, så du får ikke besk
 
 msgid "Renew it under Connections"
 msgstr "Forny det under Forbindelser"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Den starter ikke noget lige nu, fordi agenten er sat på pause."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Den starter ikke noget lige nu, fordi du ikke længere må lade denne agent starte af sig selv."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Det, der sker imens, bliver ikke indhentet."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "Agenten finder intet om dette, som den må se, så den bliver ikke startet."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Denne agent kan kun startes af et menneske på grund af det abonnement, dens model kører på. Vælg en anden."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Du ser kun dette via dit eget login, og det starter ingen agent. Få besked selv i stedet."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Der er ikke længere nogen agent, der må startes automatisk. Vælg at få besked selv i stedet."

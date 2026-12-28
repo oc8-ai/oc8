@@ -5327,6 +5327,12 @@ msgstr ""
 msgid "it names a system or action this agent does not have."
 msgstr ""
 
+msgid "It starts nothing right now, because the agent is paused."
+msgstr ""
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr ""
+
 msgid "It stays when your account is no longer connected. After you have left, it stays without your name."
 msgstr ""
 
@@ -10421,6 +10427,9 @@ msgstr ""
 msgid "The agent does not have this connection"
 msgstr ""
 
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr ""
+
 msgid "The agent gets this entry as context, but only what both of you may see."
 msgstr ""
 
@@ -10446,9 +10455,6 @@ msgid "The agent learns from outcomes"
 msgstr ""
 
 msgid "The agent may not make this read on its own"
-msgstr ""
-
-msgid "The agent may not see this entry, so it is not started."
 msgstr ""
 
 msgid "The agent no longer learns from outcomes"
@@ -11166,6 +11172,9 @@ msgid "Then try again."
 msgstr ""
 
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
+msgstr ""
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
 msgstr ""
 
 msgid "There is no agent you may start. Create one under Agents, or ask whoever looks after the agents."
@@ -12777,6 +12786,9 @@ msgid "What happened"
 msgstr ""
 
 msgid "What happens if you agree"
+msgstr ""
+
+msgid "What happens meanwhile is not caught up."
 msgstr ""
 
 msgid "What is open"

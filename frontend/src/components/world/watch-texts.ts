@@ -186,6 +186,25 @@ export function whenText({ on, events }: WorldWatch, t: T): string {
   return fill(t("When {this}", "Wenn {this}"), { this: or(parts) });
 }
 
+/** Why a watch starts no agent now, and what that means for what happens meanwhile. */
+export function restsText(why: NonNullable<WorldWatch["agentRests"]>, t: T): string {
+  const now =
+    why === "paused"
+      ? t(
+          "It starts nothing right now, because the agent is paused.",
+          "Gerade startet sie nichts, weil der Agent pausiert ist.",
+        )
+      : t(
+          "It starts nothing right now, because you may no longer have this agent started by itself.",
+          "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst.",
+        );
+  const later = t(
+    "What happens meanwhile is not caught up.",
+    "Was inzwischen passiert, wird nicht nachgeholt.",
+  );
+  return `${now} ${later}`;
+}
+
 export const listText = (kind: string, openOnly: boolean, t: T) =>
   [watchedKinds(kind, t), openOnly && t("Only open", "Nur offene")].filter(Boolean).join(" · ");
 

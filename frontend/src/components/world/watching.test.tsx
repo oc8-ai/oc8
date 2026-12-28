@@ -96,6 +96,8 @@ const watch = (over: Partial<WorldWatch> = {}): WorldWatch => ({
   newSince: null,
   agent: null,
   agentFinds: null,
+  ownLoginRefused: false,
+  agentRests: null,
   ...over,
 });
 const line = (over: object = {}) => ({
@@ -133,6 +135,14 @@ let choices: unknown;
 let permissions: string[];
 let watches: unknown;
 let news: unknown;
+const agent = (id: string, name: string, byWatch = true) => ({
+  id,
+  name,
+  roleTitle: "Support",
+  status: "active",
+  departmentName: "IT",
+  byWatch,
+});
 let agents: unknown;
 
 const orThrow = (answer: unknown) => {
@@ -156,9 +166,7 @@ beforeEach(() => {
   permissions = ["world:view", "run:start"];
   watches = [];
   news = page([line()]);
-  agents = [
-    { id: "a1", name: "Mia", roleTitle: "Support", status: "active", departmentName: "IT" },
-  ];
+  agents = [agent("a1", "Mia"), agent("a2", "Tom", false)];
   for (const one of [toast.success, toast.error, patch, remove]) one.mockReset();
   post.mockReset().mockResolvedValue(watch());
   get.mockReset().mockImplementation(async (path: string) => {
@@ -722,6 +730,102 @@ describe("a watch that starts an agent", () => {
     expect(screen.queryByRole("radio")).toBeNull();
   });
 
+  it("offers only those a watch may start", async () => {
+    agents = [agent("a1", "Mia"), agent("a2", "Tom", false), agent("a3", "Lea")];
+    await show(THING);
+    await openIt();
+    await chooseAgent();
+    const choice = within(await screen.findByRole("combobox", { name: "Agent" }));
+    expect(choice.getByRole("option", { name: /Mia/ })).toBeInTheDocument();
+    expect(choice.getByRole("option", { name: /Lea/ })).toBeInTheDocument();
+    expect(choice.queryByRole("option", { name: /Tom/ })).toBeNull();
+  });
+
+  it("is not offered where a watch may start none", async () => {
+    agents = [agent("a2", "Tom", false)];
+    await show(THING);
+    await openIt();
+    await waitFor(() => expect(get).toHaveBeenCalledWith("/agents/startable"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /own login/ })).toBeInTheDocument();
+  });
+
+  it("does not turn into one that tells them when the last agent goes meanwhile", async () => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    await chooseAgent();
+    const task = () => screen.findByRole("textbox", { name: "What is to be done?" });
+    fireEvent.change(await task(), { target: { value: "Write to them" } });
+    post.mockImplementation(async () => {
+      agents = [];
+      throw refused(404, { code: "agent_not_found" });
+    });
+    fireEvent.click(save());
+    expect(await screen.findByText(/There is no agent/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("You can no longer start this agent.");
+    expect(screen.getByRole("radio", { name: "start an agent" })).toBeChecked();
+    fireEvent.click(save());
+    expect(made()).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "en",
+      "Watch",
+      "What is to be done?",
+      "agent_not_found",
+      404,
+      "You can no longer start this agent. Choose another one.",
+    ],
+    [
+      "en",
+      "Watch",
+      "What is to be done?",
+      "agent_not_by_itself",
+      422,
+      "This agent can only be started by a person, because of the subscription its model runs on. Choose another one.",
+    ],
+    [
+      "de",
+      "Beobachten",
+      "Was ist zu tun?",
+      "agent_not_by_itself",
+      422,
+      "Diesen Agenten kann nur ein Mensch starten, wegen des Abos, über das sein Modell läuft. Wähle einen anderen.",
+    ],
+    [
+      "en",
+      "Watch",
+      "What is to be done?",
+      "only_by_own_login",
+      422,
+      "You see this only through your own login, and no agent is started by that. Let it tell you instead.",
+    ],
+  ] as const)(
+    "says why it was refused and keeps what was typed (%s, %s, %s, %s)",
+    async (lang, button, what, code, status, text) => {
+      post.mockRejectedValue(refused(status, { code }));
+      await show(THING, lang);
+      const dialog = await openIt(button);
+      fireEvent.click(
+        screen.getByRole("checkbox", {
+          name: lang === "en" ? "the status changes" : "sich der Status ändert",
+        }),
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: /start an agent|starte einen/ }));
+      const task = await screen.findByRole("textbox", { name: what });
+      fireEvent.change(task, { target: { value: "Write to them" } });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: /^(Start watching|Beobachtung starten)$/ }),
+      );
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
+      expect(screen.getByRole("textbox", { name: what })).toHaveValue("Write to them");
+      expect(screen.getByRole("checkbox", { name: /status changes|Status ändert/ })).toBeChecked();
+    },
+  );
+
   it("says so when the agent can no longer be started", async () => {
     post.mockRejectedValue(refused(403, "x"));
     await show(THING);
@@ -741,7 +845,6 @@ describe("a watch that starts an agent", () => {
     agents = refused(403, "x");
     await show(THING);
     await openIt();
-    await chooseAgent();
     expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(screen.queryByText(/There is no agent/)).toBeNull();
   });
@@ -1008,9 +1111,34 @@ describe("my watches", () => {
     watches = [watch({ agent: { id: "a1", name: "Mia" }, agentFinds: false, newSince: NEW })];
     await show(`/overview?watch=${W1}`);
     expect(
-      await screen.findByText("The agent may not see this entry, so it is not started."),
+      await screen.findByText(
+        "The agent finds nothing on this that it may see, so it is not started.",
+      ),
     ).toBeInTheDocument();
     await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it.each([
+    ["en", "paused", "It starts nothing right now, because the agent is paused."],
+    [
+      "en",
+      "not_allowed",
+      "It starts nothing right now, because you may no longer have this agent started by itself.",
+    ],
+    ["de", "paused", "Gerade startet sie nichts, weil der Agent pausiert ist."],
+    [
+      "de",
+      "not_allowed",
+      "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst.",
+    ],
+  ] as const)("say why they start nothing right now (%s, %s)", async (lang, agentRests, text) => {
+    watches = [watch({ agent: { id: "a1", name: "Mia" }, agentFinds: true, agentRests })];
+    await show(`/overview?watch=${W1}`, lang);
+    const later =
+      lang === "en"
+        ? "What happens meanwhile is not caught up."
+        : "Was inzwischen passiert, wird nicht nachgeholt.";
+    expect(await screen.findByText(`${text} ${later}`)).toBeInTheDocument();
   });
 
   it("go on with older news, and say so when there are none", async () => {

@@ -21,7 +21,7 @@ import {
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { BUTTON, LIST, Note } from "./thing-parts";
 import { Line } from "./thing-sections";
-import { linkText, listText, whenText } from "./watch-texts";
+import { linkText, listText, whenText, restsText } from "./watch-texts";
 import {
   formatCount,
   formatWhen,
@@ -250,11 +250,12 @@ function Watch({
             </Link>
           </p>
         )}
+        {isFound && watch.agentRests && <p>{restsText(watch.agentRests, t)}</p>}
         {isFound && watch.agentFinds === false && (
           <p>
             {t(
-              "The agent may not see this entry, so it is not started.",
-              "Der Agent darf diesen Eintrag nicht sehen und wird deshalb nicht gestartet.",
+              "The agent finds nothing on this that it may see, so it is not started.",
+              "Der Agent findet dazu nichts, das er sehen darf, und wird deshalb nicht gestartet.",
             )}
           </p>
         )}

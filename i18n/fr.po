@@ -8586,3 +8586,24 @@ msgstr "Un système n'accepte plus votre propre accès : vous n'êtes donc pas i
 
 msgid "Renew it under Connections"
 msgstr "Renouvelez-le sous Connexions"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Elle ne lance rien pour l'instant, car l'agent est en pause."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Elle ne lance rien pour l'instant, car vous n'avez plus le droit de faire démarrer cet agent tout seul."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Ce qui se passe entre-temps n'est pas rattrapé."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "L'agent ne trouve rien à ce sujet qu'il ait le droit de voir, il n'est donc pas lancé."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Seule une personne peut lancer cet agent, à cause de l'abonnement utilisé par son modèle. Choisissez-en un autre."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Vous ne voyez ceci que par votre propre accès, et aucun agent n'est lancé par ce biais. Choisissez plutôt d'être informé vous-même."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Il n'y a plus d'agent pouvant être lancé automatiquement. Choisissez plutôt d'être informé vous-même."

@@ -2522,6 +2522,8 @@ export interface AgentToStartDTO {
   status: string;
   departmentId: string;
   departmentName: string;
+  /** Also a watch of the caller may start it, which takes more than to start it by hand. */
+  byWatch: boolean;
 }
 
 export function useStartableAgents(enabled: boolean) {

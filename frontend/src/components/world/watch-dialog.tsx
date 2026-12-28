@@ -29,7 +29,7 @@ import {
   type WatchEvent,
   type WatchLink,
 } from "@/lib/world-watch-api";
-import { NobodyToAsk, WhatToDo, WhichAgent } from "./commission-dialog";
+import { WhatToDo, WhichAgent } from "./commission-dialog";
 import { Note } from "./thing-parts";
 import {
   eventGroups,
@@ -143,9 +143,11 @@ export function WatchDialog({
   // null: never chosen. After that only the person changes it: no other agent may slip in
   // when the list is read anew.
   const [picked, setPicked] = useState<string | null>(null);
-  const agents = useStartableAgents(open && startsAgent);
-  if (picked === null && agents.data?.length === 1) setPicked(agents.data[0].id);
-  const agent = agents.data?.find((one) => one.id === picked);
+  const agents = useStartableAgents(open && mayStart);
+  // Of those they may start by hand, not all may be started by a watch.
+  const allowed = agents.data?.filter((one) => one.byWatch);
+  if (picked === null && allowed?.length === 1) setPicked(allowed[0].id);
+  const agent = allowed?.find((one) => one.id === picked);
   const [madeId, setMadeId] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(false);
   // One got no clear answer, and none was made since.
@@ -240,7 +242,8 @@ export function WatchDialog({
                 onChange={setLink}
               />
             )}
-            {mayStart && (
+            {/* Once chosen it stays, or it would turn into one that tells them. */}
+            {(startsAgent || !!allowed?.length) && (
               <Group legend={t("Then …", "Dann …")}>
                 <Tick
                   type="radio"
@@ -256,20 +259,24 @@ export function WatchDialog({
                 />
               </Group>
             )}
+            {mayStart && !allowed && agents.isError && !agents.isFetching && (
+              <LoadFailed onRetry={() => void agents.refetch()} />
+            )}
             {!startsAgent ? (
               <OwnLogin checked={ownLogin} onChange={setOwnLogin} />
-            ) : !agents.data ? (
-              agents.isError && !agents.isFetching ? (
-                <LoadFailed onRetry={() => void agents.refetch()} />
-              ) : (
-                <LoadingLine text={heldUpText(agents, t) ?? undefined} />
-              )
-            ) : agents.data.length === 0 ? (
-              <NobodyToAsk />
+            ) : !allowed ? (
+              !agents.isError && <LoadingLine text={heldUpText(agents, t) ?? undefined} />
+            ) : allowed.length === 0 ? (
+              <p className="text-sm">
+                {t(
+                  "There is no agent left that a watch may start. Choose “tell me” instead.",
+                  "Es gibt keinen Agenten mehr, den eine Beobachtung starten darf. Wähle stattdessen „sag mir Bescheid“.",
+                )}
+              </p>
             ) : (
               <div className="space-y-4">
                 <WhichAgent
-                  choice={agents.data}
+                  choice={allowed}
                   value={agent?.id ?? ""}
                   onChange={(id) => {
                     setPicked(id);

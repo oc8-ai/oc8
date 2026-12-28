@@ -8451,3 +8451,24 @@ msgstr "Een systeem accepteert je eigen login niet meer, dus je hoort niet wat a
 
 msgid "Renew it under Connections"
 msgstr "Vernieuw het onder Koppelingen"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Er wordt nu niets gestart, omdat de agent gepauzeerd is."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Er wordt nu niets gestart, omdat je deze agent niet meer vanzelf mag laten starten."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Wat er intussen gebeurt, wordt niet ingehaald."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "De agent vindt hierover niets dat hij mag zien en wordt daarom niet gestart."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Deze agent kan alleen door een mens worden gestart, vanwege het abonnement waarop zijn model draait. Kies een andere."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Je ziet dit alleen via je eigen login, en daarmee wordt geen agent gestart. Laat jezelf in plaats daarvan bericht geven."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Er is geen agent meer die automatisch mag starten. Kies ervoor zelf bericht te krijgen."

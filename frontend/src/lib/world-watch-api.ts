@@ -45,14 +45,17 @@ export interface WorldWatch {
   /** Their own login may be asked while they are away. */
   ownLogin: boolean;
   /** A system refused it: it is not asked with again until the person has renewed it. */
-  ownLoginRefused?: boolean;
+  ownLoginRefused: boolean;
   state: "on" | "nothing_found" | "ended";
   /** Since when there is something they were told of and have not looked at. */
   newSince: string | null;
   /** Whom it starts. null: it tells them. */
   agent: Named | null;
-  /** false: it starts an agent that may see nothing at this entry. null: it starts none. */
+  /** false: it starts an agent that may not see the entry, or what happened last. null: it
+   *  starts none. */
   agentFinds: boolean | null;
+  /** Why it starts nothing now. What happens meanwhile is not caught up. */
+  agentRests: "not_allowed" | "paused" | null;
 }
 
 /** At one thing or on one list. It tells them, or starts an agent. */
