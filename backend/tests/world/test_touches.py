@@ -563,26 +563,31 @@ async def test_an_outcome_is_not_told_to_who_may_not_see_what_led_to_it(nora: Of
     assert again.params["outcome"] == "done" and "contacts" in str(again.data_rights)
 
 
-async def _reads_what_ben_wrote(nora: Office) -> None:
-    """What Ben noted at the invoice, by the tool of the map."""
+async def _reads_of_ben(nora: Office, *, noted: bool = True) -> None:
+    """What Ben noted at the invoice, by the tool of the map, or else that it was he who
+    said yes."""
     [ref] = [one for one in await nora.rows(m.WorldRef) if one.record_id == "7"]
     async with nora.world.app_session(nora.world.tenant) as db:
         source = await db.get_one(m.WorldSource, nora.source)
         place = {"system_key": source.system_key, "target": source.target}
         of = {"tenant_id": nora.world.tenant, "entity": INVOICE, "record_id": "7", **place}
-        db.add(m.WorldNote(text="They pay late", by_agent=False, member_id=nora.ben, **of))
+        if noted:
+            db.add(m.WorldNote(text="They pay late", by_agent=False, member_id=nora.ben, **of))
         area = f"{source.system_key}:accounting"
         await db.execute(update(m.WorldRef).values(entry=area))
     answer = (await nora.call("world_look", {"ref": str(ref.id)})).text
-    assert "They pay late" in answer, answer
+    assert BEN in answer and ("They pay late" in answer) is noted, answer
     await nora.goes_on()
     async with nora.world.app_session(nora.world.tenant) as db:
         run = await db.get_one(m.AgentRun, nora.run_id)
         assert COLLEAGUES in entries_of(run.context)
 
 
+@pytest.mark.parametrize("noted", [True, False])
 @pytest.mark.parametrize("came", ["done", "not_done"])
-async def test_a_yes_says_what_came_of_it_after_a_colleagues_words(nora: Office, came: str) -> None:
+async def test_a_yes_says_what_came_of_it_after_a_colleagues_words(
+    nora: Office, came: str, noted: bool
+) -> None:
     """They hide nothing inside. And they do not come along: who sees the event, sees the
     code and nothing else, and it is seen by nobody else than before."""
     await nora.open(frame={"approval_actions": ["modify"]})
@@ -593,7 +598,7 @@ async def test_a_yes_says_what_came_of_it_after_a_colleagues_words(nora: Office,
     async with nora.world.app_session(nora.world.tenant) as db:
         await db.execute(delete(m.DataAreaRelease))
     await nora.world.release(nora.team, "odoo", {"accounting"})
-    await _reads_what_ben_wrote(nora)
+    await _reads_of_ben(nora, noted=noted)
     if came == "not_done":
         nora.fails(McpToolError("no", nothing_changed=True))
     await nora.call("update_record", UPDATE)
@@ -612,7 +617,7 @@ async def test_beside_a_colleagues_words_what_else_was_read_still_counts(nora: O
     await nora.call("update_record", UPDATE)
     await nora.decided_by(BEN, "approve")
     before = await nora.event("approved")
-    await _reads_what_ben_wrote(nora)
+    await _reads_of_ben(nora)
     await nora.calls([("search_records", READ_CONTACTS), ("update_record", UPDATE)])
     assert len(nora.bridge.calls) == 2
     after = await nora.event("approved")

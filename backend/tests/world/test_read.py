@@ -22,7 +22,7 @@ from sqlalchemy.engine import Engine
 import oc8
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import OUTSIDE_WORDS, entries_of, note_areas, system_key
+from oc8.data_rights.touched import COLLEAGUES, OUTSIDE_WORDS, entries_of, note_areas, system_key
 from oc8.world import joins, read
 from oc8.world import sight as sight_module
 from oc8.world import things as things_module
@@ -1285,6 +1285,36 @@ async def test_a_line_names_only_whom_the_asker_may_know(chart: Chart) -> None:
     # Somebody who has left is not named any more.
     await chart.acme.change(m.OrgMember, ben, deleted_at=NOW)
     assert {line.person for line in await _history(chart, anna)} == {None}
+
+
+async def test_who_decided_and_why_is_marked_as_of_colleagues(chart: Chart) -> None:
+    """Wherever a line is told, and only where it says one of them."""
+    ben, anna = await chart.person("ben", "contacts"), await chart.person("anna", "contacts")
+    gone = await chart.person("gone", "contacts")
+    await chart.acme.change(m.OrgMember, gone, deleted_at=NOW)
+    frame = {"tools": {"odoo": {"enabled": True, "read": True}}}
+    agent = await chart.acme.agent(await chart.acme.team(frame=frame))
+    await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
+
+    async def made_from(what: str, who: Any, **said: Any) -> set[frozenset[str]]:
+        firm = await chart.ref(f"Firm {uuid.uuid4()}")
+        at = dt.datetime.now(dt.UTC)
+        await chart.event(firm, what, at, **{"params": {}, **said})
+        async with chart.asks(who, agent if who is OUTSIDE else None) as (db, sight):
+            thing, past = await view(db, sight, firm), await read.history(db, sight, firm)
+            new = await changes(db, sight, at - dt.timedelta(microseconds=1))
+            assert thing and past and len(thing.history) == len(past.lines) == len(new.lines) == 1
+            return {thing.made_from, past.made_from, new.made_from}
+
+    contacts = frozenset({chart.entry("contacts")})
+    why = {"params": {"reason": "too dear"}}
+    for said in (why, {"member_id": ben}, {**why, "member_id": ben}, {**why, "member_id": gone}):
+        assert await made_from("rejected", anna, **said) == {contacts | {COLLEAGUES}}, said
+        # Nobody outside is told of either.
+        assert await made_from("rejected", OUTSIDE, **said) == {contacts}, said
+    assert await made_from("rejected", anna, member_id=gone) == {contacts}
+    assert await made_from("approved", anna, params={"outcome": "done"}) == {contacts}
+    assert await made_from("created", anna) == {contacts}
 
 
 async def test_nobody_outside_hears_of_what_others_outside_wrote(chart: Chart) -> None:

@@ -17,7 +17,7 @@ the same key, and a file in `data_rights` those its run had when it was kept:
   only what others read is not written out of it (`world.notes`).
 
 * `oc8/directory:people` (`COLLEAGUES`): it holds what the directory told of
-  colleagues, or what was noted at a record of the map (`world.notes`). That
+  colleagues, or a colleague's words or name out of the map (`world.read`). That
   limits nobody inside; whoever may be outside never gets it.
 
 `<system>` is the system itself (`system_key`), never its name, which another
@@ -104,7 +104,7 @@ OUTSIDE_WORDS: Final = "oc8/outside:words"
 #: and it withholds nothing.
 PRIVATE_WORDS: Final = "oc8/private:words"
 #: The entry of what the directory told of colleagues (`world.colleagues`), and of
-#: what was noted on the map. Of no system: who may not look there still sees the
+#: what the map told of them. Of no system: who may not look there still sees the
 #: work of who may.
 COLLEAGUES: Final = "oc8/directory:people"
 _OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES})

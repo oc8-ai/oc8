@@ -1298,8 +1298,11 @@ async def _lines(
     lines: list[Line] = []
     made_from: set[str] = set()
     for happened, one in kept[:limit]:
-        lines.append(_line(sight, names, happened, seen[one.id]))
+        line = _line(sight, names, happened, seen[one.id])
+        lines.append(line)
         made_from |= {seen[one.id].mark, *entries_of(happened.data_rights)}
+        if line.person or line.reason:
+            made_from.add(COLLEAGUES)  # As of a note (`_told_notes`).
     last = kept[limit - 1][0] if len(kept) > limit else None
     next_ = Place(last.happened_at, last.id) if last is not None else None
     return lines, next_, frozenset(made_from)

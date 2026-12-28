@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 #: named. `gone`: what is taken back is deleted. `cache`: a kept answer is one to the same
 #: question and all that was read for it. `audit`: which says neither the words nor where.
 #: `fence`: the words are data to a model and cannot leave their place. `steps`: a hidden
-#: note takes the same work as none. `house`: what a run was told of a note is recalled for
-#: nobody outside, also by an agent in review.
+#: note takes the same work as none. `house`: what a run was told of a note, or of who
+#: decided something and why, is recalled for nobody outside, also by an agent in review.
 SharingGuard = Literal[
     "sharing-kind",
     "sharing-source",
@@ -245,7 +245,7 @@ def without_steps(world: Org) -> None:
 
 
 def without_house(world: Org) -> None:
-    """A run that was told a note says something else of it, which limits nobody."""
+    """A run that the map told of colleagues says something else, which limits nobody."""
     world.monkeypatch.setattr("oc8.world.read.COLLEAGUES", PRIVATE_WORDS)
 
 
