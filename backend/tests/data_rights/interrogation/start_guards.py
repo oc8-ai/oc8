@@ -289,7 +289,7 @@ def without_private(world: Org) -> None:
     """The work of somebody's own agent counts as that of any other."""
     from oc8.world.watch import starting
 
-    behind = starting.own_runs_behind
+    behind, at_work = starting.own_runs_behind, starting._at_work
 
     async def nobody(*_: Any) -> None:
         return None
@@ -299,6 +299,12 @@ def without_private(world: Org) -> None:
 
     world.monkeypatch.setattr(starting, "_owner_of", nobody)
     world.monkeypatch.setattr(starting, "own_runs_behind", whosever)
+
+    async def all_at_work(db: Any, _: Any) -> list[Any]:
+        owners = [None, *world.people.values()]
+        return [work for who in owners for work in await at_work(db, who) or []]
+
+    world.monkeypatch.setattr(starting, "_at_work", all_at_work)
 
 
 START_SWITCHES: Final[dict[StartGuard, Callable[[Org], None]]] = {
