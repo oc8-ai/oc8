@@ -224,23 +224,27 @@ export function CopilotPage({
   const openedHere = useRef<string | null | undefined>(undefined);
   // No chat was named: the main conversation is opened, once it is known.
   const [wantsMain, setWantsMain] = useState(false);
+  // The empty chat on screen is one the person chose ("New chat", a temporary
+  // one, a pin that was refused): it stays until another chat is opened,
+  // whatever links to this page follow. What they type there is for no other.
+  const choseNew = useRef(false);
   useEffect(() => {
-    let byThisPage = false;
     if (openedHere.current !== undefined) {
       if ((initialSessionId ?? null) !== openedHere.current) return;
       openedHere.current = undefined;
-      byThisPage = true;
     }
     if (initialSessionId || pin) setWantsMain(false);
-    if (ownLink && initialSessionId) setSessionId(initialSessionId);
+    if (ownLink && initialSessionId) {
+      choseNew.current = false;
+      setSessionId(initialSessionId);
+    }
     // The address dropped the chat still open here (the nav's "Oscar"
     // link, a handled `?work=` link): name it again, or Back from the flow
     // editor or a reload would open the greeting instead of this chat. A
     // `?pin=` or `?work=` link is left to its own effect first.
     else if (!initialSessionId && !pin && !workTab) {
       if (sessionId) onSessionOpened?.(sessionId);
-      // "New chat" and a pin that was refused lead here too, and stay new.
-      else if (!byThisPage) setWantsMain(true);
+      else if (!choseNew.current) setWantsMain(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per address, not per pick
   }, [ownLink, initialSessionId, navKey]);
@@ -263,6 +267,7 @@ export function CopilotPage({
     setPinNote(null);
   };
   const stayNew = () => {
+    choseNew.current = true;
     if (onPinHandled) openedHere.current = initialSessionId ?? null;
   };
   const mayUse = may("copilot:use");
@@ -317,6 +322,7 @@ export function CopilotPage({
       (opened) => {
         if (!isMine()) return;
         settle();
+        choseNew.current = false;
         setSessionId(opened.sessionId);
         setPinOpened(true);
         setPinNote(notPinnedText(opened.pinned, parsed.kind, t));
@@ -349,17 +355,17 @@ export function CopilotPage({
     leaveOpening();
     setWantsMain(false);
     setTemporaryNew(false);
+    choseNew.current = id === null;
     setSessionId(id);
     openedHere.current = id !== (initialSessionId ?? null) ? id : undefined;
     onSessionOpened?.(id);
   };
   const mainSession = useMainSession(mayUse);
   const mainId = mainSession.data?.id;
-  const opensMain = wantsMain && !mainSession.isError;
   useEffect(() => {
-    if (opensMain && mainId) openSession(mainId);
+    if (wantsMain && mainId) openSession(mainId);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once it is known
-  }, [opensMain, mainId]);
+  }, [wantsMain, mainId]);
   const startTemporary = () => {
     openSession(null);
     setTemporaryNew(true);
@@ -418,7 +424,7 @@ export function CopilotPage({
       variant="full"
       agentMode
       autoFocus={pinOpened}
-      opening={isOpening || opensMain}
+      opening={isOpening || wantsMain}
       promptStarters={starters}
       emptyState={
         <CopilotGreeting
@@ -551,6 +557,25 @@ export function CopilotPage({
                 "Diesen Chat gibt es nicht oder er gehört nicht dir.",
               )}
             </p>
+          )}
+          {wantsMain && mainSession.isError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs text-muted-foreground"
+            >
+              {t(
+                "Your conversation with Oscar could not be loaded. Until then nothing is sent; you can also start a new chat.",
+                "Deine Unterhaltung mit Oscar konnte nicht geladen werden. Bis dahin wird nichts gesendet; du kannst auch einen neuen Chat beginnen.",
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={mainSession.isFetching}
+                onClick={() => void mainSession.refetch()}
+              >
+                {t("Try again", "Erneut versuchen")}
+              </Button>
+            </div>
           )}
           {pinNote && (
             <p

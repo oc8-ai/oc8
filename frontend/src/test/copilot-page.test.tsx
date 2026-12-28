@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
   workCount: 0,
   main: undefined as { id: string; agentId: string; main: boolean } | undefined,
   mainFailed: false,
+  loadMain: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -49,7 +50,12 @@ vi.mock("@/lib/governance-hooks", () => ({
 }));
 vi.mock("@/lib/hooks-chat", () => ({
   useChatSessions: () => ({ data: m.sessions }),
-  useMainSession: () => ({ data: m.main, isError: m.mainFailed }),
+  useMainSession: () => ({
+    data: m.main,
+    isError: m.mainFailed,
+    isFetching: false,
+    refetch: m.loadMain,
+  }),
 }));
 vi.mock("@/lib/hooks-copilot", () => ({
   useCopilotProfile: () => ({
@@ -72,8 +78,10 @@ vi.mock("@/components/conversation", () => ({
     opening,
     onSessionChange,
     emptyState,
+    temporary,
     promptStarters = [],
   }: {
+    temporary?: boolean;
     opening?: boolean;
     sessionId: string | null;
     isOscar?: boolean;
@@ -86,6 +94,7 @@ vi.mock("@/components/conversation", () => ({
       data-session={sessionId ?? ""}
       data-is-oscar={String(isOscar)}
       data-opening={String(opening)}
+      data-temporary={String(temporary)}
     >
       <button type="button" onClick={() => onSessionChange("s-8")}>
         switch
@@ -100,13 +109,22 @@ vi.mock("@/components/conversation", () => ({
   ),
 }));
 vi.mock("@/components/conversation/copilot-sidebar", () => ({
-  CopilotSidebar: ({ onSelect }: { onSelect: (id: string | null) => void }) => (
+  CopilotSidebar: ({
+    onSelect,
+    onStartTemporary,
+  }: {
+    onSelect: (id: string | null) => void;
+    onStartTemporary: () => void;
+  }) => (
     <nav aria-label="Chats">
       <button type="button" onClick={() => onSelect("s-sidebar")}>
         sidebar pick
       </button>
       <button type="button" onClick={() => onSelect(null)}>
         new chat
+      </button>
+      <button type="button" onClick={onStartTemporary}>
+        temporary chat
       </button>
     </nav>
   ),
@@ -137,6 +155,7 @@ beforeEach(() => {
   m.workCount = 0;
   m.main = undefined;
   m.mainFailed = false;
+  m.loadMain.mockClear();
 });
 
 describe("CopilotPage", () => {
@@ -193,11 +212,50 @@ describe("CopilotPage", () => {
       expect(opened).toHaveBeenLastCalledWith("s-main");
     });
 
-    it("is a new chat when the main conversation does not load", () => {
+    it("says that the main conversation did not load, and tries again", () => {
       m.mainFailed = true;
-      render(page());
+      const { rerender } = render(page());
+      expect(screen.getByRole("alert")).toHaveTextContent(/could not be loaded/);
+      // No new chat in its place: a question sent now would start one.
+      expect(chat()).toHaveAttribute("data-session", "");
+      expect(chat()).toHaveAttribute("data-opening", "true");
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(m.loadMain).toHaveBeenCalledTimes(1);
+      m.mainFailed = false;
+      m.main = main;
+      rerender(page());
+      expect(chat()).toHaveAttribute("data-session", "s-main");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("leaves a new chat chosen after a failed load alone when it loads later", () => {
+      m.mainFailed = true;
+      const { rerender } = render(page());
+      fireEvent.click(screen.getByRole("button", { name: "new chat" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(chat()).toHaveAttribute("data-opening", "false");
+      m.mainFailed = false;
+      m.main = main;
+      rerender(page({ navKey: "k2" }));
+      expect(chat()).toHaveAttribute("data-session", "");
+    });
+
+    it.each(["new chat", "temporary chat"])("keeps a chosen %s over a later link", (name) => {
+      m.main = main;
+      const { rerender } = render(page());
+      rerender(page({ initialSessionId: "s-main", navKey: "k2" }));
+      fireEvent.click(screen.getByRole("button", { name }));
+      rerender(page({ navKey: "k3" }));
+      // The notification about a lesson, and the address without it again.
+      rerender(page({ workTab: "notes", navKey: "k4" }));
+      rerender(page({ navKey: "k5" }));
       expect(chat()).toHaveAttribute("data-session", "");
       expect(chat()).toHaveAttribute("data-opening", "false");
+      expect(chat()).toHaveAttribute("data-temporary", String(name === "temporary chat"));
+      // Once a chat was open again, the plain address means the main conversation.
+      fireEvent.click(screen.getByRole("button", { name: "sidebar pick" }));
+      rerender(page({ initialSessionId: "s-sidebar", navKey: "k6" }));
+      expect(chat()).toHaveAttribute("data-session", "s-sidebar");
     });
 
     it("leaves New chat a new chat", () => {
