@@ -25,6 +25,7 @@ from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_trigger
 from oc8.world.given import THING_KEY, given_text
 from oc8.world.watch import arrivals, starting, store, telling
+from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
 from tests.data_rights.interrogation.fakes import sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
@@ -268,6 +269,26 @@ async def test_what_only_the_agent_sees_starts_nothing_and_nobody_hears_of_it(o:
     assert (await _runs(o), await _hits(o), await _notices(o)) == ([], [], [])
     [one] = await _mine(o)
     assert (one["state"], one["agentFinds"], one["newSince"]) == ("nothing_found", True, None)
+
+
+@pytest.mark.parametrize("of_agent", [True, False])
+async def test_in_doubt_it_waits(o: Org, monkeypatch: pytest.MonkeyPatch, of_agent: bool) -> None:
+    """Of either of the two: it is neither started nor forgotten."""
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    ticket = await _happens(chart)
+
+    async def unsure(db: Any, sight: Any, ons: Any, hits: Any) -> Any:
+        if (sight.member_id is None) == of_agent:
+            return ["unknown"] * len(hits)
+        return await may_know(db, sight, ons, hits)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(starting, "may_know", unsure)
+        await _looks(o)
+        assert await _runs(o) == [] and len(await _hits(o)) == 1
+    await telling.tick(o.tenant)
+    assert await _things(o) == [str(ticket)]
 
 
 async def test_a_condition_only_the_creator_sees_starts_nothing(o: Org) -> None:
@@ -660,6 +681,27 @@ async def test_it_takes_what_a_trigger_of_the_agent_takes(o: Org) -> None:
         can |= {(who, name) for name in made}
     assert {("adam", "Nora"), ("adam", "Finn"), ("mara", "Nora"), ("anna", "Pia")} <= can
     assert not can & {("ben", "Nora"), ("adam", "Pia"), ("anna", "Finn")}
+
+
+async def test_an_owner_who_may_not_look_at_the_map_by_a_role_here(o: Org) -> None:
+    """Their seat lets them set triggers of their own agent. What such a watch rests on is
+    the map, so they are not left to think that it goes on."""
+    chart = await _chart(o)
+    pia = await _own_agent(o, "anna")
+    await _is(o, "anna", "operator")
+    made = await _made(o, pia, "anna")
+    await _change(o, m.OrgMember, o.people["anna"], role_id=None)
+    await _happens(chart)
+    await _looks(o)
+    assert await _runs(o) == [] and await _hits(o) == []
+    assert [one["agentRests"] for one in await _mine(o, "anna")] == ["not_allowed"]
+    [listed] = [
+        one for one in (await o.get("anna", "/agents/startable")).json() if one["name"] == "Pia"
+    ]
+    assert listed["byWatch"] is False
+    body = {"listKind": "ticket", "events": [NEW], "agentId": str(pia.id), "task": TASK}
+    await o.post("anna", "/world/watches", body, status=404)
+    assert [one["id"] for one in await _mine(o, "anna")] == [made["id"]]
 
 
 async def test_its_task_and_agent_cannot_be_changed(o: Org) -> None:

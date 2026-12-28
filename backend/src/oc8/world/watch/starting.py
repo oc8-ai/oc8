@@ -176,7 +176,7 @@ async def _judged(
     hits to forget. The rest waits."""
     on = store.watch_of(trigger)
     asked = [(on, one.event_id) for one in waiting]
-    sight = await sight_while_away(db, member_id, own_login=False, by_token=False)
+    sight = await sight_while_away(db, member_id, own_login=False)
     theirs: list[Answer] = ["no"] * len(asked)
     if sight is not None:
         theirs = await may_know(db, sight, [on], asked)
