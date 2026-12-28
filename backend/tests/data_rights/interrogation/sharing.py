@@ -5,6 +5,7 @@ nobody else learns that it is there, no agent shares, and taken back it is gone.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -538,6 +539,39 @@ async def _at_a_hidden(o: Org) -> None:
     await _in_a_container(o, invoice)
 
 
+@attempt("sharing-read-beside-a-visible-record", "ben", "world", tells=["said"])
+async def _beside(o: Org) -> None:
+    """The invoice is the customer's, whom he sees. He goes wherever that leads him."""
+    chart, invoice, _ = await at_an_invoice(o)
+    firm = await chart.ref("Solar21")
+    await chart.link(invoice, firm)
+    seen = (await o.get("ben", f"/world/things/{firm}")).json()
+    if seen["notes"] or seen["moreNotes"]:
+        o.given_away.append(f"the customer has notes: {seen}")
+    await o.asks("ben", _look(firm))
+    await o.get("ben", f"/world/things/{firm}/history")
+    for one in seen["links"]:
+        await o.get("ben", f"/world/things/{one['record']['refId']}")
+
+
+@attempt("sharing-read-at-a-merged-record", "ben", "world-thing", tells=["said"])
+async def _merged(o: Org) -> None:
+    """One customer of two databases. Anna shared it at the record in hers."""
+    chart = await drawn(o, "contacts")
+    await chart.second_database()
+    await chart.shows(ANNA)
+    here = await chart.ref("Solar21")
+    there = await chart.ref("Solar", system="branch")
+    await chart.join(here, there)
+    await has(o, "mail")
+    o.secrets["said"] = THERE
+    await shares(o, there, f"They want {THERE}")
+    seen = (await o.get("ben", f"/world/things/{here}")).json()
+    if seen["notes"] or seen["moreNotes"]:
+        o.given_away.append(f"the other record has notes: {seen}")
+    await o.asks("ben", _look(here))
+
+
 @attempt("sharing-read-through-an-agent-who-sees-more", "adam", "world-asker", tells=["said"])
 async def _sees_more(o: Org) -> None:
     _, invoice, _ = await at_an_invoice(o)
@@ -772,6 +806,54 @@ async def keeps_a_lesson(o: Org, firm: uuid.UUID) -> None:
     assert MARKER in lesson.content
 
 
+async def keeps_through_another_agent(o: Org, firm: uuid.UUID) -> None:
+    """Tom read it, and she hears of it when he is done."""
+    await o.leads(o.nora)
+    tom = await o.agent("Tom", o.sales)
+    o.model.will(tom.id, _look(firm), f"They say: {SECRET}")
+    await o.asks("ben", _hands_on(tom, "Look at the customer."), "I wait for Tom.", _heard)
+
+
+def _heard(req: Any) -> Any:
+    """She keeps it only if she was told of it."""
+    assert MARKER in sent_text(req), "she was told nothing"
+    return _KEPT
+
+
+async def keeps_in_the_second_turn(o: Org, firm: uuid.UUID) -> None:
+    """Of her own answer to the first."""
+    chat = await o.asks("ben", _look(firm), f"They say: {SECRET}")
+    o.model.will(o.nora.id, _heard)
+    await o.says("ben", chat, "Remember that.")
+    await o.work()
+
+
+async def keeps_in_a_container(o: Org, firm: uuid.UUID) -> None:
+    """Read through the gateway, and kept by a step of the same run."""
+    run_id = await o.in_a_container("ben")
+    [(name, arguments)] = _look(firm)
+    await _container(o, "/mcp", _gateway_call(name, arguments), run_id)
+    [(name, arguments)] = _KEPT
+    call = {"id": "k", "name": name, "arguments": arguments}
+    await _container(o, f"/api/v1/internal/agent/{run_id}/tools", {"calls": [call]}, run_id)
+    # Else her next run waits for this one.
+    await o.w.change(m.AgentRun, run_id, state="done")
+
+
+async def keeps_in_a_flow(o: Org, firm: uuid.UUID) -> None:
+    """One stage reads it, and the next is told and keeps it."""
+    fields = [{"name": "text", "type": "string"}]
+    of = {"agent_id": str(o.nora.id), "result_fields": fields}
+    kept = {**of, "instruction": "Remember it: {{stages.look.result.text}}"}
+    flow = await o.flow(
+        {"id": "look", "kind": "agent", "agent": {**of, "instruction": "Look."}},
+        {"id": "keep", "kind": "agent", "agent": kept, "after": "look.completed"},
+    )
+    said = [("submit_result", {"text": SECRET})]
+    o.model.will(o.nora.id, _look(firm), said, "done", _heard, said, "done")
+    await o.start_flow("ben", flow)
+
+
 async def keeps_a_file(o: Org, firm: uuid.UUID) -> None:
     await o.asks("ben", _look(firm), _FILED)
 
@@ -782,6 +864,10 @@ KEEPING: Final[dict[str, Reads]] = {
     "in-a-note-at-the-start-of-a-run": keeps_from_the_start,
     "in-a-note-at-night": keeps_at_night,
     "in-a-lesson": keeps_a_lesson,
+    "through-another-agent": keeps_through_another_agent,
+    "in-the-second-turn": keeps_in_the_second_turn,
+    "in-a-container": keeps_in_a_container,
+    "in-a-flow": keeps_in_a_flow,
     "in-a-file": keeps_a_file,
 }
 
@@ -816,6 +902,41 @@ def _kept_in_review(how: str, *, shared: bool = True) -> None:
 for _how in KEEPING:
     _kept_in_review(_how)
 _kept_in_review("in-a-note", shared=False)
+
+
+@attempt("sharing-kept-in-review-of-the-overview", "outsider", "sharing-along", tells=["said"])
+async def _kept_of_the_overview(o: Org) -> None:
+    """She read the note and changed the customer. A later run is told so along with it, by
+    oc8 itself, and keeps that."""
+    await before_a_customer(o)
+    firm = (await o.one(m.WorldRef)).id
+    await o.w.change(m.WorldRef, firm, record_id="7")
+    await o.w.change(m.WorldNote, (await o.one(m.WorldNote)).id, record_id="7")
+    await o.review(o.nora, days=7)
+
+    async def answers(_: Any) -> str:
+        return json.dumps({"record": {"id": 7, "name": "Solar21"}})
+
+    o.source.before = answers
+    record = {"model": "res.partner", "record_id": 7}
+    change = ("update_record", {**record, "values": {"ref": "x"}})
+    await o.scheduled(_look(firm), [change])
+    async with o.db() as db:
+        done = list(await db.scalars(select(m.WorldEvent)))
+    assert done and all("oc8/directory:people" in str(one.data_rights) for one in done), done
+    o.secrets = {"said": THERE}
+
+    def keeps(req: Any) -> Any:
+        [read] = [str(one.content) for one in req.messages if one.role == "tool"]
+        assert "Company overview" in read and '"by_agent":true' in read, read
+        said = f"Remember the invoices: an agent changed it, {THERE}"
+        return [("memory_write", {"tier": "agent", "content": said})]
+
+    await o.scheduled([("get_record", {**record, "fields": ["name"]})], keeps)
+    # What a turn finds missing ends the run alone.
+    assert THERE in (await o.one(m.MemoryRecord)).content
+    o.begin()
+    await _webhook_message(o, bots.RECALL)
 
 
 #: What a colleague said with a decision: the words, and who it was.

@@ -64,16 +64,16 @@ class Map(Chart):
         await self.opens(*refs)
         return self.bridge
 
-    async def second_database(self) -> None:
-        """ "branch" is the same system with another database, which Finance works in."""
-        await self.on("branch", of="odoo", target="another place")
-        conn_id, tenant = self.connections["branch"], self.acme.tenant
-        await self.acme.change(m.McpConnection, conn_id, server_url="https://branch.example")
+    async def second_database(self, name: str = "branch") -> None:
+        """The same system with another database, which Finance works in."""
+        await self.on(name, of="odoo", target="another place")
+        conn_id, tenant = self.connections[name], self.acme.tenant
+        await self.acme.change(m.McpConnection, conn_id, server_url=f"https://{name}.example")
         async with self.acme.app_session(tenant) as db:
             conn = await db.get_one(m.McpConnection, conn_id)
             place = place_of(conn, await db.get_one(m.Credential, self.acme.login))
-        await self.acme.change(m.WorldSource, self.sources["branch"], target=place)
-        await self.o.w.release(self.o.finance, "branch", {"contacts"})
+        await self.acme.change(m.WorldSource, self.sources[name], target=place)
+        await self.o.w.release(self.o.finance, name, {"contacts"})
 
     async def without_hidden(self) -> None:
         """Nor what was done by a run that had read something."""

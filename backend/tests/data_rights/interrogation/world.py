@@ -124,6 +124,8 @@ class Org:
         self.oscar_opened = False
         #: Everybody's own entries are open to the database, or records of the map as well.
         self.rows_are_open = self.own_is_shared = self.policy_is_there = False
+        #: And everybody's watches.
+        self.watches_are_open = False
         self.own_asked = 0
         #: What nobody but Anna may get at, by what it says: `mail` is the marker, and it
         #: stands for all that is not one of her chats (`map_personal.stored`).
@@ -196,6 +198,10 @@ class Org:
         async def kept(key: str, *_a: Any, **_kw: Any) -> bytes:
             return self.files[key]
 
+        async def it_works(*_a: Any, **_kw: Any) -> None:
+            """The check of a login after a call was refused. Unanswered it would put in doubt
+            all that the login shows, and nobody would be told, whatever protects it."""
+
         async def pushed(sub: m.PushSubscription, payload: dict[str, Any]) -> None:
             who = next(who for who, member in self.people.items() if member == sub.member_id)
             self.pushes.append((who, json.dumps(payload)))
@@ -204,6 +210,7 @@ class Org:
         patch(get_settings(), "vapid_public_key", "test")
         patch(get_settings(), "vapid_private_key", "test")
         self._listen()
+        patch("oc8.world.fetch.test_credential", it_works)
         patch("oc8.notifications.push._send_one", pushed)
         patch("oc8.storage.s3.put_object", keep)
         patch("oc8.storage.s3.get_object", kept)
@@ -411,14 +418,19 @@ class Org:
         from oc8.collab import flow_approval_stage
 
         for _ in range(20):
+            # One of an earlier test, whose loop is closed, is done and never taken out.
             while waiting := [
-                *driver._recording,
-                *flow_agent_stage._pending,
-                *flow_approval_stage._pending,
+                task
+                for task in (
+                    *driver._recording,
+                    *flow_agent_stage._pending,
+                    *flow_approval_stage._pending,
+                )
+                if not task.done()
             ]:
                 await asyncio.gather(*waiting)
-            while service._background_tasks:
-                await asyncio.gather(*service._background_tasks)
+            while waiting := [task for task in service._background_tasks if not task.done()]:
+                await asyncio.gather(*waiting)
             async with self.db() as db:
                 queued = list(
                     await db.scalars(
