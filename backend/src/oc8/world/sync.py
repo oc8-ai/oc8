@@ -70,6 +70,7 @@ from oc8.world.sources import (
 )
 from oc8.world.touches import attach_history
 from oc8.world.translate import Translated, Unreadable, as_id, changed_at, translate
+from oc8.world.watch.run import nudge
 from oc8.world.write import MOST_STEPS, Named, Written, compared, links_of, named, write
 
 logger = logging.getLogger(__name__)
@@ -590,6 +591,7 @@ class _Pass:
                 if phase == "live":
                     cursor.total = cursor.done
             cursor.token, cursor.phase = token, phase
+        nudge(self.tenant_id)
         kind.token, kind.phase, kind.tried = token, phase, True
         self.result.new += len(written.new)
         self.result.changed += len(written.changed)
