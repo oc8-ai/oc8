@@ -125,7 +125,7 @@ async def listed(
     ons = {one.id: watch_of(one) if isinstance(one, m.Trigger) else watched(one) for one in rows}
     cards: dict[Name, read.Card] = {}
     if sight is not None:
-        sight = seen_by(sight, ons.values())
+        sight = await seen_by(db, sight, ons.values())
         names = {on.record_ref for on in ons.values() if on.record_ref is not None}
         cards = await read.cards(db, sight, names)
     not_all_read = await _not_all_read(db, tenant_id)
@@ -380,7 +380,7 @@ async def news(
         return None
     on = watched(watch)
     # What is told of it is asked of no other system either.
-    sight = seen_by(sight, [on])
+    sight = await seen_by(db, sight, [on])
     answers = await may_know(db, sight, [on], [(on, id_) for id_ in ids])
     seen = {id_: ref for id_, ref in zip(ids, answers, strict=True) if isinstance(ref, SeenRef)}
     return await read.happened(db, sight, seen, after=after)
