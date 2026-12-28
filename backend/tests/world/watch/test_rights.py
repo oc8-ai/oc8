@@ -18,6 +18,7 @@ from oc8.world.sight import SeenRef
 from oc8.world.things import judged
 from oc8.world.watch import around
 from oc8.world.watch.contract import WatchOn
+from oc8.world.watch.knows import may_know
 from oc8.world.watch.rights import Needed, needed, shown_to
 from tests.world.chart import Chart
 from tests.world.watch.watching import Watching, statements
@@ -517,8 +518,7 @@ async def _orders(chart: Chart, company: uuid.UUID, count: int, **fields: Any) -
                 name="S",
                 changed_there=NOW,
                 is_open=True,
-                entry=chart.entry("sales"),
-                **{"entity": ORDER, "kind": "order", **fields},
+                **{"entry": chart.entry("sales"), "entity": ORDER, "kind": "order", **fields},
             )
             for _ in range(count)
         ]
@@ -686,3 +686,83 @@ async def test_hits_of_one_thing_share_what_is_looked_up(
     assert len({id(need.condition) for need in of_thing[3] if need}) == 1
     # The database hands over no more, and that hangs on nothing hidden.
     assert max(loaded) <= around.MOST_WAYS + 2 * around._MOST_LINKS
+
+
+@pytest.mark.usefixtures("redis_url")
+@pytest.mark.parametrize("own_login", [False, True])
+@pytest.mark.parametrize("condition", [False, True])
+@pytest.mark.parametrize("what", ["thing", "list"])
+async def test_a_hidden_event_asks_no_more_than_none(
+    watching: Watching, chart: Chart, own_login: bool, condition: bool, what: str
+) -> None:
+    """Whoever is told nothing cannot find out by the time that something hidden happened:
+    to a record they do not see, or by what the event itself was made from. Nor do hidden
+    ones beside one they are told of change anything."""
+    company, ticket = await chart.ref("Solar21"), await chart.ref("T1", TICKET)
+    order = await chart.ref("S1", ORDER, is_open=True)
+    hidden = [await chart.ref(f"H{n}", TICKET, entry=chart.entry("hidden")) for n in range(3)]
+    # One of them hangs on a project they see, which leads further.
+    project = await chart.ref("P", "project.task", kind="project")
+    await chart.link(hidden[0], project, "concerns")
+    for one in (ticket, order, *hidden):
+        await chart.link(one, company, "concerns")
+    areas = () if own_login else (*ALL, "projects")
+    anna = await chart.person("anna", *areas)
+    if own_login:
+        await chart.acme.credential(owner=anna)
+    await chart.opens(company, ticket, order, project)
+    asked: dict[str, Any] = {"link_kind": "order", "link_open": True} if condition else {}
+    on = await watching.on(company if what == "thing" else "ticket", MADE, **asked)
+    by_record = [await watching.happens(one, "created") for one in hidden]
+    by_rights = [
+        await watching.happens(ticket, "created", read=[chart.entry("accounting")])
+        for _ in range(2)
+    ]
+    seen = await watching.happens(ticket, "created")
+    watch, _ = await _watch((watching, on, seen))
+
+    async def asks(*events: uuid.UUID) -> tuple[int, int, int]:
+        await chart.forget()
+        before = len(chart.bridge.calls)
+        async with chart.asks(anna) as (db, sight):
+            with statements() as sent:
+                told = await may_know(db, sight, [watch], [(watch, one) for one in events])
+        told_of = sum(isinstance(one, SeenRef) for one in told)
+        return len(sent), len(chart.bridge.calls) - before, told_of
+
+    nothing = await asks()
+    assert nothing[2] == 0
+    for some in (by_record[:1], by_record, by_rights[:1], by_rights, [*by_record, *by_rights]):
+        assert await asks(*some) == nothing
+    one = await asks(seen)
+    assert one[2] == 1
+    assert await asks(seen, *by_record, *by_rights) == one
+
+
+@pytest.mark.parametrize("first", ["watched", "other"])
+async def test_one_told_apart_takes_no_place(watching: Watching, chart: Chart, first: str) -> None:
+    """Two companies with one VAT number, and somebody said they are not the same. The many
+    orders of the other one say nothing of this one, nor do they hide its own."""
+    await chart.on("desk")
+    low, high = sorted(uuid.uuid4() for _ in range(2))
+    mine, theirs = (low, high) if first == "watched" else (high, low)
+    here = await chart.ref("Solar21", id=mine)
+    other = await chart.ref("Solar21", id=theirs, system="desk")
+    for one in (here, other):
+        await chart.key(one, "vat", "DE1")
+    await chart.said(here, other, "different")
+    await _orders(chart, other, 150, entry=chart.entry("all", "desk"))
+    order, ticket = await chart.ref("S1", ORDER, is_open=True), await chart.ref("T1", TICKET)
+    for one in (order, ticket):
+        await chart.link(one, here, "concerns")
+    asked: dict[str, Any] = {"link_kind": "order", "link_open": True}
+    on = [await watching.on(what, MADE, **asked) for what in (here, "ticket")]
+    event = await watching.happens(ticket, "created")
+    anna = await chart.person("anna", *ALL, desk=True)
+    assert ticket in await _on_page(chart, anna, here)
+    for one in on:
+        assert await _may_know(chart, anna, (watching, one, event))
+    # Without its own they are none of its.
+    await watching.change(order, is_open=False)
+    for one in on:
+        assert not await _may_know(chart, anna, (watching, one, event))

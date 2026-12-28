@@ -30,6 +30,7 @@ from oc8.world.joins import Name
 from oc8.world.watch.around import (
     Condition,
     condition_of,
+    in_parts,
     linked,
     met,
     named,
@@ -264,7 +265,7 @@ async def _on_things(
     #: By a thing's name and what it may be told of, the records that happened to.
     asked: dict[tuple[str, Name], set[uuid.UUID]] = defaultdict(set)
     names: dict[tuple[uuid.UUID, bool], set[Name]] = {}
-    for ref_id, pair, what in happened:
+    async for ref_id, pair, what in in_parts(happened):
         made = what == "created"
         if (ref_id, made) not in names:
             whole = {id_ for other in beside.get(ref_id, ()) for id_ in around.of(other)}
@@ -283,7 +284,7 @@ async def _on_things(
     parts = [list(some) for some in zip(*called, strict=True)]
     given = dict(zip(("systems", "places", "entities", "records"), parts, strict=True))
     rows = await db.execute(_ON_THINGS, {"tenant": tenant_id, "pairs": list(pairs), **given})
-    wanted = [(listed[n - 1], id_) for n, id_ in rows.tuples()]
+    wanted = [(listed[n - 1], id_) async for n, id_ in in_parts(rows.tuples())]
     wanted += [
         ((pair, watch.on.record_ref), watch.id)
         for watch in started.values()
@@ -291,7 +292,7 @@ async def _on_things(
         for pair in {f"{of}:{what}" for of, what in watch.on.events}
         if (pair, watch.on.record_ref) in asked
     ]
-    return [(ref_id, key[0], id_) for key, id_ in wanted for ref_id in asked[key]]
+    return [(ref_id, key[0], id_) async for key, id_ in in_parts(wanted) for ref_id in asked[key]]
 
 
 async def _demands(

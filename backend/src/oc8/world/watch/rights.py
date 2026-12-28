@@ -150,35 +150,39 @@ async def shown_to(
 ) -> Shown:
     """What the member sees around `hits`, for `needed`. `ons`: all the watches that are
     asked about, whether anything fits them or not. How often the systems are asked hangs on
-    these alone, and without a login of their own none is. `db` must not have written
-    anything."""
-    if not sight.own:
-        return Shown(sight)
+    these alone, and without a login of their own none is. What the database is asked hangs
+    on what they see besides: a hit they may not know of, by its record or by what the event
+    holds, is here as if it were none. `db` must not have written anything."""
     conditions = [on for on in ons if on.link_kind is not None]
     lists = any(on.list_kind is not None for on in conditions)
     # Seen, what is one thing, what they name and what names them; the same once more for a
     # list; and of whoever asks with it what is seen and what is one thing.
     a_round = 1 + STEPS + 3
     sight.asking.steps = 1 + STEPS + (2 * a_round if lists else a_round)
-    event = m.WorldEvent
+    readable = await read.readable_events(db, sight, {id_ for _, id_ in hits})
+    events = await _events(db, sight.tenant_id, readable)
+    things_ = {on.record_ref for on in ons if on.record_ref is not None}
+    at = await named(db, sight.tenant_id, things_ | {one.name for one in events.values()})
+    seen = await read.visible_refs(db, sight, {id_ for ids in at.values() for id_ in ids})
+    asked = tuple(ons), frozenset(readable), frozenset(seen)
+    if not sight.own:
+        return Shown(sight, frozenset(), *asked)
     of_lists = {id_ for on, id_ in hits if on.link_kind is not None and on.list_kind is not None}
-    begun = set(await db.scalars(select(event.ref_id).where(one_of(event.id, of_lists))))
-    at = await named(db, sight.tenant_id, {on.record_ref for on in ons if on.record_ref})
-    begun |= {id_ for ids in at.values() for id_ in ids}
-    theirs, beside = await _around(db, sight, begun, named_too=bool(conditions))
+    begun = things_ | {events[id_].name for id_ in of_lists & events.keys()}
+    first = {id_: seen[id_] for name in begun for id_ in at[name] if id_ in seen}
+    theirs, beside = await _around(db, sight, first, named_too=bool(conditions))
     if lists:
-        on_way = {id_ for id_, ref in beside.items() if ref.kind in FURTHER}
+        on_way = {id_: ref for id_, ref in beside.items() if ref.kind in FURTHER}
         theirs |= (await _around(db, sight, on_way, named_too=True))[0]
-    return Shown(sight, frozenset(theirs))
+    return Shown(sight, frozenset(theirs | seen.keys()), *asked)
 
 
 async def _around(
-    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID], *, named_too: bool
+    db: AsyncSession, sight: WorldSight, seen: Mapping[uuid.UUID, SeenRef], *, named_too: bool
 ) -> tuple[set[uuid.UUID], dict[uuid.UUID, SeenRef]]:
-    """What the member sees of these, of what is one thing with them, and `named_too` of what
+    """What the member sees of what is one thing with them, and `named_too` of what
     is linked to that. The latter once more by itself. As `read.history`: what names a
     record the systems say, as a list of all there is would tell them of hidden ones."""
-    seen = await read.visible_refs(db, sight, ids)
     around = await judged(db, sight, list(seen.values()))
     if not named_too:
         return set(around.seen), {}
@@ -192,17 +196,17 @@ async def _around(
     return {*around.seen, *linked}, linked
 
 
-async def needed(
-    db: AsyncSession,
-    tenant_id: uuid.UUID,
-    hits: Sequence[tuple[WatchOn, uuid.UUID]],
-    *,
-    shown: Shown | None = None,
-) -> list[Needed | None]:
-    """For each hit, of its watch and the id of its event. None: the event is gone. `shown`:
-    what the member sees (`shown_to`); then nothing hidden is in the answer but the record and
-    the thing themselves, and of the ways to a condition so many that all may be asked about.
-    Without it a customer may have thousands, such as to "has an invoice"."""
+@dataclass(frozen=True, slots=True)
+class _Event:
+    name: Name
+    #: The field that changed.
+    field: str | None
+    is_made: bool
+
+
+async def _events(
+    db: AsyncSession, tenant_id: uuid.UUID, ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, _Event]:
     event, ref, source = m.WorldEvent, m.WorldRef, m.WorldSource
     rows = await db.execute(
         select(
@@ -216,27 +220,51 @@ async def needed(
         )
         .join(ref, ref.id == event.ref_id)
         .join(source, source.id == ref.source_id)
-        .where(event.tenant_id == tenant_id, one_of(event.id, {id_ for _, id_ in hits}))
+        .where(event.tenant_id == tenant_id, one_of(event.id, ids))
     )
-    events: dict[uuid.UUID, tuple[Name, str | None, bool]] = {
-        id_: ((system, target, entity, record), field, what == "created")
+    return {
+        id_: _Event((system, target, entity, record), field, what == "created")
         for id_, system, target, entity, record, field, what in rows.tuples()
     }
-    on_things = {on.record_ref for on, _ in hits if on.record_ref is not None}
-    at = await named(db, tenant_id, on_things | {name for name, _, _ in events.values()})
+
+
+async def needed(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    hits: Sequence[tuple[WatchOn, uuid.UUID]],
+    *,
+    shown: Shown | None = None,
+) -> list[Needed | None]:
+    """For each hit, of its watch and the id of its event. None: the event is gone. `shown`:
+    what the member sees (`shown_to` of the same hits); then nothing hidden is in the answer,
+    None is also an event they may not read, and of the ways to a condition there are so many
+    that all may be asked about. A record they do not see is none that `holds` finds. Without
+    `shown` a customer may have thousands of ways, such as to "has an invoice"."""
+    ids = {id_ for _, id_ in hits}
+    ons = [on for on, _ in hits]
+    if shown is not None:
+        # All the watches, or it would show that something hidden fits one.
+        ids, ons = ids & shown.events, [*shown.ons]
+    events = await _events(db, tenant_id, ids)
+    on_things = {on.record_ref for on in ons if on.record_ref is not None}
+    at = await named(db, tenant_id, on_things | {one.name for one in events.values()})
+    if shown is not None:
+        at = {name: some & shown.records for name, some in at.items()}
     begun = {id_ for name in on_things for id_ in at[name]}
     whole = await things(db, tenant_id, begun, shown=shown)
-    records = {id_ for name, _, _ in events.values() for id_ in at[name]}
+    records = {id_ for one in events.values() for id_ in at[one.name]}
     links = await _between(db, records, {x for id_ in begun for x in whole.of(id_)})
     conditions = {
         n: condition
         for n, (on, id_) in enumerate(hits)
-        if id_ in events and (condition := _condition(on, at, events[id_][0])) is not None
+        if id_ in events and (condition := _condition(on, at, events[id_].name)) is not None
     }
+    of_things = [one for on in ons if (one := condition_of(on, at)) is not None]
+    asked = [one for one in (*of_things, *conditions.values()) if one.at]
     ways = {
         condition: tuple(way for one in found for way in _ways_of(condition, one))
         for condition, found in (
-            await met(db, tenant_id, conditions.values(), every_way=True, shown=shown)
+            await met(db, tenant_id, asked, every_way=True, shown=shown)
         ).items()
     }
     found: list[Needed | None] = []
@@ -244,14 +272,20 @@ async def needed(
         if id_ not in events:
             found.append(None)
             continue
-        name, field, is_made = events[id_]
-        record = tuple(sorted(at[name]))
+        event = events[id_]
+        record = tuple(sorted(at[event.name]))
+        if not record:
+            # They do not see it. To ask about the rest would show that it is there.
+            found.append(Needed((), event.field, on.open_only, None, None))
+            continue
         belongs = None
         if on.record_ref is not None:
             starts = sorted(at[on.record_ref])
-            belongs = {one: tuple(_belonging(one, starts, whole, links, is_made)) for one in record}
+            belongs = {
+                ref: tuple(_belonging(ref, starts, whole, links, event.is_made)) for ref in record
+            }
         held = ways.get(conditions[n], ()) if n in conditions else None
-        found.append(Needed(record, field, on.open_only, belongs, held))
+        found.append(Needed(record, event.field, on.open_only, belongs, held))
     return found
 
 
