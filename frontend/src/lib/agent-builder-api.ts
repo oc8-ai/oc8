@@ -388,6 +388,13 @@ export function builderRefusalText(
   switch (code) {
     case "name_taken":
       return t("That name is already taken.", "Diesen Namen gibt es schon.");
+    // Not a builder's: a held change whose person took the access back
+    // (`approvals.service.decide_approval`).
+    case "direct_access_revoked":
+      return t(
+        "The access for this change was revoked, so it can't be made. Reject it; Oscar can ask again.",
+        "Der Zugriff für diese Änderung wurde entzogen, sie kann nicht mehr ausgeführt werden. Lehn sie ab; Oscar kann neu fragen.",
+      );
     case "department_unknown":
       return t("That department no longer exists.", "Diese Abteilung gibt es nicht mehr.");
     case "connection_not_allowed":

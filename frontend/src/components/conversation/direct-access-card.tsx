@@ -8,6 +8,7 @@ import { ApprovedSystemChanged } from "@/components/connections/system-changed-n
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
 import { Button } from "@/components/ui/button";
 import { scopedAlwaysAllow } from "@/lib/always-allow";
+import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { ApiError } from "@/lib/api";
 import {
   useDecideDirectAccess,
@@ -83,7 +84,12 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           : {}),
       },
       {
-        onError: (error) => setProblem(error.message),
+        onError: (error) =>
+          setProblem(
+            builderRefusalCode(error) === "direct_access_revoked"
+              ? builderRefusalText("direct_access_revoked", null, t)
+              : error.message,
+          ),
         onSuccess: (dto) => {
           setProblem(null);
           setDecided(

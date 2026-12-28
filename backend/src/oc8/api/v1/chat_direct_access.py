@@ -198,9 +198,10 @@ async def revoke_direct_access(
     session_id: uuid.UUID, grant_id: uuid.UUID, db: DbSession, actor: _ChatActor
 ) -> None:
     session = await _own_session(db, actor, session_id)
-    active = await active_grants(db, session_id=session.id)
-    grant = next((g for g in active if g.id == grant_id), None)
-    if grant is None:
+    grant = await db.get(m.DirectAccessGrant, grant_id)
+    # One that ended meanwhile can still be taken back: a change approved under it may be
+    # about to be made (`connections.direct_access.on_a_yes`).
+    if grant is None or grant.chat_session_id != session.id or grant.revoked_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "grant not found")
     await revoke_grant(db, grant=grant, member_id=actor.member.id)
     await db.commit()

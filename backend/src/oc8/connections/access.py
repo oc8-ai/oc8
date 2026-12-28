@@ -224,7 +224,7 @@ async def resolve_tool_access(
 
     direct = direct_access_run(run, agent)
     grant = (
-        await active_grant(db, session_id=direct.session_id, tool_key=conn.name)
+        await active_grant(db, session_id=direct.session_id, tool_key=conn.name, run=run)
         if direct is not None
         else None
     )

@@ -145,7 +145,7 @@ async def test_only_the_member_sees_decides_and_revokes(
             assert (await c.post(revoke, headers=anna)).status_code == 404
 
 
-async def test_a_grant_that_ended_is_shown_nowhere_and_cannot_be_revoked(
+async def test_a_grant_that_ended_is_shown_nowhere_and_can_still_be_revoked(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -167,7 +167,9 @@ async def test_a_grant_that_ended_is_shown_nowhere_and_cannot_be_revoked(
                 row.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
             assert (await c.get(grants_url, headers=anna)).json() == []
             assert (await c.get("/api/v1/chat/direct-access/approvals", headers=anna)).json() == []
+            # From a tab left open: a change approved under it is not made any more.
             revoke = f"{grants_url}/{given['id']}/revoke"
+            assert (await c.post(revoke, headers=anna)).status_code == 204
             assert (await c.post(revoke, headers=anna)).status_code == 404
 
 

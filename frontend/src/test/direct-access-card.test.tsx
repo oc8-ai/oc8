@@ -87,6 +87,17 @@ describe("direct access in the chat", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/renamed or removed since/);
   });
 
+  it("says that a write can't be made once its access was revoked", () => {
+    m.decide.mockImplementation((_vars, { onError }) =>
+      onError(new ApiError("agent_builder:direct_access_revoked", 409)),
+    );
+    render(<DirectAccessCard approval={write} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/access for this change was revoked/);
+    expect(screen.queryByText("Approved")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+  });
+
   it("is registered as a turn approval card", () => {
     expect(TURN_APPROVAL_CARDS.direct_access).toBeDefined();
   });

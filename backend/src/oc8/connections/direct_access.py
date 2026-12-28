@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -25,6 +28,7 @@ from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import direct_connection, member_departments_for, tool_key_connected
 from oc8.copilot.tools import uuid_or_none
+from oc8.db.lists import one_of
 from oc8.models.direct_access import grant_counts
 from oc8.runtime.person import person_context
 
@@ -100,7 +104,76 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
     return DirectAccessRun(member_id=member.id, session_id=session.id)
 
 
-async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.DirectAccessGrant]:
+#: The run whose approved call is being decided or made, and that call's system (`on_a_yes`).
+_ON_A_YES: ContextVar[tuple[uuid.UUID, frozenset[str]] | None] = ContextVar(
+    "direct_access_on_a_yes", default=None
+)
+
+
+@contextmanager
+def on_a_yes(run: m.AgentRun | None, tool_keys: Collection[str]) -> Iterator[None]:
+    """Within it, a grant of `run`'s conversation for one of `tool_keys` counts although it has
+    ended by itself -- never one the person took back. A person's yes to a held call carries
+    that one call; everything else about it is asked as ever. For that call alone, and for
+    opening its system: only around loading the view and resolving the login."""
+    if run is None or not tool_keys:
+        yield
+        return
+    token = _ON_A_YES.set((run.id, frozenset(tool_keys)))
+    try:
+        yield
+    finally:
+        _ON_A_YES.reset(token)
+
+
+def _carried_keys(run: m.AgentRun | None) -> frozenset[str]:
+    carried = _ON_A_YES.get()
+    return carried[1] if run is not None and carried and carried[0] == run.id else frozenset()
+
+
+def _counts(also_ended: Collection[str]) -> ColumnElement[bool]:
+    if not also_ended:
+        return grant_counts()
+    return or_(
+        grant_counts(),
+        and_(
+            m.DirectAccessGrant.revoked_at.is_(None),
+            one_of(m.DirectAccessGrant.tool_key, also_ended),
+        ),
+    )
+
+
+async def was_taken_back(db: AsyncSession, *, session_id: uuid.UUID, tool_key: str) -> bool:
+    """Whether the person took the conversation's access to `tool_key` back: there was one, and
+    the last is revoked. One that ended by itself is not (allowing it again closes it, but
+    then there is a newer one)."""
+    revoked = list(
+        await db.scalars(
+            select(m.DirectAccessGrant.revoked_at).where(
+                m.DirectAccessGrant.chat_session_id == session_id,
+                m.DirectAccessGrant.tool_key == tool_key,
+            )
+        )
+    )
+    return bool(revoked) and None not in revoked
+
+
+async def systems_with_a_yes(
+    db: AsyncSession, connection_ids: Collection[uuid.UUID]
+) -> frozenset[str]:
+    """The tool keys of the connections a run still has an approved call to make on."""
+    if not connection_ids:
+        return frozenset()
+    return frozenset(
+        await db.scalars(
+            select(m.McpConnection.name).where(one_of(m.McpConnection.id, connection_ids))
+        )
+    )
+
+
+async def active_grants(
+    db: AsyncSession, *, session_id: uuid.UUID, also_ended: Collection[str] = ()
+) -> list[m.DirectAccessGrant]:
     """The conversation's grants that count now: not revoked, not ended."""
     return list(
         (
@@ -109,7 +182,7 @@ async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.Di
                 .execution_options(populate_existing=True)
                 .where(
                     m.DirectAccessGrant.chat_session_id == session_id,
-                    grant_counts(),
+                    _counts(also_ended),
                 )
                 .order_by(m.DirectAccessGrant.tool_key)
             )
@@ -118,15 +191,20 @@ async def active_grants(db: AsyncSession, *, session_id: uuid.UUID) -> list[m.Di
 
 
 async def active_grant(
-    db: AsyncSession, *, session_id: uuid.UUID, tool_key: str
+    db: AsyncSession,
+    *,
+    session_id: uuid.UUID,
+    tool_key: str,
+    run: m.AgentRun | None = None,
 ) -> m.DirectAccessGrant | None:
+    """`run`: whose login is asked for; see `on_a_yes`."""
     row: m.DirectAccessGrant | None = await db.scalar(
         select(m.DirectAccessGrant)
         .execution_options(populate_existing=True)
         .where(
             m.DirectAccessGrant.chat_session_id == session_id,
             m.DirectAccessGrant.tool_key == tool_key,
-            grant_counts(),
+            _counts(_carried_keys(run)),
         )
     )
     return row
@@ -147,7 +225,13 @@ async def load_direct_access(
     if direct is None or not await _session_is_members(db, direct):
         return NO_DIRECT_ACCESS
     granted: dict[str, tuple[tuple[uuid.UUID, ToolPolicy], ...]] = {}
-    for row in await active_grants(db, session_id=direct.session_id):
+    rows = await active_grants(db, session_id=direct.session_id)
+    ended: set[str] = set()
+    if carried := _carried_keys(run):
+        counting = {row.id for row in rows}
+        rows = await active_grants(db, session_id=direct.session_id, also_ended=carried)
+        ended = {row.tool_key for row in rows if row.id not in counting}
+    for row in rows:
         if row.member_id != direct.member_id:
             continue
         departments = await member_departments_for(
@@ -160,7 +244,9 @@ async def load_direct_access(
             member_id=direct.member_id,
         ):
             granted[row.tool_key] = tuple(departments)
-    return DirectAccessView(member_id=direct.member_id, granted=granted)
+    return DirectAccessView(
+        member_id=direct.member_id, granted=granted, ended=frozenset(ended & granted.keys())
+    )
 
 
 async def direct_connections(

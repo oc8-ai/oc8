@@ -628,6 +628,11 @@ class Decisions:
         if key in self.open:
             self.open.remove(key)
 
+    def open_systems(self) -> set[uuid.UUID]:
+        """The connections an approved call not made yet goes to."""
+        ids = (uuid_or_none(self.entries[key].get("connection_id")) for key in self.open)
+        return {each for each in ids if each is not None}
+
     def claimed_call(self, call_id: str, call: HeldCall) -> str | None:
         """The approval claimed for this very call -- same id AND the same
         call -- before it ran, if any."""
