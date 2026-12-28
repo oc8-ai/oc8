@@ -35,20 +35,18 @@ Answer = SeenRef | Literal["no", "unknown"]
 
 
 async def sight_while_away(
-    db: AsyncSession, member_id: uuid.UUID, *, own_login: bool, by_token: bool = True
+    db: AsyncSession, member_id: uuid.UUID, *, own_login: bool
 ) -> WorldSight | None:
     """What the member sees of the map while they are not there. `own_login`: they said of
     the watch that theirs may be used. None: they left, or may not look at the map.
 
     Their role is the one their last sign-in had. That is good enough for a notice that says
     nothing of what is new, as for all other notices: the news are asked about again when
-    they open them. Not good enough to start an agent: `by_token` false."""
+    they open them. Not good enough to start an agent: that is asked before (`whom`)."""
     member = await live_member(db, member_id)
     if member is None:
         return None
-    authority = await authority_for_member(
-        db, member, token_role=member.last_token_role if by_token else None
-    )
+    authority = await authority_for_member(db, member, token_role=member.last_token_role)
     if perm(WORLD, VIEW) not in authority.tenant_wide:
         return None
     sight = await world_sight(db, asker=Asker("person", member_id), agent=None, own_login=own_login)

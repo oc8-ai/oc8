@@ -624,6 +624,8 @@ const WATCHES = [
   newSince: n === 0 ? MINUTES_AGO : null,
   agent: n === 1 ? { id: AGENT_ID, name: LONG } : null,
   agentFinds: n === 1 ? false : null,
+  ownLoginRefused: n === 0,
+  agentRests: n === 1 ? "not_allowed" : null,
 }));
 const mayStart = (): Record<string, Fixture> => {
   const permissions = [...PERMISSIONS, "run:start"];
@@ -642,7 +644,17 @@ test("making a watch at an entry fits the phone, and its button can be reached",
 }) => {
   await signedInWithMockApi(tab, {
     ...mayStart(),
-    "/agents/startable": [],
+    "/agents/startable": [
+      {
+        id: AGENT_ID,
+        name: LONG,
+        roleTitle: LONG,
+        status: "active",
+        departmentId: DEPARTMENT_ID,
+        departmentName: LONG,
+        byWatch: true,
+      },
+    ],
     "/world/watches/choices": {
       events: [
         { kind: "ticket", what: ["created", "status_changed"] },
@@ -659,7 +671,7 @@ test("making a watch at an entry fits the phone, and its button can be reached",
   const dialog = tab.getByRole("dialog");
   await dialog.getByRole("checkbox", { name: "a new support ticket is added" }).check();
   await dialog.getByRole("radio", { name: "start an agent" }).check();
-  await expect(dialog.getByText(/There is no agent/)).toBeVisible();
+  await dialog.getByRole("textbox", { name: "What is to be done?" }).fill(LONG);
   await dialog.getByRole("button", { name: "Start watching" }).scrollIntoViewIfNeeded();
   await expect(dialog.getByRole("button", { name: "Start watching" })).toBeInViewport();
   expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
@@ -742,7 +754,7 @@ test("commissioning an agent from a thing fits the phone", async ({ page: tab })
       status: "paused",
       departmentId: DEPARTMENT_ID,
       departmentName: LONG,
-      isAssistant: false,
+      byWatch: false,
     })),
   });
   await tab.goto(`/overview/${WORLD_THING.refId}`);

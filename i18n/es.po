@@ -8571,3 +8571,63 @@ msgstr "Oscar no devolvió ninguna respuesta. Inténtalo de nuevo o reformula."
 
 msgid "You have no access to this dashboard"
 msgstr "No tienes acceso a este panel"
+
+msgid "News can take about ten minutes to arrive."
+msgstr "Las novedades pueden tardar unos diez minutos en llegar."
+
+msgid "You are only told of what you may see then."
+msgstr "Solo se te avisa de lo que puedas ver en ese momento."
+
+msgid "News that only your own login shows can take longer, up to a few hours in a large company."
+msgstr "Las novedades que solo muestra tu propio acceso pueden tardar más, hasta unas horas en una empresa grande."
+
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Un sistema no aceptó tu propio acceso. Hasta que se resuelva, no se te avisa de lo que solo él muestra."
+
+msgid "Test it again or renew it under Connections"
+msgstr "Pruébalo de nuevo o renuévalo en Conexiones"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Ahora mismo no inicia nada, porque el agente está en pausa."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Ahora mismo no inicia nada, porque ya no puedes hacer que este agente se inicie solo."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Lo que ocurra mientras tanto no se recupera después."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "El agente no encuentra nada sobre esto que pueda ver, así que no se inicia."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "A este agente solo lo puede iniciar una persona, por la suscripción con la que funciona su modelo. Elige otro."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Esto solo lo ves con tu propio acceso, y con él no se inicia ningún agente. Haz que se te avise a ti."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Ya no queda ningún agente que se pueda iniciar automáticamente. Elige que se te avise a ti."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Algo de lo que elegiste ya no se ofrece. Revisa tu elección."
+
+msgid "No longer offered"
+msgstr "Ya no se ofrece"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "No se pudo cargar si se puede iniciar un agente."
+
+msgid "A watch can no longer start {agent}."
+msgstr "{agent} ya no se puede iniciar automáticamente."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Esta lista ya no existe tal como la elegiste. Cierra esto y elige una lista de nuevo."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Algo que elegiste ya no se ofrece. Cámbialo arriba para continuar."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "“{what}” ya no se puede elegir como condición."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "Que esté abierto ya no puede ser una condición. Quita la marca para continuar."

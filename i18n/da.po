@@ -3918,3 +3918,63 @@ msgstr "Dit arbejde er lige ved siden af"
 
 msgid "You have no access to this dashboard"
 msgstr "Du har ikke adgang til dette dashboard"
+
+msgid "News can take about ten minutes to arrive."
+msgstr "Nyheder kan være omkring ti minutter om at komme."
+
+msgid "You are only told of what you may see then."
+msgstr "Du får kun besked om det, du må se på det tidspunkt."
+
+msgid "News that only your own login shows can take longer, up to a few hours in a large company."
+msgstr "Nyheder, som kun dit eget login viser, kan tage længere tid, op til et par timer i en stor virksomhed."
+
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Et system accepterede ikke dit eget login. Indtil det er løst, får du ikke besked om det, som kun det viser."
+
+msgid "Test it again or renew it under Connections"
+msgstr "Test det igen, eller forny det under Forbindelser"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Den starter ikke noget lige nu, fordi agenten er sat på pause."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Den starter ikke noget lige nu, fordi du ikke længere må lade denne agent starte af sig selv."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Det, der sker imens, bliver ikke indhentet."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "Agenten finder intet om dette, som den må se, så den bliver ikke startet."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Denne agent kan kun startes af et menneske på grund af det abonnement, dens model kører på. Vælg en anden."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Du ser kun dette via dit eget login, og det starter ingen agent. Få besked selv i stedet."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Der er ikke længere nogen agent, der må startes automatisk. Vælg at få besked selv i stedet."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Noget af det, du har valgt, tilbydes ikke længere. Se på dit valg igen."
+
+msgid "No longer offered"
+msgstr "Tilbydes ikke længere"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "Det kunne ikke indlæses, om en agent kan startes."
+
+msgid "A watch can no longer start {agent}."
+msgstr "{agent} kan ikke længere startes automatisk."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Denne liste findes ikke længere, som du valgte den. Luk dette, og vælg en liste igen."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Noget, du har valgt, tilbydes ikke længere. Ret det ovenfor for at fortsætte."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "“{what}” kan ikke længere vælges som betingelse."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "At det er åbent, kan ikke længere være en betingelse. Fjern fluebenet for at fortsætte."

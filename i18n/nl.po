@@ -8436,3 +8436,63 @@ msgstr "Oscar gaf geen antwoord. Probeer het opnieuw of formuleer het anders."
 
 msgid "You have no access to this dashboard"
 msgstr "Je hebt geen toegang tot dit dashboard"
+
+msgid "News can take about ten minutes to arrive."
+msgstr "Nieuws kan er ongeveer tien minuten over doen."
+
+msgid "You are only told of what you may see then."
+msgstr "Je hoort alleen wat je op dat moment mag zien."
+
+msgid "News that only your own login shows can take longer, up to a few hours in a large company."
+msgstr "Nieuws dat alleen je eigen login laat zien, kan langer duren, in een groot bedrijf tot een paar uur."
+
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Een systeem heeft je eigen login niet geaccepteerd. Tot dat is opgelost, hoor je niet wat alleen dat laat zien."
+
+msgid "Test it again or renew it under Connections"
+msgstr "Test het opnieuw of vernieuw het onder Koppelingen"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Er wordt nu niets gestart, omdat de agent gepauzeerd is."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Er wordt nu niets gestart, omdat je deze agent niet meer vanzelf mag laten starten."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Wat er intussen gebeurt, wordt niet ingehaald."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "De agent vindt hierover niets dat hij mag zien en wordt daarom niet gestart."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Deze agent kan alleen door een mens worden gestart, vanwege het abonnement waarop zijn model draait. Kies een andere."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Je ziet dit alleen via je eigen login, en daarmee wordt geen agent gestart. Laat jezelf in plaats daarvan bericht geven."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Er is geen agent meer die automatisch mag starten. Kies ervoor zelf bericht te krijgen."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Iets van wat je hebt gekozen, wordt niet meer aangeboden. Bekijk je keuze opnieuw."
+
+msgid "No longer offered"
+msgstr "Niet meer aangeboden"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "Kon niet laden of er een agent kan worden gestart."
+
+msgid "A watch can no longer start {agent}."
+msgstr "{agent} kan niet meer automatisch worden gestart."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Deze lijst bestaat niet meer zoals je die koos. Sluit dit en kies opnieuw een lijst."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Iets wat je hebt gekozen, wordt niet meer aangeboden. Pas het hierboven aan om door te gaan."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "“{what}” kan niet meer als voorwaarde worden gekozen."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "Dat het open is, kan geen voorwaarde meer zijn. Haal het vinkje weg om door te gaan."

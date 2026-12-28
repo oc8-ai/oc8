@@ -19,16 +19,17 @@ def is_refused(login: Login) -> bool:
     return login.status != "active"
 
 
-async def note_refused(login: Login) -> None:
-    """`login`: as it was asked with. One that was changed since then was not refused. A
-    sign-in says it by its status, which renewing its token has stored."""
+async def note_refused(login: Login, asked_at: dt.datetime) -> None:
+    """`asked_at`: its `updated_at` before it was asked with, as asking reads the login anew.
+    One that was changed since then was not refused. A sign-in says it by its status, which
+    renewing its token has stored."""
     if not isinstance(login, m.Credential):
         return
     row = m.Credential
     async with tenant_session(login.tenant_id) as db:
         await db.execute(
             update(row)
-            .where(row.id == login.id, row.updated_at == login.updated_at)
+            .where(row.id == login.id, row.updated_at == asked_at)
             .values(refused_at=dt.datetime.now(dt.UTC), updated_at=row.updated_at)
         )
 

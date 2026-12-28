@@ -540,6 +540,19 @@ async def test_so_many_starts_within_an_hour(o: Org) -> None:
     assert made["id"] in {one["id"] for one in await _mine(o)}
 
 
+async def test_what_was_started_long_ago_is_forgotten(o: Org) -> None:
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    await _happens(chart)
+    await _looks(o)
+    async with o.db() as db:
+        await bind_member(db, o.people["adam"])
+        await db.execute(update(m.WorldWatchHit).values(created_at=func.now() - dt.timedelta(1)))
+    telling._cleaned[o.tenant] = time.monotonic() - 3601
+    await telling.tick(o.tenant)
+    assert len(await _runs(o)) == 1 and await _hits(o) == []
+
+
 async def test_much_at_one_entry_is_one_start(o: Org) -> None:
     chart = await _chart(o)
     moved = {"kind": "ticket", "what": "status_changed"}
@@ -681,6 +694,27 @@ async def test_it_takes_what_a_trigger_of_the_agent_takes(o: Org) -> None:
         can |= {(who, name) for name in made}
     assert {("adam", "Nora"), ("adam", "Finn"), ("mara", "Nora"), ("anna", "Pia")} <= can
     assert not can & {("ben", "Nora"), ("adam", "Pia"), ("anna", "Finn")}
+
+
+async def test_an_owner_who_may_not_look_at_the_map_by_a_role_here(o: Org) -> None:
+    """Their seat lets them set triggers of their own agent. What such a watch rests on is
+    the map, so they are not left to think that it goes on."""
+    chart = await _chart(o)
+    pia = await _own_agent(o, "anna")
+    await _is(o, "anna", "operator")
+    made = await _made(o, pia, "anna")
+    await _change(o, m.OrgMember, o.people["anna"], role_id=None)
+    await _happens(chart)
+    await _looks(o)
+    assert await _runs(o) == [] and await _hits(o) == []
+    assert [one["agentRests"] for one in await _mine(o, "anna")] == ["not_allowed"]
+    [listed] = [
+        one for one in (await o.get("anna", "/agents/startable")).json() if one["name"] == "Pia"
+    ]
+    assert listed["byWatch"] is False
+    body = {"listKind": "ticket", "events": [NEW], "agentId": str(pia.id), "task": TASK}
+    await o.post("anna", "/world/watches", body, status=404)
+    assert [one["id"] for one in await _mine(o, "anna")] == [made["id"]]
 
 
 async def test_its_task_and_agent_cannot_be_changed(o: Org) -> None:

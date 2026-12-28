@@ -21,7 +21,7 @@ import {
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { BUTTON, LIST, Note } from "./thing-parts";
 import { Line } from "./thing-sections";
-import { linkText, listText, whenText } from "./watch-texts";
+import { linkText, listText, whenText, restsText } from "./watch-texts";
 import {
   formatCount,
   formatWhen,
@@ -250,11 +250,12 @@ function Watch({
             </Link>
           </p>
         )}
+        {isFound && watch.agentRests && <p>{restsText(watch.agentRests, t)}</p>}
         {isFound && watch.agentFinds === false && (
           <p>
             {t(
-              "The agent may not see this entry, so it is not started.",
-              "Der Agent darf diesen Eintrag nicht sehen und wird deshalb nicht gestartet.",
+              "The agent finds nothing on this that it may see, so it is not started.",
+              "Der Agent findet dazu nichts, das er sehen darf, und wird deshalb nicht gestartet.",
             )}
           </p>
         )}
@@ -271,6 +272,23 @@ function Watch({
               "Your own login may be used for this while you are away.",
               "Dein eigener Zugang darf dafür genutzt werden, während du weg bist.",
             )}
+          </p>
+        )}
+        {watch.ownLogin && watch.ownLoginRefused && isFound && (
+          <p>
+            {t(
+              "A system did not accept your own login. Until that is settled you are not told what only it shows.",
+              "Ein System hat deinen eigenen Zugang nicht angenommen. Bis das geklärt ist, erfährst du nicht, was nur er zeigt.",
+            )}{" "}
+            <Link
+              to="/connections"
+              className="underline underline-offset-2 transition hover:text-foreground"
+            >
+              {t(
+                "Test it again or renew it under Connections",
+                "Unter Verbindungen erneut testen oder erneuern",
+              )}
+            </Link>
           </p>
         )}
       </div>
@@ -338,13 +356,14 @@ function News({ watch }: { watch: WorldWatch }) {
       isCurrent = false;
     };
   }, [newSince, refetch]);
-  // Seen are only news that stand here, and of systems that all answered.
+  // Seen are news that stand here. A silent system does not change that: while the notice is
+  // unread there is no other. With nothing here they are still to come.
   const isShown =
     newSince !== null &&
     readFor === newSince &&
     query.isSuccess &&
     !query.isFetching &&
-    silent.length === 0;
+    (silent.length === 0 || lines.length > 0);
   const told = useRef<string | null>(null);
   useEffect(() => {
     if (!isShown || told.current === newSince) return;

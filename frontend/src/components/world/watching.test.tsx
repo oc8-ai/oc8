@@ -96,6 +96,8 @@ const watch = (over: Partial<WorldWatch> = {}): WorldWatch => ({
   newSince: null,
   agent: null,
   agentFinds: null,
+  ownLoginRefused: false,
+  agentRests: null,
   ...over,
 });
 const line = (over: object = {}) => ({
@@ -133,7 +135,17 @@ let choices: unknown;
 let permissions: string[];
 let watches: unknown;
 let news: unknown;
+const agent = (id: string, name: string, byWatch = true) => ({
+  id,
+  name,
+  roleTitle: "Support",
+  status: "active",
+  departmentName: "IT",
+  byWatch,
+});
 let agents: unknown;
+let kinds: string[];
+let openKinds: string[];
 
 const orThrow = (answer: unknown) => {
   if (answer instanceof Error) throw answer;
@@ -154,11 +166,11 @@ beforeEach(() => {
     ],
   };
   permissions = ["world:view", "run:start"];
+  kinds = ["company", "deal", "invoice", "ticket"];
+  openKinds = ["deal", "invoice", "ticket"];
   watches = [];
   news = page([line()]);
-  agents = [
-    { id: "a1", name: "Mia", roleTitle: "Support", status: "active", departmentName: "IT" },
-  ];
+  agents = [agent("a1", "Mia"), agent("a2", "Tom", false)];
   for (const one of [toast.success, toast.error, patch, remove]) one.mockReset();
   post.mockReset().mockResolvedValue(watch());
   get.mockReset().mockImplementation(async (path: string) => {
@@ -169,8 +181,8 @@ beforeEach(() => {
         on: true,
         own: false,
         mayCorrect: false,
-        kinds: ["company", "deal", "invoice", "ticket"],
-        openKinds: ["deal", "invoice", "ticket"],
+        kinds,
+        openKinds,
         directory: false,
       };
     }
@@ -220,7 +232,7 @@ async function show(address: string, lang: "en" | "de" = "en") {
     path: "/overview/$refId",
     getParentRoute: () => root,
   } as never);
-  const others = ["/agents", "/agents/$id"].map((path) =>
+  const others = ["/agents", "/agents/$id", "/connections"].map((path) =>
     createRoute({ getParentRoute: () => root, path }),
   );
   const router = createRouter({
@@ -291,6 +303,34 @@ describe("a new watch", () => {
     expect(within(dialog).getAllByRole("checkbox", { name: own })).toHaveLength(1);
     for (const one of within(dialog).getAllByRole("checkbox")) expect(one).not.toBeChecked();
     expect(dialog).not.toHaveTextContent(/trigger|event|cursor|status_changed/i);
+  });
+
+  it.each([
+    [
+      "en",
+      "Watch",
+      /own login/,
+      "about ten minutes",
+      "News that only your own login shows can take longer, up to a few hours in a large company.",
+    ],
+    [
+      "de",
+      "Beobachten",
+      /eigenen Zugang/,
+      "etwa zehn Minuten",
+      "Was nur dein eigener Zugang zeigt, kann länger dauern, in einer großen Firma bis zu ein paar Stunden.",
+    ],
+  ] as const)("promises ten minutes only without the own login (%s)", async (...one) => {
+    const [lang, button, own, soon, later] = one;
+    await show(THING, lang);
+    const dialog = await openIt(button);
+    expect(dialog).toHaveTextContent(soon);
+    expect(within(dialog).getByRole("checkbox", { name: own })).toHaveAccessibleDescription(
+      expect.stringContaining(later),
+    );
+    tick(own);
+    expect(dialog).not.toHaveTextContent(soon);
+    expect(dialog).toHaveTextContent(later);
   });
 
   it("is made at the entry, once, and leads to my watches", async () => {
@@ -656,6 +696,187 @@ describe("a new watch", () => {
   });
 });
 
+describe("what was chosen and is no longer offered", () => {
+  const CONDITION = "Only while this is linked to the entry (optional)";
+  const condition = () => screen.getByRole<HTMLSelectElement>("combobox", { name: CONDITION });
+  const readAnew = () => act(() => client.invalidateQueries());
+  const BLOCKED = "Something you chose is no longer offered. Change it above to go on.";
+  /** It says so, and a press makes nothing. */
+  const isBlocked = async () => {
+    await waitFor(() => expect(screen.getByRole("dialog")).toHaveTextContent(BLOCKED));
+    expect(save()).toHaveAttribute("aria-disabled", "true");
+    const before = made().length;
+    fireEvent.click(save());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(made()).toHaveLength(before);
+  };
+  const isFree = () => {
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(BLOCKED);
+    expect(save()).toHaveAttribute("aria-disabled", "false");
+  };
+
+  it.each([
+    ["with others left", [{ kind: "company", hasOpen: false }]],
+    ["with none left", []],
+  ])("a condition stays and blocks, also after a refusal, %s", async (_n, links) => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.change(condition(), { target: { value: "deal" } });
+    post.mockImplementation(async () => {
+      choices = { ...(choices as object), links };
+      throw refused(422, { code: "not_offered" });
+    });
+    fireEvent.click(save());
+    await isBlocked();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Something of what you chose is no longer offered.",
+    );
+    expect(condition()).toHaveValue("deal");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "“Sales opportunity” can no longer be chosen as a condition.",
+    );
+    fireEvent.change(condition(), { target: { value: "" } });
+    isFree();
+    post.mockResolvedValue(watch());
+    fireEvent.click(save());
+    await waitFor(() => expect(made()).toHaveLength(2));
+    expect(made()[1][1]).toMatchObject({ link: null, events: [STATUS] });
+  });
+
+  it("that a condition has to be open stays and blocks", async () => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.change(condition(), { target: { value: "deal" } });
+    choices = { ...(choices as object), links: [{ kind: "deal", hasOpen: false }] };
+    await readAnew();
+    await isBlocked();
+    const open = screen.getByRole("checkbox", { name: "Only if it is open" });
+    expect(open).toBeChecked();
+    fireEvent.click(open);
+    isFree();
+  });
+
+  it.each([
+    ["one of two", [{ kind: "ticket", what: ["status_changed"] }]],
+    ["with nothing left", []],
+  ])("an event stays ticked and blocks: %s", async (_n, events) => {
+    choices = { events: [{ kind: "ticket", what: ["status_changed", "closed"] }], links: [] };
+    await show(THING);
+    await openIt();
+    tick("it is closed");
+    if (events.length > 0) tick("the status changes");
+    choices = { events, links: [] };
+    await readAnew();
+    await isBlocked();
+    const gone = within(screen.getByRole("group", { name: "No longer offered" }));
+    expect(gone.getByRole("checkbox", { name: "it is closed" })).toBeChecked();
+    if (events.length === 0) return;
+    fireEvent.click(gone.getByRole("checkbox", { name: "it is closed" }));
+    expect(screen.queryByRole("group", { name: "No longer offered" })).toBeNull();
+    isFree();
+  });
+
+  it("an event of a kind that is gone says which kind it was", async () => {
+    await show(THING);
+    await openIt();
+    choices = {
+      events: [
+        { kind: "ticket", what: ["status_changed"] },
+        { kind: "invoice", what: ["paid"] },
+      ],
+      links: [],
+    };
+    await readAnew();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "an invoice is paid" }));
+    choices = { events: [{ kind: "ticket", what: ["status_changed"] }], links: [] };
+    await readAnew();
+    await isBlocked();
+    const gone = within(screen.getByRole("group", { name: "No longer offered" }));
+    expect(gone.getByRole("checkbox", { name: "an invoice is paid" })).toBeChecked();
+  });
+
+  it.each([
+    ["the list", () => (kinds = ["company", "invoice"])],
+    ["that only open ones count", () => (openKinds = ["deal"])],
+  ])("%s: it stays the same form and blocks", async (_n, lose) => {
+    choices = {
+      events: [{ kind: "ticket", what: ["created", "status_changed"] }],
+      links: [],
+    };
+    await show(`${TICKETS}&open=true`);
+    await openIt("Watch this list");
+    tick(NEW_TICKET);
+    lose();
+    await act(() =>
+      client.invalidateQueries({ predicate: ({ queryKey }) => queryKey.includes("state") }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "This list is no longer there as you chose it. Close this and choose a list again.",
+      ),
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Support tickets · Only open");
+    expect(screen.getByRole("checkbox", { name: NEW_TICKET })).toBeChecked();
+    expect(save()).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(save());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(made()).toHaveLength(0);
+  });
+
+  const withAgent = async () => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.click(await screen.findByRole("radio", { name: "start an agent" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), {
+      target: { value: "a1" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "What is to be done?" }), {
+      target: { value: "Write to them" },
+    });
+  };
+  const isStillAgent = () => {
+    expect(screen.getByRole("radio", { name: "start an agent" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Agent" })).toHaveValue("a1");
+    expect(screen.getByRole("combobox", { name: "Agent" })).toHaveTextContent("Mia");
+    expect(screen.getByRole("textbox", { name: "What is to be done?" })).toHaveValue(
+      "Write to them",
+    );
+  };
+
+  it.each([
+    ["removed", () => [agent("a3", "Lea")]],
+    ["no longer for a watch", () => [agent("a1", "Mia", false), agent("a3", "Lea")]],
+  ])("an agent stays by name and blocks: %s", async (_n, left) => {
+    await withAgent();
+    agents = left();
+    await readAnew();
+    await act(() => client.invalidateQueries({ queryKey: ["startable-agents"] }));
+    await isBlocked();
+    isStillAgent();
+    expect(screen.getByRole("dialog")).toHaveTextContent("A watch can no longer start Mia.");
+    fireEvent.change(screen.getByRole("combobox", { name: "Agent" }), { target: { value: "a3" } });
+    isFree();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("Mia");
+  });
+
+  it("the right to start agents: it does not turn into one that tells them", async () => {
+    await withAgent();
+    permissions = ["world:view"];
+    await readAnew();
+    await isBlocked();
+    isStillAgent();
+    expect(screen.getByText(/There is no agent left that a watch may start/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "tell me" }));
+    isFree();
+    fireEvent.click(save());
+    await waitFor(() => expect(made()).toHaveLength(1));
+    expect(made()[0][1]).toMatchObject({ ownLogin: false });
+  });
+});
+
 describe("a watch that starts an agent", () => {
   const chooseAgent = async () =>
     fireEvent.click(await screen.findByRole("radio", { name: "start an agent" }));
@@ -694,6 +915,117 @@ describe("a watch that starts an agent", () => {
     expect(screen.queryByRole("radio")).toBeNull();
   });
 
+  it("offers only those a watch may start", async () => {
+    agents = [agent("a1", "Mia"), agent("a2", "Tom", false), agent("a3", "Lea")];
+    await show(THING);
+    await openIt();
+    await chooseAgent();
+    const choice = within(await screen.findByRole("combobox", { name: "Agent" }));
+    expect(choice.getByRole("option", { name: /Mia/ })).toBeInTheDocument();
+    expect(choice.getByRole("option", { name: /Lea/ })).toBeInTheDocument();
+    expect(choice.queryByRole("option", { name: /Tom/ })).toBeNull();
+  });
+
+  it("is not offered where a watch may start none", async () => {
+    agents = [agent("a2", "Tom", false)];
+    await show(THING);
+    await openIt();
+    await waitFor(() => expect(get).toHaveBeenCalledWith("/agents/startable"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /own login/ })).toBeInTheDocument();
+  });
+
+  it("does not turn into one that tells them when the last agent goes meanwhile", async () => {
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    await chooseAgent();
+    const task = () => screen.findByRole("textbox", { name: "What is to be done?" });
+    fireEvent.change(await task(), { target: { value: "Write to them" } });
+    post.mockImplementation(async () => {
+      agents = [];
+      throw refused(404, { code: "agent_not_found" });
+    });
+    fireEvent.click(save());
+    expect(await screen.findByText(/There is no agent/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("You can no longer start this agent.");
+    expect(screen.getByRole("radio", { name: "start an agent" })).toBeChecked();
+    fireEvent.click(save());
+    expect(made()).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "en",
+      "Watch",
+      "What is to be done?",
+      "agent_not_found",
+      404,
+      "You can no longer start this agent. Choose another one.",
+    ],
+    [
+      "en",
+      "Watch",
+      "What is to be done?",
+      "agent_not_by_itself",
+      422,
+      "This agent can only be started by a person, because of the subscription its model runs on. Choose another one.",
+    ],
+    [
+      "de",
+      "Beobachten",
+      "Was ist zu tun?",
+      "agent_not_by_itself",
+      422,
+      "Diesen Agenten kann nur ein Mensch starten, wegen des Abos, über das sein Modell läuft. Wähle einen anderen.",
+    ],
+    [
+      "en",
+      "Watch",
+      "What is to be done?",
+      "only_by_own_login",
+      422,
+      "You see this only through your own login, and no agent is started by that. Let it tell you instead.",
+    ],
+  ] as const)(
+    "says why it was refused and keeps what was typed (%s, %s, %s, %s)",
+    async (lang, button, what, code, status, text) => {
+      post.mockRejectedValue(refused(status, { code }));
+      await show(THING, lang);
+      const dialog = await openIt(button);
+      fireEvent.click(
+        screen.getByRole("checkbox", {
+          name: lang === "en" ? "the status changes" : "sich der Status ändert",
+        }),
+      );
+      fireEvent.click(await screen.findByRole("radio", { name: /start an agent|starte einen/ }));
+      const task = await screen.findByRole("textbox", { name: what });
+      fireEvent.change(task, { target: { value: "Write to them" } });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: /^(Start watching|Beobachtung starten)$/ }),
+      );
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
+      expect(screen.getByRole("textbox", { name: what })).toHaveValue("Write to them");
+      expect(screen.getByRole("checkbox", { name: /status changes|Status ändert/ })).toBeChecked();
+    },
+  );
+
+  it("does not carry a refusal over to telling them instead", async () => {
+    post.mockRejectedValue(refused(404, { code: "agent_not_found" }));
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    await chooseAgent();
+    fireEvent.change(await screen.findByRole("textbox", { name: "What is to be done?" }), {
+      target: { value: "x" },
+    });
+    fireEvent.click(save());
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "tell me" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
   it("says so when the agent can no longer be started", async () => {
     post.mockRejectedValue(refused(403, "x"));
     await show(THING);
@@ -713,8 +1045,10 @@ describe("a watch that starts an agent", () => {
     agents = refused(403, "x");
     await show(THING);
     await openIt();
-    await chooseAgent();
     expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Whether an agent can be started could not be loaded."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/There is no agent/)).toBeNull();
   });
 });
@@ -812,8 +1146,14 @@ describe("my watches", () => {
     const inside = within(await screen.findByRole("region", { name: "My watches" }));
     expect(await inside.findByText(/Solved/)).toBeInTheDocument();
     await waitFor(() => expect(post).toHaveBeenCalledWith("/notifications/note-1/read"));
-    const asked = get.mock.calls.map(([path]) => String(path));
-    expect(asked.filter((path) => path.endsWith("/news"))).toEqual([`/world/watches/${W1}/news`]);
+    // Of this one alone, and once more after its notice is read.
+    const path = `/world/watches/${W1}/news`;
+    await waitFor(() =>
+      expect(get.mock.calls.map(([one]) => one).filter((one) => one.endsWith("/news"))).toEqual([
+        path,
+        path,
+      ]),
+    );
     // It is asked how they stand now.
     await waitFor(() =>
       expect(get.mock.calls.filter(([path]) => path === "/world/watches")).toHaveLength(2),
@@ -861,6 +1201,58 @@ describe("my watches", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/Solved/)).toBeInTheDocument();
     await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it("are looked at where they stand, also while another system is silent", async () => {
+    watches = [watch({ newSince: NEW })];
+    news = page([line()], { silent: ["desk"] });
+    await show(`/overview?watch=${W1}`);
+    expect(await screen.findByText(/No answer from desk/)).toBeInTheDocument();
+    expect(screen.getByText(/Solved/)).toBeInTheDocument();
+    await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it("are read once more after the notice, for what was told meanwhile", async () => {
+    watches = [watch({ newSince: NEW })];
+    news = page([line()]);
+    post.mockImplementation(async () => {
+      watches = [watch()];
+      // Told while the page was reading: it got no notice of its own.
+      news = page([line({ new: "Meanwhile" }), line()]);
+    });
+    await show(`/overview?watch=${W1}`);
+    expect(await screen.findByText(/Meanwhile/)).toBeInTheDocument();
+    const asked = () => get.mock.calls.filter(([path]) => String(path).endsWith("/news"));
+    const times = asked().length;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // Once more, not over and over.
+    expect(asked()).toHaveLength(times);
+    expect(readNotices()).toHaveLength(1);
+  });
+
+  it.each([
+    ["en", "A system did not accept your own login", "Test it again or renew it under Connections"],
+    [
+      "de",
+      "Ein System hat deinen eigenen Zugang nicht angenommen",
+      "Unter Verbindungen erneut testen oder erneuern",
+    ],
+  ] as const)("say when the own login is refused, and where to renew it (%s)", async (...one) => {
+    const [lang, text, link] = one;
+    watches = [watch({ ownLogin: true, ownLoginRefused: true })];
+    await show(`/overview?watch=${W1}`, lang);
+    expect(await screen.findByText(new RegExp(text))).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: link })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/^\/connections/),
+    );
+  });
+
+  it("say nothing of a refused login where it is not used, or not told of", async () => {
+    watches = [watch({ ownLoginRefused: true }), watch({ id: W2, ownLogin: true })];
+    await show(`/overview?watch=${W1}`);
+    await screen.findByRole("button", { name: "No longer allow" });
+    expect(screen.queryByText(/did not accept/)).toBeNull();
   });
 
   it("are not looked at where only the old ones are shown", async () => {
@@ -926,9 +1318,34 @@ describe("my watches", () => {
     watches = [watch({ agent: { id: "a1", name: "Mia" }, agentFinds: false, newSince: NEW })];
     await show(`/overview?watch=${W1}`);
     expect(
-      await screen.findByText("The agent may not see this entry, so it is not started."),
+      await screen.findByText(
+        "The agent finds nothing on this that it may see, so it is not started.",
+      ),
     ).toBeInTheDocument();
     await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it.each([
+    ["en", "paused", "It starts nothing right now, because the agent is paused."],
+    [
+      "en",
+      "not_allowed",
+      "It starts nothing right now, because you may no longer have this agent started by itself.",
+    ],
+    ["de", "paused", "Gerade startet sie nichts, weil der Agent pausiert ist."],
+    [
+      "de",
+      "not_allowed",
+      "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst.",
+    ],
+  ] as const)("say why they start nothing right now (%s, %s)", async (lang, agentRests, text) => {
+    watches = [watch({ agent: { id: "a1", name: "Mia" }, agentFinds: true, agentRests })];
+    await show(`/overview?watch=${W1}`, lang);
+    const later =
+      lang === "en"
+        ? "What happens meanwhile is not caught up."
+        : "Was inzwischen passiert, wird nicht nachgeholt.";
+    expect(await screen.findByText(`${text} ${later}`)).toBeInTheDocument();
   });
 
   it("go on with older news, and say so when there are none", async () => {

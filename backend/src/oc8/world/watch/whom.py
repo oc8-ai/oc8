@@ -1,6 +1,7 @@
 """Which agents a watch of a member's may start: those they may start themselves and may set
-a trigger of, as at `api.v1.triggers`. It goes on while they are away and with the rights of
-the agent, so the right to start it once by hand is not enough."""
+a trigger of, as at `api.v1.triggers`, as long as they may look at the map. It goes on while
+they are away and with the rights of the agent, so the right to start it once by hand is not
+enough."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from oc8 import models as m
 from oc8.agents.pause import is_paused
 from oc8.agents.repo import RunReach, agent_runnable_in, start_reach
 from oc8.authz.authority import Authority, authority_for_member
-from oc8.authz.permissions import MANAGE, TRIGGER, perm
+from oc8.authz.permissions import MANAGE, TRIGGER, VIEW, WORLD, perm
 from oc8.authz.scope import DepartmentScope, holds_in_department, scope_for_member
 
 Rests = Literal["not_allowed", "paused"]
@@ -34,6 +35,7 @@ class Starter:
         """None: a watch of theirs may start it now."""
         may = (
             not agent.is_tenant_assistant
+            and perm(WORLD, VIEW) in self.authority.tenant_wide
             and agent_runnable_in(self.reach, agent)
             and holds_in_department(
                 self.authority, self.scope, perm(TRIGGER, MANAGE), agent.department_id
