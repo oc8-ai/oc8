@@ -21,6 +21,7 @@ from oc8.copilot.profile import offboard_member
 from oc8.data_rights.asker import AUTOMATIC
 from oc8.data_rights.touched import run_entries, told_from_outside
 from oc8.db.session import bind_member, bind_watch_matcher
+from oc8.modelrouter.subscription_guard import SUBSCRIPTION_CREDENTIAL_TYPE
 from oc8.runtime.intake import enqueue_run
 from oc8.triggers.scheduler import fire_trigger
 from oc8.world.given import THING_KEY, given_text
@@ -766,6 +767,43 @@ async def test_a_paused_agent_is_not_started_and_catches_nothing_up(o: Org) -> N
     await telling.tick(o.tenant)
     assert await _runs(o) == [] and await _hits(o) == []
     assert [one["state"] for one in await _mine(o)] == ["on"]
+
+
+async def _signs_in_by_hand(o: Org, agent: m.Agent, *, as_fallback: bool = False) -> None:
+    """The agent's model gets a personal subscription."""
+    async with o.db() as db:
+        login = m.Credential(
+            tenant_id=o.tenant,
+            name="personal",
+            credential_type=SUBSCRIPTION_CREDENTIAL_TYPE,
+        )
+        db.add(login)
+        await db.flush()
+        of = {"tenant_id": o.tenant, "provider": "openai_chatgpt", "model": "gpt-5"}
+        model = m.ModelConfig(credential_id=login.id, **of)
+        db.add(model)
+        await db.flush()
+        if as_fallback:
+            model = m.ModelConfig(fallbacks=["junk", str(model.id)], **of)
+            db.add(model)
+            await db.flush()
+        (await db.get_one(m.Agent, agent.id)).model_config_id = model.id
+
+
+@pytest.mark.parametrize("as_fallback", [False, True])
+async def test_a_model_for_what_a_person_starts_lets_it_rest(o: Org, as_fallback: bool) -> None:
+    chart = await _chart(o)
+    await _made(o, o.nora)
+    await _signs_in_by_hand(o, o.nora, as_fallback=as_fallback)
+    await _happens(chart)
+    await _looks(o)
+    assert await _runs(o) == [] and await _hits(o) == []
+    assert [one["agentRests"] for one in await _mine(o)] == ["only_by_hand"]
+    listed = (await o.get("adam", "/agents/startable")).json()
+    assert {one["name"]: one["byWatch"] for one in listed} == {"Nora": False, "Finn": True}
+    body = {"listKind": "ticket", "events": [NEW], "agentId": str(o.nora.id), "task": TASK}
+    refused = await o.post("adam", "/world/watches", body, status=422)
+    assert refused.json() == {"detail": {"code": "agent_not_by_itself"}}
 
 
 async def test_its_owner_sees_that_the_agent_is_paused(o: Org) -> None:

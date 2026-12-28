@@ -4298,9 +4298,10 @@ class WorldWatchDTO(CamelModel):
     agent: NamedDTO | None
     #: False: the agent may see nothing at this entry, so it is not started. None: none is.
     agent_finds: bool | None = None
-    #: Why nothing starts it now: their right to set its triggers or to start it is gone, or
-    #: it is paused. What happens meanwhile is not caught up.
-    agent_rests: Literal["not_allowed", "paused"] | None = None
+    #: Why nothing starts it now: their right to set its triggers or to start it is gone, its
+    #: model may serve only what a person starts, or it is paused. What happens meanwhile is
+    #: not caught up.
+    agent_rests: Literal["not_allowed", "only_by_hand", "paused"] | None = None
 
 
 class WorldWatchCreateDTO(CamelModel):
