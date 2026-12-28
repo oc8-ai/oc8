@@ -17,8 +17,19 @@ from oc8.agent.engine import RunResult
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.preamble import build_run_preamble
 from oc8.authz.pdp import Decision, Effect
+from oc8.collab.flow_context import TRIGGER_ID_KEY
 from oc8.data_rights.asker import resolve_asker
-from oc8.data_rights.touched import CONFIDENTIAL_KNOWLEDGE, SAYS_KNOWLEDGE_KEY, run_entries
+from oc8.data_rights.touched import (
+    CONFIDENTIAL_KNOWLEDGE,
+    FLOW_AREAS_KEY,
+    SAYS_KNOWLEDGE_KEY,
+    Mark,
+    entries_of,
+    flow_mark,
+    run_entries,
+    with_colleagues_words,
+    with_private_words,
+)
 from oc8.knowledge.connectors.base import RawDocument
 from oc8.knowledge.ingest import ingest_raw_document
 from oc8.knowledge.vector_indexes.base import VectorHit
@@ -374,11 +385,107 @@ async def test_a_turn_from_before_the_upgrade_may_have_read_it(
     await world.knows(source="confidential" if there_is_some else "internal")
     await world.turn()
     async with world.app_session(world.tenant) as db:
-        await db.execute(
-            text("UPDATE agent_run SET context = context - :key"), {"key": SAYS_KNOWLEDGE_KEY}
-        )
+        await _forget_what_was_read(db)
     await world.turn(run_id=await world.next_turn())
     assert len(world.said) == 2 and world.withheld() is there_is_some
+
+
+async def _forget_what_was_read(db: Any) -> None:
+    """The runs so far are from before the upgrade."""
+    await db.execute(
+        text("UPDATE agent_run SET context = context - :key"), {"key": SAYS_KNOWLEDGE_KEY}
+    )
+
+
+async def test_a_note_that_replaces_an_older_one_keeps_what_that_may_hold(world: _Known) -> None:
+    await world.open()
+    await world.knows(source="confidential")
+    async with world.app_session(world.tenant) as db:
+        agent = await db.get_one(m.Agent, world.agent)
+        note = {"tenant_id": world.tenant, "agent": agent, "tier": "agent"}
+        old = await write_memory(db, **note, content="Carl owes 4,200.", source_run_id=world.run)
+        await _forget_what_was_read(db)
+        later = await RunRepository(db).create(
+            tenant_id=world.tenant, agent_id=agent.id, source="manual", context={"task": "x"}
+        )
+        new = await write_memory(
+            db, **note, content="Carl owes 4,300.", source_run_id=later.id, replaces=old
+        )
+        alone = await write_memory(db, **note, content="It rains.", source_run_id=later.id)
+    assert CONFIDENTIAL_KNOWLEDGE in entries_of(new.record_metadata)
+    assert CONFIDENTIAL_KNOWLEDGE not in entries_of(alone.record_metadata)
+
+
+@pytest.mark.parametrize(
+    ("origin", "unknown"), [("agent", True), ("learned", True), ("manual", False)]
+)
+@pytest.mark.parametrize("replaced", [False, True], ids=["recalled", "replaced"])
+async def test_a_note_of_no_known_run_may_hold_it_unless_a_person_wrote_it(
+    world: _Known, origin: str, unknown: bool, replaced: bool
+) -> None:
+    await world.open()
+    await world.knows(source="confidential")
+    async with world.app_session(world.tenant) as db:
+        agent = await db.get_one(m.Agent, world.agent)
+        run = await db.get_one(m.AgentRun, world.run)
+        note = {"tenant_id": world.tenant, "agent": agent, "tier": "agent"}
+        old = await write_memory(db, **note, content="Carl owes 4,200.", origin=origin)
+        if replaced:
+            new = await write_memory(
+                db, **note, content="Carl owes 4,300.", source_run_id=run.id, replaces=old
+            )
+            held = entries_of(new.record_metadata)
+        else:
+            await retrieve_context(
+                db,
+                agent=agent,
+                tenant_id=world.tenant,
+                frame={},
+                query_text="Carl",
+                asker=await resolve_asker(db, run),
+                run=run,
+            )
+            held = entries_of(run.context)
+    assert (CONFIDENTIAL_KNOWLEDGE in held) is unknown
+
+
+async def test_a_flow_an_event_began_before_the_upgrade_may_hold_it(world: _Known) -> None:
+    await world.open()
+    await world.knows(source="confidential")
+
+    def begun(stored: dict[str, Any]) -> m.FlowRun:
+        context = {TRIGGER_ID_KEY: str(uuid.uuid4()), FLOW_AREAS_KEY: stored}
+        return m.FlowRun(tenant_id=world.tenant, context=context)
+
+    now = Mark().stored()
+    before = {key: value for key, value in now.items() if key != SAYS_KNOWLEDGE_KEY}
+    async with world.app_session(world.tenant) as db:
+        for stored, unknown in (
+            (now, False),
+            (before, True),
+            # What a person says later does not tell what the event held.
+            (with_colleagues_words(before), True),
+            (with_private_words(before), True),
+            (with_colleagues_words(now), False),
+            (with_private_words(now), False),
+        ):
+            entries = (await flow_mark(db, begun(stored))).entries
+            assert (CONFIDENTIAL_KNOWLEDGE in entries) is unknown, stored
+        by_hand = m.FlowRun(tenant_id=world.tenant, context={})
+        assert not (await flow_mark(db, by_hand)).entries
+
+
+async def test_a_passage_keeps_its_class_when_its_source_is_labelled_lower(
+    world: _Known,
+) -> None:
+    """The labels are copied into each passage, and stay there."""
+    await world.open()
+    await world.knows(source="confidential")
+    async with world.app_session(world.tenant) as db:
+        (await db.scalars(select(m.DataSource))).one().classification = "internal"
+        await db.flush()
+        await _forget_what_was_read(db)
+        assert CONFIDENTIAL_KNOWLEDGE in await run_entries(db, [world.run])
 
 
 async def test_who_sees_the_run_is_not_changed_by_it(world: _Known) -> None:
