@@ -22,13 +22,22 @@ one organisation: it sees watches, and sees and adds hits. `app.world_watching` 
 one transaction (`db.session.bind_watch_matcher`). It is missing or empty otherwise, which
 is not 'on'. Either policy is enough, and each asks for the organisation.
 
-`world_event` comes last: adding the column locks it for all, until the index is built.
+Of the changes to tables, `world_event` comes last: adding the column locks it for all, until
+the index is built.
+
+After them, in transactions of their own: what an agent kept of a colleague's words the map
+told it, before runs were marked for that (`oc8.data_rights.touched.COLLEAGUES`). It must not
+be told to strangers either. Which runs looked at the map is known, by the audit or by what a
+run was started from, but not what they were told: all of them get the entry, and so do the
+memories, lessons and files made in them. A few rows at a time, as in 0189, and what has the
+entry already is not written again. A run that somebody holds is tried again for a while and
+then left; what it kept is marked all the same.
 
 No statistics on the tenant, as for the tables of the map (0195).
 
 A downgrade drops the tables, and deletes the triggers on `core/world.changed`: the version
 before would list them, and with them what somebody watches, and never start them. Shared
-notes stay.
+notes stay, and so do the entries: without one, a stranger could be told.
 
 Revision ID: 0201
 Revises: 0200
@@ -36,14 +45,26 @@ Revises: 0200
 
 from __future__ import annotations
 
+import json
+import logging
+import time
+import uuid
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0201"
 down_revision: str | None = "0200"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+_COLLEAGUES = "oc8/directory:people"
+_BATCH = 100
+#: How long rows that somebody holds are waited for, in seconds.
+_PATIENCE = 60.0
+
+log = logging.getLogger("alembic.runtime.migration")
 
 #: Parents first.
 _TABLES = {
@@ -149,6 +170,79 @@ _POLICIES = {
 }
 
 
+#: Only a run a person starts can be started from a thing (`oc8.world.given`).
+_TOLD_BY_THE_MAP = """
+    SELECT r.id FROM agent_run r
+    JOIN (SELECT DISTINCT resource->>'run_id' AS run_id FROM audit_event
+          WHERE category = 'tool_action' AND action = 'world.read') a ON a.run_id = r.id::text
+    UNION
+    SELECT id FROM agent_run WHERE source = 'manual' AND context->>'thing_given' = 'given'
+"""
+#: One put in other words says which it was before (`oc8.learning.proposals`).
+_MEMORIES = """
+    WITH RECURSIVE kept AS (
+        SELECT id FROM memory_record WHERE source_run_id = ANY(:runs)
+        UNION
+        SELECT n.id FROM memory_record n
+        JOIN kept ON n.metadata->>'previous_record_id' = kept.id::text
+    ) SELECT id FROM kept
+"""
+_FILES = "SELECT id FROM file_attachment WHERE owner_type = 'agent_run' AND owner_id = ANY(:runs)"
+
+
+def _mark_what_was_kept() -> None:
+    """Ends the transaction: a run may be held for long, and nobody waits for the tables."""
+    with op.get_context().autocommit_block():
+        op.execute("SET statement_timeout = 0")
+        try:
+            _mark_told_by_the_map()
+        finally:
+            op.execute("RESET statement_timeout")
+
+
+def _mark_told_by_the_map() -> None:
+    bind = op.get_bind()
+    runs = list(bind.execute(sa.text(_TOLD_BY_THE_MAP)).scalars())
+    # The runs first: what one keeps from then on has the entry of itself.
+    _add_entry("agent_run", "context", runs, seen="coalesce(data_mark, context)")
+    for table, column, query in (
+        ("memory_record", "metadata", _MEMORIES),
+        ("file_attachment", "data_rights", _FILES),
+    ):
+        made = list(bind.execute(sa.text(query), {"runs": runs}).scalars())
+        _add_entry(table, column, made, seen=column)
+
+
+def _add_entry(table: str, column: str, ids: list[uuid.UUID], *, seen: str) -> None:
+    """`seen`: where a row is asked whether it has the entry."""
+    bind = op.get_bind()
+    mark = json.dumps({"data_areas": [_COLLEAGUES]})
+    lacks = f"id = ANY(:ids) AND NOT coalesce({seen}, '{{}}') @> :mark"
+    without = sa.text(f"SELECT id FROM {table} WHERE {lacks}")
+    add = sa.text(f"""
+        UPDATE {table} SET {column} = coalesce({column}, '{{}}') || jsonb_build_object(
+            'data_areas', (
+                SELECT jsonb_agg(DISTINCT e COLLATE "C" ORDER BY e COLLATE "C")
+                FROM jsonb_array_elements_text(
+                    CASE WHEN jsonb_typeof({column}->'data_areas') = 'array'
+                    THEN {column}->'data_areas' ELSE '[]' END || to_jsonb(CAST(:entry AS text))
+                ) AS e))
+        WHERE id IN (SELECT id FROM {table} WHERE {lacks} FOR UPDATE SKIP LOCKED)
+    """)
+    until = time.monotonic() + _PATIENCE
+    while ids := list(bind.execute(without, {"ids": ids, "mark": mark}).scalars()):
+        done = 0
+        for start in range(0, len(ids), _BATCH):
+            some = {"ids": ids[start : start + _BATCH], "mark": mark, "entry": _COLLEAGUES}
+            done += bind.execute(add, some).rowcount
+        if done < len(ids):
+            if time.monotonic() > until:
+                held = len(ids) - done
+                log.warning("0201: %s rows of %s are held and get no mark", held, table)
+                return
+            time.sleep(1)
+
+
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("ALTER TABLE world_note ADD COLUMN IF NOT EXISTS shared_from text")
@@ -191,6 +285,7 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_world_event_stored ON world_event (tenant_id, stored_at, id)"
     )
+    _mark_what_was_kept()
 
 
 def downgrade() -> None:

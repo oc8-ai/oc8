@@ -42,6 +42,8 @@ def _module() -> Any:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # It commits, and has tests of its own (`test_migration_0201_told_by_the_map`).
+    module._mark_what_was_kept = lambda: None
     return module
 
 
