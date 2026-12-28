@@ -4289,6 +4289,26 @@ class WorldWatchCreateDTO(CamelModel):
         return self
 
 
+class WorldWatchEventChoiceDTO(CamelModel):
+    kind: str
+    what: list[EventCode]
+
+
+class WorldWatchLinkChoiceDTO(CamelModel):
+    kind: str
+    #: Its records can be open, as its system declares.
+    has_open: bool
+
+
+class WorldWatchChoicesDTO(CamelModel):
+    """What can be watched at a thing or on a list, of the kinds the person may see. Never
+    whether there is anything of these."""
+
+    events: list[WorldWatchEventChoiceDTO]
+    #: What can be linked, for a watch that holds only while something is.
+    links: list[WorldWatchLinkChoiceDTO]
+
+
 class WorldStateDTO(CamelModel):
     """What the menu and the empty page need. No system is asked for it."""
 
