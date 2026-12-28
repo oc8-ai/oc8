@@ -1189,9 +1189,13 @@ async def get_trigger(db: AsyncSession, *, trigger_id: uuid.UUID) -> Trigger | N
     """An agent's trigger. None for a Copilot follow-up (chat_session_id set):
     those belong to one member and are managed only through /copilot/followups;
     and None for a flow's trigger (`flow_id` set), which the flow's own
-    routes manage."""
+    routes manage; nor for a watch, which is its creator's (`triggers.world`)."""
+    from oc8.triggers.world import is_watch
+
     trigger = await db.get(Trigger, trigger_id)
     if trigger is None or trigger.chat_session_id is not None or trigger.flow_id is not None:
+        return None
+    if is_watch(trigger):
         return None
     return trigger
 
@@ -1210,13 +1214,16 @@ async def get_trigger_by_webhook_token(db: AsyncSession, *, token: str) -> Trigg
 
 async def list_triggers_for_agent(db: AsyncSession, *, agent_id: uuid.UUID) -> list[Trigger]:
     # Copilot follow-ups are a member's own and never listed here (get_trigger),
-    # nor is a flow's trigger listening through the agent: it is the flow's.
+    # nor is a flow's trigger listening through the agent: it is the flow's, nor a watch.
+    from oc8.triggers.world import not_a_watch
+
     result = await db.execute(
         select(Trigger)
         .where(
             Trigger.agent_id == agent_id,
             Trigger.chat_session_id.is_(None),
             Trigger.flow_id.is_(None),
+            not_a_watch(),
         )
         .order_by(Trigger.created_at, Trigger.id)
     )

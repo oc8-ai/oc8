@@ -4321,8 +4321,9 @@ class WorldWatchCreateDTO(CamelModel):
             raise ValueError("an agent is started with a task")
         if self.own_login and self.agent_id is not None:
             raise ValueError("an agent is never started by what the own login shows")
-        if self.name is not None and ("\0" in self.name or not self.name.strip()):
-            raise ValueError("a name has words")
+        for words in (self.name, self.task):
+            if words is not None and ("\0" in words or not words.strip()):
+                raise ValueError("a name and a task have words")
         return self
 
 
@@ -4564,9 +4565,7 @@ class DirectorySourceDTO(CamelModel):
     #: fewer than half of the people known before, and is not taken over unless an
     #: administrator says so. `failed`: it is tried again by itself. `not_enabled`: the
     #: capa that read it is switched off; the list stays as it was read last.
-    state: Literal[
-        "waiting", "reading", "ready", "needs_consent", "asks", "failed", "not_enabled"
-    ]
+    state: Literal["waiting", "reading", "ready", "needs_consent", "asks", "failed", "not_enabled"]
     #: The last one that was taken over.
     read_at: datetime | None
     people: int

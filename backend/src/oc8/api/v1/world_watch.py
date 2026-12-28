@@ -10,11 +10,14 @@ from typing import Annotated, Final
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, holds, require_permission, unguarded
 from oc8.api.v1.world import Cursor, Kind, Paged, nothing
 from oc8.api.v1.world import _question as question
 from oc8.authz.permissions import VIEW, WORLD, perm
-from oc8.data_rights.asker import subject_asker
+from oc8.copilot.agent_match import member_may_run_agent
+from oc8.data_rights.asker import Asker, subject_asker
+from oc8.modelrouter.subscription_guard import SubscriptionModelNotManualOnly
 from oc8.schemas.dto import (
     WorldHistoryDTO,
     WorldWatchChoicesDTO,
@@ -23,7 +26,7 @@ from oc8.schemas.dto import (
 )
 from oc8.schemas.requests import ChangeWorldWatchRequest
 from oc8.world import read
-from oc8.world.sight import WorldSight
+from oc8.world.sight import WorldSight, world_sight
 from oc8.world.watch import choices, store
 from oc8.world.watch.contract import WatchOn
 
@@ -75,22 +78,45 @@ async def add_watch(
     member_id = await _member(db, principal)
     if member_id is None:
         raise nothing()
+    agent = None
     if body.agent_id is not None:
-        raise _refused("agents_not_yet")
+        agent = await db.get(m.Agent, body.agent_id)
+        # By the role they have here: there is no token when it starts the agent.
+        if agent is None or not await member_may_run_agent(db, member_id=member_id, agent=agent):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "agent_not_found"})
     async with question(db, principal) as sight:
         offered, spot = await _offered(db, sight, body.ref_id, body.list_kind)
         if not _is_offered(body, offered, sight.can_be_open):
             raise _refused("not_offered")
+        if agent is not None and not await _is_without_own_login(db, sight, body, spot):
+            raise _refused("only_by_own_login")
+        on, card = _watch_on(body, spot), spot.card if spot is not None else None
+        tenant_id = principal.tenant_id
         try:
-            made = await store.add(
-                db,
-                _watch_on(body, spot),
-                spot.card if spot is not None else None,
-                tenant_id=principal.tenant_id,
-                member_id=member_id,
-                name=body.name,
-                own_login=body.own_login,
-            )
+            if agent is not None:
+                task = (body.task or "").strip()
+                made = await store.add_starting(
+                    db,
+                    on,
+                    card,
+                    tenant_id=tenant_id,
+                    member_id=member_id,
+                    name=body.name,
+                    agent=agent,
+                    task=task,
+                )
+            else:
+                made = await store.add(
+                    db,
+                    on,
+                    card,
+                    tenant_id=tenant_id,
+                    member_id=member_id,
+                    name=body.name,
+                    own_login=body.own_login,
+                )
+        except SubscriptionModelNotManualOnly:
+            raise _refused("agent_not_by_itself") from None
         except store.TooMany:
             raise HTTPException(status.HTTP_409_CONFLICT, {"code": "too_many_watches"}) from None
     return WorldWatchDTO.model_validate(made)
@@ -154,6 +180,19 @@ async def _offered(
     if spot is None:
         raise nothing(sight.silent)
     return await choices.at_thing(db, sight, spot.ref), spot
+
+
+async def _is_without_own_login(
+    db: AsyncSession, sight: WorldSight, body: WorldWatchCreateDTO, spot: read.Spot | None
+) -> bool:
+    """Whether they see it as well while they are away: an agent is never started by what
+    only their own login shows."""
+    if spot is not None:
+        return bool(await read.seen_without_asking(db, sight, {spot.ref.id}))
+    away = await world_sight(
+        db, asker=Asker("person", sight.member_id), agent=None, own_login=False
+    )
+    return body.list_kind in away.shows
 
 
 def _is_offered(

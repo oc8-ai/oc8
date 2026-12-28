@@ -33,18 +33,20 @@ Answer = SeenRef | Literal["no", "unknown"]
 
 
 async def sight_while_away(
-    db: AsyncSession, member_id: uuid.UUID, *, own_login: bool
+    db: AsyncSession, member_id: uuid.UUID, *, own_login: bool, by_token: bool = True
 ) -> WorldSight | None:
     """What the member sees of the map while they are not there. `own_login`: they said of
     the watch that theirs may be used. None: they left, or may not look at the map.
 
     Their role is the one their last sign-in had. That is good enough for a notice that says
     nothing of what is new, as for all other notices: the news are asked about again when
-    they open them. It is not good enough to start an agent."""
+    they open them. Not good enough to start an agent: `by_token` false."""
     member = await live_member(db, member_id)
     if member is None:
         return None
-    authority = await authority_for_member(db, member, token_role=member.last_token_role)
+    authority = await authority_for_member(
+        db, member, token_role=member.last_token_role if by_token else None
+    )
     if perm(WORLD, VIEW) not in authority.tenant_wide:
         return None
     return await world_sight(db, asker=Asker("person", member_id), agent=None, own_login=own_login)
@@ -59,9 +61,9 @@ async def may_know(
     """For each hit, of its watch and the id of its event. `ons`: all watches that are asked
     about, also those without a hit: how often a system is asked hangs on them alone.
     `sight`: of the member who asks themselves, or `sight_while_away`; it says who they are
-    and whether their own login is asked. One question for all: `db` must not have written
-    anything."""
-    if sight.member_id is None:
+    and whether their own login is asked. Or of an agent whose work nobody asked for. One
+    question for all: `db` must not have written anything."""
+    if sight.member_id is None and sight.department_id is None:
         return ["no"] * len(hits)
     await looked(db, sight)
     readable = await read.readable_events(db, sight, {id_ for _, id_ in hits})

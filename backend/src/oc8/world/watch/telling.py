@@ -34,6 +34,7 @@ from oc8.world.watch import store
 from oc8.world.watch.contract import WatchOn
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
 from oc8.world.watch.run import go_round
+from oc8.world.watch.starting import forget_started, start_agents
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +95,8 @@ class _Look:
 
 async def tick(tenant_id: uuid.UUID, stop: asyncio.Event | None = None) -> None:
     """Tell the members of the organisation what waits, for no longer than `MOST_S`. First
-    all that needs no login of their own: no system can hold that up."""
+    all that needs no login of their own: no system can hold that up. Before that agents are
+    started, which asks no system either."""
     late = time.monotonic() + MOST_S
     await _forget_old(tenant_id)
     async with tenant_session(tenant_id) as db:
@@ -103,6 +105,7 @@ async def tick(tenant_id: uuid.UUID, stop: asyncio.Event | None = None) -> None:
     def is_over() -> bool:
         return time.monotonic() >= late or (stop is not None and stop.is_set())
 
+    await start_agents(tenant_id, lambda: time.monotonic() >= late - MOST_S / 2 or is_over())
     members = await _who_waits(look)
     while members:
         more = []
@@ -434,6 +437,7 @@ async def _forget_old(tenant_id: uuid.UUID) -> None:
             of = all_.where(hit.member_id == member_id).subquery()
             gone = select(of.c.id).where(or_(of.c.nth > store.MOST_TOLD, of.c.is_old))
             await db.execute(delete(hit).where(hit.id.in_(gone)))
+    await forget_started(tenant_id)
     _cleaned[tenant_id] = now
 
 
