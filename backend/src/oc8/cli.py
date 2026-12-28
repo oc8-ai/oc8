@@ -267,6 +267,7 @@ def main() -> None:
         from oc8.world.own.sync import run_own_sync
         from oc8.world.sync import run_world_sync
         from oc8.world.watch.run import run_watch_matcher
+        from oc8.world.watch.telling import run_watch_teller
 
         async def _schedule() -> None:
             # Polled event sources, the map, members' own feeds, the company's
@@ -279,6 +280,7 @@ def main() -> None:
                 asyncio.create_task(run_own_sync(stop)),
                 asyncio.create_task(run_directory_sync(stop)),
                 asyncio.create_task(run_watch_matcher(stop)),
+                asyncio.create_task(run_watch_teller(stop)),
             ]
             try:
                 await run_scheduler()

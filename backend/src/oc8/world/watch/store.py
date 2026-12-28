@@ -93,7 +93,7 @@ async def listed(
     if not rows:
         return []
     unread = await _unread(db, tenant_id, member_id)
-    ons = {one.id: _on(one) for one in rows}
+    ons = {one.id: watched(one) for one in rows}
     cards: dict[Name, read.Card] = {}
     if sight is not None:
         names = {on.record_ref for on in ons.values() if on.record_ref is not None}
@@ -249,13 +249,13 @@ async def news(
     await bind_member(db, None)
     if watch is None:
         return None
-    on = _on(watch)
+    on = watched(watch)
     answers = await may_know(db, sight, [(on, id_) for id_ in ids])
     seen = {id_: ref for id_, ref in zip(ids, answers, strict=True) if isinstance(ref, SeenRef)}
     return await read.happened(db, sight, seen, after=after)
 
 
-def _on(row: m.WorldWatch) -> WatchOn:
+def watched(row: m.WorldWatch) -> WatchOn:
     return WatchOn.parse({column.key: getattr(row, column.key) for column in row.__table__.columns})
 
 
@@ -288,4 +288,5 @@ __all__ = [
     "listed",
     "news",
     "no_own_login",
+    "watched",
 ]

@@ -14,7 +14,7 @@ import logging
 import random
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Final
 
 from sqlalchemy import ARRAY, Uuid, exists, func, literal, or_, select
@@ -155,7 +155,7 @@ async def run_watch_matcher(stop: asyncio.Event) -> None:
             _nudged.clear()
             wake.clear()
             try:
-                await _look(running, some, stop)
+                await go_round(running, some, stop, tick)
             except Exception as exc:
                 logger.error("watches: looking for organisations failed: %s", type(exc).__name__)
             woken = asyncio.create_task(wake.wait())
@@ -172,10 +172,14 @@ async def run_watch_matcher(stop: asyncio.Event) -> None:
             await asyncio.gather(*running.values(), return_exceptions=True)
 
 
-async def _look(
-    running: dict[uuid.UUID, asyncio.Task[None]], some: set[uuid.UUID] | None, stop: asyncio.Event
+async def go_round(
+    running: dict[uuid.UUID, asyncio.Task[None]],
+    some: set[uuid.UUID] | None,
+    stop: asyncio.Event,
+    work: Callable[[uuid.UUID, asyncio.Event], Awaitable[None]],
 ) -> None:
-    """`some`: only these. None: all."""
+    """Have `work` done for the organisations, `AT_ONCE` of them at a time, but for those
+    in `running`. `some`: only these. None: all."""
     from oc8.triggers.scheduler import list_runnable_tenant_ids
 
     tenants = [id_ for id_ in await list_runnable_tenant_ids() if some is None or id_ in some]
@@ -189,7 +193,7 @@ async def _look(
             return
         if tenant_id in running:
             continue
-        running[tenant_id] = asyncio.create_task(_guarded(tenant_id, stop))
+        running[tenant_id] = asyncio.create_task(_guarded(tenant_id, stop, work))
         running[tenant_id].add_done_callback(_forget(running, tenant_id))
 
 
@@ -202,12 +206,16 @@ def _forget(
     return forget
 
 
-async def _guarded(tenant_id: uuid.UUID, stop: asyncio.Event) -> None:
+async def _guarded(
+    tenant_id: uuid.UUID,
+    stop: asyncio.Event,
+    work: Callable[[uuid.UUID, asyncio.Event], Awaitable[None]],
+) -> None:
     try:
-        await tick(tenant_id, stop)
+        await work(tenant_id, stop)
     except Exception as exc:
         # Only its type: the text of one may quote what somebody watches.
         logger.warning("watches: tenant %s failed: %s", tenant_id, type(exc).__name__)
 
 
-__all__ = ["nudge", "run_watch_matcher", "tick"]
+__all__ = ["go_round", "nudge", "run_watch_matcher", "tick"]
