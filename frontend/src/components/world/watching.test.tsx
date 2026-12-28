@@ -1375,6 +1375,17 @@ describe("my watches", () => {
     expect(await screen.findByText(`${text} ${later}`)).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", "Starts: an agent you can no longer see"],
+    ["de", "Startet: einen Agenten, den du nicht mehr sehen kannst"],
+  ] as const)("name no agent the person cannot see any more (%s)", async (lang, text) => {
+    watches = [watch({ agent: { id: "a1", name: null }, agentRests: "not_allowed" })];
+    await show(`/overview?watch=${W1}`, lang);
+    const line = await screen.findByText(/^(Starts|Startet):/);
+    expect(line).toHaveTextContent(text);
+    expect(within(line).queryByRole("link")).toBeNull();
+  });
+
   it("go on with older news, and say so when there are none", async () => {
     watches = [watch()];
     news = (path: string) =>

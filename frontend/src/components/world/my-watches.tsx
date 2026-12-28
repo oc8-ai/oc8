@@ -241,13 +241,17 @@ function Watch({
         {agent && (
           <p>
             {t("Starts:", "Startet:")}{" "}
-            <Link
-              to="/agents/$id"
-              params={{ id: agent.id }}
-              className="underline underline-offset-2 transition hover:text-foreground"
-            >
-              {agent.name}
-            </Link>
+            {agent.name === null ? (
+              t("an agent you can no longer see", "einen Agenten, den du nicht mehr sehen kannst")
+            ) : (
+              <Link
+                to="/agents/$id"
+                params={{ id: agent.id }}
+                className="underline underline-offset-2 transition hover:text-foreground"
+              >
+                {agent.name}
+              </Link>
+            )}
           </p>
         )}
         {isFound && watch.agentRests && <p>{restsText(watch.agentRests, t)}</p>}

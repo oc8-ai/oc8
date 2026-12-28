@@ -19,9 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agents.pause import is_paused
-from oc8.agents.repo import RunReach, agent_runnable_in, start_reach
-from oc8.authz.authority import Authority, authority_for_member
-from oc8.authz.permissions import MANAGE, TRIGGER, VIEW, WORLD, perm
+from oc8.agents.repo import RunReach, agent_runnable_in, start_reach, visible_agent
+from oc8.authz.authority import Authority, authority_for_member, tenant_wide_read
+from oc8.authz.permissions import AGENT, MANAGE, TRIGGER, VIEW, WORLD, perm
 from oc8.authz.scope import DepartmentScope, holds_in_department, scope_for_member
 from oc8.data_rights.asker import AUTOMATIC, Asker
 from oc8.ids import uuid_or_none
@@ -61,6 +61,17 @@ class Starter:
         if agent.model_config_id in self.by_hand:
             return "only_by_hand"
         return "paused" if is_paused(agent) else None
+
+    async def sees(self, db: AsyncSession, agent: m.Agent) -> bool:
+        """Whether the list of the agents shows it to them, if need be among the archived."""
+        found = await visible_agent(
+            db,
+            scope=self.scope,
+            tenant_wide=tenant_wide_read(self.authority, perm(AGENT, VIEW)),
+            agent_id=agent.id,
+            include_archived=True,
+        )
+        return found is not None
 
 
 async def starter(db: AsyncSession, member_id: uuid.UUID) -> Starter | None:

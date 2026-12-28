@@ -111,11 +111,15 @@ def _entry(one: store.Watch) -> dict[str, Any]:
         called=clean(one.name),
         state=one.state,
         news_since=one.new_since.isoformat(timespec="minutes") if one.new_since else None,
-        starts_agent=clean(one.agent.name) if one.agent is not None else None,
+        starts_agent=_agent(one.agent) if one.agent is not None else None,
         rests=one.agent_rests,
         by_own_login=one.own_login or None,
         own_login_refused=one.own_login_refused or None,
     )
+
+
+def _agent(one: store.Named) -> str | None:
+    return clean(one.name) if one.name is not None else "one they can no longer see"
 
 
 def _thing(card: read.Card) -> dict[str, Any]:

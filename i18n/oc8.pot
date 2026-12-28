@@ -1205,6 +1205,9 @@ msgstr ""
 msgid "An agent was created without its email trigger: pick its mailbox in the agent's tool settings, then add the trigger on the agent's page."
 msgstr ""
 
+msgid "an agent you can no longer see"
+msgstr ""
+
 msgid "An answer is sent as text only. Remove the attachments, or send them after answering."
 msgstr ""
 

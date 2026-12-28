@@ -4275,6 +4275,13 @@ class WorldWatchOnDTO(CamelModel):
     list_kind: str | None
 
 
+class WorldWatchAgentDTO(CamelModel):
+    """Without a `name` the list of the agents does not show it to the person any more."""
+
+    id: uuid.UUID
+    name: str | None
+
+
 class WorldWatchDTO(CamelModel):
     """What the person who asks watches. Nobody else is shown it."""
 
@@ -4295,8 +4302,9 @@ class WorldWatchDTO(CamelModel):
     #: Something they were told of and have not looked at yet, and since when.
     new_since: datetime | None
     #: Whom it starts. None: it tells them.
-    agent: NamedDTO | None
-    #: False: the agent may see nothing at this entry, so it is not started. None: none is.
+    agent: WorldWatchAgentDTO | None
+    #: False: the agent may see nothing at this entry, so it is not started. None: none is,
+    #: or the person may not start it.
     agent_finds: bool | None = None
     #: Why nothing starts it now: their right to set its triggers or to start it is gone, its
     #: model may serve only what a person starts, or it is paused. What happens meanwhile is

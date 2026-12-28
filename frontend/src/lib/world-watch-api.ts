@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
-import type { Named } from "@/lib/data-rights-api";
 import { notificationKeys, type NotificationPageDTO } from "@/lib/notifications-api";
 import {
   ANSWER,
@@ -49,10 +48,11 @@ export interface WorldWatch {
   state: "on" | "nothing_found" | "ended";
   /** Since when there is something they were told of and have not looked at. */
   newSince: string | null;
-  /** Whom it starts. null: it tells them. */
-  agent: Named | null;
+  /** Whom it starts. null: it tells them. Without a name: an agent the list of the agents
+   *  does not show them any more. */
+  agent: { id: string; name: string | null } | null;
   /** false: it starts an agent that may not see the entry, or what happened last. null: it
-   *  starts none. */
+   *  starts none, or one they may not start. */
   agentFinds: boolean | null;
   /** Why it starts nothing now. What happens meanwhile is not caught up. */
   agentRests: "not_allowed" | "only_by_hand" | "paused" | null;

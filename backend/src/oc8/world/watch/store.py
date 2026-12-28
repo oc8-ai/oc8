@@ -64,7 +64,8 @@ class Link:
 @dataclass(frozen=True, slots=True)
 class Named:
     id: uuid.UUID
-    name: str
+    #: None: the list of the agents does not show it to the member any more.
+    name: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +91,8 @@ class Watch:
     new_since: dt.datetime | None
     #: Whom it starts: such a watch is a trigger. None: it tells its member.
     agent: Named | None = None
-    #: False: the agent may not see what happened last, or the entry at all.
+    #: False: the agent may not see what happened last, or the entry at all. None also where
+    #: the member may not start it: what it sees is not theirs to know then.
     agent_finds: bool | None = None
     #: Why nothing starts it now.
     agent_rests: Rests | None = None
@@ -140,9 +142,13 @@ async def listed(
         refused = sight is not None and is_login_refused(sight, on)
         starts = agents.get(one.id)
         seen = _told(one, on, record, state, refused, unread.get(one.id), starts)
-        if starts is not None and not ended:
+        if starts is not None:
             rests = who.why_not(starts) if who is not None else "not_allowed"
-            seen = replace(seen, agent_rests=rests)
+            if rests == "not_allowed":
+                seen = replace(seen, agent_finds=None)
+                if who is None or not await who.sees(db, starts):
+                    seen = replace(seen, agent=Named(starts.id, None))
+            seen = replace(seen, agent_rests=None if ended else rests)
         told.append(seen)
     return told
 

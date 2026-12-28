@@ -35,6 +35,7 @@ from oc8.world.watch import arrivals, starting, store, telling
 from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
 from oc8.world.watch.whom import sight_of_run, why_not
+from tests.data_rights.interrogation.directory import has_role
 from tests.data_rights.interrogation.fakes import sent_text
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.trying import world  # noqa: F401
@@ -1199,6 +1200,27 @@ async def test_its_owner_sees_that_the_agent_is_paused(o: Org) -> None:
     # Whoever may not start it is not told how it is.
     await _is(o, "adam", "operator")
     assert [one["agentRests"] for one in await _mine(o)] == ["not_allowed"]
+
+
+@pytest.mark.parametrize("has_seat", [True, False])
+async def test_who_may_not_start_the_agent_learns_no_more_of_it(o: Org, has_seat: bool) -> None:
+    """Not whether it sees the entry, and what it is called now only where the list of the
+    agents says it too."""
+    await _chart(o, "contacts", "sales")
+    order = {"kind": "order", "what": "created"}
+    made = await _made(o, o.finn, listKind="order", events=[order])
+    assert made["agentFinds"] is False
+    await has_role(o, "adam", "world:view", "agent:view")
+    if has_seat:
+        async with o.db() as db:
+            seat = {"member_id": o.people["adam"], "department_id": o.finance}
+            db.add(m.OrgMemberDepartment(tenant_id=o.tenant, seat_role="dept_viewer", **seat))
+    await _change(o, m.Agent, o.finn.id, name="Finn II")
+    [one] = await _mine(o)
+    assert (one["agentRests"], one["agentFinds"]) == ("not_allowed", None)
+    listed = [agent["name"] for agent in (await o.get("adam", "/agents")).json()["items"]]
+    assert ("Finn II" in listed) is has_seat
+    assert one["agent"] == {"id": str(o.finn.id), "name": "Finn II" if has_seat else None}
 
 
 async def test_a_deleted_agent_ends_it(o: Org) -> None:
