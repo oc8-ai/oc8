@@ -8,7 +8,7 @@ import datetime as dt
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import delete, func, select, update
@@ -39,7 +39,6 @@ KINDS = ("appointment", "mail", "chat")
 WORDS = "They want to cancel"
 SUBJECT = "Kündigung Vertrag 4711"
 SENDER = "eva@solar21.example"
-_NOT_PERSONS: tuple[PrincipalKind, ...] = ("agent", "plugin")
 REFUSED = (422, {"detail": {"code": "no_own_source"}})
 
 
@@ -469,18 +468,6 @@ async def test_nobody_elses_is_in_it(chart: Chart) -> None:
     for who, role in ((BEN, "org_admin"), ("nobody@acme.test", "org_admin")):
         got = await _call(chart, "GET", "/notes/mine", who, role, params=named)
         assert (got.status_code, got.json()) == (200, nothing)
-    for kind in _NOT_PERSONS:
-        token = get_identity_provider().mint(
-            tenant_id=chart.acme.tenant,
-            subject=ANNA,
-            role="org_admin",
-            kind=kind,
-            scopes=["world:view"],
-        )
-        async with api() as client:
-            sent = {"Authorization": f"Bearer {token}"}
-            got = await client.get("/api/v1/world/notes/mine", headers=sent)
-        assert got.status_code == 403 and WORDS not in got.text
 
 
 async def test_a_key_for_the_outside_opens_it_not(chart: Chart) -> None:
@@ -540,3 +527,74 @@ async def test_the_list_goes_on_page_by_page(chart: Chart, monkeypatch: pytest.M
     first = (await _mine(chart))["cursor"]
     got = await _asked(chart, "GET", "/notes/mine", BEN, params={"cursor": first})
     assert (got.status_code, got.json()["detail"]["code"]) == (422, "bad_cursor")
+
+
+# -------------------------------------------------- one's own words need no right to the map
+
+
+async def _loses_the_right(chart: Chart, member_id: uuid.UUID) -> None:
+    role = m.Role(tenant_id=chart.acme.tenant, name="No overview", builtin=False)
+    await chart.add(role)
+    await chart.acme.change(m.OrgMember, member_id, role_id=role.id)
+
+
+async def test_without_the_right_to_the_overview_they_take_back_what_they_wrote(
+    chart: Chart,
+) -> None:
+    firm = await chart.ref("Solar21")
+    anna, _ = await _with_a_mail(chart)
+    await chart.person("ben", "contacts")
+    shared = (await _share(chart, firm)).json()["id"]
+    plain = (await _share(chart, firm, None, text="an ordinary note")).json()["id"]
+    bens = (await _share(chart, firm, None, who=BEN)).json()["id"]
+    await _loses_the_right(chart, anna)
+    assert (await _asked(chart, "GET", f"/things/{firm}", ANNA)).status_code == 403
+    assert (await _share(chart, firm, text="more")).status_code == 403
+    # Of the record there is nothing, though a release would show it.
+    [told] = (await _mine(chart))["notes"]
+    assert (told["id"], told["text"], told["thing"]) == (shared, WORDS, None)
+    assert "Solar21" not in json.dumps(told)
+    refused = [
+        await _asked(chart, "DELETE", f"/notes/{one}", ANNA) for one in (bens, str(uuid.uuid4()))
+    ]
+    assert {(one.status_code, one.text) for one in refused} == {
+        (404, '{"detail":{"code":"nothing_to_see"}}')
+    }
+    for one in (shared, plain):
+        assert (await _asked(chart, "DELETE", f"/notes/{one}", ANNA)).status_code == 204
+    assert [str(one.id) for one in await _stored(chart)] == [bens]
+
+
+async def test_no_token_but_a_persons_takes_back(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    await _with_a_mail(chart)
+    note_id = (await _share(chart, firm)).json()["id"]
+    for kind, status in (("agent", 403), ("plugin", 404)):
+        for method, path in (("GET", "mine"), ("DELETE", note_id)):
+            token = get_identity_provider().mint(
+                tenant_id=chart.acme.tenant,
+                subject=ANNA,
+                role="org_admin",
+                kind=cast(PrincipalKind, kind),
+                scopes=["world:view"],
+            )
+            async with api() as client:
+                got = await client.request(
+                    method,
+                    f"/api/v1/world/notes/{path}",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+            assert got.status_code == status and WORDS not in got.text, (kind, method)
+    assert len(await _stored(chart)) == 1
+
+
+async def test_who_was_removed_reaches_neither(chart: Chart) -> None:
+    firm = await chart.ref("Solar21")
+    anna, _ = await _with_a_mail(chart)
+    note_id = (await _share(chart, firm)).json()["id"]
+    await chart.acme.change(m.OrgMember, anna, deleted_at=dt.datetime.now(dt.UTC))
+    # Their session may still be valid.
+    assert await _mine(chart) == {"notes": [], "cursor": None}
+    gone = await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)
+    assert (gone.status_code, gone.json()) == (404, {"detail": {"code": "nothing_to_see"}})
+    assert len(await _stored(chart)) == 1

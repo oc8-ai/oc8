@@ -1896,11 +1896,11 @@ async def test_the_right_alone_shows_nothing(chart: Chart) -> None:
         "/things/{ref_id}/history": ({}, None),
         "/things/{ref_id}/queries": ({}, None),
     }
-    # `/state` is open to all, as it also tells of what is their own.
+    # Two are open to all, as they also tell of what is their own.
     routes: list[Any] = [
         r
         for r in router.routes
-        if r.dependencies == _VIEW or r.path == "/world/state"  # type: ignore[attr-defined]
+        if r.dependencies == _VIEW or r.path in ("/world/state", "/world/notes/mine")  # type: ignore[attr-defined]
     ]
     reading = {r.path.removeprefix("/world") for r in routes if "GET" in r.methods}
     assert reading == asked.keys()

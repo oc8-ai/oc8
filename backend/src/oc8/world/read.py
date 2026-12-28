@@ -739,17 +739,20 @@ async def note(
 
 
 async def shared_notes(
-    db: AsyncSession, sight: WorldSight, *, after: Place | None = None
+    db: AsyncSession, sight: WorldSight, *, after: Place | None = None, with_map: bool = True
 ) -> SharedNotes:
     """What the asker shared out of their own. Of a note whose record is hidden or gone
-    only that it has none: the words are theirs, the record is not."""
-    await looked(db, sight)
+    only that it has none: the words are theirs, the record is not. `with_map`: off, they
+    are told as if the map had nothing."""
     rows = await notes.own_shared(db, sight, after=after, limit=MOST_NOTES + 1)
     page = rows[:MOST_NOTES]
-    refs = await _refs_named(db, sight, [notes.record_of(one) for one in page])
-    seen = await visible_refs(db, sight, [ref.id for ref in refs])
-    # Two connections may read one record.
-    at = {_named(sight, seen[ref.id]): seen[ref.id] for ref in reversed(refs) if ref.id in seen}
+    at: dict[Name, SeenRef] = {}
+    if with_map:
+        await looked(db, sight)
+        refs = await _refs_named(db, sight, [notes.record_of(one) for one in page])
+        seen = await visible_refs(db, sight, [ref.id for ref in refs])
+        # Two connections may read one record.
+        at = {_named(sight, seen[ref.id]): seen[ref.id] for ref in reversed(refs) if ref.id in seen}
     told = [
         SharedNote(
             id=one.id,

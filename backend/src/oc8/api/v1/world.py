@@ -98,6 +98,8 @@ from oc8.world.ways import Nothing, offered, run_query, system_map
 router = APIRouter(prefix="/world")
 _MANAGE = [Depends(require_permission(perm(WORLD, MANAGE)))]
 _VIEW = [Depends(require_permission(perm(WORLD, VIEW)))]
+#: What somebody wrote stays theirs to take back, whatever they may see by now.
+_OWN_WORDS = [Depends(unguarded("one's own notes; anything else needs `world:view`, asked inside"))]
 #: The heads of departments too, whether by role or by seat.
 _CORRECT = [Depends(require_permission_or_heading(WORLD_CORRECT))]
 
@@ -486,32 +488,41 @@ async def write_note(
         return _note(await read.as_note(db, sight, made, at))
 
 
-@router.get("/notes/mine", response_model=WorldSharedNotesDTO, dependencies=_VIEW)
+@router.get("/notes/mine", response_model=WorldSharedNotesDTO, dependencies=_OWN_WORDS)
 async def list_shared_notes(
-    db: DbSession, principal: CurrentPrincipal, cursor: Cursor = None
+    request: Request, db: DbSession, principal: CurrentPrincipal, cursor: Cursor = None
 ) -> WorldSharedNotesDTO:
     """What the signed-in person shared out of their own appointments, mails and chats. No
-    route tells it of anybody else."""
+    route tells it of anybody else. Without `world:view` it names no record."""
+    if principal.kind != "operator":
+        raise nothing()
+    with_map = await holds(request, db, principal, perm(WORLD, VIEW))
     paged = Paged(principal, "shared")
     after = paged.after(cursor)
     async with _question(db, principal) as sight:
         if sight.member_id is None:
             return WorldSharedNotesDTO(notes=[])
-        found = await read.shared_notes(db, sight, after=after)
+        found = await read.shared_notes(db, sight, after=after, with_map=with_map)
     return WorldSharedNotesDTO(
         notes=[WorldSharedNoteDTO.model_validate(one) for one in found.notes],
         cursor=paged.cursor(found.next),
     )
 
 
-@router.delete("/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_VIEW)
+@router.delete("/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_OWN_WORDS)
 async def remove_note(
     note_id: uuid.UUID, request: Request, db: DbSession, principal: CurrentPrincipal
 ) -> None:
+    """One's own always. Another's needs `world:view` and the right to it: without the
+    former it is answered as one that is not there."""
+    if principal.kind != "operator":
+        raise nothing()
     async with _question(db, principal) as sight:
         if (theirs := await notes.own(db, sight, note_id)) is not None:
             await notes.remove(db, theirs, actor=principal)
             return
+        if not await holds(request, db, principal, perm(WORLD, VIEW)):
+            raise nothing()
         found = await read.note(db, sight, note_id)
     if found is None:
         raise nothing(sight.silent)
