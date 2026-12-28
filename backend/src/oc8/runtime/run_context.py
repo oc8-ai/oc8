@@ -113,6 +113,19 @@ async def append_event_messages(db: AsyncSession, run: AgentRun, origin: dict[st
         _adopt(run, stored)
 
 
+_APPEND_CARD = text(
+    "UPDATE agent_run SET context = jsonb_set(context, '{rendered_components}',"
+    "  coalesce(context->'rendered_components', '[]'::jsonb) || jsonb_build_array(:card)"
+    ") WHERE id = :id RETURNING context"
+).bindparams(bindparam("card", type_=JSONB))
+
+
+async def append_card(db: AsyncSession, run: AgentRun, card: dict[str, Any]) -> None:
+    """Add a card to those `run` shows, in one statement: two calls at once keep both."""
+    stored = (await db.execute(_APPEND_CARD, {"card": card, "id": run.id})).scalar_one()
+    _adopt(run, stored)
+
+
 #: The row's own clock stays: a waiting run's is what a stranded one is found by.
 _APPEND_TASK = text(
     "UPDATE agent_run SET context = jsonb_set("

@@ -156,6 +156,7 @@ describe("the tools of the company overview", () => {
       "world_connect",
       "world_ask",
       "world_note",
+      "world_watch",
       "own_find",
       "colleague_find",
     ]) {
@@ -165,7 +166,7 @@ describe("the tools of the company overview", () => {
           resolveToolLabel(call, undefined, t, "en"),
           resolveToolLabel(call, undefined, de, "de"),
         ];
-        expect(english).not.toMatch(/world|own_|_find/);
+        expect(english).not.toMatch(/world|own_|_find|_watch/);
         expect(german).not.toBe(english);
       }
     }

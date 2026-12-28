@@ -146,6 +146,8 @@ def test_plan_allows_the_control_tools_that_only_read_or_show() -> None:
         "world_look",
         "world_connect",
         "world_ask",
+        # Shows a card at most: only the person's own button starts or ends anything.
+        "world_watch",
     ):
         assert mode_refusal(MODES["plan"], name, tool_scopes=None) is None, name
         assert mode_refusal(MODES["plan"], name, tool_scopes=SCOPES) is None, name

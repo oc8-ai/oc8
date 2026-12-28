@@ -8631,3 +8631,36 @@ msgstr "« {what} » ne peut plus être choisi comme condition."
 
 msgid "That it is open can no longer be a condition. Untick it to go on."
 msgstr "Le fait que ce soit ouvert ne peut plus être une condition. Décochez pour continuer."
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
+msgstr "Toute personne autorisée à lire les exécutions de cet agent peut lire cette tâche. L'agent ne démarre que si vous pouvez tous deux voir l'entrée."
+
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr "Elle ne lance rien pour l'instant, car l'abonnement utilisé par le modèle de l'agent n'autorise qu'une personne à le lancer."
+
+msgid "The watch from here has ended."
+msgstr "La surveillance créée ici est terminée."
+
+msgid "End a watch"
+msgstr "Arrêter une surveillance"
+
+msgid "End this watch"
+msgstr "Arrêter cette surveillance"
+
+msgid "New watch"
+msgstr "Nouvelle surveillance"
+
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr "Elle ne lance alors plus l'agent et disparaît de vos surveillances."
+
+msgid "You are then no longer told, and what it has found is gone."
+msgstr "Vous n'êtes alors plus informé, et ce qu'elle a trouvé disparaît."
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
+msgstr "oc8 vous informe alors. Les nouveautés peuvent mettre une dizaine de minutes à arriver, et vous n'êtes informé que de ce que vous pouvez voir à ce moment-là."
+
+msgid "Looked at what you watch"
+msgstr "A regardé ce que vous surveillez"
+
+msgid "Looking at what you watch"
+msgstr "Regarde ce que vous surveillez"

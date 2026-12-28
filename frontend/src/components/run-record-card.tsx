@@ -5,6 +5,7 @@ import { Cited } from "@/components/cited";
 import { DataTable } from "@/components/run-data-table";
 import { BarChart, LineChart } from "@/components/run-chart";
 import { FollowupCard, ResponsibilityCard } from "@/components/copilot-cards";
+import { WatchCard } from "@/components/world/watch-card";
 import {
   Accordion,
   Callout,
@@ -113,6 +114,7 @@ export const RUN_COMPONENT_REGISTRY: Record<
   line_chart: LineChart,
   responsibility_card: ResponsibilityCard,
   followup_card: FollowupCard,
+  watch_card: WatchCard,
   document: DocumentBox,
   status_cards: StatusCards,
   progress_bars: ProgressBars,

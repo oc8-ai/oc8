@@ -8496,3 +8496,36 @@ msgstr "“{what}” kan niet meer als voorwaarde worden gekozen."
 
 msgid "That it is open can no longer be a condition. Untick it to go on."
 msgstr "Dat het open is, kan geen voorwaarde meer zijn. Haal het vinkje weg om door te gaan."
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
+msgstr "Wie de runs van deze agent mag lezen, kan deze opdracht lezen. De agent start alleen als jullie allebei het item mogen zien."
+
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr "Er wordt nu niets gestart, omdat het abonnement waarop het model van de agent draait alleen toestaat dat een mens hem start."
+
+msgid "The watch from here has ended."
+msgstr "De observatie van hier is beëindigd."
+
+msgid "End a watch"
+msgstr "Een observatie beëindigen"
+
+msgid "End this watch"
+msgstr "Deze observatie beëindigen"
+
+msgid "New watch"
+msgstr "Nieuwe observatie"
+
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr "Er wordt dan geen agent meer gestart, en ze staat niet meer bij je observaties."
+
+msgid "You are then no longer told, and what it has found is gone."
+msgstr "Je krijgt dan geen bericht meer, en wat ze heeft gevonden is weg."
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
+msgstr "oc8 laat het je dan weten. Nieuws kan ongeveer tien minuten duren, en je hoort alleen wat je dan mag zien."
+
+msgid "Looked at what you watch"
+msgstr "Heeft gekeken wat je observeert"
+
+msgid "Looking at what you watch"
+msgstr "Kijkt wat je observeert"

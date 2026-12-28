@@ -146,6 +146,21 @@ and people with their own login or a release can still use it.
 [answer from what they know](#agents-that-answer-people-from-outside). Until
 you decide, what one customer told such an agent can also still reach another.
 
+**What colleagues wrote stays in the house, also during these days.** An agent does not
+use for people from outside what it remembers, learned or filed in work that was told of
+notes in the [company overview](company-overview.md#notes), of
+[Who's who](company-overview.md#whos-who) or of the reason a colleague gave for a decision.
+The same holds for what it learned from a colleague's words about its answers. So an agent
+may recall less for customers than for you.
+
+The update to 0.91.0 marks older work of this kind, and in doubt more than needed. **It
+cannot find everything.** Look through the memory of an agent that answers customers if a
+colleague's words must not get out. Not found is:
+
+- what an agent made of something it only remembered, or of a file it found by its name
+- what followed from chats, runs or messenger messages that were deleted since
+- work whose entries in the audit log are gone
+
 ## Agents that answer people from outside
 
 When a mail, or a message in Discord, Slack, Teams or WhatsApp, starts an
