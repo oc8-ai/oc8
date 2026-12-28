@@ -24,6 +24,7 @@ from oc8.data_rights.releases import agent_in_review
 from oc8.data_rights.results import from_inside, recallable
 from oc8.data_rights.touched import (
     AREAS_KEY,
+    COLLEAGUES,
     OUTSIDE_WORDS,
     PRIVATE_WORDS,
     READ_BY_KEY,
@@ -191,7 +192,13 @@ async def _candidates(
 
 
 async def usable_notes(
-    db: AsyncSession, store_id: uuid.UUID, *, agent: m.Agent, asker: Asker, run: m.AgentRun | None
+    db: AsyncSession,
+    store_id: uuid.UUID,
+    *,
+    agent: m.Agent,
+    asker: Asker,
+    run: m.AgentRun | None,
+    colleagues_words: bool = False,
 ) -> ColumnElement[bool]:
     """The store's notes `agent` may use for `asker` (`data_rights.results`).
     One outsider never gets what another one wrote, nor does a `run` that may
@@ -202,6 +209,7 @@ async def usable_notes(
         m.MemoryRecord.store_id == store_id,
         agent=agent,
         asker=asker,
+        colleagues_words=colleagues_words,
     )
     if await may_be_outside(db, asker, run) and not await agent_in_review(db, agent):
         return and_(usable, from_inside(m.MemoryRecord.store_id == store_id))
@@ -505,6 +513,7 @@ async def write_memory(
     status: str | None = None,
     replaces: m.MemoryRecord | None = None,
     also_from: Collection[uuid.UUID] = (),
+    colleagues_words: bool = False,
 ) -> m.MemoryRecord:
     """Note `content` in `tier`'s store. `origin` says who put it there:
     "agent" (memory_write, the default), "learned" (a lesson drawn from the
@@ -514,7 +523,9 @@ async def write_memory(
     waiting for a person); otherwise the tier decides (company pending).
 
     The note inherits the data areas of `source_run_id`, of the runs in
-    `also_from` and of the note it `replaces`: never from `metadata`."""
+    `also_from` and of the note it `replaces`: never from `metadata`.
+    `colleagues_words`: it is worded from what a colleague wrote, which its run
+    may not have been told."""
     if tier not in ("agent", "department", "company"):
         raise MemoryWriteError(f"unknown tier '{tier}'")
     if origin not in ORIGINS:
@@ -543,6 +554,8 @@ async def write_memory(
     metadata = {k: v for k, v in (metadata or {}).items() if k not in (AREAS_KEY, READ_BY_KEY)}
     entries = await run_entries(db, [source_run_id, *also_from])
     readers = await run_readers(db, [source_run_id, *also_from], entries)
+    if colleagues_words:
+        entries |= {COLLEAGUES}
     if replaces is not None:
         entries |= entries_of(replaces.record_metadata)
         readers |= readers_of(replaces.record_metadata)

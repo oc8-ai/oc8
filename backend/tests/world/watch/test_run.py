@@ -8,23 +8,22 @@ import datetime as dt
 import inspect
 import logging
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections import Counter
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, delete, event, func, select, text
-from sqlalchemy.engine import Engine
+from sqlalchemy import create_engine, delete, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from oc8 import cli
 from oc8 import models as m
-from oc8.world.watch import arrivals, run
+from oc8.db.session import bind_member
+from oc8.world.watch import around, arrivals, match, run
 from oc8.world.write import LONG_AGO
 from tests.world.chart import Chart, ago
 from tests.world.source import Bridge, Company
 from tests.world.test_sync import LEAD, Erp, thing
-from tests.world.watch.watching import Watching
+from tests.world.watch.watching import Watching, statements
 
 pytestmark = pytest.mark.asyncio
 
@@ -77,6 +76,50 @@ async def test_who_writes_no_events_holds_up_nothing(watching: Watching, chart: 
         await long.flush()
         moved = await watching.happens(ticket, "status_changed")
         assert await watching.told() == {(on, moved)}
+
+
+async def test_whose_beginning_is_not_told_is_waited_for(
+    watching: Watching,
+    chart: Chart,
+    pg_url: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another role of the database writes: what it began when only a superuser sees. That is
+    logged once it takes long, for all organisations and not with every look."""
+    held = arrivals._Held()
+    monkeypatch.setattr(arrivals, "_held", held)
+    ticket = await chart.ref("T1", TICKET)
+    on = await watching.on("ticket", MOVED)
+    moved = await watching.happens(ticket, "status_changed")
+    engine = create_engine(pg_url)
+    with engine.begin() as other:
+        other.execute(text("LOCK TABLE world_event IN ROW EXCLUSIVE MODE"))
+        assert await watching.told() == set()
+        assert held.unseen_since is not None and "watches" not in caplog.text
+        held.unseen_since -= 7 * 60
+        for _ in range(2):
+            assert await watching.told() == set()
+    engine.dispose()
+    assert [one.getMessage() for one in caplog.records if "writing" in one.getMessage()] == [
+        "watches: nothing is matched, as a transaction has been writing events for 7 min"
+    ]
+    assert await watching.told() == {(on, moved)}
+    assert held.unseen_since is None
+
+
+def test_a_long_wait_is_logged_once_in_a_while(caplog: pytest.LogCaptureFixture) -> None:
+    held, now = arrivals._Held(), dt.datetime.now(dt.UTC)
+    held.note(now, None)
+    held.note(now, now - dt.timedelta(minutes=4))
+    assert caplog.records == []
+    for _ in range(3):
+        held.note(now, now - dt.timedelta(minutes=6))
+    assert len(caplog.records) == 1 and "6 min" in caplog.text
+    assert held.warned_at is not None
+    held.warned_at -= arrivals._AGAIN_S
+    held.note(now, now - dt.timedelta(minutes=16))
+    assert len(caplog.records) == 2 and "16 min" in caplog.text
 
 
 async def test_the_clock_may_be_set_back_a_little(
@@ -154,7 +197,27 @@ async def test_much_is_done_in_parts(
     ticket = await chart.ref("T1", TICKET)
     on = [await watching.on("ticket", MOVED) for _ in range(3)]
     moved = [await watching.happens(ticket, "status_changed") for _ in range(7)]
-    assert await watching.told() == {(watch, one) for watch in on for one in moved}
+    while await watching.told():
+        pass
+    assert await watching.hits() == {(watch, one) for watch in on for one in moved}
+
+
+async def test_a_part_that_makes_many_hits_ends_the_turn(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other organisations have theirs then. It goes on where it stopped, and soon: not
+    only with the next look at all of them."""
+    monkeypatch.setattr(run, "MOST_HITS", 4)
+    nudged = list[uuid.UUID]()
+    monkeypatch.setattr(run, "nudge", nudged.append)
+    ticket = await chart.ref("T1", TICKET)
+    on = [await watching.on("ticket", MOVED) for _ in range(2)]
+    moved = [await watching.happens(ticket, "status_changed") for _ in range(5)]
+    for some in (moved[:2], moved[2:4]):
+        assert await watching.told() == {(watch, one) for watch in on for one in some}
+        assert nudged.pop() == watching.tenant
+    assert await watching.told() == {(watch, moved[4]) for watch in on}
+    assert nudged == []
 
 
 async def test_it_gives_its_place_back(
@@ -167,6 +230,178 @@ async def test_it_gives_its_place_back(
     for _ in range(3):
         await watching.happens(ticket, "status_changed")
     assert [len(await watching.told()) for _ in range(4)] == [1, 1, 1, 0]
+
+
+async def test_it_stops_between_two_parts(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run, "EVENTS_AT_ONCE", 1)
+    ticket = await chart.ref("T1", TICKET)
+    await watching.on("ticket", MOVED)
+    for _ in range(3):
+        await watching.happens(ticket, "status_changed")
+    stop = asyncio.Event()
+    stop.set()
+    await run.tick(watching.tenant, stop)
+    assert len(await watching.hits()) == 1
+    await run.tick(watching.tenant, asyncio.Event())
+    assert len(await watching.hits()) == 3
+
+
+async def test_others_have_their_turn_in_between(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everything the scheduler does shares one loop with it."""
+    monkeypatch.setattr(match, "_AT_ONCE", 2)
+    monkeypatch.setattr(run, "_KEPT_AT_ONCE", 2)
+    ticket = await chart.ref("T1", TICKET)
+    for _ in range(6):
+        await watching.on("ticket", MOVED)
+    for _ in range(3):
+        await watching.happens(ticket, "status_changed")
+    turns = 0
+
+    async def others() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    at: dict[str, list[int]] = {"read": [], "matched": [], "stored": []}
+
+    def noted(what: str, real: Any) -> Any:
+        def call(*args: Any, **more: Any) -> Any:
+            at[what].append(turns)
+            return real(*args, **more)
+
+        return call
+
+    monkeypatch.setattr(match.WatchOn, "parse", noted("read", match.WatchOn.parse))
+    monkeypatch.setattr(match.Matching, "hits", noted("matched", match.Matching.hits))
+    monkeypatch.setattr(run, "_store", noted("stored", run._store))
+    beside = asyncio.create_task(others())
+    try:
+        assert len(await watching.told()) == 18
+    finally:
+        beside.cancel()
+    # How many of each had the same turn.
+    assert {what: max(Counter(some).values()) for what, some in at.items()} == {
+        "read": 2,
+        "matched": 1,
+        "stored": 1,
+    }
+
+
+async def test_others_have_their_turn_while_things_are_joined(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(around, "_AT_ONCE", 2)
+    await chart.on("desk")
+    companies = []
+    for n in range(6):
+        companies.append(await chart.ref(f"Firm {n}"))
+        await chart.said(companies[-1], await chart.ref(f"Firm {n}", system="desk"))
+        await watching.on(companies[-1], "company:status_changed")
+    for one in companies:
+        await watching.happens(one, "status_changed")
+    turns = 0
+
+    async def others() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    at: dict[str, list[int]] = {"joined": [], "looked up": []}
+
+    def noted(what: str, real: Any) -> Any:
+        def call(*args: Any) -> Any:
+            at[what].append(turns)
+            return real(*args)
+
+        return call
+
+    monkeypatch.setattr(around.Sets, "unite", noted("joined", around.Sets.unite))
+    monkeypatch.setattr(around.Things, "of", noted("looked up", around.Things.of))
+    beside = asyncio.create_task(others())
+    try:
+        assert len(await watching.told()) == 6
+    finally:
+        beside.cancel()
+    # Two sets are joined for each pair.
+    assert {what: max(Counter(some).values()) for what, some in at.items()} == {
+        "joined": 4,
+        "looked up": 1,
+    }
+
+
+async def test_others_have_their_turn_when_few_events_are_about_much(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What counts is not how many events there are, but what each leads to."""
+    monkeypatch.setattr(around, "_AT_ONCE", 4)
+    companies = [await chart.ref(f"Firm {n}") for n in range(12)]
+    on = [await watching.on(one, MOVED) for one in companies]
+    tickets = [await chart.ref(f"T{n}", TICKET) for n in range(3)]
+    for ticket in tickets:
+        for one in companies:
+            await chart.link(ticket, one, "concerns")
+    events = [await watching.happens(ticket, "status_changed") for ticket in tickets]
+    turns, named = 0, list[int]()
+
+    async def others() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    real = around.Things.name
+
+    def name(*args: Any) -> Any:
+        named.append(turns)
+        return real(*args)
+
+    monkeypatch.setattr(around.Things, "name", name)
+    beside = asyncio.create_task(others())
+    try:
+        assert await watching.told() == {(watch, one) for watch in on for one in events}
+    finally:
+        beside.cancel()
+    assert max(Counter(named).values()) <= 5
+
+
+async def test_a_watch_that_is_being_ended_is_not_waited_for(
+    watching: Watching, chart: Chart
+) -> None:
+    ticket = await chart.ref("T1", TICKET)
+    going, on = [await watching.on("ticket", MOVED) for _ in range(2)]
+    moved = await watching.happens(ticket, "status_changed")
+    async with chart.acme.app_session(watching.tenant) as db:
+        await bind_member(db, watching.anna)
+        await db.execute(delete(m.WorldWatch).where(m.WorldWatch.id == going))
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            await asyncio.wait_for(watching.tick(), timeout=10)
+    assert await watching.told() == {(on, moved)}
+
+
+async def test_the_database_is_told_how_to_look(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without what it knows of the tables, as right after a filling, it would read all links
+    of the organisation for each record: seconds for some events."""
+    ticket = await chart.ref("T1", TICKET)
+    await watching.on("ticket", MOVED)
+    await watching.happens(ticket, "status_changed")
+    real, seen = run.matching, list[str]()
+
+    async def noted(db: Any, *args: Any) -> Any:
+        for name in ("enable_bitmapscan", "jit"):
+            seen.append(await db.scalar(select(func.current_setting(name))))
+        return await real(db, *args)
+
+    monkeypatch.setattr(run, "matching", noted)
+    await watching.tick()
+    assert seen == ["off", "off"]
 
 
 async def test_a_record_that_is_being_removed_is_not_waited_for(
@@ -225,20 +460,6 @@ async def test_an_outage_is_told_and_a_filling_is_not(
 
 
 # -------------------------------------------------------------------------- the load
-
-
-@contextmanager
-def _statements() -> Iterator[list[str]]:
-    seen: list[str] = []
-
-    def note(_: Any, __: Any, statement: str, *___: Any) -> None:
-        seen.append(statement)
-
-    event.listen(Engine, "before_cursor_execute", note)
-    try:
-        yield seen
-    finally:
-        event.remove(Engine, "before_cursor_execute", note)
 
 
 async def _crowd(pg_url: str, tenant: uuid.UUID, watched: uuid.UUID, members: int) -> None:
@@ -306,7 +527,7 @@ async def test_many_members_and_many_events(watching: Watching, chart: Chart, pg
 
     async def look(count: int) -> int:
         await watching.events([ticket.id for ticket in tickets[:count]], "created")
-        with _statements() as seen:
+        with statements() as seen:
             await watching.tick()
         return len(seen)
 

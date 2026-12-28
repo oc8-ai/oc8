@@ -165,14 +165,6 @@ async def test_what_cannot_be_kept_is_refused(chart: Chart, more: dict[str, Any]
     assert status == 422
 
 
-async def test_no_agent_is_started_yet(chart: Chart) -> None:
-    anna = await chart.person("anna", "support")
-    given = {"agentId": str(uuid.uuid4()), "task": "Look at it"}
-    refused = (422, {"detail": {"code": "agents_not_yet"}})
-    assert await _make(chart, listKind="ticket", **given) == refused
-    assert await _rows(chart, anna) == []
-
-
 async def test_at_most_so_many(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
     """Also at the same moment. One that ended takes no place, nor does somebody else's."""
     monkeypatch.setattr(store, "MOST_WATCHES", 2)

@@ -82,6 +82,7 @@ from oc8.schemas.dto import (
 )
 from oc8.schemas.paging import Page
 from oc8.websearch.service import agent_switch as web_search_switch
+from oc8.world.watch.whom import starter
 
 router = APIRouter()
 
@@ -134,6 +135,7 @@ async def list_startable_agents(
     reach, but for Oscar. `GET /agents` lists those they may look at, which are others."""
     reach = await resolve_start_reach(request, db, actor)
     found = await startable_agents(db, reach=reach, tenant_id=actor.principal.tenant_id)
+    watcher = await starter(db, actor.member.id)
     return [
         AgentToStartDTO(
             id=agent.id,
@@ -142,6 +144,7 @@ async def list_startable_agents(
             status=agent.status,
             department_id=agent.department_id,
             department_name=department,
+            by_watch=watcher is not None and watcher.why_not(agent) is None,
         )
         for agent, department in found
     ]

@@ -493,6 +493,7 @@ async def supersede_lesson(
     local_only: bool,
     metadata: dict[str, object] | None = None,
     also_from: Collection[uuid.UUID] = (),
+    colleagues_words: bool = False,
 ) -> m.MemoryRecord:
     """Copy-on-write: archive the learned `old` record (never deleted, never
     edited in place) and write `lesson` as a new learned record pointing back
@@ -502,7 +503,7 @@ async def supersede_lesson(
     (`is_protected`) and no person edited it (`person_edited`). Material
     only a local model may read keeps the new record local-only (as
     `write_memory` marks it), and it holds the data areas of `old`, of its run
-    and of the runs in `also_from`."""
+    and of the runs in `also_from`. `colleagues_words`: as in `write_memory`."""
     if (
         is_protected(old.content)
         or person_edited(old)
@@ -532,6 +533,7 @@ async def supersede_lesson(
         reason=lesson.reason,
         replaces=old,
         also_from=also_from,
+        colleagues_words=colleagues_words,
     )
     # The successor inherits how much the lesson was used: the nightly
     # archive must not retire a well-used lesson because it was reworded.
@@ -552,6 +554,7 @@ async def apply_lesson(
     target: m.MemoryRecord | None,
     member_id: uuid.UUID | None,
     pending: bool = False,
+    colleagues_words: bool = False,
 ) -> m.MemoryRecord | None:
     """Carry out `decision`: the record written or rewritten, or None.
     `pending`: a control lesson, written as a proposal (`status="pending"`,
@@ -561,7 +564,8 @@ async def apply_lesson(
     has no store yet, so only an add can be meant (`write_memory` makes it).
 
     A lesson drawn from a run that read restricted material is local-only,
-    like a note an agent on a local model writes."""
+    like a note an agent on a local model writes. `colleagues_words`: as in
+    `write_memory`."""
     local_only = bool((run.context or {}).get("contains_restricted"))
     if decision in ("update", "replace") and (
         target is None or not _owns(target, store=store, agent=agent, member_id=member_id)
@@ -587,6 +591,7 @@ async def apply_lesson(
             source_run_id=run.id,
             member_id=member_id,
             local_only=local_only,
+            colleagues_words=colleagues_words,
         )
     return await write_memory(
         db,
@@ -600,4 +605,5 @@ async def apply_lesson(
         source_run_id=run.id,
         reason=lesson.reason,
         status="pending" if pending else None,
+        colleagues_words=colleagues_words,
     )

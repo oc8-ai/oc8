@@ -3,7 +3,9 @@ belongs to, how much of what names it is open, and what happened last.
 
 Nobody asked for it, so it must hide the run from nobody. Whoever sees a run may see all
 it has read, so the overview is made only of areas the run has read already
-(`_already_read`): what it says needs no mark the run does not have. Within these it says
+(`_already_read`): what it says needs no mark the run does not have. The one that hides
+nothing inside (`COLLEAGUES`) it gets for what an agent did after reading a note, if the
+run is surely for somebody inside (`_is_inside`). Within these it says
 what the map would say to whoever the run asks for, from releases alone: no system is
 asked. Of everything else it says only, and always, that `world_look` may show more.
 
@@ -33,12 +35,15 @@ from sqlalchemy.orm import ORMExecuteState
 from oc8 import models as m
 from oc8.agent.rehearsal import is_rehearsal
 from oc8.data_rights.touched import (
+    COLLEAGUES,
     entries_of,
     is_unasked,
     of_a_release,
     reader_and_entry,
     readers_of,
     system_key,
+    take_over,
+    told_from_outside,
 )
 from oc8.db.savepoints import contained
 from oc8.runtime.fencing import fence, one_line
@@ -148,10 +153,12 @@ async def _overview(
         key = _key(*place, *record)
         if key in ((run.context if ctx is None else ctx) or {}).get(TOLD_KEY, ()):
             return None
-        said = await _said(aside, run, agent, (*place, *record))
-    if said is None or not await _first_time(db, run, key, ctx):
+        said, made_from = await _said(aside, run, agent, (*place, *record))
+    if said is None:
         return None
-    return said
+    # Before anybody gets a word of it.
+    await take_over(db, run, made_from & {COLLEAGUES})
+    return said if await _first_time(db, run, key, ctx) else None
 
 
 def _key(*record: str) -> str:
@@ -172,7 +179,8 @@ async def _first_time(
 
 async def _said(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, record: tuple[str, str, str, str]
-) -> str | None:
+) -> tuple[str | None, Marks]:
+    """And what it was made from."""
     # Deferred, here and below: they reach the runtimes, which import this module.
     from oc8.data_rights.asker import resolve_asker
     from oc8.world import ways
@@ -180,16 +188,24 @@ async def _said(
 
     asker = await resolve_asker(db, run)
     if asker.outside:
-        return None
+        return None, frozenset()
     may_tell = _already_read(run, asker)
     if not may_tell:
-        return None
+        return None, frozenset()
+    if await _is_inside(db, run, asker):
+        may_tell |= {COLLEAGUES}
     sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
     sight = _within(sight, may_tell)
     found = await ways.glance(db, sight, record)
     if found is None or not found.made_from <= may_tell:
-        return None
-    return _text(found)
+        return None, frozenset()
+    return _text(found), found.made_from
+
+
+async def _is_inside(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
+    """Whether the run is for somebody known, or nobody asked for it, and surely nobody
+    outside began it: what it leaves behind is then for the house."""
+    return asker.kind != "unidentified" and not await told_from_outside(db, run)
 
 
 def _already_read(run: m.AgentRun, asker: Asker) -> Marks:

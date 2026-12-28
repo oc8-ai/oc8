@@ -596,6 +596,16 @@ describe("a new watch", () => {
     ["no answer", new TypeError("Failed to fetch"), /No clear answer came back. Look under/],
     ["a hidden or missing entry", refused(404, { code: "nothing_to_see" }), NOTHING.en],
     ["too many", refused(409, { code: "too_many_watches" }), /as many watches as you can/],
+    [
+      "only by their own login",
+      refused(422, { code: "only_by_own_login" }),
+      /only through your own login/,
+    ],
+    [
+      "an agent that people start",
+      refused(422, { code: "agent_not_by_itself" }),
+      /only be started by a person/,
+    ],
     ["too much at once", refused(429, { code: "x" }), /Many requests/],
     ["a right that is gone", refused(403, "x"), /That did not work/],
     ["anything else", refused(422, "x"), /That did not work/],

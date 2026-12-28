@@ -44,6 +44,7 @@ async def enqueue_run(
     fold_text: str | None = None,
     task_id: uuid.UUID | None = None,
     agent_version_id: uuid.UUID | None = None,
+    thing: uuid.UUID | None = None,
 ) -> tuple[AgentRun, bool]:
     """Create-and-publish a run, or reuse an existing one. The single intake
     point every run source funnels through.
@@ -60,6 +61,9 @@ async def enqueue_run(
 
     ``agent_version_id`` pins the run to that version instead of the agent's
     current one -- a batch row runs the version its batch was frozen to.
+
+    ``thing`` is the entry of the map a watch starts the run at
+    (``world.watch.starting``). In ``context`` only a person's own start may name one.
 
     COMMITS ``db``. ``set_config('app.tenant_id', ..., is_local => true)`` is
     transaction-local, so the tenant binding ends at that commit: callers must
@@ -125,8 +129,10 @@ async def enqueue_run(
     if source != "manual":
         from oc8.world.given import THING_KEY
 
-        # Which thing of the map a run is about, only a person's own start says.
+        # Which thing of the map a run is about, only a person's own start says, or core.
         context = {k: v for k, v in context.items() if k != THING_KEY}
+        if thing is not None:
+            context[THING_KEY] = str(thing)
     # Nobody has written into a run that does not exist yet.
     context = {k: v for k, v in context.items() if k != TEXT_AUTHORS_KEY}
     if source not in STAMPED_SOURCES:

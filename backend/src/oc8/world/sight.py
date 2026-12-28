@@ -65,6 +65,7 @@ from oc8.world.contract import WITHIN_A_THING, all_of
 from oc8.world.fetch import NO_RECORD, NOTHING, Level, Question, Shown, look, open_sessions
 from oc8.world.keys import RULES
 from oc8.world.own import OWN_MARK
+from oc8.world.own.refused import is_refused, note_refused
 from oc8.world.sources import (
     Login,
     SourceRefused,
@@ -145,6 +146,11 @@ class _Asking:
     #: the map or not: that they are there would tell that something names them.
     waiting: set[Key] = field(default_factory=set)
     no_cache: bool = False
+    #: A login of theirs that was refused is not tried (`own.refused`), and its system is as
+    #: silent. For what asks again and again, and while they are away.
+    spares_refused: bool = False
+    #: The systems whose login was found to be refused.
+    refused: set[uuid.UUID] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -255,6 +261,12 @@ class WorldSight:
 
     def own_mark(self, source_id: uuid.UUID) -> str:
         return f"{self.own[source_id].source.system_key}:member:{self.member_id}"
+
+    @property
+    def refused(self) -> frozenset[uuid.UUID]:
+        """The sources whose system does not take the asker's own login."""
+        known = {source_id for source_id, own in self.own.items() if is_refused(own.login)}
+        return frozenset(known | self.asking.refused)
 
     @property
     def silent(self) -> frozenset[str]:
@@ -1099,10 +1111,18 @@ class AllNaming:
     more_open: bool
 
 
-async def all_naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenRef]) -> AllNaming:
-    """As `naming`, and of a kind of which there are more than a page the newest open ones
-    too: these may be older. Only that takes one more step."""
-    questions = _naming(sight, refs)
+async def all_naming(
+    db: AsyncSession,
+    sight: WorldSight,
+    refs: Collection[SeenRef],
+    *,
+    kinds: Collection[str] | None = None,
+    most: int | None = None,
+) -> AllNaming:
+    """As `naming`, and of a kind of which there are more than a page or `most` the newest
+    open ones too: these may be older. Only that takes one more step. `kinds`: only what may
+    be one of these. They must not hang on anything that may be hidden."""
+    questions = _naming(sight, refs, most, kinds)
     answers = await _told_by(db, sight, questions)
     ids, _ = await _listed(db, sight, zip(questions, answers, strict=True))
     full = [one for one, shown in zip(questions, answers, strict=True) if shown and shown.more]
@@ -1122,11 +1142,16 @@ async def all_naming(db: AsyncSession, sight: WorldSight, refs: Collection[SeenR
 
 
 def _naming(
-    sight: WorldSight, refs: Collection[SeenRef], most: int | None = None
+    sight: WorldSight,
+    refs: Collection[SeenRef],
+    most: int | None = None,
+    kinds: Collection[str] | None = None,
 ) -> list[Question]:
     questions = []
     for own in sight.own.values():
         for entity in own.kinds:
+            if kinds is not None and not own.world.entities[entity].kinds & set(kinds):
+                continue
             pointing = _pointing_at(sight, own, entity, refs)
             if pointing and (own.source.id, entity) not in sight.asking.closed:
                 questions.append(_newest_of(own, entity, pointing, most))
@@ -1557,7 +1582,9 @@ async def _answers(
     asking.steps = max(asking.steps - 1, 0)
     there = [n for n, q in enumerate(questions) if (q.source.id, q.entity) not in asking.closed]
     answers: list[Shown | None] = [None] * len(questions)
-    found = await look(db, [questions[n] for n in there], deadline=until)
+    refused: set[uuid.UUID] = set()
+    found = await look(db, [questions[n] for n in there], deadline=until, refused=refused)
+    await _note_refused(sight, refused)
     # It ended the transaction.
     await _plain_plans(db)
     for n, shown in zip(there, found, strict=True):
@@ -1570,6 +1597,14 @@ async def _answers(
     return answers
 
 
+async def _note_refused(sight: WorldSight, found: Collection[uuid.UUID]) -> None:
+    if not sight.asking.spares_refused:
+        return
+    for source_id in found:
+        sight.asking.refused.add(source_id)
+        await note_refused(sight.own[source_id].login)
+
+
 def _no_later(at: float, asking: _Asking) -> float:
     return at if asking.until is None else min(at, asking.until)
 
@@ -1577,11 +1612,19 @@ def _no_later(at: float, asking: _Asking) -> float:
 async def _open(db: AsyncSession, sight: WorldSight) -> None:
     """Once in a question, for all systems, whatever is asked: starting a bridge and
     signing in may take longer than the answers."""
-    logins = {id_: (own.source, own.login, own.kinds[0]) for id_, own in sight.own.items()}
-    until = _no_later(time.monotonic() + OPENS_WITHIN_S, sight.asking)
-    for source_id in await open_sessions(db, logins, deadline=until):
-        sight.asking.silent.add(source_id)
-        sight.asking.closed |= {(source_id, kind) for kind in sight.own[source_id].kinds}
+    asking = sight.asking
+    spared = sight.refused if asking.spares_refused else frozenset()
+    logins = {
+        id_: (own.source, own.login, own.kinds[0])
+        for id_, own in sight.own.items()
+        if id_ not in spared
+    }
+    until = _no_later(time.monotonic() + OPENS_WITHIN_S, asking)
+    failed = await open_sessions(db, logins, deadline=until, checks_login=asking.spares_refused)
+    await _note_refused(sight, {id_ for id_, why in failed.items() if why == "login_refused"})
+    for source_id in {*spared, *failed}:
+        asking.silent.add(source_id)
+        asking.closed |= {(source_id, kind) for kind in sight.own[source_id].kinds}
 
 
 def _key(sight: WorldSight, name: _Name) -> str:

@@ -142,7 +142,7 @@ async def test_nor_is_a_file_or_a_lesson_of_such_a_run(
         file = await db.scalar(select(m.FileAttachment.id))
         await inherit_from_files(db, await db.get_one(m.AgentRun, reader), [file])
     assert await _held(desk, reader) == {MARK}
-    _, lesson = await _reflects(desk, looked_up, TOLD)
+    _, lesson = await _reflects(desk, looked_up, TOLD, reason=None)
     assert await desk.held_by(lesson.id) == {MARK}
     assert not await _remembers(desk, customer)
 

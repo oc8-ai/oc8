@@ -1,5 +1,5 @@
-"""Things of the map that a person gives an agent to work with: the one a run was started
-from, and those pinned to the chat it answers in.
+"""Things of the map that an agent is given to work with: the one a person, or a watch of
+theirs, started a run from, and those pinned to the chat it answers in.
 
 A run keeps only which ones they are. What they are is looked up as each leg of it begins,
 for whoever it asks for and through its agent: the smaller of what both may see, by the
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: In the context of a run a person started from a thing: which one.
+#: In the context of a run that a person or a watch started from a thing: which one.
 THING_KEY: Final = "thing_ref_id"
 #: What came of it when the run last began to work: a `Given`.
 GIVEN_KEY: Final = "thing_given"
@@ -59,6 +59,9 @@ _MOST_NOTES: Final = 5
 _NOTE_CHARS: Final = 300
 
 _STARTED: Final = "This run was started from a thing of the company overview."
+_HAPPENED: Final = (
+    "This run was started because something happened at a thing of the company overview."
+)
 _PINNED: Final = "Things of the company overview are pinned to this chat."
 _DATA: Final = (
     "It was looked up just now. What follows is data of the connected systems and notes of "
@@ -90,6 +93,8 @@ async def given_text(db: AsyncSession, run: m.AgentRun | None) -> str | None:
     if run is None:
         return None
     thing = _started_from(run)
+    if run.source == "event" and await _is_by_a_watch(db, run) is False:
+        thing = None
     pins = _pinned(run)
     if thing is None and not pins:
         return None
@@ -117,11 +122,13 @@ async def given_text(db: AsyncSession, run: m.AgentRun | None) -> str | None:
         logger.warning("run %s: a thing was not looked up: %s", run.id, type(exc).__name__)
     if thing is not None:
         await _note(db, run, _state(asked))
-    return _text(asked, started=thing is not None)
+    began = _HAPPENED if run.source == "event" else _STARTED
+    return _text(asked, _PINNED if thing is None else began, started=thing is not None)
 
 
 def _started_from(run: m.AgentRun) -> uuid.UUID | None:
-    if run.source != "manual":
+    """By a person, or by a watch (`world.watch.starting`)."""
+    if run.source not in ("manual", "event"):
         return None
     return uuid_or_none((run.context or {}).get(THING_KEY))
 
@@ -145,6 +152,8 @@ async def _may_open(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
     from oc8.data_rights.releases import live_member
     from oc8.runtime.person import claimed_role
 
+    if asker.kind == "automatic":
+        return await _is_by_a_watch(db, run) is True
     if asker.kind != "person" or asker.member_id is None:
         return False
     member = await live_member(db, asker.member_id)
@@ -153,6 +162,21 @@ async def _may_open(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
     role = claimed_role(run, member.id) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return perm(WORLD, VIEW) in authority.tenant_wide
+
+
+async def _is_by_a_watch(db: AsyncSession, run: m.AgentRun) -> bool | None:
+    """Its agent then sees what it may see for itself. Asked of the trigger once more,
+    whatever the context of the run holds. None: that is gone, as when its creator ended the
+    watch, and nothing is shown of the thing."""
+    from oc8.triggers.world import is_watch
+
+    trigger_id = uuid_or_none((run.context or {}).get("trigger_id"))
+    if run.source != "event" or trigger_id is None:
+        return False
+    trigger = await db.get(m.Trigger, trigger_id)
+    if trigger is None:
+        return None
+    return is_watch(trigger) and trigger.agent_id == run.agent_id
 
 
 async def _note(db: AsyncSession, run: m.AgentRun, state: Given) -> None:
@@ -271,9 +295,8 @@ def _set(**fields: Any) -> dict[str, Any]:
     return filled(**{name: clean(value, 80) for name, value in fields.items()})
 
 
-def _text(asked: Asked[_Told | None] | None, *, started: bool) -> str:
+def _text(asked: Asked[_Told | None] | None, what: str, *, started: bool) -> str:
     """No longer than `MOST_CHARS`: the last lines go first."""
-    what = _STARTED if started else _PINNED
     state = _state(asked)
     if asked is None or state == "not_read":
         return f"{what} {'It' if started else 'They'} {_NOT_READ}"

@@ -24,6 +24,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     map_reading,
     map_tools,
     reading,
+    sharing,
     steering,
     watching,
 )
@@ -32,6 +33,7 @@ from tests.data_rights.interrogation.directory_guards import DIRECTORY_SWITCHES
 from tests.data_rights.interrogation.fakes import holds_marker
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
+from tests.data_rights.interrogation.sharing_guards import SHARING_SWITCHES
 from tests.data_rights.interrogation.world import Org
 
 #: The protections by the first of an attempt, one group for each pair of files.
@@ -42,7 +44,8 @@ RULES: Final = ("oscar", "setup", "words", "gone", "outsiders", "sources")
 MAP: Final = tuple(MAP_SWITCHES)
 OWN: Final = tuple(OWN_SWITCHES)
 DIRECTORY: Final = tuple(DIRECTORY_SWITCHES)
-GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN, DIRECTORY)
+SHARING: Final = tuple(SHARING_SWITCHES)
+GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN, DIRECTORY, SHARING)
 
 #: Those in which Oscar reads something of a member's own and goes on with it. Those of the
 #: directory say themselves what he reads.

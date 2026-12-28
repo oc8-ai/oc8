@@ -38,7 +38,11 @@ from oc8.collab.flow_spec import (
 )
 from oc8.collab.handoff import HandoffError, PayloadInvalid, create_handoff, reject_handoff
 from oc8.data_rights.asker import ASKER_KEY, asker_after_words, asker_stamp, flow_run_asker
-from oc8.data_rights.touched import FLOW_AREAS_KEY, with_private_words
+from oc8.data_rights.touched import (
+    FLOW_AREAS_KEY,
+    with_colleagues_words,
+    with_private_words,
+)
 
 if TYPE_CHECKING:
     from oc8.auth.principal import Principal
@@ -620,6 +624,8 @@ async def _go_back(
             context[FLOW_ASKER_KEY] = asker_stamp(after)[ASKER_KEY]
         if words_withhold_account(run, decided_by):
             context[FLOW_WITHHELD_KEY] = True
+        # The next round is told the words (`{{repeat.reason}}`).
+        context[FLOW_AREAS_KEY] = with_colleagues_words(context.get(FLOW_AREAS_KEY))
     if private_words:
         context[FLOW_AREAS_KEY] = with_private_words(context.get(FLOW_AREAS_KEY))
     run.context = {**context, HISTORY_KEY: histories, REPEAT_KEY: rules}
