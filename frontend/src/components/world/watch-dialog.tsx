@@ -85,6 +85,18 @@ function reasonText(error: unknown, startsAgent: boolean, t: T): string {
       "Du hast schon so viele Beobachtungen, wie möglich sind. Beende zuerst eine davon.",
     );
   }
+  if (code === "only_by_own_login") {
+    return t(
+      "You see this only through your own login, and no agent is started by that. Let it tell you instead.",
+      "Das siehst du nur über deinen eigenen Zugang, und damit wird kein Agent gestartet. Lass dir stattdessen Bescheid geben.",
+    );
+  }
+  if (code === "agent_not_by_itself") {
+    return t(
+      "This agent can only be started by a person, because of the subscription its model runs on. Choose another one.",
+      "Diesen Agenten kann nur ein Mensch starten, wegen des Abos, über das sein Modell läuft. Wähle einen anderen.",
+    );
+  }
   const { status } = error as ApiError;
   if (status === 429) return busyText(t);
   if (startsAgent && (status === 403 || status === 404)) {

@@ -11303,6 +11303,9 @@ msgstr ""
 msgid "This agent belongs to a member's personal department. Only that member can see its runs, files, memory and activity. You see its state and cost."
 msgstr ""
 
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr ""
+
 msgid "This agent cannot use this system."
 msgstr ""
 
@@ -13299,6 +13302,9 @@ msgid "You need access to knowledge to browse sources."
 msgstr ""
 
 msgid "You see the content only with a release of \"Everything\" for this system."
+msgstr ""
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
 msgstr ""
 
 msgid "You will be signed out here now. Every other device is signed out within an hour at most, and has to sign in again."
