@@ -610,6 +610,7 @@ const WATCHES = [
   ownLogin: n === 0,
   newSince: n === 0 ? MINUTES_AGO : null,
   agent: n === 1 ? { id: AGENT_ID, name: LONG } : null,
+  agentFinds: n === 1 ? false : null,
 }));
 const mayStart = (): Record<string, Fixture> => {
   const permissions = [...PERMISSIONS, "run:start"];
@@ -638,6 +639,7 @@ test("making a watch at an entry fits the phone, and its button can be reached",
         { kind: "company", hasOpen: false },
         { kind: LONG_KIND, hasOpen: true },
       ],
+      hasOpen: true,
     },
   });
   await tab.goto(`/overview/${WORLD_THING.refId}`);

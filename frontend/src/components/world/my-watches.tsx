@@ -1,7 +1,7 @@
 // "My watches" on the company overview: what they are on, how they stand and what is new.
 // Folded up until somebody opens it or a notice leads here.
 import { useEffect, useId, useRef, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 
@@ -36,8 +36,9 @@ import {
 const newSinceOf = ({ state, newSince }: WorldWatch) =>
   state === "nothing_found" ? null : newSince;
 
-/** `led`: the watch a notice leads to, whose news are shown at once. */
-export function MyWatches({ led }: { led?: string }) {
+/** `led`: the watch a notice leads to, whose news are shown at once. `always`: also while
+ *  there are none. */
+export function MyWatches({ led, always }: { led?: string; always: boolean }) {
   const t = useT();
   const { lang } = useLang();
   const id = useId();
@@ -45,12 +46,36 @@ export function MyWatches({ led }: { led?: string }) {
   const change = useChangeWatch();
   const { confirm, ConfirmDialog } = useConfirm();
   const [open, setOpen] = useState(led !== undefined);
+  // Each opening of a notice leads here anew, also where the address stays the same.
+  const { noticeOpened } = useLocation().state;
+  const [leading, setLeading] = useState({ led, noticeOpened, times: 0 });
+  if (led !== leading.led || (noticeOpened && noticeOpened !== leading.noticeOpened)) {
+    setLeading({ led, noticeOpened, times: leading.times + 1 });
+    setOpen(led !== undefined);
+  }
   // Where the focus goes when the row it was in is gone.
   const button = useRef<HTMLButtonElement>(null);
   const watches = query.data;
   const news = watches?.filter((one) => newSinceOf(one) !== null).length ?? 0;
   const heldUp = heldUpText(query, t);
+  const { mutate: lookedAt } = useWatchLookedAt();
+  // Ended, or never theirs: which of the two is not said. Nothing more can be seen of it.
+  const isMissing =
+    led !== undefined &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !watches?.some((one) => one.id === led);
+  // Once: the list is read anew after it.
+  const missed = useRef<number | null>(null);
+  useEffect(() => {
+    if (!isMissing || led === undefined || missed.current === leading.times) return;
+    missed.current = leading.times;
+    lookedAt(led);
+  }, [isMissing, led, leading.times, lookedAt]);
   const Arrow = open ? ChevronDown : ChevronRight;
+
+  const isRefused = query.error instanceof ApiError && query.error.status === 403;
+  if (!always && !watches?.length && (isRefused || !query.isError) && !isMissing) return null;
 
   const tell = (error: unknown) => {
     // It is gone, as was asked.
@@ -108,11 +133,19 @@ export function MyWatches({ led }: { led?: string }) {
         <div id={id} hidden={!open} className="space-y-3">
           {open && (
             <>
+              {isMissing && (
+                <p role="status" className="text-sm">
+                  {t(
+                    "This watch is not among yours any more.",
+                    "Diese Beobachtung ist nicht mehr unter deinen.",
+                  )}
+                </p>
+              )}
               {watches && watches.length > 0 && (
                 <ul className={LIST}>
                   {watches.map((one) => (
                     <Watch
-                      key={one.id}
+                      key={one.id === led ? `${one.id} ${leading.times}` : one.id}
                       watch={one}
                       isLed={one.id === led}
                       isChanging={change.isPending}
@@ -172,6 +205,12 @@ function Watch({
     if (isLed && document.activeElement === document.body) title.current?.focus();
   }, [isLed]);
   const since = newSinceOf(watch);
+  // Where there are no news to unfold, all there is to say stands here.
+  const isSaid = !hasNews && watch.newSince !== null;
+  const { mutate: lookedAt } = useWatchLookedAt();
+  useEffect(() => {
+    if (isSaid) lookedAt(watch.id);
+  }, [isSaid, lookedAt, watch.id]);
   return (
     <li className="space-y-1 py-3 first:pt-0 last:pb-0">
       <p
@@ -209,6 +248,14 @@ function Watch({
             >
               {agent.name}
             </Link>
+          </p>
+        )}
+        {isFound && watch.agentFinds === false && (
+          <p>
+            {t(
+              "The agent may not see this entry, so it is not started.",
+              "Der Agent darf diesen Eintrag nicht sehen und wird deshalb nicht gestartet.",
+            )}
           </p>
         )}
         {since !== null && (
@@ -275,16 +322,36 @@ function News({ watch }: { watch: WorldWatch }) {
   const silent = [...new Set(pages?.flatMap((page) => page.silent))].sort();
   const heldUp = heldUpText(query, t);
 
-  // Once for each notice, and only when they are there to be seen.
-  const isShown = pages !== undefined;
-  const isNew = watch.newSince !== null;
-  const told = useRef(false);
+  // The notice whose news were read since it came.
+  const { newSince, id } = watch;
+  const { refetch } = query;
+  const [readFor, setReadFor] = useState<string | null>(null);
+  const isFirst = useRef(true);
   useEffect(() => {
-    if (!isNew) told.current = false;
-    if (!isShown || !isNew || told.current) return;
-    told.current = true;
-    lookedAt(watch.id);
-  }, [isShown, isNew, lookedAt, watch.id]);
+    // What is being read as this unfolds is read after it came, anything later is not.
+    const cancelRefetch = !isFirst.current;
+    isFirst.current = false;
+    if (newSince === null) return;
+    let isCurrent = true;
+    void refetch({ cancelRefetch }).then(() => isCurrent && setReadFor(newSince));
+    return () => {
+      isCurrent = false;
+    };
+  }, [newSince, refetch]);
+  // Seen are only news that stand here, and of systems that all answered.
+  const isShown =
+    newSince !== null &&
+    readFor === newSince &&
+    query.isSuccess &&
+    !query.isFetching &&
+    silent.length === 0;
+  const told = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isShown || told.current === newSince) return;
+    told.current = newSince;
+    lookedAt(id);
+  }, [isShown, newSince, id, lookedAt]);
+  const failed = query.isError && !query.isFetching;
 
   return (
     <div className="space-y-2 pt-2">
@@ -295,8 +362,13 @@ function News({ watch }: { watch: WorldWatch }) {
           ))}
         </ol>
       )}
-      {query.isError && !query.isFetching ? (
-        <LoadFailed onRetry={() => void (query.data ? query.fetchNextPage() : query.refetch())} />
+      {failed ? (
+        <LoadFailed
+          outdated={lines.length > 0 && !query.isFetchNextPageError}
+          onRetry={() =>
+            void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch())
+          }
+        />
       ) : !pages ? (
         <LoadingLine text={heldUp ?? undefined} />
       ) : (
@@ -311,15 +383,27 @@ function News({ watch }: { watch: WorldWatch }) {
           />
         )
       )}
-      {pages && lines.length === 0 && !query.hasNextPage && (
+      {pages && !failed && silent.length === 0 && lines.length === 0 && !query.hasNextPage && (
         <Note>
           {t(
-            "Nothing to show. What happens stands here for 30 days.",
-            "Nichts zu zeigen. Was passiert, steht hier 30 Tage lang.",
+            "Nothing to show. The newest stands here, for up to 30 days.",
+            "Nichts zu zeigen. Hier steht das Neueste, bis zu 30 Tage lang.",
           )}
         </Note>
       )}
-      {silent.length > 0 && <Note>{silentText(silent, t)}</Note>}
+      {silent.length > 0 && (
+        <div className="space-y-1.5">
+          <Note>{silentText(silent, t)}</Note>
+          <button
+            type="button"
+            aria-disabled={query.isFetching}
+            onClick={() => !query.isFetching && void query.refetch()}
+            className={BUTTON}
+          >
+            {t("Try again", "Erneut versuchen")}
+          </button>
+        </div>
+      )}
       {pages?.some((page) => page.byOwnLogin) && <Note>{ownLoginText(t)}</Note>}
     </div>
   );

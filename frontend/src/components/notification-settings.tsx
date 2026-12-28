@@ -75,7 +75,18 @@ export function NotificationSettings() {
         const s = current(kind);
         return (
           <div key={kind} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="text-sm text-foreground">{labels[kind]}</div>
+            <div className="text-sm text-foreground">
+              {labels[kind]}
+              {kind === "world.watch" && (
+                // Who may no longer see the overview has it in no menu, and may still end them.
+                <a
+                  href="/overview"
+                  className="ml-2 text-xs text-muted-foreground underline underline-offset-2 transition hover:text-foreground"
+                >
+                  {t("To my watches", "Zu meinen Beobachtungen")}
+                </a>
+              )}
+            </div>
             <div className="flex items-center gap-4 text-xs text-muted-foreground">
               <label className="flex items-center gap-1.5">
                 {t("Push", "Push")}

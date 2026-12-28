@@ -5,6 +5,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 
+import { fill } from "@/components/connections/texts";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,8 +53,9 @@ import {
 
 type T = (en: string, de: string) => string;
 
-/** What stood in the way, and what to do. Never the server's own words. */
-function refusalText(error: unknown, t: T): string {
+/** What stood in the way, and what to do. Never the server's own words. `startsAgent`: only
+ *  then a refusal can be about the agent. */
+function refusalText(error: unknown, startsAgent: boolean, t: T): string {
   if (isUnclear(error)) {
     return t(
       "No clear answer came back. Look under “My watches” in the company overview whether it is there before you try again.",
@@ -71,18 +73,15 @@ function refusalText(error: unknown, t: T): string {
       "Du hast schon so viele Beobachtungen, wie möglich sind. Beende zuerst eine davon.",
     );
   }
-  switch ((error as ApiError).status) {
-    case 429:
-      return busyText(t);
-    case 403:
-    case 404:
-      return t(
-        "You can no longer start this agent. Choose another one.",
-        "Diesen Agenten kannst du nicht mehr starten. Wähle einen anderen.",
-      );
-    default:
-      return problemText(null, t);
+  const { status } = error as ApiError;
+  if (status === 429) return busyText(t);
+  if (startsAgent && (status === 403 || status === 404)) {
+    return t(
+      "You can no longer start this agent. Choose another one.",
+      "Diesen Agenten kannst du nicht mehr starten. Wähle einen anderen.",
+    );
   }
+  return problemText(null, t);
 }
 
 const keyOf = ({ kind, what }: WatchEvent) => `${kind}.${what}`;
@@ -125,6 +124,8 @@ export function WatchDialog({
   const agent = agents.data?.find((one) => one.id === picked);
   const [madeId, setMadeId] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(false);
+  // One got no clear answer, and none was made since.
+  const [mayBeThere, setMayBeThere] = useState(false);
   const make = useNewWatch();
   // A click may come before the button knows that it is on its way.
   const isOnItsWay = useRef(false);
@@ -158,6 +159,7 @@ export function WatchDialog({
         link,
         ...(startsAgent && agent ? { agentId: agent.id, task: task.trim() } : { ownLogin }),
       });
+      setMayBeThere(false);
       if (isSeen.current) setMadeId(made.id);
       else toast.success(madeText(t));
       setChosen([]);
@@ -166,7 +168,10 @@ export function WatchDialog({
       setTask("");
     } catch (error) {
       // Said below, or here if nobody would see it there.
-      if (!isSeen.current) toast.error(refusalText(error, t));
+      if (!isSeen.current) toast.error(refusalText(error, startsAgent, t));
+      if (isUnclear(error)) setMayBeThere(true);
+      // What was chosen may no longer be offered.
+      else if ((error as ApiError).status === 422) void choices.refetch();
       if (startsAgent && !isUnclear(error)) void agents.refetch();
     } finally {
       isOnItsWay.current = false;
@@ -196,7 +201,13 @@ export function WatchDialog({
           <NoChoice choices={choices} />
         ) : (
           <form onSubmit={(event) => void submit(event)} className="min-w-0 space-y-4">
-            <When groups={groups} chosen={chosen} onChange={setChosen} />
+            <When
+              target={target}
+              groups={groups}
+              links={choices.data.links}
+              chosen={chosen}
+              onChange={setChosen}
+            />
             {choices.data.links.length > 0 && (
               <OnlyWhile
                 target={target}
@@ -270,11 +281,16 @@ export function WatchDialog({
             {(isOffline || make.isError) && (
               <p role="alert" className="text-sm text-destructive">
                 {isOffline
-                  ? t(
-                      "There is no connection. Nothing was saved. Try again once it is back.",
-                      "Es gibt keine Verbindung. Es wurde nichts gespeichert. Versuch es noch einmal, sobald sie wieder da ist.",
-                    )
-                  : refusalText(make.error, t)}
+                  ? mayBeThere
+                    ? t(
+                        "There is no connection. An earlier try may have been saved. Look under “My watches” in the company overview once it is back.",
+                        "Es gibt keine Verbindung. Ein früherer Versuch wurde vielleicht gespeichert. Sieh in der Firmenübersicht unter „Meine Beobachtungen“ nach, sobald sie wieder da ist.",
+                      )
+                    : t(
+                        "There is no connection. Nothing was saved. Try again once it is back.",
+                        "Es gibt keine Verbindung. Es wurde nichts gespeichert. Versuch es noch einmal, sobald sie wieder da ist.",
+                      )
+                  : refusalText(make.error, startsAgent, t)}
               </p>
             )}
             <DialogFooter>
@@ -360,11 +376,15 @@ function Tick({
 }
 
 function When({
+  target,
   groups,
+  links,
   chosen,
   onChange,
 }: {
+  target: WatchTarget;
   groups: EventGroup[];
+  links: WatchChoices["links"];
   chosen: string[];
   onChange: (chosen: string[]) => void;
 }) {
@@ -381,14 +401,37 @@ function When({
         />
       );
     });
+  const titleOf = ({ kind, own }: EventGroup) => {
+    if (!own) {
+      return fill(t("Linked to this entry: {what}", "Verknüpft mit diesem Eintrag: {what}"), {
+        what: watchedKinds(kind, t),
+      });
+    }
+    return links.some((one) => one.kind === kind)
+      ? t(
+          "At this entry, or at one of its kind linked to it",
+          "Bei diesem Eintrag oder bei einem damit verknüpften seiner Art",
+        )
+      : t("At this entry", "Bei diesem Eintrag");
+  };
   return (
     <Group legend={t("When …", "Wenn …")}>
-      {groups.length === 1
-        ? ticks(groups[0])
-        : groups.map((group) => {
-            const title = group.own
-              ? t("At this entry", "Bei diesem Eintrag")
-              : watchedKinds(group.kind, t);
+      {target.on === "list" ? (
+        <>
+          {groups.map(ticks)}
+          {target.openOnly && (
+            <Note>
+              {t(
+                "Only those that were open until then. What closes one counts too.",
+                "Nur solche, die bis dahin offen waren. Auch was sie schließt, zählt.",
+              )}
+            </Note>
+          )}
+        </>
+      ) : (
+        <>
+          {groups.map((group) => {
+            const title = titleOf(group);
             return (
               <div key={group.kind} role="group" aria-label={title} className="pt-1">
                 <p className="text-xs text-muted-foreground">{title}</p>
@@ -396,6 +439,14 @@ function When({
               </div>
             );
           })}
+          <Note>
+            {t(
+              "Not everything here can happen at every entry.",
+              "Nicht alles davon kann bei jedem Eintrag vorkommen.",
+            )}
+          </Note>
+        </>
+      )}
     </Group>
   );
 }

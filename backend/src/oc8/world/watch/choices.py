@@ -42,25 +42,29 @@ class LinkChoice:
 class Choices:
     events: list[EventChoice]
     links: list[LinkChoice]
+    #: Records of the thing's or the list's own kind can be open.
+    has_open: bool
 
 
 @dataclass
 class _Declared:
-    """Of all the systems that are read, what the person may see."""
+    """Of all the systems, what the person may see."""
 
     events: dict[str, set[EventCode]] = field(default_factory=lambda: defaultdict(set))
     #: By kind, what a link can lead to or come from.
     beside: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    #: Also of a system that is not read just now: its records are listed all the same.
     can_be_open: set[str] = field(default_factory=set)
 
-    def choices(self, events: Mapping[str, set[EventCode]], links: set[str]) -> Choices:
+    def choices(self, kind: str, events: Mapping[str, set[EventCode]], links: set[str]) -> Choices:
         return Choices(
             [
-                EventChoice(kind, [code for code in _CODES if code in events[kind]])
-                for kind in sorted(events)
-                if events[kind]
+                EventChoice(of, [code for code in _CODES if code in events[of]])
+                for of in sorted(events)
+                if events[of]
             ],
-            [LinkChoice(kind, kind in self.can_be_open) for kind in sorted(links)],
+            [LinkChoice(of, of in self.can_be_open) for of in sorted(links)],
+            kind in self.can_be_open,
         )
 
 
@@ -71,7 +75,7 @@ async def at_thing(db: AsyncSession, sight: WorldSight, ref: SeenRef) -> Choices
     beside = declared.beside[ref.kind]
     events = {kind: declared.events[kind] for kind in beside}
     events[ref.kind] = declared.events[ref.kind] - {"created"}
-    return declared.choices(events, beside)
+    return declared.choices(ref.kind, events, beside)
 
 
 async def on_list(db: AsyncSession, sight: WorldSight, kind: str) -> Choices:
@@ -79,14 +83,14 @@ async def on_list(db: AsyncSession, sight: WorldSight, kind: str) -> Choices:
     declared = await _declared(db, sight)
     beside = declared.beside[kind]
     further = [declared.beside[one] for one in beside & _ALSO_AT]
-    return declared.choices({kind: declared.events[kind]}, beside.union(*further))
+    return declared.choices(kind, {kind: declared.events[kind]}, beside.union(*further))
 
 
 async def _declared(db: AsyncSession, sight: WorldSight) -> _Declared:
     await looked(db, sight)
-    read = await db.scalars(select(m.WorldSource.id).where(m.WorldSource.state.in_(RUNNING)))
+    rows = await db.execute(select(m.WorldSource.id, m.WorldSource.state))
     found = _Declared()
-    for source_id in read:
+    for source_id, state in rows.tuples():
         own = sight.own.get(source_id)
         may = {*sight.kinds.get(source_id, ()), *(own.kinds if own is not None else ())}
         look = sight.looks.get(source_id)
@@ -94,10 +98,12 @@ async def _declared(db: AsyncSession, sight: WorldSight) -> _Declared:
             continue
         entities = {name: decl for name, decl in look.entities.items() if name in may}
         for decl in entities.values():
+            if decl.open_when is not None:
+                found.can_be_open |= decl.kinds
+            if state not in RUNNING:
+                continue
             for kind in decl.kinds:
                 found.events[kind] |= {event.what for event in decl.events}
-                if decl.open_when is not None:
-                    found.can_be_open.add(kind)
             for near, far in _links(decl):
                 if far in entities:
                     for other in entities[far].kinds:

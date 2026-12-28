@@ -101,6 +101,16 @@ export function watchEventText({ kind, what }: WatchEvent, own: boolean, t: T): 
       return t("an invoice is paid", "eine Rechnung bezahlt wird");
     case "invoice.cancelled":
       return t("an invoice is cancelled", "eine Rechnung storniert wird");
+    case "credit_note.created":
+      return t("a new credit note is added", "eine neue Gutschrift dazukommt");
+    case "credit_note.confirmed":
+      return t("a credit note is confirmed", "eine Gutschrift bestätigt wird");
+    case "credit_note.paid":
+      return t("a credit note is paid", "eine Gutschrift bezahlt wird");
+    case "credit_note.cancelled":
+      return t("a credit note is cancelled", "eine Gutschrift storniert wird");
+    case "address.created":
+      return t("a new address is added", "eine neue Adresse dazukommt");
     case "task.created":
       return t("a new task is added", "eine neue Aufgabe dazukommt");
     case "task.status_changed":
@@ -144,15 +154,36 @@ function happensText(what: string, t: T): string {
   }
 }
 
-/** All of what a watch tells of, in one sentence. */
+/** All of what a watch tells of, in one sentence that says where. */
 export function whenText({ on, events }: WorldWatch, t: T): string {
-  const own = on.kind === "thing" ? on.record?.kind : undefined;
-  const texts = events.map((one) =>
-    watchEventText(one, one.kind === own && one.what !== "created", t),
-  );
-  const last = texts.pop() ?? "";
-  const all = texts.length > 0 ? `${texts.join(", ")} ${t("or", "oder")} ${last}` : last;
-  return fill(t("When {this}", "Wenn {this}"), { this: all });
+  const or = (texts: string[]) => {
+    const last = texts.at(-1) ?? "";
+    return texts.length > 1 ? `${texts.slice(0, -1).join(", ")} ${t("or", "oder")} ${last}` : last;
+  };
+  const isThing = on.kind === "thing";
+  const isOwn = ({ kind, what }: WatchEvent) =>
+    isThing && kind === on.record?.kind && what !== "created";
+  const said = (some: WatchEvent[], own: boolean) =>
+    or(some.map((one) => watchEventText(one, own, t)));
+  const own = events.filter(isOwn);
+  const others = events.filter((one) => !isOwn(one));
+  const parts = [
+    own.length > 0 &&
+      fill(
+        t(
+          "{what} (at the entry, or at one of its kind linked to it)",
+          "{what} (beim Eintrag oder bei einem damit verknüpften seiner Art)",
+        ),
+        { what: said(own, true) },
+      ),
+    others.length > 0 &&
+      (isThing
+        ? fill(t("{what} (linked to the entry)", "{what} (verknüpft mit dem Eintrag)"), {
+            what: said(others, false),
+          })
+        : said(others, false)),
+  ].filter((one) => one !== false);
+  return fill(t("When {this}", "Wenn {this}"), { this: or(parts) });
 }
 
 export const listText = (kind: string, openOnly: boolean, t: T) =>

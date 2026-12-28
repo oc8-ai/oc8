@@ -287,6 +287,12 @@ msgstr ""
 msgid "{tools}: {name} can use them once the department turns them on in its tool settings."
 msgstr ""
 
+msgid "{what} (at the entry, or at one of its kind linked to it)"
+msgstr ""
+
+msgid "{what} (linked to the entry)"
+msgstr ""
+
 msgid "{withAccess} documents with permissions, {orgWide} shared with the whole organisation."
 msgstr ""
 
@@ -407,6 +413,15 @@ msgstr ""
 msgid "A credential for a capa or data source, e.g. storage, mail server or model key."
 msgstr ""
 
+msgid "a credit note is cancelled"
+msgstr ""
+
+msgid "a credit note is confirmed"
+msgstr ""
+
+msgid "a credit note is paid"
+msgstr ""
+
 msgid "A dashboard can only go to an agent of its own department."
 msgstr ""
 
@@ -488,6 +503,9 @@ msgstr ""
 msgid "A name may have at most {count} characters."
 msgstr ""
 
+msgid "a new address is added"
+msgstr ""
+
 msgid "A new agent of the flow still waits for its hiring approval; publish the flow once it is approved."
 msgstr ""
 
@@ -495,6 +513,9 @@ msgid "a new appointment is added"
 msgstr ""
 
 msgid "a new company is added"
+msgstr ""
+
+msgid "a new credit note is added"
 msgstr ""
 
 msgid "a new document is added"
@@ -842,7 +863,13 @@ msgstr ""
 msgid "Additional trigger"
 msgstr ""
 
+msgid "Address"
+msgstr ""
+
 msgid "address unknown"
+msgstr ""
+
+msgid "Addresses"
 msgstr ""
 
 msgid "Adds a rule to {agent}: this action runs on its own from now on, for everyone. Only changes -- never sending outside or deleting. Conditions and \"Never\" still hold."
@@ -1626,6 +1653,9 @@ msgid "At most this many calls of the listed functions together, per UTC day or 
 msgstr ""
 
 msgid "At this entry"
+msgstr ""
+
+msgid "At this entry, or at one of its kind linked to it"
 msgstr ""
 
 msgid "At which entry?"
@@ -3345,6 +3375,12 @@ msgid "Credentials"
 msgstr ""
 
 msgid "Credentials restored:"
+msgstr ""
+
+msgid "Credit note"
+msgstr ""
+
+msgid "Credit notes"
 msgstr ""
 
 msgid "CRM"
@@ -5558,6 +5594,9 @@ msgstr ""
 msgid "Linked in this tenant"
 msgstr ""
 
+msgid "Linked to this entry: {what}"
+msgstr ""
+
 msgid "List"
 msgstr ""
 
@@ -6860,6 +6899,9 @@ msgstr ""
 msgid "Not everybody fits in this list."
 msgstr ""
 
+msgid "Not everything here can happen at every entry."
+msgstr ""
+
 msgid "Not everything was saved, so the review goes on. Not saved:"
 msgstr ""
 
@@ -7019,7 +7061,7 @@ msgstr ""
 msgid "Nothing to fix"
 msgstr ""
 
-msgid "Nothing to show. What happens stands here for 30 days."
+msgid "Nothing to show. The newest stands here, for up to 30 days."
 msgstr ""
 
 msgid "Nothing under this filter. Your other departments still have work."
@@ -7332,6 +7374,9 @@ msgid "Only this host, only for you, for this agent."
 msgstr ""
 
 msgid "Only this tool on this connection, only for you, only actions that change data — never deleting or sending outside."
+msgstr ""
+
+msgid "Only those that were open until then. What closes one counts too."
 msgstr ""
 
 msgid "Only visible to you"
@@ -10373,6 +10418,9 @@ msgstr ""
 msgid "The agent may not make this read on its own"
 msgstr ""
 
+msgid "The agent may not see this entry, so it is not started."
+msgstr ""
+
 msgid "The agent no longer learns from outcomes"
 msgstr ""
 
@@ -11102,6 +11150,9 @@ msgstr ""
 msgid "There is no connection."
 msgstr ""
 
+msgid "There is no connection. An earlier try may have been saved. Look under “My watches” in the company overview once it is back."
+msgstr ""
+
 msgid "There is no connection. Nothing was saved. Try again once it is back."
 msgstr ""
 
@@ -11757,6 +11808,9 @@ msgid "This was not pinned. You can chat all the same. Open its page again to pi
 msgstr ""
 
 msgid "This was only just tried. Please try again in a few minutes."
+msgstr ""
+
+msgid "This watch is not among yours any more."
 msgstr ""
 
 msgid "This webhook has no owner."

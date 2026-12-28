@@ -11,6 +11,8 @@ declare module "@tanstack/react-router" {
     /** Whose word is in the address: a step back can lead to an entry from
      *  before another person signed in in this tab. */
     searchedBy?: string;
+    /** Another value each time a notice is opened, also at the address that is open. */
+    noticeOpened?: number;
   }
 }
 

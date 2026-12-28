@@ -4262,6 +4262,8 @@ class WorldWatchDTO(CamelModel):
     new_since: datetime | None
     #: Whom it starts. None: it tells them.
     agent: NamedDTO | None
+    #: False: the agent may see nothing at this entry, so it is not started. None: none is.
+    agent_finds: bool | None = None
 
 
 class WorldWatchCreateDTO(CamelModel):
@@ -4307,6 +4309,8 @@ class WorldWatchChoicesDTO(CamelModel):
     events: list[WorldWatchEventChoiceDTO]
     #: What can be linked, for a watch that holds only while something is.
     links: list[WorldWatchLinkChoiceDTO]
+    #: Records of the thing's or the list's own kind can be open.
+    has_open: bool
 
 
 class WorldStateDTO(CamelModel):

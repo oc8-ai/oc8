@@ -66,6 +66,9 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("News at your watches: Push")).toBeTruthy();
+    // Also for who no longer has the overview in the menu.
+    const link = screen.getByRole("link", { name: "To my watches" });
+    expect(link.getAttribute("href")).toBe("/overview");
   });
 
   it("lists the trigger.paused kind", async () => {

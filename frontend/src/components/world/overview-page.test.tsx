@@ -70,12 +70,17 @@ const asked = () =>
     .map(([path]) => path as string)
     .filter((path) => path.startsWith("/world/things") || path.startsWith("/world/search"));
 
+let watches: unknown;
+let canBeOpen: string[];
+
 beforeEach(() => {
   window.localStorage.clear();
   permissions = ["world:view"];
   me = { subject: "anna", memberId: "m1" };
   state = { on: true, mayCorrect: false, kinds: ["company", "invoice", "person", "ticket"] };
   sources = [];
+  watches = [];
+  canBeOpen = ["invoice", "ticket", "depot"];
   refusesState = null;
   directory = false;
   answer = () => page([card("a")]);
@@ -88,7 +93,11 @@ beforeEach(() => {
       return { ...state, directory };
     }
     if (path === "/world/sources") return sources;
-    if (path === "/world/watches") return [];
+    if (path === "/world/watches") return watches;
+    if (path.startsWith("/world/watches/choices?")) {
+      const kind = new URLSearchParams(path.split("?")[1]).get("listKind");
+      return { events: [], links: [], hasOpen: kind !== null && canBeOpen.includes(kind) };
+    }
     if (path.startsWith("/i18n")) return { locales: [] };
     return answer(path);
   });
@@ -326,6 +335,49 @@ describe("without a word", () => {
     expect(router.state.location.search).toEqual({ kind: "invoice", open: true });
     fireEvent.click(await chip("Only open"));
     await waitFor(() => expect(router.state.location.search).toEqual({ kind: "invoice" }));
+  });
+
+  it("goes by the server for what can be open", async () => {
+    state = { ...state, kinds: ["depot", "invoice"] };
+    canBeOpen = ["depot"];
+    await show("/overview?kind=depot");
+    expect(await chip("Only open")).toBeInTheDocument();
+    cleanup();
+    await show("/overview?kind=invoice&open=true");
+    await waitFor(() => expect(asked().at(-1)).toBe("/world/things?kind=invoice"));
+    expect(screen.queryByRole("button", { name: "Only open" })).toBeNull();
+  });
+
+  it.each([
+    ["for somebody without any data", () => (state = { ...state, on: false })],
+    ["for who lost the right to the overview", () => (refusesState = 403)],
+  ])("still shows somebody's watches, to end them: %s", async (_n, lose) => {
+    lose();
+    watches = [
+      {
+        id: "00000000-0000-4000-8000-000000000011",
+        on: { kind: "thing", record: null, listKind: null },
+        events: [],
+        openOnly: false,
+        link: null,
+        name: null,
+        ownLogin: false,
+        state: "nothing_found",
+        newSince: null,
+        agent: null,
+        agentFinds: null,
+      },
+    ];
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "My watches" }));
+    expect(await screen.findByRole("button", { name: "End" })).toBeInTheDocument();
+    cleanup();
+    // Who has none is told nothing of it.
+    watches = [];
+    await show();
+    await screen.findByText("I can't find anything about this that you may see.");
+    await act(async () => undefined);
+    expect(screen.queryByRole("button", { name: "My watches" })).toBeNull();
   });
 
   it.each([

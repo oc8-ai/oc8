@@ -86,6 +86,26 @@ describe("NotificationBell", () => {
     );
   });
 
+  it("leaves it to the page to say that the news of a watch were seen", async () => {
+    setup(1, [{ ...item("n1"), kind: "world.watch", link: "/overview?watch=w1" }]);
+    const open = async () => {
+      fireEvent.pointerDown(await screen.findByLabelText("Notifications"), {
+        button: 0,
+        ctrlKey: false,
+      });
+      fireEvent.click(await screen.findByText("Title n1"));
+    };
+    await open();
+    await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+    await open();
+    await waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+    const [first, second] = navigate.mock.calls.map(([to]) => to);
+    expect(first).toMatchObject({ href: "/overview?watch=w1" });
+    // The same address is opened anew.
+    expect(first.state.noticeOpened).not.toBe(second.state.noticeOpened);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it("does not navigate to an external or protocol-relative link", async () => {
     setup(1, [
       { ...item("n1"), link: "//evil.example/x" },

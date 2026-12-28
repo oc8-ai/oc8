@@ -49,6 +49,8 @@ export interface WorldWatch {
   newSince: string | null;
   /** Whom it starts. null: it tells them. */
   agent: Named | null;
+  /** false: it starts an agent that may see nothing at this entry. null: it starts none. */
+  agentFinds: boolean | null;
 }
 
 /** At one thing or on one list. It tells them, or starts an agent. */
@@ -63,6 +65,8 @@ export interface WatchChoices {
   events: { kind: string; what: string[] }[];
   /** What can be linked. `hasOpen`: its records can be open. */
   links: { kind: string; hasOpen: boolean }[];
+  /** The same of the thing's or the list's own kind. */
+  hasOpen: boolean;
 }
 
 const watchesKey = (person: string | null) => [...WORLD_MAP, person, "watches"] as const;
@@ -158,7 +162,8 @@ export function useWatchLookedAt() {
   return useMutation({
     mutationFn: async (id: string) => {
       const { items } = await api.get<NotificationPageDTO>(
-        "/notifications?unread=true&kind=world.watch",
+        // As many as somebody can have watches, each with one at most.
+        "/notifications?unread=true&kind=world.watch&limit=50",
       );
       const its = items.filter((one) => one.subjectId === id);
       await Promise.all(

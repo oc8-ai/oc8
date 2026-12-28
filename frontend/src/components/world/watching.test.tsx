@@ -95,6 +95,7 @@ const watch = (over: Partial<WorldWatch> = {}): WorldWatch => ({
   state: "on",
   newSince: null,
   agent: null,
+  agentFinds: null,
   ...over,
 });
 const line = (over: object = {}) => ({
@@ -151,6 +152,7 @@ beforeEach(() => {
       { kind: "company", hasOpen: false },
       { kind: "deal", hasOpen: true },
     ],
+    hasOpen: true,
   };
   permissions = ["world:view", "run:start"];
   watches = [];
@@ -312,6 +314,57 @@ describe("a new watch", () => {
     expect(made()).toHaveLength(1);
   });
 
+  it("says that something linked is meant, also of a single kind", async () => {
+    kind = "company";
+    choices = { events: [{ kind: "ticket", what: ["created"] }], links: [], hasOpen: false };
+    await show(THING);
+    const dialog = await openIt();
+    const group = { name: "Linked to this entry: Support tickets" };
+    expect(within(dialog).getByRole("group", group)).toBeInTheDocument();
+  });
+
+  it("says that one of its kind linked to it counts too, where that is possible", async () => {
+    choices = {
+      events: [{ kind: "ticket", what: ["done"] }],
+      links: [{ kind: "ticket", hasOpen: true }],
+      hasOpen: true,
+    };
+    await show(THING);
+    const dialog = await openIt();
+    const group = { name: "At this entry, or at one of its kind linked to it" };
+    expect(within(dialog).getByRole("group", group)).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "en",
+      "Watch",
+      ["a credit note is paid", "a new address is added", "Credit notes", "Addresses"],
+    ],
+    [
+      "de",
+      "Beobachten",
+      ["eine Gutschrift bezahlt wird", "eine neue Adresse dazukommt", "Gutschriften", "Adressen"],
+    ],
+  ] as const)(
+    "has words for all kinds of the shipped systems (%s)",
+    async (lang, button, texts) => {
+      kind = "company";
+      choices = {
+        events: [
+          { kind: "credit_note", what: ["created", "confirmed", "paid", "cancelled"] },
+          { kind: "address", what: ["created"] },
+        ],
+        links: [{ kind: "credit_note", hasOpen: true }],
+        hasOpen: false,
+      };
+      await show(THING, lang);
+      const dialog = await openIt(button);
+      for (const text of texts) expect(dialog).toHaveTextContent(text);
+      if (lang === "de") expect(dialog).not.toHaveTextContent(/credit note|address/i);
+    },
+  );
+
   it("asks the server what there is to choose, and only when it is opened", async () => {
     const asked = () => get.mock.calls.map(([path]) => path).filter((path) => /choices/.test(path));
     await show(THING);
@@ -335,8 +388,10 @@ describe("a new watch", () => {
     await screen.findByRole("checkbox", { name: "an invoice is paid" });
     expect(within(dialog).queryByRole("group", { name: "At this entry" })).toBeNull();
     for (const name of ["Invoices", "Support tickets"]) {
-      expect(within(dialog).getByRole("group", { name })).toBeInTheDocument();
+      const group = { name: `Linked to this entry: ${name}` };
+      expect(within(dialog).getByRole("group", group)).toBeInTheDocument();
     }
+    expect(dialog).toHaveTextContent("Not everything here can happen at every entry.");
     // Nothing can be linked, so there is nothing to ask.
     expect(within(dialog).queryByRole("combobox")).toBeNull();
     tick(NEW_TICKET);
@@ -385,7 +440,14 @@ describe("a new watch", () => {
       const dialog = await openIt(button);
       await screen.findByRole("checkbox", { name: first[0] });
       expect(offered()).toEqual(expect.arrayContaining([...first, ...more]));
-      expect(within(dialog).getByRole("group", { name })).toBeInTheDocument();
+      expect(
+        within(dialog).getByRole("group", {
+          name:
+            lang === "en"
+              ? `Linked to this entry: ${name}`
+              : `Verknüpft mit diesem Eintrag: ${name}`,
+        }),
+      ).toBeInTheDocument();
       // Two of these can be told apart.
       for (const one of [name, "Depot"]) {
         expect(within(dialog).getByRole("option", { name: one })).toBeInTheDocument();
@@ -447,11 +509,15 @@ describe("a new watch", () => {
     choices = {
       events: [{ kind: "ticket", what: ["created", "status_changed"] }],
       links: [{ kind: "deal", hasOpen: true }],
+      hasOpen: true,
     };
     await show(`${TICKETS}&open=true`);
     const dialog = await openIt("Watch this list");
     expect(dialog).toHaveTextContent("Support tickets · Only open");
     expect(offered()).toEqual([NEW_TICKET, "the status of a support ticket changes"]);
+    expect(dialog).toHaveTextContent(
+      "Only those that were open until then. What closes one counts too.",
+    );
     tick(NEW_TICKET);
     fireEvent.change(
       screen.getByRole("combobox", {
@@ -501,6 +567,7 @@ describe("a new watch", () => {
     ["a hidden or missing entry", refused(404, { code: "nothing_to_see" }), NOTHING.en],
     ["too many", refused(409, { code: "too_many_watches" }), /as many watches as you can/],
     ["too much at once", refused(429, { code: "x" }), /Many requests/],
+    ["a right that is gone", refused(403, "x"), /That did not work/],
     ["anything else", refused(422, "x"), /That did not work/],
   ])("says what stood in the way and does not try by itself: %s", async (_n, error, text) => {
     post.mockRejectedValue(error);
@@ -514,6 +581,33 @@ describe("a new watch", () => {
     expect(screen.getByRole("checkbox", { name: "the status changes" })).toBeChecked();
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     expect(made()).toHaveLength(1);
+  });
+
+  it("does not say that nothing was saved while an earlier one may be", async () => {
+    post.mockRejectedValue(new TypeError("Failed to fetch"));
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    fireEvent.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent("No clear answer came back");
+    act(() => onlineManager.setOnline(false));
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("There is no connection."),
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Nothing was saved");
+    expect(screen.getByRole("alert")).toHaveTextContent("My watches");
+  });
+
+  it("reads the choices anew when one of them was refused", async () => {
+    post.mockRejectedValue(refused(422, "x"));
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    choices = { events: [{ kind: "ticket", what: ["closed"] }], links: [], hasOpen: true };
+    fireEvent.click(save());
+    expect(await screen.findByRole("checkbox", { name: "it is closed" })).toBeInTheDocument();
+    expect(save()).toHaveAttribute("aria-disabled", "true");
   });
 
   it("sends nothing without a connection", async () => {
@@ -566,6 +660,21 @@ describe("a watch that starts an agent", () => {
     expect(screen.queryByRole("radio")).toBeNull();
   });
 
+  it("says so when the agent can no longer be started", async () => {
+    post.mockRejectedValue(refused(403, "x"));
+    await show(THING);
+    await openIt();
+    tick("the status changes");
+    await chooseAgent();
+    fireEvent.change(await screen.findByRole("textbox", { name: "What is to be done?" }), {
+      target: { value: "x" },
+    });
+    fireEvent.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You can no longer start this agent.",
+    );
+  });
+
   it("does not take a list of agents that failed for an empty one", async () => {
     agents = refused(403, "x");
     await show(THING);
@@ -607,7 +716,9 @@ describe("my watches", () => {
       "href",
       `/overview/${R1}`,
     );
-    expect(first).toHaveTextContent("When the status changes");
+    expect(first).toHaveTextContent(
+      "When the status changes (at the entry, or at one of its kind linked to it)",
+    );
     expect(first).toHaveTextContent(/Something new since 27 Dec 2026/);
     expect(second).toHaveTextContent("Support tickets · Only open");
     expect(second).toHaveTextContent(
@@ -616,7 +727,9 @@ describe("my watches", () => {
     expect(second).toHaveTextContent("Only while linked: Sales opportunity (open)");
     expect(within(second).getByRole("link", { name: "Mia" })).toHaveAttribute("href", "/agents/a1");
     expect(third).toHaveTextContent("Ended");
-    expect(third).toHaveTextContent("When the status of a support ticket changes");
+    expect(third).toHaveTextContent(
+      "When the status of a support ticket changes (linked to the entry)",
+    );
   });
 
   it.each(["en", "de"] as const)(
@@ -661,11 +774,9 @@ describe("my watches", () => {
 
   it("show the news of the one the notice leads to, which is then looked at", async () => {
     watches = [watch({ newSince: "2026-12-27T10:00:00Z" }), watch({ id: W2 })];
-    news = page([line()], { silent: ["desk"] });
     await show(`/overview?watch=${W1}`);
     const inside = within(await screen.findByRole("region", { name: "My watches" }));
     expect(await inside.findByText(/Solved/)).toBeInTheDocument();
-    expect(inside.getByText(/No answer from desk/)).toBeInTheDocument();
     await waitFor(() => expect(post).toHaveBeenCalledWith("/notifications/note-1/read"));
     const asked = get.mock.calls.map(([path]) => String(path));
     expect(asked.filter((path) => path.endsWith("/news"))).toEqual([`/world/watches/${W1}/news`]);
@@ -701,6 +812,91 @@ describe("my watches", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  const NEW = "2026-12-27T10:00:00Z";
+  const readNotices = () => post.mock.calls.map(([path]) => path);
+
+  it("are not looked at while a system is silent, and say nothing of there being nothing", async () => {
+    watches = [watch({ newSince: NEW })];
+    news = page([], { silent: ["desk"] });
+    await show(`/overview?watch=${W1}`);
+    expect(await screen.findByText(/No answer from desk/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing to show/)).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(readNotices()).toEqual([]);
+    news = page([line()]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/Solved/)).toBeInTheDocument();
+    await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it("are not looked at where only the old ones are shown", async () => {
+    watches = [watch()];
+    news = page([]);
+    await show(`/overview?watch=${W1}`);
+    await screen.findByText(/Nothing to show/);
+    watches = [watch({ newSince: NEW })];
+    news = refused(403, "x");
+    // Only how they stand is read anew: the news are, too, once something is new.
+    await act(() =>
+      client.invalidateQueries({ predicate: ({ queryKey }) => queryKey[2] === "watches" }),
+    );
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing to show/)).toBeNull();
+    expect(readNotices()).toEqual([]);
+    news = page([line()]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it("find the notice among as many as there can be", async () => {
+    watches = [watch({ newSince: NEW })];
+    await show(`/overview?watch=${W1}`);
+    await waitFor(() => expect(readNotices()).toHaveLength(1));
+    const asked = get.mock.calls.map(([path]) => String(path));
+    expect(asked.find((path) => path.startsWith("/notifications?"))).toContain("limit=50");
+  });
+
+  it("unfold each time a notice of the same watch is opened", async () => {
+    watches = [watch()];
+    const router = await show(`/overview?watch=${W1}`);
+    await screen.findByText(/Solved/);
+    fireEvent.click(await screen.findByRole("button", { name: "What happened" }));
+    fireEvent.click(await heading());
+    expect(screen.queryByText(/Solved/)).toBeNull();
+    const href = `/overview?watch=${W1}`;
+    for (const noticeOpened of [1, 2]) {
+      await act(() => router.navigate({ href, state: { noticeOpened } } as never));
+      expect(await screen.findByText(/Solved/)).toBeInTheDocument();
+      fireEvent.click(await heading());
+      expect(screen.queryByText(/Solved/)).toBeNull();
+    }
+    // Another change of the address opens nothing.
+    await act(() => router.navigate({ href: `${href}&kind=ticket` } as never));
+    expect(screen.queryByText(/Solved/)).toBeNull();
+  });
+
+  it.each([
+    ["en", "This watch is not among yours any more."],
+    ["de", "Diese Beobachtung ist nicht mehr unter deinen."],
+  ] as const)("say so when the one a notice leads to is not there (%s)", async (lang, text) => {
+    watches = [watch({ id: W2 })];
+    await show(`/overview?watch=${W1}`, lang);
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    // There is nothing more to be seen of it. Once, though the list is read anew after it.
+    await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(readNotices()).toHaveLength(1);
+  });
+
+  it("say when the agent may not see the entry, and that is then looked at", async () => {
+    watches = [watch({ agent: { id: "a1", name: "Mia" }, agentFinds: false, newSince: NEW })];
+    await show(`/overview?watch=${W1}`);
+    expect(
+      await screen.findByText("The agent may not see this entry, so it is not started."),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
   it("go on with older news, and say so when there are none", async () => {
     watches = [watch()];
     news = (path: string) =>
@@ -720,6 +916,7 @@ describe("my watches", () => {
     news = page([]);
     fireEvent.click(button);
     expect(await inside.findByText(/Nothing to show/)).toBeInTheDocument();
+    expect(inside.getByText(/up to 30 days/)).toBeInTheDocument();
   });
 
   it("end after a question, and one that cannot be ended stays", async () => {
