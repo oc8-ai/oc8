@@ -749,10 +749,12 @@ async def _changes(
 async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.AgentRun]:
     """The runs that may be why the source told of this: they made the record, or changed
     it, about then, whichever connection they used. The clock of its system may differ, and
-    it is read only so often. Of what the source told of after a run began, each change of
-    the run accounts for the nearest only."""
+    it is read only so often; but what clearly happened before a change does not come of it.
+    Of what the source told of after a run began, each change of the run accounts for the
+    nearest only."""
     from oc8.world.sync import INTERVAL
 
+    before = dt.timedelta(minutes=1)
     touch, ref, source = m.WorldTouch, m.WorldRef, m.WorldSource
     through, run = aliased(m.WorldSource), aliased(m.AgentRun)
     told, other = m.WorldEvent, aliased(m.WorldEvent)
@@ -766,7 +768,7 @@ async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.Agent
         other.origin.startswith("source:"),
         (other.what == "created") == is_new,
         other.stored_at > run.created_at,
-        other.happened_at.between(touch.at - INTERVAL, touch.at + INTERVAL),
+        other.happened_at.between(touch.at - before, touch.at + INTERVAL),
         away(other.happened_at) < away(told.happened_at),
     )
     runs = (
@@ -788,7 +790,7 @@ async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.Agent
             touch.entity == ref.entity,
             touch.record_id == ref.record_id,
             touch.action == case((is_new, "created"), else_="changed"),
-            touch.at.between(told.happened_at - INTERVAL, told.happened_at + INTERVAL),
+            touch.at.between(told.happened_at - INTERVAL, told.happened_at + before),
             run.created_at < told.stored_at,
             not_(nearer),
         )

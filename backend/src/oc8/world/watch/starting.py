@@ -3,9 +3,9 @@
 
 Only if whoever made the watch and the agent may both know of it now. Each is asked as for
 `world.watch.telling` (`knows.may_know`), the agent for what a run of its own reads that
-nobody asked for; no login of a person is used, so no system is asked anything here. The run
-gets the entry from here and nowhere else (`intake.enqueue_run`), and reads it again with the
-agent's rights.
+nobody asked for, and somebody's personal agent for what they see (`whom.sight_of`); no login
+of a person is used, so no system is asked anything here. The run gets the entry from here and
+nowhere else (`intake.enqueue_run`), and reads it again with the same rights.
 
 Whoever may read the agent's runs learns that it was started, so that something it may see
 fitted somebody's watch, and reads the task in its maker's words. Not what it was, nor who
@@ -36,13 +36,13 @@ from oc8.db.session import bind_member, bind_watch_matcher, tenant_session
 from oc8.notifications.events import on_watch_news
 from oc8.runtime.states import RunState
 from oc8.triggers.scheduler import fire_trigger
-from oc8.triggers.world import FINDS_NOTHING
+from oc8.triggers.world import FINDS_NOTHING, start_key
 from oc8.world.given import THING_KEY
 from oc8.world.sight import SeenRef, world_sight
 from oc8.world.touches import runs_behind, with_all_behind
 from oc8.world.watch import store
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
-from oc8.world.watch.whom import why_not
+from oc8.world.watch.whom import sight_of, why_not
 
 logger = logging.getLogger(__name__)
 
@@ -70,26 +70,43 @@ class _Waiting:
 
 
 @dataclass(frozen=True, slots=True)
-class _AtWork:
-    """A run at work."""
-
-    since: dt.datetime
-    #: Whose work it is, however it was handed on.
-    agents: frozenset[uuid.UUID]
-    #: A watch started it, or one it works for.
+class _Run:
+    agent_id: uuid.UUID
     by_watch: bool
+    #: Whose personal agent it is of.
+    owner_id: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Work:
+    since: dt.datetime
+    #: The run itself, and those it works for, however it was handed on.
+    run: _Run
+    behind: Sequence[_Run]
+
+    def is_of(self, agent_id: uuid.UUID, maker_id: uuid.UUID) -> bool:
+        """Whether the agent did it, or one that a watch started. Not what somebody else's
+        personal agent did: no one but its owner finds its runs, and that nothing is started
+        now would tell the maker of the watch of them. Two such agents that start each other
+        are held by `MOST_AN_HOUR` alone."""
+        theirs = (None, maker_id)
+        return self.run.owner_id in theirs and any(
+            one.by_watch or one.agent_id == agent_id
+            for one in self.behind
+            if one.owner_id in theirs
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class _Look:
     began: dt.datetime
     #: As the look began.
-    at_work: Sequence[_AtWork]
+    at_work: Sequence[_Work]
 
-    def at_work_since(self, agent_id: uuid.UUID) -> dt.datetime:
+    def at_work_since(self, agent_id: uuid.UUID, maker_id: uuid.UUID) -> dt.datetime:
         """Since when the agent, or one that a watch started, is: what was stored later may
         be its doing. Who began to work during the look is not known."""
-        mine = [one.since for one in self.at_work if one.by_watch or agent_id in one.agents]
+        mine = [one.since for one in self.at_work if one.is_of(agent_id, maker_id)]
         return min([self.began, *mine])
 
 
@@ -249,9 +266,10 @@ async def _judged(
     theirs: list[Answer] = ["no"] * len(asked)
     if sight is not None:
         theirs = await may_know(db, sight, [on], asked)
-    sight = await world_sight(db, asker=AUTOMATIC, agent=agent, own_login=False)
+    whose = await sight_of(db, member_id, agent)
+    sight = await world_sight(db, asker=whose, agent=agent, own_login=False)
     its = await may_know(db, sight, [on], asked)
-    at_work = look.at_work_since(agent.id)
+    at_work = look.at_work_since(agent.id, member_id)
     starts: dict[uuid.UUID, list[_Waiting]] = {}
     unseen, dropped = False, list[uuid.UUID]()
     for one, sees, found in zip(waiting, theirs, its, strict=True):
@@ -259,28 +277,41 @@ async def _judged(
             unseen |= isinstance(sees, SeenRef)
             dropped.append(one.id)
         elif isinstance(sees, SeenRef) and isinstance(found, SeenRef):
-            if await _is_of_agents(db, one, agent.id):
+            if await _is_of_agents(db, one, agent.id, member_id):
                 dropped.append(one.id)
             elif at_work >= one.stored_at or one.created_at < look.began - WAITS_FOR_WORK:
                 starts.setdefault(found.id, []).append(one)
     return starts, unseen, dropped
 
 
-async def _is_of_agents(db: AsyncSession, one: _Waiting, agent_id: uuid.UUID) -> bool:
+async def _is_of_agents(
+    db: AsyncSession, one: _Waiting, agent_id: uuid.UUID, maker_id: uuid.UUID
+) -> bool:
     for run in await runs_behind(db, one.event_id):
-        work = await _work(db, run)
-        if work.by_watch or agent_id in work.agents:
+        if (await _work(db, run)).is_of(agent_id, maker_id):
             return True
     return False
 
 
-async def _work(db: AsyncSession, run: m.AgentRun) -> _AtWork:
-    behind = await with_all_behind(db, run)
-    by_watch = any(one.source == "event" and THING_KEY in (one.context or {}) for one in behind)
-    return _AtWork(run.created_at, frozenset(one.agent_id for one in behind), by_watch)
+async def _work(db: AsyncSession, run: m.AgentRun) -> _Work:
+    behind = [await _run(db, one) for one in await with_all_behind(db, run)]
+    return _Work(run.created_at, await _run(db, run), behind)
 
 
-async def _at_work(db: AsyncSession) -> list[_AtWork]:
+async def _run(db: AsyncSession, run: m.AgentRun) -> _Run:
+    by_watch = run.source == "event" and THING_KEY in (run.context or {})
+    return _Run(run.agent_id, by_watch, await _owner_of(db, run.agent_id))
+
+
+async def _owner_of(db: AsyncSession, agent_id: uuid.UUID) -> uuid.UUID | None:
+    """Also of an agent or a department that is deleted."""
+    owner = select(m.Department.owner_member_id).join(
+        m.Agent, m.Agent.department_id == m.Department.id
+    )
+    return (await db.scalars(owner.where(m.Agent.id == agent_id))).one_or_none()
+
+
+async def _at_work(db: AsyncSession) -> list[_Work]:
     """In one process with the scheduler a run that works still reads as queued."""
     run = m.AgentRun
     at_work = run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value))
@@ -346,7 +377,7 @@ async def _start(
             return
         if trigger.last_skip_reason == FINDS_NOTHING:
             trigger.last_skip_reason = None
-        key = f"world:{trigger_id}:{min(ids)}"
+        key = start_key(trigger_id, min(ids))
         if not await fire_trigger(
             db, trigger, tenant_id=tenant_id, idempotency_key=key, cause=AUTOMATIC, thing=ref_id
         ):

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 #: `fence`: the words are data to a model and cannot leave their place. `steps`: a hidden
 #: note takes the same work as none. `house`: what a run was told of a note, or of who
 #: decided something and why, is recalled for nobody outside, also by an agent in review.
+#: `along`: nor what oc8 itself told it along with a record.
 SharingGuard = Literal[
     "sharing-kind",
     "sharing-source",
@@ -45,6 +46,7 @@ SharingGuard = Literal[
     "sharing-fence",
     "sharing-steps",
     "sharing-house",
+    "sharing-along",
 ]
 
 
@@ -250,6 +252,15 @@ def without_house(world: Org) -> None:
         world.monkeypatch.setattr(f"oc8.{told_by}.COLLEAGUES", PRIVATE_WORDS)
 
 
+def without_along(world: Org) -> None:
+    """A run does not note what the overview of a record was made from."""
+
+    async def not_noted(*_: Any, **__: Any) -> None:
+        return None
+
+    world.monkeypatch.setattr("oc8.world.overview.take_over", not_noted)
+
+
 SHARING_SWITCHES: Final[dict[SharingGuard, Callable[[Org], None]]] = {
     "sharing-kind": without_kind,
     "sharing-source": without_source,
@@ -266,4 +277,5 @@ SHARING_SWITCHES: Final[dict[SharingGuard, Callable[[Org], None]]] = {
     "sharing-fence": without_fence,
     "sharing-steps": without_steps,
     "sharing-house": without_house,
+    "sharing-along": without_along,
 }

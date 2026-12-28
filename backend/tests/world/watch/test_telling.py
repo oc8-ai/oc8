@@ -811,7 +811,7 @@ async def test_what_nobody_could_be_asked_about_for_a_day_goes_in_parts(
 ) -> None:
     """As with a number that thousands of records share: none is kept for ever."""
     monkeypatch.setattr(telling, "DROPPED_AT_ONCE", 3)
-    monkeypatch.setattr(telling, "_is_their_turn", _never)
+    monkeypatch.setattr(telling, "_with_logins", _nobody)
     anna, ticket = await _own_ticket(chart)
     watch = await _watch(chart, anna, own_login=True)
     old = [await _event(chart, ticket) for _ in range(8)]
@@ -836,8 +836,8 @@ async def test_what_nobody_could_be_asked_about_for_a_day_goes_in_parts(
     assert await _notices(chart) == []
 
 
-async def _never(*_: Any) -> bool:
-    return False
+async def _nobody(*_: Any) -> None:
+    """No time was left."""
 
 
 async def test_what_was_told_long_ago_goes(chart: Chart, monkeypatch: pytest.MonkeyPatch) -> None:
