@@ -84,6 +84,7 @@ from oc8.data_rights.decide import login_key
 from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.data_rights.touched import (
     AREAS_KEY,
+    COLLEAGUES,
     READ_BY_KEY,
     UNASKED_KEY,
     Mark,
@@ -877,8 +878,8 @@ def _event(
 async def _store(db: AsyncSession, events: Sequence[Event]) -> None:
     """Those that are missing, and the outcome where it was not known yet. Not
     an outcome whose run had read more than the event says: who may see the event
-    is not to learn it, nor may the event disappear for them. Those whose
-    rows somebody holds are left out."""
+    is not to learn it, nor may the event disappear for them. Of colleagues it may
+    have been told more (`_that_hides`). Those whose rows somebody holds are left out."""
     ordered = sorted(events, key=lambda event: str(event["origin"]))
     table = m.WorldEvent.__table__
     add_outcome = (
@@ -914,10 +915,17 @@ async def _store(db: AsyncSession, events: Sequence[Event]) -> None:
                 late = {
                     "of_tenant": told["tenant_id"],
                     "of_origin": told["origin"],
-                    "had_read": told["data_rights"] or {},
+                    "had_read": _that_hides(told["data_rights"]),
                     "with_outcome": told["params"],
                 }
                 await (await db.connection()).execute(add_outcome, late)
+
+
+def _that_hides(stored: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The mark without `COLLEAGUES`: that hides nothing inside, and an outcome is a code
+    with none of their words in it."""
+    entries = entries_of(stored) - {COLLEAGUES}
+    return Mark(entries, is_unasked(stored), readers=readers_of(stored)).kept() or {}
 
 
 async def _free(db: AsyncSession, events: list[Event]) -> list[Event]:

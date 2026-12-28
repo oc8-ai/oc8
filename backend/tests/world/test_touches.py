@@ -27,7 +27,7 @@ from oc8.backup.service import restore_from_archive
 from oc8.collab.flow_agent_stage import check_start_reach
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.collab.handoff import create_handoff, create_handoff_type
-from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, system_key
+from oc8.data_rights.touched import AREAS_KEY, COLLEAGUES, READ_BY_KEY, entries_of, system_key
 from oc8.db.session import tenant_session
 from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
 from oc8.runtime.adapter import Oc8AgentRuntime
@@ -561,6 +561,62 @@ async def test_an_outcome_is_not_told_to_who_may_not_see_what_led_to_it(nora: Of
     await nora.delivered(nora.source, "7")
     again = await nora.event("approved")
     assert again.params["outcome"] == "done" and "contacts" in str(again.data_rights)
+
+
+async def _reads_what_ben_wrote(nora: Office) -> None:
+    """What Ben noted at the invoice, by the tool of the map."""
+    [ref] = [one for one in await nora.rows(m.WorldRef) if one.record_id == "7"]
+    async with nora.world.app_session(nora.world.tenant) as db:
+        source = await db.get_one(m.WorldSource, nora.source)
+        place = {"system_key": source.system_key, "target": source.target}
+        of = {"tenant_id": nora.world.tenant, "entity": INVOICE, "record_id": "7", **place}
+        db.add(m.WorldNote(text="They pay late", by_agent=False, member_id=nora.ben, **of))
+        area = f"{source.system_key}:accounting"
+        await db.execute(update(m.WorldRef).values(entry=area))
+    answer = (await nora.call("world_look", {"ref": str(ref.id)})).text
+    assert "They pay late" in answer, answer
+    await nora.goes_on()
+    async with nora.world.app_session(nora.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, nora.run_id)
+        assert COLLEAGUES in entries_of(run.context)
+
+
+@pytest.mark.parametrize("came", ["done", "not_done"])
+async def test_a_yes_says_what_came_of_it_after_a_colleagues_words(nora: Office, came: str) -> None:
+    """They hide nothing inside. And they do not come along: who sees the event, sees the
+    code and nothing else, and it is seen by nobody else than before."""
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, "approve")
+    before = await nora.event("approved")
+    # Of more areas, the look would read more than the event says: what they could find there.
+    async with nora.world.app_session(nora.world.tenant) as db:
+        await db.execute(delete(m.DataAreaRelease))
+    await nora.world.release(nora.team, "odoo", {"accounting"})
+    await _reads_what_ben_wrote(nora)
+    if came == "not_done":
+        nora.fails(McpToolError("no", nothing_changed=True))
+    await nora.call("update_record", UPDATE)
+    await nora.goes_on()
+    await nora.ends(RunState.DONE if came == "done" else RunState.FAILED)
+    assert len(nora.bridge.calls) == 1
+    after = await nora.event("approved")
+    # The gateway puts no call on the run's record: then nobody knows of one that failed.
+    known = came == "done" or nora.kind != "gateway"
+    assert after.params == {**before.params, **({"outcome": came} if known else {})}
+    assert after.data_rights == before.data_rights
+
+
+async def test_beside_a_colleagues_words_what_else_was_read_still_counts(nora: Office) -> None:
+    await nora.open(frame={"approval_actions": ["modify"]})
+    await nora.call("update_record", UPDATE)
+    await nora.decided_by(BEN, "approve")
+    before = await nora.event("approved")
+    await _reads_what_ben_wrote(nora)
+    await nora.calls([("search_records", READ_CONTACTS), ("update_record", UPDATE)])
+    assert len(nora.bridge.calls) == 2
+    after = await nora.event("approved")
+    assert (after.params, after.data_rights) == (before.params, before.data_rights)
 
 
 async def test_what_is_read_after_the_call_does_not_count_against_it(nora: Office) -> None:
