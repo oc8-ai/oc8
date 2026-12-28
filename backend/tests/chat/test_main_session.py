@@ -30,7 +30,6 @@ from oc8.chat.service import (
     send_message,
 )
 from oc8.connections.direct_access import active_grant, active_grants, load_direct_access
-from oc8.copilot.profile import offboard_member
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import (
@@ -127,6 +126,7 @@ async def test_it_follows_the_tenants_assistant(app_session: AppSessionFactory) 
     async with app_session(tenant) as db:
         office = await direct_office(db, tenant)
         row = await _main(db, office)
+        row.task_id = office.task_id
         old = await db.get(m.Agent, office.copilot_id)
         assert old is not None
         old.deleted_at = dt.datetime.now(dt.UTC)
@@ -138,6 +138,8 @@ async def test_it_follows_the_tenants_assistant(app_session: AppSessionFactory) 
             db, tenant_id=tenant, member_id=office.member_id, assistant_id=new.id
         )
         assert (again.id, again.agent_id) == (row.id, new.id)
+        # The next message opens a task of the new one.
+        assert again.task_id is None
 
 
 async def test_the_route_answers_with_the_same_one_and_the_list_has_it_first(
@@ -240,8 +242,25 @@ async def test_a_colleague_gets_404_on_it(app_session: AppSessionFactory) -> Non
             assert mine["id"] not in [s["id"] for s in listed]
 
 
-async def test_offboarding_removes_it(app_session: AppSessionFactory) -> None:
+async def test_offboarding_removes_it(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the route that removes a member, and only once their logins are revoked at the
+    providers: deleting a chat takes the organisation's audit lock, which must not be held
+    during a network call."""
     tenant = uuid.uuid4()
+    still_there: list[bool] = []
+
+    async def purge(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> int:
+        found = await db.scalar(
+            select(m.ChatSession.id).where(
+                m.ChatSession.member_id == member_id, m.ChatSession.main.is_(True)
+            )
+        )
+        still_there.append(found is not None)
+        return 0
+
+    monkeypatch.setattr("oc8.api.v1.members.purge_member_connections", purge)
     async with app_session(tenant) as db:
         office = await direct_office(db, tenant)
         row = await _main(db, office)
@@ -251,11 +270,14 @@ async def test_offboarding_removes_it(app_session: AppSessionFactory) -> None:
         toms = await get_or_create_main_session(
             db, tenant_id=tenant, member_id=tom.member_id, assistant_id=office.copilot_id
         )
-        await offboard_member(db, tenant_id=tenant, member_id=office.member_id)
-        await db.flush()
-        main = (
-            await db.execute(select(m.ChatSession.id).where(m.ChatSession.main.is_(True)))
-        ).scalars()
+    async with _client() as c:
+        gone = await c.delete(
+            f"/api/v1/members/{office.member_id}", headers=_h(tenant, "boss", "org_admin")
+        )
+        assert gone.status_code == 204, gone.text
+    assert still_there == [True]
+    async with app_session(tenant) as db:
+        main = await db.scalars(select(m.ChatSession.id).where(m.ChatSession.main.is_(True)))
         assert list(main) == [toms.id]
         words = await db.scalar(
             select(func.count())

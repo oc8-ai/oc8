@@ -4,7 +4,7 @@ their messengers.
 An ordinary chat (`kind="chat"`, with branches, files and pins) that is marked, not a Live
 timeline. It starts empty; no older chat becomes it. It is not deleted, renamed or made
 temporary while its member is here (`MainSessionKept`), and goes when they are offboarded
-(`copilot.profile.offboard_member`)."""
+(`copilot.profile.delete_main_conversation`)."""
 
 from __future__ import annotations
 
@@ -63,6 +63,8 @@ async def get_or_create_main_session(
             session = (await db.execute(stmt)).scalar_one()
     if session.agent_id != assistant_id:
         # The tenant's Assistant was replaced: the conversation is with the one there is.
+        # Its next turn opens a task of that one.
         session.agent_id = assistant_id
+        session.task_id = None
         await db.flush()
     return session
