@@ -22,12 +22,17 @@ from oc8.notifications.service import NotificationKind
 from oc8.world import read
 from oc8.world.contract import EventCode
 from oc8.world.joins import Name
-from oc8.world.sight import WorldSight
+from oc8.world.paging import Place
+from oc8.world.sight import SeenRef, WorldSight
 from oc8.world.watch.contract import WatchOn
+from oc8.world.watch.knows import may_know
 
 NOTICE: Final[NotificationKind] = "world.watch"
 #: The most a member can have that have not ended.
 MOST_WATCHES: Final = 50
+#: What was told is shown so long, and of one watch so much.
+TOLD_FOR: Final = dt.timedelta(days=30)
+MOST_TOLD: Final = 200
 
 State = Literal["on", "nothing_found", "ended"]
 
@@ -219,6 +224,37 @@ async def _remove(
     return gone
 
 
+async def news(
+    db: AsyncSession,
+    sight: WorldSight,
+    watch_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID,
+    after: Place | None = None,
+) -> read.History | None:
+    """What the member was told of at a watch, the newest first, as far as they may know of
+    it now. None: there is no such watch of theirs."""
+    row, hit = m.WorldWatch, m.WorldWatchHit
+    whose = row.id == watch_id, row.tenant_id == sight.tenant_id, row.member_id == member_id
+    await bind_member(db, member_id)
+    watch = await db.scalar(select(row).where(*whose))
+    told = await db.scalars(
+        select(hit.event_id)
+        .where(hit.watch_id == watch_id, hit.member_id == member_id)
+        .where(hit.told_at > func.now() - TOLD_FOR)
+        .order_by(hit.told_at.desc(), hit.id.desc())
+        .limit(MOST_TOLD)
+    )
+    ids = list(told)
+    await bind_member(db, None)
+    if watch is None:
+        return None
+    on = _on(watch)
+    answers = await may_know(db, sight, [(on, id_) for id_ in ids])
+    seen = {id_: ref for id_, ref in zip(ids, answers, strict=True) if isinstance(ref, SeenRef)}
+    return await read.happened(db, sight, seen, after=after)
+
+
 def _on(row: m.WorldWatch) -> WatchOn:
     return WatchOn.parse({column.key: getattr(row, column.key) for column in row.__table__.columns})
 
@@ -240,13 +276,16 @@ async def _unread(
 
 
 __all__ = [
+    "MOST_TOLD",
     "MOST_WATCHES",
     "NOTICE",
+    "TOLD_FOR",
     "TooMany",
     "Watch",
     "add",
     "end",
     "forget_member",
     "listed",
+    "news",
     "no_own_login",
 ]

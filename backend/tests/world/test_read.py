@@ -1950,6 +1950,8 @@ NAMES_THE_TABLES = {
     # Say what has to be asked before a hit of a watch is told.
     "world/watch/around.py",
     "world/watch/rights.py",
+    # Whether a source is read just now: what it declares can happen then.
+    "world/watch/choices.py",
     # Whether a source holds anything, and its state, for whoever set it up.
     "world/preview.py",
     "api/v1/world.py",
@@ -2004,6 +2006,8 @@ USES_THE_DOOR = {
     "world/things.py",
     "world/ways.py",
     "world/own/read.py",
+    # The one place that says whether a member may know of a hit of their watch.
+    "world/watch/knows.py",
     "api/v1/world.py",
 }
 

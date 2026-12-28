@@ -655,6 +655,14 @@ async def visible_refs(
     return {ref.id: ref for ref in seen}
 
 
+async def seen_without_asking(
+    db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Those of `ref_ids` that releases show: the others `visible_refs` may still see."""
+    ref = m.WorldRef
+    return set(await db.scalars(select(ref.id).where(one_of(ref.id, ref_ids), visible(sight))))
+
+
 async def records(db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]) -> Records:
     """These records alone, without what else belongs to the things they are of: one step
     for all of them."""
@@ -1212,6 +1220,38 @@ async def _confirmed_if_private(
     ):
         return await confirmed(db, sight, theirs)
     return (await known(db, sight, theirs))[0]
+
+
+async def readable_events(
+    db: AsyncSession, sight: WorldSight, event_ids: Collection[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Those of these events that hold nothing the asker may not see. Whether they see the
+    record is still to be asked."""
+    event = m.WorldEvent
+    return set(
+        await db.scalars(
+            select(event.id).where(
+                event.tenant_id == sight.tenant_id, one_of(event.id, event_ids), _may_read(sight)
+            )
+        )
+    )
+
+
+async def happened(
+    db: AsyncSession,
+    sight: WorldSight,
+    seen: Mapping[uuid.UUID, SeenRef],
+    *,
+    after: Place | None = None,
+) -> History:
+    """These events, the newest first, a page from `after` on. `seen`: by the event's id, the
+    record as the asker sees it, maybe by another connection than the one that told of it."""
+    event = m.WorldEvent
+    rows = await db.execute(select(event.id, event.ref_id).where(one_of(event.id, seen)))
+    about = {ref_id: seen[id_] for id_, ref_id in rows.tuples()}
+    of_these = one_of(event.id, seen)
+    lines, next_, read = await _lines(db, sight, of_these, about, limit=MOST_EVENTS, after=after)
+    return History(lines, next_, sorted(sight.silent), sight.by_own_login, read)
 
 
 #: Where an event is among all, by time.
@@ -1779,12 +1819,15 @@ __all__ = [
     "as_note",
     "cards",
     "changes",
+    "happened",
     "history",
     "links",
     "note",
     "path",
+    "readable_events",
     "readers",
     "search",
+    "seen_without_asking",
     "spot",
     "suggestions",
     "things",

@@ -11,11 +11,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.api.deps import CurrentPrincipal, DbSession, holds, require_permission, unguarded
-from oc8.api.v1.world import Kind, nothing
+from oc8.api.v1.world import Cursor, Kind, Paged, nothing
 from oc8.api.v1.world import _question as question
 from oc8.authz.permissions import VIEW, WORLD, perm
 from oc8.data_rights.asker import subject_asker
-from oc8.schemas.dto import WorldWatchChoicesDTO, WorldWatchCreateDTO, WorldWatchDTO
+from oc8.schemas.dto import (
+    WorldHistoryDTO,
+    WorldWatchChoicesDTO,
+    WorldWatchCreateDTO,
+    WorldWatchDTO,
+)
 from oc8.schemas.requests import ChangeWorldWatchRequest
 from oc8.world import read
 from oc8.world.sight import WorldSight
@@ -111,6 +116,24 @@ async def end_watch(watch_id: uuid.UUID, db: DbSession, principal: CurrentPrinci
         db, watch_id, tenant_id=principal.tenant_id, member_id=member_id
     ):
         raise nothing()
+
+
+@router.get("/{watch_id}/news", response_model=WorldHistoryDTO, dependencies=_VIEW)
+async def list_news(
+    watch_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal, cursor: Cursor = None
+) -> WorldHistoryDTO:
+    """What the person was told of, as far as they may see it now."""
+    paged = Paged(principal, "watch", watch_id)
+    after = paged.after(cursor)
+    member_id = await _member(db, principal)
+    if member_id is None:
+        raise nothing()
+    async with question(db, principal) as sight:
+        found = await store.news(db, sight, watch_id, member_id=member_id, after=after)
+    if found is None:
+        raise nothing()
+    answer = WorldHistoryDTO.model_validate(found)
+    return answer.model_copy(update={"cursor": paged.cursor(found.next)})
 
 
 async def _member(db: AsyncSession, principal: CurrentPrincipal) -> uuid.UUID | None:
