@@ -30,6 +30,15 @@ function refusalCode(error: Error): string | null {
   return typeof detail?.code === "string" ? detail.code : null;
 }
 
+/** When an access ends: within a day, so the weekday tells which one. */
+function endText(iso: string, lang: string): string {
+  return new Date(iso).toLocaleString(lang === "de" ? "de-DE" : "en-GB", {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function DirectAccessCard({ approval }: { approval: Approval }) {
   const t = useT();
   const { lang } = useLang();
@@ -254,7 +263,14 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           </span>
         )}
         {status === "approved" && (
-          <span className="text-xs text-muted-foreground">{t("Approved", "Zugestimmt")}</span>
+          <span className="text-xs text-muted-foreground">
+            {grant?.expiresAt
+              ? t(
+                  `Approved until ${endText(grant.expiresAt, lang)}`,
+                  `Erlaubt bis ${endText(grant.expiresAt, lang)}`,
+                )
+              : t("Approved", "Zugestimmt")}
+          </span>
         )}
         {status === "approved" && !isOffer && <ApprovedSystemChanged approvalId={approval.id} />}
         {status === "rejected" && (
@@ -324,6 +340,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
 /** "Direct access: Odoo (read) · Revoke" while a grant is active (§8). */
 export function DirectAccessBanner({ sessionId }: { sessionId: string }) {
   const t = useT();
+  const { lang } = useLang();
   const { data: grants } = useDirectAccessGrants(sessionId);
   const revoke = useRevokeDirectAccess(sessionId);
   if (!grants || grants.length === 0) return null;
@@ -335,7 +352,14 @@ export function DirectAccessBanner({ sessionId }: { sessionId: string }) {
       <KeyRound className="size-4 text-primary" aria-hidden />
       {grants.map((g) => (
         <span key={g.id} className="inline-flex items-center gap-1">
-          {t("Direct access", "Direktzugriff")}: {g.label} ({t("read", "lesen")}) ·
+          {t("Direct access", "Direktzugriff")}: {g.label} (
+          {g.expiresAt
+            ? t(
+                `read, until ${endText(g.expiresAt, lang)}`,
+                `lesen, bis ${endText(g.expiresAt, lang)}`,
+              )
+            : t("read", "lesen")}
+          ) ·
           <button
             type="button"
             onClick={() => revoke.mutate(g.id)}

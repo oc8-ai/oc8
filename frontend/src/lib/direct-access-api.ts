@@ -39,6 +39,14 @@ export function useMyDirectAccessApprovals({
   });
 }
 
+/** How long until the first of them ends by itself, with a little over for the
+ *  server's clock; false: none does. */
+function untilTheNextEnd(grants: DirectAccessGrant[] | undefined): number | false {
+  const ends = (grants ?? []).flatMap((g) => (g.expiresAt ? [Date.parse(g.expiresAt)] : []));
+  return ends.length > 0 ? Math.max(Math.min(...ends) - Date.now() + 1_000, 10_000) : false;
+}
+
+/** The chat's accesses that count now, asked for again when one ends. */
 export function useDirectAccessGrants(sessionId: string | null) {
   return useQuery({
     queryKey: [...ROOT, "grants", sessionId ?? ""],
@@ -47,6 +55,7 @@ export function useDirectAccessGrants(sessionId: string | null) {
         `/chat/sessions/${encodeURIComponent(sessionId ?? "")}/direct-access`,
       ),
     enabled: !!sessionId,
+    refetchInterval: (query) => untilTheNextEnd(query.state.data),
   });
 }
 

@@ -78,6 +78,26 @@ describe("direct access in the chat", () => {
     expect(screen.queryByText(/rest of this chat/)).toBeNull();
   });
 
+  it("shows until when an access that ends by itself lasts", () => {
+    const expiresAt = "2026-12-29T13:05:00Z";
+    const until = new Date(expiresAt).toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    m.grants = [{ ...grant, expiresAt }];
+    const { unmount } = render(<DirectAccessBanner sessionId="s1" />);
+    expect(screen.getByRole("status")).toHaveTextContent(new RegExp(`read, until .*${until}`));
+    unmount();
+    render(<DirectAccessCard approval={{ ...offer, status: "approved" }} />);
+    expect(screen.getByText(new RegExp(`Approved until .*${until}`))).toBeInTheDocument();
+  });
+
+  it("names no end where there is none", () => {
+    m.grants = [grant];
+    render(<DirectAccessBanner sessionId="s1" />);
+    expect(screen.getByRole("status")).not.toHaveTextContent("until");
+  });
+
   it("says that an approved write was not made, as its system changed since", () => {
     vi.spyOn(governance, "useMay").mockReturnValue(() => true);
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
