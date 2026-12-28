@@ -35,7 +35,7 @@ from oc8 import models as m
 from oc8.db.lists import one_of
 from oc8.world import read
 from oc8.world.joins import Name
-from oc8.world.sight import SeenRef, WorldSight, all_naming
+from oc8.world.sight import SeenRef, WorldSight, all_naming, askable, known, persons_named
 from oc8.world.things import STEPS, judged
 from oc8.world.watch.around import (
     FURTHER,
@@ -53,6 +53,9 @@ from oc8.world.watch.contract import WatchOn
 
 #: Whether two records that are both seen are one thing for the asker (`world.things.judged`).
 OneThing = Callable[[uuid.UUID, uuid.UUID], bool]
+
+#: The most records of a kind that an own login adds in one round, and as many open ones.
+_MOST_NAMING: Final = 2000
 
 _BETWEEN: Final = text("""
     SELECT from_ref_id, to_ref_id FROM world_link
@@ -155,10 +158,12 @@ async def shown_to(
     holds, is here as if it were none. `db` must not have written anything."""
     conditions = [on for on in ons if on.link_kind is not None]
     lists = any(on.list_kind is not None for on in conditions)
-    # Seen, what is one thing, what they name and what names them; the same once more for a
-    # list; and of whoever asks with it what is seen and what is one thing.
-    a_round = 1 + STEPS + 3
-    sight.asking.steps = 1 + STEPS + (2 * a_round if lists else a_round)
+    # Seen; what is one thing, what names them and maybe the open ones, once more for a list;
+    # and of whoever asks with it what is seen and what is one thing.
+    rounds = 2 if lists else 1 if conditions else 0
+    sight.asking.steps = 1 + (rounds * (STEPS + 2) or STEPS) + 1 + STEPS
+    # As a path, and for the same reason.
+    sight.asking.within_s = read.PATH_WITHIN_S
     readable = await read.readable_events(db, sight, {id_ for _, id_ in hits})
     events = await _events(db, sight.tenant_id, readable)
     things_ = {on.record_ref for on in ons if on.record_ref is not None}
@@ -170,30 +175,50 @@ async def shown_to(
     of_lists = {id_ for on, id_ in hits if on.link_kind is not None and on.list_kind is not None}
     begun = things_ | {events[id_].name for id_ in of_lists & events.keys()}
     first = {id_: seen[id_] for name in begun for id_ in at[name] if id_ in seen}
-    theirs, beside = await _around(db, sight, first, named_too=bool(conditions))
+    if not conditions:
+        return Shown(sight, frozenset((await judged(db, sight, [*first.values()])).seen), *asked)
+    theirs, beside, is_cut = await _around(db, sight, first, conditions, on_way=lists)
     if lists:
-        on_way = {id_: ref for id_, ref in beside.items() if ref.kind in FURTHER}
-        theirs |= (await _around(db, sight, on_way, named_too=True))[0]
-    return Shown(sight, frozenset(theirs | seen.keys()), *asked)
+        further = {id_: ref for id_, ref in beside.items() if ref.kind in FURTHER}
+        listed = [on for on in conditions if on.list_kind is not None]
+        found, _, is_cut_too = await _around(db, sight, further, listed, on_way=False)
+        theirs, is_cut = theirs | found, is_cut or is_cut_too
+    return Shown(sight, frozenset(theirs | seen.keys()), *asked, is_cut)
 
 
 async def _around(
-    db: AsyncSession, sight: WorldSight, seen: Mapping[uuid.UUID, SeenRef], *, named_too: bool
-) -> tuple[set[uuid.UUID], dict[uuid.UUID, SeenRef]]:
-    """What the member sees of what is one thing with them, and `named_too` of what
-    is linked to that. The latter once more by itself. As `read.history`: what names a
-    record the systems say, as a list of all there is would tell them of hidden ones."""
-    around = await judged(db, sight, list(seen.values()))
-    if not named_too:
-        return set(around.seen), {}
+    db: AsyncSession,
+    sight: WorldSight,
+    seen: Mapping[uuid.UUID, SeenRef],
+    conditions: Collection[WatchOn],
+    *,
+    on_way: bool,
+) -> tuple[set[uuid.UUID], dict[uuid.UUID, SeenRef], bool]:
+    """What the member sees of what is one thing with them, and of what is linked to that
+    and matters for `conditions`; the latter once more by itself; and whether more of it was
+    left out. `on_way`: also what a list looks beyond. As `read.history`: what names a record
+    the systems say, as a list of all there is would tell them of hidden ones."""
+    around = await judged(db, sight, list(seen.values()), also=_named_by)
     whole = {one.id: one for id_ in seen for one in around.thing(id_)}
-    link = m.WorldLink
-    telling = [id_ for id_, ref in whole.items() if not ref.bare]
-    names = await db.scalars(select(link.to_ref_id).where(one_of(link.from_ref_id, telling)))
-    beside = {id_ for id_ in names if id_ is not None}
-    beside |= (await all_naming(db, sight, list(whole.values()))).ids
-    linked = await read.visible_refs(db, sight, beside)
-    return {*around.seen, *linked}, linked
+    kinds = {on.link_kind for on in conditions if on.link_kind} | {*(FURTHER if on_way else ())}
+    naming = await all_naming(db, sight, [*whole.values()], kinds=kinds, most=_MOST_NAMING)
+    is_cut = (on_way and not naming.more.isdisjoint(FURTHER)) or any(
+        naming.more_open if on.link_open else on.link_kind in naming.more for on in conditions
+    )
+    beside = naming.ids | await persons_named(db, sight)
+    rows = list(await _named_by(db, sight, [id_ for id_, ref in whole.items() if not ref.bare]))
+    rows += await db.scalars(select(m.WorldRef).where(one_of(m.WorldRef.id, beside)))
+    linked = {ref.id: ref for ref in (await known(db, sight, rows))[0]}
+    return {*around.seen, *linked}, linked, is_cut
+
+
+async def _named_by(
+    db: AsyncSession, sight: WorldSight, ids: Collection[uuid.UUID]
+) -> Sequence[m.WorldRef]:
+    """What these name."""
+    ref, link = m.WorldRef, m.WorldLink
+    to = select(link.to_ref_id).where(one_of(link.from_ref_id, ids))
+    return (await db.scalars(select(ref).where(ref.id.in_(to), askable(sight)))).all()
 
 
 @dataclass(frozen=True, slots=True)

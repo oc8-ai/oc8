@@ -209,6 +209,9 @@ class Shown:
     ons: tuple[WatchOn, ...] = ()
     events: frozenset[uuid.UUID] = frozenset()
     records: frozenset[uuid.UUID] = frozenset()
+    #: Their own login shows more than was read, so that of a hit that does not hold nobody
+    #: knows whether it would: "unknown", as with a system that is silent.
+    is_cut: bool = False
 
     def where(self, ref: Any) -> ColumnElement[bool]:
         return or_(visible(self.sight, ref), one_of(ref.id, self.theirs))

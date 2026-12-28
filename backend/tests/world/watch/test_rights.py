@@ -16,11 +16,12 @@ from oc8.db.session import bind_watch_matcher
 from oc8.world.read import history, visible_refs
 from oc8.world.sight import SeenRef
 from oc8.world.things import judged
-from oc8.world.watch import around
+from oc8.world.watch import around, rights
 from oc8.world.watch.contract import WatchOn
 from oc8.world.watch.knows import may_know
 from oc8.world.watch.rights import Needed, needed, shown_to
 from tests.world.chart import Chart
+from tests.world.source import Pace
 from tests.world.watch.watching import Watching, statements
 
 pytestmark = pytest.mark.asyncio
@@ -766,3 +767,96 @@ async def test_one_told_apart_takes_no_place(watching: Watching, chart: Chart, f
     await watching.change(order, is_open=False)
     for one in on:
         assert not await _may_know(chart, anna, (watching, one, event))
+
+
+async def test_those_told_apart_leave_room_for_one_that_is_the_same(
+    watching: Watching, chart: Chart
+) -> None:
+    """That two are told apart comes out only when all is judged: before that both may be."""
+    for system in ("desk", "shop"):
+        await chart.on(system)
+    here = await chart.ref("Solar21")
+    ids = sorted(uuid.uuid4() for _ in range(2))
+    other = await chart.ref("Solar21", id=ids[0], system="desk")
+    same = await chart.ref("Solar 21", id=ids[1], system="shop")
+    for one in (here, other):
+        await chart.key(one, "vat", "DE1")
+    await chart.said(here, other, "different")
+    await chart.said(here, same)
+    await _orders(chart, other, 150, entry=chart.entry("all", "desk"))
+    order = await chart.ref("S1", ORDER, is_open=True, system="shop")
+    ticket = await chart.ref("T1", TICKET)
+    await chart.link(order, same, "concerns")
+    await chart.link(ticket, here, "concerns")
+    on = [
+        await watching.on(what, MADE, link_kind="order", link_open=True)
+        for what in (here, "ticket")
+    ]
+    event = await watching.happens(ticket, "created")
+    team = await chart.acme.team("Everything")
+    await chart.acme.release(team, "odoo", ALL)
+    for system in ("desk", "shop"):
+        await chart.acme.release(team, system, {"all"})
+    everybody = await chart.acme.person("every@acme.test", team)
+    for one in on:
+        assert await _may_know(chart, everybody, (watching, one, event))
+
+
+async def _customers(
+    watching: Watching, chart: Chart, count: int, orders: int
+) -> tuple[uuid.UUID, WatchOn, list[tuple[WatchOn, uuid.UUID]]]:
+    """A seller whose own login shows all: customers with so many open orders each, and a hit
+    for a ticket of each on the list of those with one."""
+    anna = await chart.person("anna")
+    await chart.acme.credential(owner=anna)
+    events = []
+    for n in range(count):
+        company, ticket = await chart.ref(f"Firm {n}"), await chart.ref(f"T{n}", TICKET)
+        await chart.link(ticket, company, "concerns")
+        await _orders(chart, company, orders)
+        events.append(await watching.happens(ticket, "created"))
+    async with chart.acme.app_session(watching.tenant) as db:
+        await chart.opens(*(await db.scalars(select(m.WorldRef.id))).all())
+    on = await watching.on("ticket", MADE, link_kind="order", link_open=True)
+    watch, _ = await _watch((watching, on, events[0]))
+    return anna, watch, [(watch, one) for one in events]
+
+
+@pytest.mark.usefixtures("redis_url")
+@pytest.mark.parametrize("orders", [1, 3, 10])
+async def test_many_customers_take_no_room_from_each_other(
+    watching: Watching, chart: Chart, orders: int
+) -> None:
+    anna, watch, hits = await _customers(watching, chart, 60, orders)
+    await chart.forget()
+    async with chart.asks(anna) as (db, sight):
+        told = await may_know(db, sight, [watch], hits)
+        assert not sight.silent
+    assert sum(isinstance(one, SeenRef) for one in told) == 60
+
+
+@pytest.mark.usefixtures("redis_url")
+async def test_what_was_not_read_to_the_end_is_said(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Then nobody knows whether a hit that does not hold would, if there had been more."""
+    anna, watch, hits = await _customers(watching, chart, 3, 50)
+    for most, is_cut in ((100, True), (200, False)):
+        monkeypatch.setattr(rights, "_MOST_NAMING", most)
+        await chart.forget()
+        async with chart.asks(anna) as (db, sight):
+            assert (await shown_to(db, sight, [watch], hits)).is_cut is is_cut
+
+
+@pytest.mark.usefixtures("redis_url")
+async def test_a_slow_system_can_answer(watching: Watching, chart: Chart) -> None:
+    """Read by two connections, half a second for a call."""
+    await chart.on("second", of="odoo")
+    anna, watch, hits = await _customers(watching, chart, 1, 1)
+    chart.bridge.pace = Pace(call_s=0.5)
+    await chart.forget()
+    async with chart.asks(anna) as (db, sight):
+        [told] = await may_know(db, sight, [watch], hits)
+        assert len(sight.own) == 2
+        assert not sight.silent
+    assert isinstance(told, SeenRef)
