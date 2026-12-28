@@ -33,7 +33,7 @@ from oc8.world.watch.match import Watch, matching
 logger = logging.getLogger(__name__)
 
 #: The most events that are looked at together, and after how many hits of them the rest
-#: waits for the next ones: something that everybody watches makes many.
+#: waits for the next turn: something that everybody watches makes many.
 EVENTS_AT_ONCE: Final = 500
 MOST_HITS: Final = 20_000
 #: So many hits are stored before others have their turn in this process.
@@ -47,23 +47,31 @@ AT_ONCE: Final = 4
 #: Those a page was stored for, and what wakes the runner of this process.
 _nudged: set[uuid.UUID] = set()
 _wakes: list[asyncio.Event] = []
+#: Of an organisation that made many hits, how many events its next turn begins with.
+_goes_on: dict[uuid.UUID, int] = {}
 
 
 async def tick(tenant_id: uuid.UUID, stop: asyncio.Event | None = None) -> None:
-    """Match what the organisation has that is new, for no longer than `MOST_S`."""
-    late, many = time.monotonic() + MOST_S, EVENTS_AT_ONCE
-    while many := await _some(tenant_id, many):
+    """Match what the organisation has that is new, for no longer than `MOST_S`. A part that
+    reaches `MOST_HITS` is the last one: others have their turn, and it goes on after them."""
+    late, many = time.monotonic() + MOST_S, _goes_on.pop(tenant_id, EVENTS_AT_ONCE)
+    while many:
+        many, is_much = await _some(tenant_id, many)
+        if many and is_much:
+            _goes_on[tenant_id] = many
+            nudge(tenant_id)
+            return
         if time.monotonic() >= late or (stop is not None and stop.is_set()):
             return
 
 
-async def _some(tenant_id: uuid.UUID, many: int) -> int:
+async def _some(tenant_id: uuid.UUID, many: int) -> tuple[int, bool]:
     """The next events, `many` at most, in one transaction. Returns how many to look at
-    next, 0 if there are no more."""
+    next, 0 if there are no more, and whether these made `MOST_HITS`."""
     async with tenant_session(tenant_id) as db:
         cursor = await claimed(db, tenant_id)
         if cursor is None or not await anything_new(db, cursor):
-            return 0
+            return 0, False
         # A deletion it would wait for may wait for it.
         await db.execute(select(func.set_config("lock_timeout", "2s", True)))
         # The database takes these questions for far bigger than they are.
@@ -77,10 +85,10 @@ async def _some(tenant_id: uuid.UUID, many: int) -> int:
             # Nobody is told what was there before their watch.
             if before > cursor.stored_at:
                 cursor.stored_at, cursor.event_id = before, uuid.UUID(int=0)
-            return 0
+            return 0, False
         events = await new_events(db, cursor, before, limit=many)
         if not events:
-            return 0
+            return 0, False
         found = await matching(db, tenant_id, events)
         hits, done = list[Hit](), 0
         for one in events:
@@ -93,8 +101,9 @@ async def _some(tenant_id: uuid.UUID, many: int) -> int:
         await _keep(db, tenant_id, [(found.watches[hit.of], hit) for hit in hits])
         if done < len(events):
             # The rest is looked up again: no more of it than is likely to be used.
-            return done
-        return min(2 * many, EVENTS_AT_ONCE) if len(events) == many else 0
+            return done, True
+        more = min(2 * many, EVENTS_AT_ONCE) if len(events) == many else 0
+        return more, len(hits) >= MOST_HITS
 
 
 async def _is_watched(db: AsyncSession, tenant_id: uuid.UUID) -> bool:

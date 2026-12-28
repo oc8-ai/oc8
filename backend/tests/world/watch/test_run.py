@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from oc8 import cli
 from oc8 import models as m
 from oc8.db.session import bind_member
-from oc8.world.watch import arrivals, match, run
+from oc8.world.watch import around, arrivals, match, run
 from oc8.world.write import LONG_AGO
 from tests.world.chart import Chart, ago
 from tests.world.source import Bridge, Company
@@ -197,7 +197,27 @@ async def test_much_is_done_in_parts(
     ticket = await chart.ref("T1", TICKET)
     on = [await watching.on("ticket", MOVED) for _ in range(3)]
     moved = [await watching.happens(ticket, "status_changed") for _ in range(7)]
-    assert await watching.told() == {(watch, one) for watch in on for one in moved}
+    while await watching.told():
+        pass
+    assert await watching.hits() == {(watch, one) for watch in on for one in moved}
+
+
+async def test_a_part_that_makes_many_hits_ends_the_turn(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other organisations have theirs then. It goes on where it stopped, and soon: not
+    only with the next look at all of them."""
+    monkeypatch.setattr(run, "MOST_HITS", 4)
+    nudged = list[uuid.UUID]()
+    monkeypatch.setattr(run, "nudge", nudged.append)
+    ticket = await chart.ref("T1", TICKET)
+    on = [await watching.on("ticket", MOVED) for _ in range(2)]
+    moved = [await watching.happens(ticket, "status_changed") for _ in range(5)]
+    for some in (moved[:2], moved[2:4]):
+        assert await watching.told() == {(watch, one) for watch in on for one in some}
+        assert nudged.pop() == watching.tenant
+    assert await watching.told() == {(watch, moved[4]) for watch in on}
+    assert nudged == []
 
 
 async def test_it_gives_its_place_back(
@@ -269,6 +289,49 @@ async def test_others_have_their_turn_in_between(
         "read": 2,
         "matched": 1,
         "stored": 1,
+    }
+
+
+async def test_others_have_their_turn_while_things_are_joined(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(around, "_AT_ONCE", 2)
+    await chart.on("desk")
+    companies = []
+    for n in range(6):
+        companies.append(await chart.ref(f"Firm {n}"))
+        await chart.said(companies[-1], await chart.ref(f"Firm {n}", system="desk"))
+        await watching.on(companies[-1], "company:status_changed")
+    for one in companies:
+        await watching.happens(one, "status_changed")
+    turns = 0
+
+    async def others() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    at: dict[str, list[int]] = {"joined": [], "looked up": []}
+
+    def noted(what: str, real: Any) -> Any:
+        def call(*args: Any) -> Any:
+            at[what].append(turns)
+            return real(*args)
+
+        return call
+
+    monkeypatch.setattr(around.Sets, "unite", noted("joined", around.Sets.unite))
+    monkeypatch.setattr(around.Things, "of", noted("looked up", around.Things.of))
+    beside = asyncio.create_task(others())
+    try:
+        assert len(await watching.told()) == 6
+    finally:
+        beside.cancel()
+    # Two sets are joined for each pair.
+    assert {what: max(Counter(some).values()) for what, some in at.items()} == {
+        "joined": 4,
+        "looked up": 2,
     }
 
 
