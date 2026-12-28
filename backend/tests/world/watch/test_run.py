@@ -331,8 +331,43 @@ async def test_others_have_their_turn_while_things_are_joined(
     # Two sets are joined for each pair.
     assert {what: max(Counter(some).values()) for what, some in at.items()} == {
         "joined": 4,
-        "looked up": 2,
+        "looked up": 1,
     }
+
+
+async def test_others_have_their_turn_when_few_events_are_about_much(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What counts is not how many events there are, but what each leads to."""
+    monkeypatch.setattr(around, "_AT_ONCE", 4)
+    companies = [await chart.ref(f"Firm {n}") for n in range(12)]
+    on = [await watching.on(one, MOVED) for one in companies]
+    tickets = [await chart.ref(f"T{n}", TICKET) for n in range(3)]
+    for ticket in tickets:
+        for one in companies:
+            await chart.link(ticket, one, "concerns")
+    events = [await watching.happens(ticket, "status_changed") for ticket in tickets]
+    turns, named = 0, list[int]()
+
+    async def others() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    real = around.Things.name
+
+    def name(*args: Any) -> Any:
+        named.append(turns)
+        return real(*args)
+
+    monkeypatch.setattr(around.Things, "name", name)
+    beside = asyncio.create_task(others())
+    try:
+        assert await watching.told() == {(watch, one) for watch in on for one in events}
+    finally:
+        beside.cancel()
+    assert max(Counter(named).values()) <= 5
 
 
 async def test_a_watch_that_is_being_ended_is_not_waited_for(
