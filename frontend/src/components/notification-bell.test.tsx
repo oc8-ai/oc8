@@ -106,6 +106,17 @@ describe("NotificationBell", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it("marks one of watches read that names none: no page shows its news", async () => {
+    setup(1, [{ ...item("n1"), kind: "world.watch", link: "/overview" }]);
+    fireEvent.pointerDown(await screen.findByLabelText("Notifications"), {
+      button: 0,
+      ctrlKey: false,
+    });
+    fireEvent.click(await screen.findByText("Title n1"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/notifications/n1/read"));
+    expect(navigate.mock.calls[0][0]).toMatchObject({ href: "/overview" });
+  });
+
   it("does not navigate to an external or protocol-relative link", async () => {
     setup(1, [
       { ...item("n1"), link: "//evil.example/x" },

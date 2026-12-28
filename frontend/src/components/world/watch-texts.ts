@@ -17,11 +17,14 @@ export interface EventGroup {
   events: WatchEvent[];
 }
 
+/** The kind of the entry itself; a list has none. */
+export const ownKindOf = (target: WatchTarget) =>
+  target.on === "thing" &&
+  (target.thing.records.find((one) => one.refId === target.refId)?.kind ?? target.thing.kind);
+
 /** What there is to choose, by kind: at a thing itself first, then at what is linked. */
 export function eventGroups(target: WatchTarget, { events }: WatchChoices): EventGroup[] {
-  const own =
-    target.on === "thing" &&
-    (target.thing.records.find((one) => one.refId === target.refId)?.kind ?? target.thing.kind);
+  const own = ownKindOf(target);
   const kinds = inOrder(events.map((one) => one.kind));
   return [...kinds.filter((kind) => kind === own), ...kinds.filter((kind) => kind !== own)].map(
     (kind) => ({
@@ -184,6 +187,25 @@ export function whenText({ on, events }: WorldWatch, t: T): string {
         : said(others, false)),
   ].filter((one) => one !== false);
   return fill(t("When {this}", "Wenn {this}"), { this: or(parts) });
+}
+
+/** Why a watch starts no agent now, and what that means for what happens meanwhile. */
+export function restsText(why: NonNullable<WorldWatch["agentRests"]>, t: T): string {
+  const now =
+    why === "paused"
+      ? t(
+          "It starts nothing right now, because the agent is paused.",
+          "Gerade startet sie nichts, weil der Agent pausiert ist.",
+        )
+      : t(
+          "It starts nothing right now, because you may no longer have this agent started by itself.",
+          "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst.",
+        );
+  const later = t(
+    "What happens meanwhile is not caught up.",
+    "Was inzwischen passiert, wird nicht nachgeholt.",
+  );
+  return `${now} ${later}`;
 }
 
 export const listText = (kind: string, openOnly: boolean, t: T) =>

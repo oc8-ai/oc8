@@ -29,10 +29,11 @@ import {
   type WatchEvent,
   type WatchLink,
 } from "@/lib/world-watch-api";
-import { NobodyToAsk, WhatToDo, WhichAgent } from "./commission-dialog";
+import { WhatToDo, WhichAgent } from "./commission-dialog";
 import { Note } from "./thing-parts";
 import {
   eventGroups,
+  ownKindOf,
   listText,
   watchedKind,
   watchedKinds,
@@ -85,6 +86,12 @@ function reasonText(error: unknown, startsAgent: boolean, t: T): string {
       "Du hast schon so viele Beobachtungen, wie möglich sind. Beende zuerst eine davon.",
     );
   }
+  if (code === "not_offered") {
+    return t(
+      "Something of what you chose is no longer offered. Look at your choice again.",
+      "Etwas von dem, was du gewählt hast, wird nicht mehr angeboten. Sieh dir deine Auswahl noch einmal an.",
+    );
+  }
   if (code === "only_by_own_login") {
     return t(
       "You see this only through your own login, and no agent is started by that. Let it tell you instead.",
@@ -108,6 +115,7 @@ function reasonText(error: unknown, startsAgent: boolean, t: T): string {
   return problemText(null, t);
 }
 
+const isSame = (a: WatchEvent, b: WatchEvent) => a.kind === b.kind && a.what === b.what;
 const keyOf = ({ kind, what }: WatchEvent) => `${kind}.${what}`;
 
 function targetText(target: WatchTarget, t: T): string {
@@ -117,13 +125,18 @@ function targetText(target: WatchTarget, t: T): string {
   return records.length > 1 && record ? recordName(record) : name;
 }
 
+/** It never makes another watch than the one it shows: what was chosen and is no longer offered
+ *  stays in sight, says so, and holds the button back until the person has changed it. */
 export function WatchDialog({
   target,
+  isGone = false,
   open,
   onOpenChange,
   onCloseAutoFocus,
 }: {
   target: WatchTarget;
+  /** The list is no longer there as it was chosen. */
+  isGone?: boolean;
   onCloseAutoFocus: (event: Event) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -133,19 +146,22 @@ export function WatchDialog({
   const at = target.on === "thing" ? { refId: target.refId } : { listKind: target.listKind };
   const choices = useWatchChoices(at, open);
   const groups = choices.data ? eventGroups(target, choices.data) : [];
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [wished, setLink] = useState<WatchLink | null>(null);
-  const link = choices.data?.links.some((one) => one.kind === wished?.kind) ? wished : null;
-  const [byAgent, setByAgent] = useState(false);
-  const startsAgent = byAgent && mayStart;
+  const offered = groups.flatMap((one) => one.events);
+  const [chosen, setChosen] = useState<WatchEvent[]>([]);
+  const [link, setLink] = useState<WatchLink | null>(null);
+  const [startsAgent, setStartsAgent] = useState(false);
   const [ownLogin, setOwnLogin] = useState(false);
   const [task, setTask] = useState("");
   // null: never chosen. After that only the person changes it: no other agent may slip in
   // when the list is read anew.
-  const [picked, setPicked] = useState<string | null>(null);
-  const agents = useStartableAgents(open && startsAgent);
-  if (picked === null && agents.data?.length === 1) setPicked(agents.data[0].id);
-  const agent = agents.data?.find((one) => one.id === picked);
+  const [picked, setPicked] = useState<{ id: string; name: string } | "none" | null>(null);
+  const agents = useStartableAgents(open && mayStart);
+  // Of those they may start by hand, not all may be started by a watch.
+  const allowed = mayStart ? agents.data?.filter((one) => one.byWatch) : [];
+  if (startsAgent && picked === null && allowed?.length === 1) setPicked(allowed[0]);
+  const wanted = picked === "none" ? null : picked;
+  const agent = allowed?.find((one) => one.id === wanted?.id);
+  const goneAgent = allowed && wanted && !agent ? wanted : undefined;
   const [madeId, setMadeId] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(false);
   // One got no clear answer, and none was made since.
@@ -161,8 +177,18 @@ export function WatchDialog({
     };
   }, [open]);
 
-  const events = groups.flatMap((one) => one.events).filter((one) => chosen.includes(keyOf(one)));
-  const isReady = events.length > 0 && (!startsAgent || (!!agent && task.trim() !== ""));
+  const goneEvents = chosen.filter((one) => !offered.some((other) => isSame(one, other)));
+  const linked = choices.data?.links.find((one) => one.kind === link?.kind);
+  const isLinkGone = link !== null && !linked;
+  const isBlocked =
+    isGone ||
+    goneEvents.length > 0 ||
+    isLinkGone ||
+    (link !== null && link.open && !linked?.hasOpen) ||
+    (startsAgent && goneAgent !== undefined);
+  const events = offered.filter((one) => chosen.some((other) => isSame(one, other)));
+  const isReady =
+    !isBlocked && events.length > 0 && (!startsAgent || (!!agent && task.trim() !== ""));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -202,6 +228,12 @@ export function WatchDialog({
     }
   };
 
+  const then = (byAgent: boolean) => {
+    setStartsAgent(byAgent);
+    // What was refused was the other one.
+    make.reset();
+  };
+
   const close = () => {
     onOpenChange(false);
     if (isOnItsWay.current) return;
@@ -221,7 +253,7 @@ export function WatchDialog({
         </DialogHeader>
         {madeId !== null ? (
           <Made id={madeId} onClose={close} />
-        ) : !choices.data || groups.length === 0 ? (
+        ) : !choices.data || (groups.length === 0 && chosen.length === 0) ? (
           <NoChoice choices={choices} />
         ) : (
           <form onSubmit={(event) => void submit(event)} className="min-w-0 space-y-4">
@@ -230,9 +262,10 @@ export function WatchDialog({
               groups={groups}
               links={choices.data.links}
               chosen={chosen}
+              gone={goneEvents}
               onChange={setChosen}
             />
-            {choices.data.links.length > 0 && (
+            {(choices.data.links.length > 0 || link) && (
               <OnlyWhile
                 target={target}
                 links={choices.data.links}
@@ -240,42 +273,67 @@ export function WatchDialog({
                 onChange={setLink}
               />
             )}
-            {mayStart && (
+            {(startsAgent || !!allowed?.length) && (
               <Group legend={t("Then …", "Dann …")}>
                 <Tick
                   type="radio"
                   checked={!startsAgent}
-                  onChange={() => setByAgent(false)}
+                  onChange={() => then(false)}
                   text={t("tell me", "sag mir Bescheid")}
                 />
                 <Tick
                   type="radio"
                   checked={startsAgent}
-                  onChange={() => setByAgent(true)}
+                  onChange={() => then(true)}
                   text={t("start an agent", "starte einen Agenten")}
                 />
               </Group>
             )}
+            {mayStart && !allowed && agents.isError && !agents.isFetching && (
+              <LoadFailed
+                onRetry={() => void agents.refetch()}
+                text={t(
+                  "Whether an agent can be started could not be loaded.",
+                  "Ob sich ein Agent starten lässt, konnte nicht geladen werden.",
+                )}
+              />
+            )}
             {!startsAgent ? (
               <OwnLogin checked={ownLogin} onChange={setOwnLogin} />
-            ) : !agents.data ? (
-              agents.isError && !agents.isFetching ? (
-                <LoadFailed onRetry={() => void agents.refetch()} />
-              ) : (
-                <LoadingLine text={heldUpText(agents, t) ?? undefined} />
-              )
-            ) : agents.data.length === 0 ? (
-              <NobodyToAsk />
+            ) : !allowed ? (
+              !agents.isError && <LoadingLine text={heldUpText(agents, t) ?? undefined} />
             ) : (
               <div className="space-y-4">
-                <WhichAgent
-                  choice={agents.data}
-                  value={agent?.id ?? ""}
-                  onChange={(id) => {
-                    setPicked(id);
-                    make.reset();
-                  }}
-                />
+                <div className="space-y-1.5">
+                  <WhichAgent
+                    choice={allowed}
+                    gone={goneAgent}
+                    value={wanted?.id ?? ""}
+                    onChange={(id) => {
+                      setPicked(allowed.find((one) => one.id === id) ?? "none");
+                      make.reset();
+                    }}
+                  />
+                  {goneAgent && (
+                    <Gone>
+                      {fill(
+                        t(
+                          "A watch can no longer start {agent}.",
+                          "Eine Beobachtung kann {agent} nicht mehr starten.",
+                        ),
+                        { agent: goneAgent.name },
+                      )}
+                    </Gone>
+                  )}
+                  {allowed.length === 0 && (
+                    <Gone>
+                      {t(
+                        "There is no agent left that a watch may start. Choose “tell me” instead.",
+                        "Es gibt keinen Agenten mehr, den eine Beobachtung starten darf. Wähle stattdessen „sag mir Bescheid“.",
+                      )}
+                    </Gone>
+                  )}
+                </div>
                 <WhatToDo value={task} onChange={setTask} />
                 <Note>
                   {t(
@@ -287,9 +345,12 @@ export function WatchDialog({
             )}
             <div className="space-y-1.5">
               <Note>
+                {/* With the own login it can take longer, which stands beside its tick. */}
+                {(startsAgent || !ownLogin) &&
+                  `${t("News can take about ten minutes to arrive.", "Neues kann etwa zehn Minuten brauchen.")} `}
                 {t(
-                  "News can take about ten minutes to arrive. You are only told of what you may see then.",
-                  "Neues kann etwa zehn Minuten brauchen. Du erfährst nur, was du dann sehen darfst.",
+                  "You are only told of what you may see then.",
+                  "Du erfährst nur, was du dann sehen darfst.",
                 )}
               </Note>
               {target.on === "thing" && (
@@ -317,6 +378,21 @@ export function WatchDialog({
                   : refusalText(make.error, startsAgent, mayBeThere, t)}
               </p>
             )}
+            <div role="status" className="empty:hidden">
+              {isBlocked && (
+                <Gone>
+                  {isGone
+                    ? t(
+                        "This list is no longer there as you chose it. Close this and choose a list again.",
+                        "Diese Liste gibt es so, wie du sie gewählt hast, nicht mehr. Schließ das hier und wähle neu.",
+                      )
+                    : t(
+                        "Something you chose is no longer offered. Change it above to go on.",
+                        "Etwas, das du gewählt hast, wird nicht mehr angeboten. Ändere es oben, dann geht es weiter.",
+                      )}
+                </Gone>
+              )}
+            </div>
             <DialogFooter>
               <Button
                 type="submit"
@@ -359,6 +435,10 @@ function NoChoice({ choices }: { choices: ReturnType<typeof useWatchChoices> }) 
       text={silent.length > 0 ? `${nothingText(t)} ${silentText(silent, t)}` : undefined}
     />
   );
+}
+
+function Gone({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-destructive [overflow-wrap:anywhere]">{children}</p>;
 }
 
 function Group({ legend, children }: { legend: string; children: ReactNode }) {
@@ -404,27 +484,28 @@ function When({
   groups,
   links,
   chosen,
+  gone,
   onChange,
 }: {
   target: WatchTarget;
   groups: EventGroup[];
   links: WatchChoices["links"];
-  chosen: string[];
-  onChange: (chosen: string[]) => void;
+  chosen: WatchEvent[];
+  /** Those of them that are no longer offered. */
+  gone: WatchEvent[];
+  onChange: (chosen: WatchEvent[]) => void;
 }) {
   const t = useT();
-  const ticks = ({ events, own }: EventGroup) =>
-    events.map((one) => {
-      const key = keyOf(one);
-      return (
-        <Tick
-          key={key}
-          checked={chosen.includes(key)}
-          onChange={(on) => onChange(on ? [...chosen, key] : chosen.filter((was) => was !== key))}
-          text={watchEventText(one, own, t)}
-        />
-      );
-    });
+  const tick = (one: WatchEvent, own: boolean) => (
+    <Tick
+      key={keyOf(one)}
+      checked={chosen.some((was) => isSame(was, one))}
+      onChange={(on) => onChange(on ? [...chosen, one] : chosen.filter((was) => !isSame(was, one)))}
+      text={watchEventText(one, own, t)}
+    />
+  );
+  const ticks = ({ events, own }: EventGroup) => events.map((one) => tick(one, own));
+  const goneTitle = t("No longer offered", "Nicht mehr angeboten");
   const titleOf = ({ kind, own }: EventGroup) => {
     if (!own) {
       return fill(t("Linked to this entry: {what}", "Verknüpft mit diesem Eintrag: {what}"), {
@@ -471,6 +552,12 @@ function When({
           </Note>
         </>
       )}
+      {gone.length > 0 && (
+        <div role="group" aria-label={goneTitle} className="pt-1">
+          <p className="text-xs text-destructive">{goneTitle}</p>
+          {gone.map((one) => tick(one, one.kind === ownKindOf(target)))}
+        </div>
+      )}
     </Group>
   );
 }
@@ -489,6 +576,7 @@ function OnlyWhile({
   const t = useT();
   const id = useId();
   const canBeOpen = (kind: string) => links.some((one) => one.kind === kind && one.hasOpen);
+  const isGone = link !== null && !links.some((one) => one.kind === link.kind);
   return (
     <div className="space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium">
@@ -511,13 +599,37 @@ function OnlyWhile({
         className="h-9 w-full min-w-0 rounded-md border border-input bg-panel px-2 text-base focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:text-sm"
       >
         <option value="">{t("No condition", "Keine Bedingung")}</option>
+        {isGone && (
+          <option value={link.kind}>
+            {watchedKind(link.kind, t)} · {t("No longer offered", "Nicht mehr angeboten")}
+          </option>
+        )}
         {inOrder(links.map((one) => one.kind)).map((kind) => (
           <option key={kind} value={kind}>
             {watchedKind(kind, t)}
           </option>
         ))}
       </select>
-      {link && canBeOpen(link.kind) && (
+      {isGone && (
+        <Gone>
+          {fill(
+            t(
+              "“{what}” can no longer be chosen as a condition.",
+              "„{what}“ lässt sich nicht mehr als Bedingung wählen.",
+            ),
+            { what: watchedKind(link.kind, t) },
+          )}
+        </Gone>
+      )}
+      {link && link.open && !isGone && !canBeOpen(link.kind) && (
+        <Gone>
+          {t(
+            "That it is open can no longer be a condition. Untick it to go on.",
+            "Dass das offen ist, geht nicht mehr als Bedingung. Nimm das Häkchen weg, dann geht es weiter.",
+          )}
+        </Gone>
+      )}
+      {link && (canBeOpen(link.kind) || link.open) && (
         <Tick
           checked={link.open}
           onChange={(open) => onChange({ ...link, open })}
@@ -546,6 +658,10 @@ function OwnLogin({ checked, onChange }: { checked: boolean; onChange: (on: bool
         {t(
           "Some things you may see only through your own login to a system. If you agree, oc8 looks there in your name, also at night. If not, you are not told of those things.",
           "Manches siehst du nur über deinen eigenen Zugang zu einem System. Wenn du zustimmst, sieht oc8 dort in deinem Namen nach, auch nachts. Wenn nicht, erfährst du davon nichts.",
+        )}{" "}
+        {t(
+          "News that only your own login shows can take longer, up to a few hours in a large company.",
+          "Was nur dein eigener Zugang zeigt, kann länger dauern, in einer großen Firma bis zu ein paar Stunden.",
         )}
       </p>
     </div>
