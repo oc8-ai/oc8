@@ -25,13 +25,15 @@ is not 'on'. Either policy is enough, and each asks for the organisation.
 Of the changes to tables, `world_event` comes last: adding the column locks it for all, until
 the index is built.
 
-After them, in transactions of their own: what an agent kept of a colleague's words the map
-told it, before runs were marked for that (`oc8.data_rights.touched.COLLEAGUES`). It must not
-be told to strangers either. Which runs looked at the map is known, by the audit or by what a
-run was started from, but not what they were told: all of them get the entry, and so do the
-memories, lessons and files made in them. A few rows at a time, as in 0189, and what has the
-entry already is not written again. A run that somebody holds is tried again for a while and
-then left; what it kept is marked all the same.
+After them, in transactions of their own: what an agent kept of a colleague's words, before
+runs were marked for that (`oc8.data_rights.touched.COLLEAGUES`). It must not be told to
+strangers either. Which runs looked at the map is known, by the audit or by what a run was
+started from, but not what they were told: all of them get the entry. So do the runs that were
+told directly why somebody decided so, whoever heard it from one of them along a link that is
+stored (`_told`), and the memories, lessons, files and board rows made in any of them. A few
+rows at a time, as in 0189, and what has the entry already is not written again. Rows that
+somebody holds are tried again for a while. If any are left, the migration fails when all
+others are done, as a stranger could be told what they hold. It can be run again.
 
 No statistics on the tenant, as for the tables of the map (0195).
 
@@ -45,11 +47,14 @@ Revises: 0200
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import time
 import uuid
+from collections import defaultdict, deque
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -170,24 +175,156 @@ _POLICIES = {
 }
 
 
-#: Only a run a person starts can be started from a thing (`oc8.world.given`).
-_TOLD_BY_THE_MAP = """
-    SELECT r.id FROM agent_run r
-    JOIN (SELECT DISTINCT resource->>'run_id' AS run_id FROM audit_event
-          WHERE category = 'tool_action' AND action = 'world.read') a ON a.run_id = r.id::text
+#: What each run says of itself. The context is unpacked once, not for each key. An id a call
+#: names is of anything, and of any organisation: a model wrote it.
+_RUNS = r"""
+    SELECT r.id::text AS id, r.tenant_id, r.created_at, r.source, r.task_id,
+        c->>'parent_run_id' AS parent, c->>'wake_of_run_id' AS wake_of,
+        CASE r.source WHEN 'decision' THEN c->>'decision_of_run_id' END AS decision_of,
+        c->>'chat_session_id' AS chat, c->>'__flow_run_root' AS flow,
+        CASE jsonb_typeof(c->'conversation') WHEN 'object' THEN c->>'conversation' END AS talk,
+        ARRAY(SELECT jsonb_path_query(c, '$.context_manifest[*].id') #>> '{}'
+              UNION SELECT jsonb_path_query(c, '$.toolCalls[*].arguments.** ? (
+                  @.type() == "string" && @ like_regex "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              )') #>> '{}') AS named,
+        -- Only a run a person starts can be started from a thing (`oc8.world.given`).
+        (r.source = 'manual' AND c->>'thing_given' = 'given') IS TRUE
+        -- `oc8.runtime.approval_resume.rejection_text`.
+        OR (c @? '$.resolved_tool_approvals[*] ? (
+            @.decision == "reject" && (exists(@.edited_to) || @.reason like_regex "[^ ]"))') IS TRUE
+            AS told
+    FROM agent_run r CROSS JOIN LATERAL (SELECT r.context || '{}' AS c OFFSET 0) AS unpacked
+"""
+#: Beside those that say so themselves: by the audit, and what a decision's run was made of.
+_TOLD_THEMSELVES = """
+    SELECT resource->>'run_id' FROM audit_event
+    WHERE category = 'tool_action' AND action = 'world.read' AND resource ? 'run_id'
     UNION
-    SELECT id FROM agent_run WHERE source = 'manual' AND context->>'thing_given' = 'given'
+    SELECT r.id::text FROM agent_run r
+    JOIN approval_request a ON r.idempotency_key = 'decision:' || a.id
+    WHERE r.source = 'decision' AND a.reason ~ '[^[:space:]]'
+"""
+#: The flows sent back with a person's words, and when that was.
+_SENT_BACK = """
+    SELECT f.tenant_id, f.id::text AS flow, a.decided_at FROM flow_run f
+    CROSS JOIN LATERAL jsonb_path_query(f.context, '$.__history.*[*] ? (
+        @.reason_source == "approval" && @.reason like_regex "[^ ]")') AS round
+    LEFT JOIN approval_request a ON a.id::text = round->>'approval_id'
+"""
+_NAMED = """
+    SELECT id::text, tenant_id, owner_id::text AS run, NULL AS flow FROM file_attachment
+    WHERE owner_type = 'agent_run' AND id::text = ANY(:named)
+    UNION ALL
+    SELECT id::text, tenant_id, payload->>'run_id', payload->>'flow_run_id' FROM approval_request
+    WHERE id::text = ANY(:named)
 """
 #: One put in other words says which it was before (`oc8.learning.proposals`).
 _MEMORIES = """
     WITH RECURSIVE kept AS (
-        SELECT id FROM memory_record WHERE source_run_id = ANY(:runs)
+        SELECT id FROM memory_record
+        WHERE source_run_id = ANY(:runs)
+           OR metadata->>'refined_by_run_id' = ANY(CAST(:runs AS text[]))
+           OR id IN (SELECT lesson_record_id FROM run_outcome WHERE run_id = ANY(:runs))
         UNION
         SELECT n.id FROM memory_record n
         JOIN kept ON n.metadata->>'previous_record_id' = kept.id::text
     ) SELECT id FROM kept
 """
 _FILES = "SELECT id FROM file_attachment WHERE owner_type = 'agent_run' AND owner_id = ANY(:runs)"
+_BOARD_ROWS = "SELECT id FROM data_board_batch WHERE run_id = ANY(:runs)"
+_EVER = dt.datetime.min.replace(tzinfo=dt.UTC)
+
+
+def _told() -> list[uuid.UUID]:
+    """The runs that were told a colleague's words, or may have been, and whoever heard it from
+    one of them: as `oc8.data_rights.touched.inherit_areas` and `hand_up` pass on an entry. Of a
+    chat, a messenger conversation or a flow (a place) that is every run begun later. Rather one
+    too many: a run may have read the map after it handed something on."""
+    bind = op.get_bind()
+    runs = {row.id: row for row in bind.execute(sa.text(_RUNS))}
+    #: By run or place: the runs it told, and the places all of whose runs it told.
+    tells: defaultdict[Any, set[str]] = defaultdict(set)
+    begins: defaultdict[Any, set[Any]] = defaultdict(set)
+    #: The runs of a place, and the places of a run.
+    of_place: defaultdict[Any, set[str]] = defaultdict(set)
+    places: defaultdict[str, set[Any]] = defaultdict(set)
+
+    def goes_to(teller: str | None, run: Any) -> None:
+        if teller in runs and runs[teller].tenant_id == run.tenant_id:
+            tells[teller].add(run.id)
+
+    named_by: defaultdict[tuple[uuid.UUID, str], list[Any]] = defaultdict(list)
+    by_task: defaultdict[Any, list[Any]] = defaultdict(list)
+    for run in runs.values():
+        for link in (run.parent, run.wake_of, run.decision_of):
+            goes_to(link, run)
+        if run.parent in runs:
+            goes_to(run.id, runs[run.parent])
+        for place in (run.chat, run.flow, run.talk):
+            if place:
+                of_place[run.tenant_id, place].add(run.id)
+                places[run.id].add((run.tenant_id, place))
+        for named in run.named:
+            goes_to(named, run)
+            of_place[run.tenant_id, named].add(run.id)
+            named_by[run.tenant_id, named].append(run)
+        by_task[run.tenant_id, run.task_id].append(run)
+
+    ids = list({named for _tenant, named in named_by})
+    for one in bind.execute(sa.text(_NAMED), {"named": ids}):
+        for run in named_by.get((one.tenant_id, one.id), ()):
+            goes_to(one.run, run)
+            if one.flow:
+                of_place[one.tenant_id, one.flow].add(run.id)
+    handed = "SELECT tenant_id, source_task_id, target_task_id, flow_run_id::text FROM handoff"
+    for tenant, source, target, flow in bind.execute(sa.text(handed)):
+        for run in by_task.get((tenant, target), ()) if target is not None else ():
+            if run.source != "handoff":
+                continue
+            for teller in by_task.get((tenant, source), ()) if source is not None else ():
+                if teller.created_at <= run.created_at:
+                    goes_to(teller.id, run)
+            if flow:
+                of_place[tenant, flow].add(run.id)
+    # `oc8.collab.flow_finished`: what an ending started says so by its key.
+    started = "SELECT tenant_id, id::text, trigger_key FROM flow_run WHERE trigger_key IS NOT NULL"
+    for tenant, flow, key in bind.execute(sa.text(started)):
+        kind, _, rest = key.partition(":")
+        by = rest.partition(":")[0]
+        if kind == "agent_run" and by in runs and runs[by].tenant_id == tenant:
+            begins[by].add((tenant, flow))
+        elif kind == "flow_run":
+            begins[tenant, by].add((tenant, flow))
+
+    #: Since when each has it. A place that turns out to have it earlier is looked at again.
+    since: dict[Any, dt.datetime] = {}
+    waiting: deque[Any] = deque()
+
+    def hears(who: Any, when: dt.datetime) -> None:
+        if who not in since or when < since[who]:
+            since[who] = when
+            waiting.append(who)
+
+    for (told,) in bind.execute(sa.text(_TOLD_THEMSELVES)):
+        if told in runs:
+            hears(told, runs[told].created_at)
+    for run in runs.values():
+        if run.told:
+            hears(run.id, run.created_at)
+    for row in bind.execute(sa.text(_SENT_BACK)):
+        hears((row.tenant_id, row.flow), row.decided_at or _EVER)
+    while waiting:
+        who = waiting.popleft()
+        for run_id in tells[who]:
+            hears(run_id, runs[run_id].created_at)
+        for place in places[who] if who in runs else ():
+            hears(place, runs[who].created_at)
+        for place in begins[who]:
+            hears(place, _EVER)
+        for run_id in of_place[who]:
+            if runs[run_id].created_at >= since[who]:
+                hears(run_id, runs[run_id].created_at)
+    return [uuid.UUID(who) for who in since if who in runs]
 
 
 def _mark_what_was_kept() -> None:
@@ -202,19 +339,27 @@ def _mark_what_was_kept() -> None:
 
 def _mark_told_by_the_map() -> None:
     bind = op.get_bind()
-    runs = list(bind.execute(sa.text(_TOLD_BY_THE_MAP)).scalars())
+    runs = _told()
     # The runs first: what one keeps from then on has the entry of itself.
-    _add_entry("agent_run", "context", runs, seen="coalesce(data_mark, context)")
+    held = _add_entry("agent_run", "context", runs, seen="coalesce(data_mark, context)")
     for table, column, query in (
         ("memory_record", "metadata", _MEMORIES),
         ("file_attachment", "data_rights", _FILES),
+        ("data_board_batch", "data_rights", _BOARD_ROWS),
     ):
         made = list(bind.execute(sa.text(query), {"runs": runs}).scalars())
-        _add_entry(table, column, made, seen=column)
+        held += _add_entry(table, column, made, seen=column)
+    if held:
+        for row in held:
+            log.warning("0201: somebody holds %s, it has no mark", row)
+        raise RuntimeError(
+            f"0201: {len(held)} rows are held by work that goes on, first {held[0]}. "
+            "Wait for it or stop it, and run the migration again."
+        )
 
 
-def _add_entry(table: str, column: str, ids: list[uuid.UUID], *, seen: str) -> None:
-    """`seen`: where a row is asked whether it has the entry."""
+def _add_entry(table: str, column: str, ids: list[uuid.UUID], *, seen: str) -> list[str]:
+    """`seen`: where a row is asked whether it has the entry. Those somebody holds are left."""
     bind = op.get_bind()
     mark = json.dumps({"data_areas": [_COLLEAGUES]})
     lacks = f"id = ANY(:ids) AND NOT coalesce({seen}, '{{}}') @> :mark"
@@ -237,10 +382,10 @@ def _add_entry(table: str, column: str, ids: list[uuid.UUID], *, seen: str) -> N
             done += bind.execute(add, some).rowcount
         if done < len(ids):
             if time.monotonic() > until:
-                held = len(ids) - done
-                log.warning("0201: %s rows of %s are held and get no mark", held, table)
-                return
+                left = bind.execute(without, {"ids": ids, "mark": mark}).scalars()
+                return [f"{table} {id_}" for id_ in left]
             time.sleep(1)
+    return []
 
 
 def upgrade() -> None:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
-import logging
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -23,7 +23,12 @@ from oc8.world.given import GIVEN_KEY
 _ROOT = Path(__file__).resolve().parents[2]
 _AREA = "odoo_mcp/primary:contacts"
 _READ = f"{uuid.UUID(int=7)} {_AREA}"
-_MARKS = {"agent_run": "data_mark", "memory_record": "metadata", "file_attachment": "data_rights"}
+_MARKS = {
+    "agent_run": "data_mark",
+    "memory_record": "metadata",
+    "file_attachment": "data_rights",
+    "data_board_batch": "data_rights",
+}
 
 _RUN: dict[str, Any] = {"state": "done", "cursor": {}, "messages": "[]"}
 
@@ -42,10 +47,11 @@ class Kept:
 
     def __init__(self, conn: sa.Connection) -> None:
         self.conn, self.tenant = conn, uuid.uuid4()
+        self.now = dt.datetime(2026, 12, 1, tzinfo=dt.UTC)
 
     def _add(self, table: str, **values: Any) -> uuid.UUID:
-        id_ = uuid.uuid4()
-        values = {"id": id_, "tenant_id": self.tenant, **values}
+        id_ = values.setdefault("id", uuid.uuid4())
+        values = {"tenant_id": self.tenant, **values}
         given = {k: json.dumps(v) if isinstance(v, dict) else v for k, v in values.items()}
         names = ", ".join(f":{k}" for k in given)
         # Whose rows these are is not the question here.
@@ -56,10 +62,21 @@ class Kept:
         self.conn.execute(sa.text("SET session_replication_role = origin"))
         return id_
 
-    def run(self, *, source: str = "chat", read: str | None = None, **context: Any) -> uuid.UUID:
-        """`read`: what the audit has of it."""
+    def run(
+        self,
+        *,
+        source: str = "chat",
+        read: str | None = None,
+        task: uuid.UUID | None = None,
+        key: str | None = None,
+        **context: Any,
+    ) -> uuid.UUID:
+        """Each a minute after the one before. `read`: what the audit has of it."""
+        self.now += dt.timedelta(minutes=1)
+        context = {k: str(v) if isinstance(v, uuid.UUID) else v for k, v in context.items()}
         mark = context if "data_areas" in context else {}
         values = {"source": source, "context": context, "data_mark": mark}
+        values |= {"created_at": self.now, "task_id": task, "idempotency_key": key}
         id_ = self._add("agent_run", agent_id=uuid.uuid4(), **_RUN, **values)
         if read is not None:
             self._add(
@@ -77,6 +94,10 @@ class Kept:
         values = {"content": "a", "status": "approved", "metadata": metadata, "source_run_id": run}
         return self._add("memory_record", store_id=uuid.uuid4(), written_by=uuid.uuid4(), **values)
 
+    def outcome(self, run: uuid.UUID, lesson: uuid.UUID) -> None:
+        said = {"kind": "feedback_down", "verdict": "bad", "agent_id": uuid.uuid4()}
+        self._add("run_outcome", run_id=run, lesson_record_id=lesson, **said)
+
     def file(self, run: uuid.UUID, mark: Any = None, owner: str = "agent_run") -> uuid.UUID:
         values = {"bucket_key": str(uuid.uuid4()), "filename": "a", "content_type": "a"}
         of = {
@@ -87,6 +108,50 @@ class Kept:
             "data_rights": mark,
         }
         return self._add("file_attachment", **of, **values)
+
+    def card(self, **values: Any) -> uuid.UUID:
+        self.now += dt.timedelta(minutes=1)
+        texts = {
+            "agent_id": uuid.uuid4(),
+            "action_type": "a",
+            "status": "rejected",
+            "title": "a",
+            "detail": "",
+        }
+        return self._add(
+            "approval_request", **texts, **{"payload": {}, "decided_at": self.now, **values}
+        )
+
+    def flow(
+        self, key: str | None = None, id: uuid.UUID | None = None, **context: Any
+    ) -> uuid.UUID:
+        return self._add(
+            "flow_run",
+            flow_version_id=uuid.uuid4(),
+            status="running",
+            current_stages="[]",
+            context=context,
+            trigger_key=key,
+            **({"id": id} if id is not None else {}),
+        )
+
+    def handoff(self, source: uuid.UUID | None, target: uuid.UUID, flow: Any = None) -> None:
+        ids = ("handoff_type_id", "source_department_id", "target_department_id", "created_by")
+        self._add(
+            "handoff",
+            source_task_id=source,
+            target_task_id=target,
+            flow_run_id=flow,
+            payload={},
+            attachments="[]",
+            status="completed",
+            gate="auto",
+            **{name: uuid.uuid4() for name in ids},
+        )
+
+    def board_rows(self, run: uuid.UUID) -> uuid.UUID:
+        of = {"board_id": uuid.uuid4(), "dataset": "a", "as_of": self.now, "row_count": 1}
+        return self._add("data_board_batch", run_id=run, **of)
 
     def says(self, table: str, id_: uuid.UUID) -> Any:
         column = "context" if table == "agent_run" else _MARKS[table]
@@ -121,7 +186,14 @@ def kept(pg_url: str) -> Iterator[Kept]:
         one = Kept(conn)
         yield one
         conn.execute(sa.text("SET session_replication_role = replica"))
-        for table in (*_MARKS, "audit_event"):
+        for table in (
+            *_MARKS,
+            "audit_event",
+            "approval_request",
+            "flow_run",
+            "handoff",
+            "run_outcome",
+        ):
             conn.execute(sa.text(f"DELETE FROM {table} WHERE tenant_id = :t"), {"t": one.tenant})
     engine.dispose()
 
@@ -137,13 +209,18 @@ def _mark(one: Kept, **patched: Any) -> None:
 def test_what_runs_kept_that_the_map_told_something_is_marked(kept: Kept) -> None:
     held = {"data_areas": [_AREA], "data_areas_read_by": [_READ], "data_areas_unasked": True}
     looked = kept.run(read="world.read")
-    also = kept.run(read="world.read", task="x", **held)
+    also = kept.run(read="world.read", said="x", **held)
     given = kept.run(source="manual", **{GIVEN_KEY: "given"})
     first, second = kept.memory(looked), kept.memory(also, member_id="b", **held)
     # A memory put in other words is another record, of the run that did it.
     better = kept.memory(kept.run(), previous_record_id=str(first))
     best = kept.memory(None, previous_record_id=str(better))
+    # And a lesson may name the run only here.
+    refined, lesson = kept.memory(None, refined_by_run_id=str(looked)), kept.memory(None)
+    kept.outcome(looked, lesson)
     bare, file = kept.file(given), kept.file(also, held)
+
+    rows = kept.board_rows(looked)
 
     # What never read the map, or was told nothing by it.
     for run in (
@@ -154,14 +231,16 @@ def test_what_runs_kept_that_the_map_told_something_is_marked(kept: Kept) -> Non
     ):
         kept.memory(run)
         kept.file(run)
+        kept.board_rows(run)
     kept.memory(None)
     kept.file(looked, owner="chat_message")
 
     _mark(kept)
-    assert kept.marked() == {looked, also, given, first, second, better, best, bare, file}
+    runs, memories = {looked, also, given}, {first, second, better, best, refined, lesson}
+    assert kept.marked() == {*runs, *memories, bare, file, rows}
     # Beside what was there, as a run writes it.
     now = {**held, "data_areas": sorted([_AREA, COLLEAGUES])}
-    assert kept.says("agent_run", also) == {"task": "x", **now}
+    assert kept.says("agent_run", also) == {"said": "x", **now}
     assert kept.says("memory_record", second) == {"member_id": "b", **now}
     assert kept.says("file_attachment", file) == now
     assert kept.says("file_attachment", bare) == {"data_areas": [COLLEAGUES]}
@@ -171,20 +250,123 @@ def test_what_runs_kept_that_the_map_told_something_is_marked(kept: Kept) -> Non
     assert kept.versions() == before
 
 
-def test_a_run_somebody_holds_is_left_and_what_it_kept_is_not(
-    kept: Kept, pg_url: str, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_who_heard_it_from_such_a_run_is_marked_too(kept: Kept) -> None:
+    """Along every link that is stored, however far."""
+    chat, other_chat, tasks = uuid.uuid4(), uuid.uuid4(), [uuid.uuid4() for _ in range(3)]
+    before = kept.run(chat_session_id=chat)
+    lead = kept.run(chat_session_id=chat)
+    child = kept.run(source="delegation", parent_run_id=lead)
+    looked = kept.run(source="delegation", parent_run_id=child, read="world.read", task=tasks[0])
+    wake = kept.run(source="delegation", wake_of_run_id=looked)
+    later = kept.run(chat_session_id=chat)
+    decided = kept.run(source="decision", decision_of_run_id=wake)
+    pinned = kept.run(
+        chat_session_id=other_chat,
+        context_manifest=[{"kind": "run", "id": str(later)}],
+    )
+    after_it = kept.run(chat_session_id=other_chat)
+    file = kept.file(decided)
+    call = {"tool": "send", "arguments": {"deep": [{"file": str(file)}]}}
+    named = kept.run(source="cron", toolCalls=[call])
+    card = kept.card(payload={"run_id": str(named)})
+    of_card = kept.run(context_manifest=[{"kind": "approval", "id": str(card)}])
+    of_chat = kept.run(context_manifest=[{"kind": "chat_session", "id": str(chat)}])
+    handed = kept.run(source="handoff", task=tasks[1])
+    kept.handoff(tasks[0], tasks[1])
+    marked = {lead, child, looked, wake, later, decided, pinned, after_it, named, of_card}
+    marked |= {of_chat, handed, file, kept.memory(handed)}
+
+    # Of the same task but nothing handed on, and a decision that says so of itself only
+    # where the source is one.
+    kept.run(source="handoff", task=tasks[2])
+    kept.run(source="chat", decision_of_run_id=looked)
+    kept.run(chat_session_id=uuid.uuid4())
+    kept.memory(before)
+    _mark(kept)
+    assert kept.marked() == marked
+
+
+def test_nor_does_it_leave_a_flow_or_a_conversation_out(kept: Kept) -> None:
+    flow = kept.flow()
+    early = kept.run(source="flow", __flow_run_root=flow)
+    looked = kept.run(source="flow", __flow_run_root=flow, read="world.read")
+    # The next stage, a later round, an item, and what they hand on.
+    later = [kept.run(source=source, __flow_run_root=flow) for source in ("flow", "batch")]
+    task = uuid.uuid4()
+    kept.handoff(None, task, flow)
+    handed = kept.run(source="handoff", task=task)
+    # What the end of one started, all of it.
+    after = kept.flow(key=f"flow_run:{flow}:{uuid.uuid4()}")
+    last = kept.run(source="flow", __flow_run_root=after)
+    by_run = kept.flow(key=f"agent_run:{handed}:{uuid.uuid4()}")
+    of_it = kept.run(source="flow", __flow_run_root=by_run)
+
+    talk = {"source": "whatsapp", "login_id": str(uuid.uuid4()), "key": "+49"}
+    kept.run(source="event", conversation=talk)
+    said = kept.run(source="event", conversation=talk, read="world.read")
+    again = kept.run(source="event", conversation=dict(reversed(talk.items())))
+    kept.run(source="event", conversation={**talk, "key": "+43"})
+    _mark(kept)
+    assert kept.marked() == {looked, *later, handed, last, of_it, said, again}
+    assert early not in kept.marked()
+
+
+def test_who_was_told_why_somebody_decided_so_is_marked(kept: Kept) -> None:
+    def held(**call: Any) -> uuid.UUID:
+        return kept.run(resolved_tool_approvals=[{"decision": "reject", "reason": "", **call}])
+
+    told = [held(reason="too dear"), held(edited_to={"body": "b"})]
+    held()
+    held(decision="approve", reason="fine")
+    for reason in ("only the open ones", None, "  "):
+        card = kept.card(reason=reason)
+        run = kept.run(source="decision", key=f"decision:{card}")
+        told += [run] if reason == "only the open ones" else []
+
+    flow_id = uuid.uuid4()
+    first = kept.run(source="flow", __flow_run_root=flow_id)
+    card = kept.card(reason="Not this one")
+    second = kept.run(source="flow", __flow_run_root=flow_id)
+    entry = {"approval_id": str(card), "reason": "Not this one", "reason_source": "approval"}
+    kept.flow(id=flow_id, __history={"ok": [entry]})
+    failed_id = uuid.uuid4()
+    kept.run(source="flow", __flow_run_root=failed_id)
+    kept.flow(
+        id=failed_id, __history={"ok": [{**entry, "approval_id": None, "reason_source": "error"}]}
+    )
+    _mark(kept)
+    assert kept.marked() == {*told, second}
+    assert first not in kept.marked()
+
+
+def test_a_link_leads_to_no_other_organisation(kept: Kept) -> None:
+    """A model may name any id in a call."""
+    ours, chat = kept.tenant, uuid.uuid4()
+    looked = kept.run(read="world.read", chat_session_id=chat)
+    file = kept.file(looked)
+    kept.tenant = uuid.uuid4()
+    calls = [{"arguments": {"run_id": str(looked), "file": str(file)}}]
+    theirs = kept.run(parent_run_id=looked, chat_session_id=chat, toolCalls=calls)
+    try:
+        _mark(kept)
+        assert kept.marked() == set()
+    finally:
+        kept.conn.execute(sa.text("DELETE FROM agent_run WHERE id = :id"), {"id": theirs})
+        kept.tenant = ours
+    assert kept.marked() == {looked, file}
+
+
+def test_rows_somebody_holds_make_it_fail_when_all_others_are_done(kept: Kept, pg_url: str) -> None:
     held, free = kept.run(read="world.read"), kept.run(read="world.read")
     note = kept.memory(held)
     engine = sa.create_engine(pg_url)
     with engine.connect() as other:
         other.execute(sa.text("SELECT 1 FROM agent_run WHERE id = :id FOR UPDATE"), {"id": held})
-        with caplog.at_level(logging.WARNING, logger="alembic.runtime.migration"):
+        with pytest.raises(RuntimeError, match=f"agent_run {held}.*again"):
             _mark(kept, _PATIENCE=0.0)
         other.rollback()
     engine.dispose()
     assert kept.marked() == {free, note}
-    assert "0201: 1 " in caplog.text
     _mark(kept)
     assert kept.marked() == {held, free, note}
 
