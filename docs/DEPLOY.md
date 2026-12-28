@@ -1168,6 +1168,66 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.0:** members can share a sentence out of their own mails,
+  appointments and chats, and can watch entries of the company overview, to be told or
+  to have an agent start. The guides are
+  [Share a sentence](user/company-overview.md#share-a-sentence) and
+  [Watch something](user/company-overview.md#watch-something). **One migration** (0201),
+  no new environment variables, no changed capa, Helm chart 0.40.0.
+  - **Stop the workers first.** The migration marks what agents kept of colleagues'
+    words, so that it is not told to people from outside. A worker of 0.90.0 that still
+    runs goes on storing such things without the mark, and can hold rows the migration
+    needs.
+    - **Compose:** `docker compose stop backend worker ingestion-worker scheduler`,
+      then update as usual.
+    - **Helm** (release and namespace `oc8`): `kubectl -n oc8 scale --replicas=0
+      deploy/oc8-worker deploy/oc8-ingestion-worker deploy/oc8-scheduler`, wait until
+      these pods are gone, then `helm upgrade`. Check that all pods are back
+      afterwards, and scale up those that are not.
+  - **What it locks:** first it changes tables. Until that is done nobody can write to
+    `trigger`, `org_member` and `world_event`, nor read `world_event`, `world_note` and
+    `credential`. With a million rows in `world_event` this took about 1.3 seconds; a
+    slow disk can need several times that. If it does not get a lock within five
+    seconds, it gives up and changes nothing: run it again.
+  - **Then it marks older work**, a few rows at a time and without locking a table.
+    With 200,000 runs this took 45 seconds where a third of them got the mark, and a
+    little over a minute where all did. It needs more memory the more runs there are:
+    57 MB at 50,000 runs, by estimate about 230 MB at 200,000. The chart sets no limit
+    for the init container `migrate`. If your cluster sets one by default, leave room.
+  - **If it fails with "rows are held by work that goes on"**, somebody held some of
+    these rows for more than a minute. All others are done, and the log names those that
+    are left. It is safe to run again.
+    - **Compose:** `migrate` runs once, and the backend does not start before it went
+      well. Run `docker compose up -d` again.
+    - **Helm:** the init container `migrate` starts again by itself until the rows are
+      free. See `kubectl -n oc8 logs <backend pod> -c migrate`.
+    - Two migrations at the same time do no harm: one of them can fail, and the next
+      start goes well.
+  - **Agents that answer customers** may recall less for them afterwards. What the
+    migration cannot find is in
+    [data rights](user/data-rights.md#the-14-days-after-the-upgrade).
+  - **Going back to 0.90.0:** **stop the app first**, then run `alembic downgrade 0200`
+    with the code of 0.91.0, then start 0.90.0. Without the downgrade the migration of
+    0.90.0 stops at a revision it does not know. And 0.90.0 would take watches that
+    start an agent for ordinary triggers: it would show them to others and put them into
+    a backup, and with them what somebody watches.
+    - **Compose:**
+      1. `docker compose stop backend worker ingestion-worker scheduler`
+      2. `docker compose run --rm migrate alembic downgrade 0200`
+      3. Check out 0.90.0, then `docker compose up -d --build`
+    - **Helm:**
+      1. Scale the workers to 0 as for the upgrade. The backend stays for now, as the
+         next command needs its pod, but nobody may reach it:
+         `kubectl -n oc8 scale --replicas=0 deploy/oc8-caddy`, or with an Ingress
+         instead of Caddy `kubectl -n oc8 delete ingress oc8` (`helm upgrade` makes it
+         again). Wait until these pods are gone.
+      2. `kubectl -n oc8 exec deploy/oc8-backend -c backend -- alembic downgrade 0200`
+      3. At once `kubectl -n oc8 scale --replicas=0 deploy/oc8-backend`: a backend pod
+         of 0.91.0 that starts again would upgrade the database again.
+      4. `helm upgrade` with chart and images of 0.90.0. Check that all pods are back,
+         and scale up those that are not.
+    - **What is lost:** all watches with what they found. Shared sentences stay as
+      ordinary notes, without the words that say where they are from. The marks stay.
 - **Upgrading to 0.90.0:** members can add their Teams chats beside their own
   appointments and mails, and the company gets a list of who works there. The guides
   are [Teams chats](user/company-overview.md#teams-chats) and

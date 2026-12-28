@@ -31,13 +31,16 @@ readable copy of the tenant. It deliberately includes the content of
 members' personal agents, which no other administrator can open in the app.
 With a passphrase it also holds every stored credential.
 
-Two things stay out, as whoever may export is not the person they belong to:
+Three things stay out, as whoever may export is not the person they belong to:
 
 - **Conversations with Oscar**, with their runs, tasks, files and approvals.
 - **Members' own appointments, mails and Teams chats, and all work that was told of
   them.** When Oscar hands such work to another agent, that agent's run stays out
   too, with its task, questions, approvals, files, activity, handoffs and the chat
   or flow it belonged to. In doubt more stays out than needs to.
+- **What members [watch](user/company-overview.md#watch-something)** in the company
+  overview, with what was found, also the watches that start an agent. After a restore
+  everybody makes their watches again.
 
 Other work that Oscar handed on is in the export. What stays out is **gone after a
 restore into an empty system**. A database backup (`pg_dump`) holds everything.
@@ -46,6 +49,10 @@ For that reason `backup:export` belongs to the organisation administrator role
 (`org_admin`) only. It cannot be added to a custom role. Treat an export
 archive like the personal content and credentials it contains: encrypt it,
 limit who can read it, and delete copies you no longer need.
+
+A [sentence somebody shared](user/company-overview.md#share-a-sentence) out of their own
+mail, appointment or chat is a note and **is in the export**, in full. If it was taken
+back since, restoring an older export brings it back.
 
 Of [Who's who](user/company-overview.md#whos-who) the export has the entries an
 administrator typed, and who is hidden, as ids without a name. A restore replaces the

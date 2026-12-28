@@ -192,7 +192,8 @@ Agents can look things up in the [company overview](../company-overview.md) and
 leave notes there. What they get is described under
 [What agents get](../company-overview.md#what-agents-get). To give an agent a
 customer or an order to work on, open its page there and choose
-[Commission an agent](../company-overview.md#commission-an-agent).
+[Commission an agent](../company-overview.md#commission-an-agent). To have it start when
+something happens there, see [Watch something](../company-overview.md#start-an-agent).
 
 If a run says **"The agent worked without the entry from the company overview"**,
 you and the agent do not both have the right to see it, or it is gone.
