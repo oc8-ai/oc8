@@ -168,9 +168,11 @@ export function useWatchLookedAt() {
         its.map((one) => api.post<void>(`/notifications/${encodeURIComponent(one.id)}/read`)),
       );
     },
-    onSuccess: () => {
+    onSuccess: (_, id) => {
       void qc.invalidateQueries({ queryKey: notificationKeys.all });
       void qc.invalidateQueries({ queryKey: watchesKey(person) });
+      // What was told between reading them and this got no notice of its own.
+      void qc.invalidateQueries({ queryKey: [...newsKey(person), id] });
     },
   });
 }

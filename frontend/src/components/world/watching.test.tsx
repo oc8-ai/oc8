@@ -802,8 +802,14 @@ describe("my watches", () => {
     const inside = within(await screen.findByRole("region", { name: "My watches" }));
     expect(await inside.findByText(/Solved/)).toBeInTheDocument();
     await waitFor(() => expect(post).toHaveBeenCalledWith("/notifications/note-1/read"));
-    const asked = get.mock.calls.map(([path]) => String(path));
-    expect(asked.filter((path) => path.endsWith("/news"))).toEqual([`/world/watches/${W1}/news`]);
+    // Of this one alone, and once more after its notice is read.
+    const path = `/world/watches/${W1}/news`;
+    await waitFor(() =>
+      expect(get.mock.calls.map(([one]) => one).filter((one) => one.endsWith("/news"))).toEqual([
+        path,
+        path,
+      ]),
+    );
     // It is asked how they stand now.
     await waitFor(() =>
       expect(get.mock.calls.filter(([path]) => path === "/world/watches")).toHaveLength(2),
@@ -851,6 +857,33 @@ describe("my watches", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/Solved/)).toBeInTheDocument();
     await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it("are looked at where they stand, also while another system is silent", async () => {
+    watches = [watch({ newSince: NEW })];
+    news = page([line()], { silent: ["desk"] });
+    await show(`/overview?watch=${W1}`);
+    expect(await screen.findByText(/No answer from desk/)).toBeInTheDocument();
+    expect(screen.getByText(/Solved/)).toBeInTheDocument();
+    await waitFor(() => expect(readNotices()).toEqual(["/notifications/note-1/read"]));
+  });
+
+  it("are read once more after the notice, for what was told meanwhile", async () => {
+    watches = [watch({ newSince: NEW })];
+    news = page([line()]);
+    post.mockImplementation(async () => {
+      watches = [watch()];
+      // Told while the page was reading: it got no notice of its own.
+      news = page([line({ new: "Meanwhile" }), line()]);
+    });
+    await show(`/overview?watch=${W1}`);
+    expect(await screen.findByText(/Meanwhile/)).toBeInTheDocument();
+    const asked = () => get.mock.calls.filter(([path]) => String(path).endsWith("/news"));
+    const times = asked().length;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // Once more, not over and over.
+    expect(asked()).toHaveLength(times);
+    expect(readNotices()).toHaveLength(1);
   });
 
   it("are not looked at where only the old ones are shown", async () => {

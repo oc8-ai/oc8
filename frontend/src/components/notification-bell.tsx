@@ -79,8 +79,9 @@ export function useOpenNotification(onDone?: () => void) {
   const readWatchesAnew = useReadWatchesAnew();
   return (n: Notification) => {
     const isOfWatch = n.kind === "world.watch";
-    // The news of a watch count as seen once its page has shown them.
-    if (!n.read && !isOfWatch) {
+    // The news of a watch count as seen once its page has shown them. One that names no watch
+    // has no such page.
+    if (!n.read && !(isOfWatch && /[?&]watch=/.test(n.link))) {
       markRead.mutate(n.id, {
         onError: () =>
           toast.error(

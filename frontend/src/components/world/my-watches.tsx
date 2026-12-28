@@ -338,13 +338,14 @@ function News({ watch }: { watch: WorldWatch }) {
       isCurrent = false;
     };
   }, [newSince, refetch]);
-  // Seen are only news that stand here, and of systems that all answered.
+  // Seen are news that stand here. A silent system does not change that: while the notice is
+  // unread there is no other. With nothing here they are still to come.
   const isShown =
     newSince !== null &&
     readFor === newSince &&
     query.isSuccess &&
     !query.isFetching &&
-    silent.length === 0;
+    (silent.length === 0 || lines.length > 0);
   const told = useRef<string | null>(null);
   useEffect(() => {
     if (!isShown || told.current === newSince) return;
