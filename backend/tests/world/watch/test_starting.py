@@ -683,6 +683,27 @@ async def test_it_takes_what_a_trigger_of_the_agent_takes(o: Org) -> None:
     assert not can & {("ben", "Nora"), ("adam", "Pia"), ("anna", "Finn")}
 
 
+async def test_an_owner_who_may_not_look_at_the_map_by_a_role_here(o: Org) -> None:
+    """Their seat lets them set triggers of their own agent. What such a watch rests on is
+    the map, so they are not left to think that it goes on."""
+    chart = await _chart(o)
+    pia = await _own_agent(o, "anna")
+    await _is(o, "anna", "operator")
+    made = await _made(o, pia, "anna")
+    await _change(o, m.OrgMember, o.people["anna"], role_id=None)
+    await _happens(chart)
+    await _looks(o)
+    assert await _runs(o) == [] and await _hits(o) == []
+    assert [one["agentRests"] for one in await _mine(o, "anna")] == ["not_allowed"]
+    [listed] = [
+        one for one in (await o.get("anna", "/agents/startable")).json() if one["name"] == "Pia"
+    ]
+    assert listed["byWatch"] is False
+    body = {"listKind": "ticket", "events": [NEW], "agentId": str(pia.id), "task": TASK}
+    await o.post("anna", "/world/watches", body, status=404)
+    assert [one["id"] for one in await _mine(o, "anna")] == [made["id"]]
+
+
 async def test_its_task_and_agent_cannot_be_changed(o: Org) -> None:
     await _chart(o)
     made = await _made(o, o.nora)
