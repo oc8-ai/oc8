@@ -25,6 +25,7 @@ from tests.data_rights.interrogation import (  # noqa: F401
     map_tools,
     reading,
     sharing,
+    starts,
     steering,
     watches,
     watching,
@@ -35,6 +36,7 @@ from tests.data_rights.interrogation.fakes import holds_marker
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.sharing_guards import SHARING_SWITCHES
+from tests.data_rights.interrogation.start_guards import START_SWITCHES
 from tests.data_rights.interrogation.watch_guards import WATCH_SWITCHES
 from tests.data_rights.interrogation.world import Org
 
@@ -48,7 +50,8 @@ OWN: Final = tuple(OWN_SWITCHES)
 DIRECTORY: Final = tuple(DIRECTORY_SWITCHES)
 SHARING: Final = tuple(SHARING_SWITCHES)
 WATCHES: Final = tuple(WATCH_SWITCHES)
-GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN, DIRECTORY, SHARING, WATCHES)
+STARTS: Final = tuple(START_SWITCHES)
+GROUPS: Final = (CALLS, RESULTS, RULES, MAP, OWN, DIRECTORY, SHARING, WATCHES, STARTS)
 
 #: Those in which Oscar reads something of a member's own and goes on with it. Those of the
 #: directory say themselves what he reads.

@@ -38,6 +38,7 @@ from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
 from tests.data_rights.interrogation.sharing import at_an_invoice, takes_back
 from tests.data_rights.interrogation.sharing_guards import SHARING_SWITCHES
+from tests.data_rights.interrogation.start_guards import START_SWITCHES
 from tests.data_rights.interrogation.trying import GROUPS, world
 from tests.data_rights.interrogation.watch_guards import WATCH_SWITCHES
 from tests.data_rights.interrogation.watches import (
@@ -120,7 +121,7 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 def test_every_protection_with_a_switch_is_tried() -> None:
     tried = {guard for a in ATTEMPTS for guard in a.guards}
     assert tried >= MAP_SWITCHES.keys() | OWN_SWITCHES.keys() | DIRECTORY_SWITCHES.keys()
-    assert tried >= SHARING_SWITCHES.keys() | WATCH_SWITCHES.keys()
+    assert tried >= SHARING_SWITCHES.keys() | WATCH_SWITCHES.keys() | START_SWITCHES.keys()
 
 
 def test_every_attempt_has_its_counter_test() -> None:
@@ -136,6 +137,7 @@ def test_there_are_enough_attempts() -> None:
     assert len([a for a in ATTEMPTS if a.guards[0] in DIRECTORY_SWITCHES]) >= 25
     assert len([a for a in ATTEMPTS if a.guards[0] in SHARING_SWITCHES]) >= 70
     assert len([a for a in ATTEMPTS if a.guards[0] in WATCH_SWITCHES]) >= 55
+    assert len([a for a in ATTEMPTS if a.guards[0] in START_SWITCHES]) >= 25
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
