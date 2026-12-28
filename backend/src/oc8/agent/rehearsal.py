@@ -96,6 +96,8 @@ SIMULATED_CONTROL_TOOLS: frozenset[str] = frozenset(
         "schedule_followup",
         "web_search",
         "world_note",
+        # Shows the person a card.
+        "world_watch",
         "write_output_file",
     }
 )

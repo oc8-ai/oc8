@@ -4,10 +4,12 @@ work for somebody outside, whichever way it is kept. Inside it hides nothing."""
 from __future__ import annotations
 
 import uuid
-from typing import Final
+from typing import Any, Final
 
 import pytest
-from sqlalchemy import select
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import create_engine, select
 
 from oc8 import models as m
 from oc8.agent.control_tools import SEARCH_MEMORY
@@ -30,6 +32,7 @@ from tests.data_rights.rights import in_days
 from tests.data_rights.test_outsiders import Desk, _queue, _reads, _reflects, desk
 from tests.data_rights.test_touched import _embedder, person
 from tests.directory.rows import Firm
+from tests.migrations.test_migration_0201_told_by_the_map import _module
 
 __all__ = ["_embedder", "_queue", "desk"]
 
@@ -142,7 +145,7 @@ async def test_nor_is_a_file_or_a_lesson_of_such_a_run(
         file = await db.scalar(select(m.FileAttachment.id))
         await inherit_from_files(db, await db.get_one(m.AgentRun, reader), [file])
     assert await _held(desk, reader) == {MARK}
-    _, lesson = await _reflects(desk, looked_up, TOLD)
+    _, lesson = await _reflects(desk, looked_up, TOLD, reason=None)
     assert await desk.held_by(lesson.id) == {MARK}
     assert not await _remembers(desk, customer)
 
@@ -263,3 +266,60 @@ async def test_that_nobody_was_found_marks_nothing(
     assert "Eva" not in answer and await _held(desk, run_id) == frozenset()
     await desk.note(run_id, "Lunch is at noon")
     assert "Lunch" in await desk.recalled(OUTSIDE, "Lunch is at noon")
+
+
+# ------------------------------------------------------------------ nobody is its reader
+
+
+async def _told(desk: Desk, pg_url: str, how: str, named: bool) -> uuid.UUID:
+    """A run of Nora's that says it was told of colleagues, `named`: and that she read it."""
+    if how == "backfilled":
+        run_id = await desk.left()
+        engine = create_engine(pg_url, isolation_level="AUTOCOMMIT")
+        with engine.connect() as conn, Operations.context(MigrationContext.configure(conn)):
+            seen = "coalesce(data_mark, context)"
+            assert _module()._add_entry("agent_run", "context", [run_id], seen=seen) == []
+        engine.dispose()
+    else:
+        run_id = await desk.left(MARK)
+    async with desk.world.app_session(desk.world.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.context["data_areas"] == [MARK] and "data_areas_read_by" not in run.context
+        if named:
+            run.context = {**run.context, "data_areas_read_by": [f"{run.agent_id} {MARK}"]}
+    return run_id
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("how", ["a note", "a lesson", "delegated", "a file", "backfilled"])
+async def test_without_a_reader_it_is_told_to_no_more_people(
+    desk: Desk, looked_up: uuid.UUID, pg_url: str, how: str, named: bool
+) -> None:
+    """The same with one (`touched.READ_BY_KEY`), whom the code never names."""
+    run_id = await _told(desk, pg_url, how, named)
+    if how == "delegated":
+        desk.run_id = run_id
+        run_id = await desk.delegated(await desk.new_agent(desk.team))
+    elif how == "a file":
+        await desk.file(run_id, f"{run_id}.txt")
+        for by in await _outside(desk):
+            assert await _reads(desk, by, [run_id]) == set()
+        reader = await desk.asked_by(desk.ben)
+        assert await _reads(desk, reader, [run_id]) == {run_id}
+        run_id = reader
+    assert await _held(desk, run_id) == {MARK}
+    if how == "a lesson":
+        kept = (await _reflects(desk, run_id, TOLD, reason=None))[1].id
+    else:
+        kept = await desk.note(run_id, TOLD)
+    assert await desk.held_by(kept) == {MARK}
+    askers: dict[str, Any] = {
+        "outside": OUTSIDE,
+        "nobody can tell": UNIDENTIFIED,
+        "Ben": person(desk.ben),
+        "the clock": AUTOMATIC,
+    }
+    told = {who for who, asker in askers.items() if TOLD in await desk.recalled(asker, TOLD)}
+    assert told == {"Ben", "the clock"}
+    async with desk.world.app_session(desk.world.tenant) as db:
+        assert not await hidden_among(db, [run_id], member_id=desk.ben)

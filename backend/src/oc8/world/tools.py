@@ -46,7 +46,7 @@ from oc8.world.own import tools as own_tools
 from oc8.world.own import whose
 from oc8.world.read import Card, Line, Link, Links, Record, Thing
 from oc8.world.sight import WorldSight, may_open_world, world_sight
-from oc8.world.telling import NOTHING, as_json, clean, filled
+from oc8.world.telling import NOTHING, as_json, clean, filled, shared_out_of
 from oc8.world.tool_schemas import (
     COLLEAGUE_FIND,
     NO_NOTES,
@@ -58,7 +58,10 @@ from oc8.world.tool_schemas import (
     WORLD_LOOK,
     WORLD_NOTE,
     WORLD_TOOL_NAMES,
+    WORLD_WATCH,
 )
+from oc8.world.watch import tools as watch_tools
+from oc8.world.watch.whom import sight_of_run
 
 if TYPE_CHECKING:
     from oc8.agent.harness.stages.b_direct_access import DirectAccessView
@@ -95,6 +98,7 @@ async def world_tools_for(
     return (
         await _of_the_map(db, run, agent, asker)
         | await _of_ones_own(db, run, agent, asker)
+        | await _of_watches(db, run, agent, asker)
         | await _of_colleagues(db, run)
     )
 
@@ -116,13 +120,25 @@ async def _of_ones_own(
     return OWN_TOOL_NAMES if has_any else frozenset()
 
 
+async def _of_watches(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
+) -> frozenset[str]:
+    """What the asker watches is theirs alone, and it is of the map: both have to hold."""
+    member_id = await whose.whose_own(db, run, agent, asker)
+    if member_id is None or not await ways.has_systems(db, run.tenant_id):
+        return frozenset()
+    may = await may_open_world(db, run, member_id)
+    return frozenset({WORLD_WATCH.name}) if may else frozenset()
+
+
 async def _of_the_map(
     db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
 ) -> frozenset[str]:
     if not await ways.has_systems(db, run.tenant_id):
         return frozenset()
     if asker.kind == "automatic":
-        sight = await world_sight(db, asker=asker, agent=agent, own_login=False)
+        sees = await sight_of_run(db, run, agent, asker)
+        sight = await world_sight(db, asker=sees, agent=agent, own_login=False)
         if not any(sight.kinds.values()):
             return frozenset()
     tools = await _open_to(db, run, asker)
@@ -159,8 +175,10 @@ async def execute_world_tool(
     agent: m.Agent,
     tc: ToolCall,
     originating_operator: str | None = None,
+    cards: list[dict[str, Any]] | None = None,
 ) -> str:
-    """The answer to a call. In a request it ends the transaction of `db` (`ask_map`)."""
+    """The answer to a call. In a request it ends the transaction of `db` (`ask_map`).
+    `cards` gets what the person is shown with it."""
     if run is None or not await _may_call(db, run, agent, tc.name):
         if tc.name == COLLEAGUE_FIND.name:
             # As where nobody was found: it would tell that there is a directory.
@@ -193,6 +211,8 @@ async def execute_world_tool(
     noted = tc.name == WORLD_NOTE.name and entries
     action = "world.noted" if noted else "world.read"
     await _note(db, run, agent, action, originating_operator)
+    if told.card is not None and cards is not None:
+        cards.append(told.card)
     return text
 
 
@@ -202,6 +222,8 @@ async def _may_call(db: AsyncSession, run: m.AgentRun, agent: m.Agent, name: str
     asker = await _asker_of(db, run)
     if name in OWN_TOOL_NAMES:
         return name in await _of_ones_own(db, run, agent, asker)
+    if name == WORLD_WATCH.name:
+        return name in await _of_watches(db, run, agent, asker)
     return name in await _open_to(db, run, asker)
 
 
@@ -550,6 +572,7 @@ _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_ASK.name: _ask,
     WORLD_NOTE.name: _write_note,
     OWN_FIND.name: _find_own,
+    WORLD_WATCH.name: watch_tools.answer,
     COLLEAGUE_FIND.name: colleagues.find,
 }
 #: What could not be read, or is busy. Else the company overview.
@@ -687,6 +710,7 @@ def _noted(one: read.Note) -> dict[str, Any]:
         at=_time(one.at),
         by_agent=clean(one.agent) or "an agent" if one.by_agent else None,
         by_person=None if one.by_agent else clean(one.person) or "a person",
+        shared_out_of=shared_out_of(one.shared_from),
     )
 
 

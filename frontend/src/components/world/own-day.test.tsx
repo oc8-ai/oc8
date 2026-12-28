@@ -62,7 +62,7 @@ const page = (entries: OwnEntry[], cursor: string | null = null): Page => ({ ent
 const HOME = process.env.TZ;
 let permissions: string[];
 let me: { subject: string; memberId: string };
-let state: { on: boolean; own: boolean; mayCorrect: boolean; kinds: string[] };
+let state: { on: boolean; own: boolean; mayCorrect: boolean; kinds: string[]; openKinds: string[] };
 let sources: () => unknown;
 let appointments: (asked: URLSearchParams) => unknown;
 let mails: (asked: URLSearchParams) => unknown;
@@ -77,7 +77,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-27T08:00:00Z"));
   permissions = ["world:view"];
   me = { subject: "anna", memberId: "m1" };
-  state = { on: true, own: true, mayCorrect: false, kinds: ["company"] };
+  state = { on: true, own: true, mayCorrect: false, kinds: ["company"], openKinds: [] };
   sources = () => [source(), source({ id: "s2", feed: "mail" })];
   appointments = () => page([]);
   mails = () => page([]);
@@ -93,6 +93,7 @@ beforeEach(() => {
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return me;
     if (path === "/governance") return { callerPermissions: permissions };
+    if (path === "/world/notes/mine") return { notes: [], cursor: null };
     if (path === "/world/state") return state;
     if (path === "/world/sources") return [];
     if (path === "/world/own/sources") return sources();
@@ -172,7 +173,7 @@ describe("the tab", () => {
   });
 
   it("is all there is for who may see nothing of the company", async () => {
-    state = { on: false, own: true, mayCorrect: false, kinds: [] };
+    state = { on: false, own: true, mayCorrect: false, kinds: [], openKinds: [] };
     await show("/overview");
     expect(await section("Today")).toBeInTheDocument();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -190,7 +191,7 @@ describe("the tab", () => {
 
   it("still leads an administrator to switch the company's on", async () => {
     permissions.push("world:manage");
-    state = { on: false, own: true, mayCorrect: false, kinds: [] };
+    state = { on: false, own: true, mayCorrect: false, kinds: [], openKinds: [] };
     await show("/overview");
     expect(await section("Today")).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Company" }));
@@ -310,7 +311,7 @@ describe("a row", () => {
 
   it("names the place, of an online meeting only where it is", async () => {
     expect(await rowOf(mail("m", { place: "https://meet.example.com/abc?p=1" }))).toHaveTextContent(
-      /· meet\.example\.com$/,
+      /· meet\.example\.comShare$/,
     );
   });
 

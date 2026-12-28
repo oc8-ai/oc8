@@ -497,10 +497,14 @@ async def create_trigger(
         if event_source is None or event_type is None:
             raise InvalidTriggerConfig("event_source and event_type are required for kind='event'")
         from oc8.collab.flow_finished import CORE_SOURCE, FINISHED_EVENT_TYPES
+        from oc8.world.watch.contract import WORLD_CHANGED
 
         if event_source == CORE_SOURCE and event_type in FINISHED_EVENT_TYPES:
             # Only a flow listens on another run's end (`collab.flow_finished`).
             raise InvalidTriggerConfig("only a flow's trigger can start when a run finishes")
+        if event_source == CORE_SOURCE and event_type == WORLD_CHANGED:
+            # Whoever makes one has to see what it is on (`world.watch`).
+            raise InvalidTriggerConfig("a watch on the company overview is made there")
         if declared_events is not None and (event_source, event_type) not in declared_events:
             raise InvalidTriggerConfig("event_source and event_type must name a declared event")
         spec = await _check_polled_target(
@@ -1185,9 +1189,13 @@ async def get_trigger(db: AsyncSession, *, trigger_id: uuid.UUID) -> Trigger | N
     """An agent's trigger. None for a Copilot follow-up (chat_session_id set):
     those belong to one member and are managed only through /copilot/followups;
     and None for a flow's trigger (`flow_id` set), which the flow's own
-    routes manage."""
+    routes manage; nor for a watch, which is its creator's (`triggers.world`)."""
+    from oc8.triggers.world import is_watch
+
     trigger = await db.get(Trigger, trigger_id)
     if trigger is None or trigger.chat_session_id is not None or trigger.flow_id is not None:
+        return None
+    if is_watch(trigger):
         return None
     return trigger
 
@@ -1206,13 +1214,16 @@ async def get_trigger_by_webhook_token(db: AsyncSession, *, token: str) -> Trigg
 
 async def list_triggers_for_agent(db: AsyncSession, *, agent_id: uuid.UUID) -> list[Trigger]:
     # Copilot follow-ups are a member's own and never listed here (get_trigger),
-    # nor is a flow's trigger listening through the agent: it is the flow's.
+    # nor is a flow's trigger listening through the agent: it is the flow's, nor a watch.
+    from oc8.triggers.world import not_a_watch
+
     result = await db.execute(
         select(Trigger)
         .where(
             Trigger.agent_id == agent_id,
             Trigger.chat_session_id.is_(None),
             Trigger.flow_id.is_(None),
+            not_a_watch(),
         )
         .order_by(Trigger.created_at, Trigger.id)
     )

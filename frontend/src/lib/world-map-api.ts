@@ -18,6 +18,7 @@ import { refusalCode, type Named } from "@/lib/data-rights-api";
 import { useMay } from "@/lib/governance-hooks";
 import { useAuth } from "@/lib/hooks";
 import type { WorldProblem } from "@/lib/world-api";
+import type { OwnKind } from "@/lib/world-own-api";
 
 type Translations = Record<string, string>;
 
@@ -29,6 +30,8 @@ export interface WorldState {
   own: boolean;
   /** The kinds they may see, not those there are any of. */
   kinds: string[];
+  /** Those of them whose records are open or closed. */
+  openKinds: string[];
   /** "Who's who" is switched on, and they may see it. */
   directory: boolean;
 }
@@ -138,6 +141,18 @@ export interface WorldNote {
   agent: string | null;
   mine: boolean;
   mayDelete: boolean;
+  /** Its author shared it out of an appointment, a mail or a chat of their own. */
+  sharedFrom: OwnKind | null;
+}
+
+/** What the person shared, as they see it themselves. */
+export interface SharedByMe {
+  id: string;
+  text: string;
+  sharedFrom: OwnKind;
+  createdAt: string;
+  /** null: it cannot be shown to them now, hidden, gone or its system silent. */
+  thing: WorldCard | null;
 }
 
 /** In characters, not in halves of them (`length`). */
@@ -433,17 +448,34 @@ function useNotesOf(refId: string) {
   };
 }
 
-/** Writes a note at the record `refId`. */
-export function useWriteNote(refId: string) {
+/** Nobody knows whether it was done: no answer came, or one that says nothing. */
+export const isUnclear = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
+
+/** Writes a note at the record `refId`. `sharedFrom`: the kind of the person's own entry it
+ *  is shared out of. Which one it is, is not told: neither the server nor a key here. */
+export function useWriteNote(refId: string, sharedFrom?: OwnKind) {
   const person = usePerson();
   const qc = useQueryClient();
   const change = useNotesOf(refId);
-  const mutationKey = [...thingKey(person, refId), "write-note"];
+  const mutationKey = [...thingKey(person, refId), sharedFrom ? "share" : "write-note"];
   const write = useMutation({
     mutationKey,
-    mutationFn: (text: string) => api.post<WorldNote>(`${thingPath(refId)}/notes`, { text }),
+    mutationFn: (text: string) =>
+      api.post<WorldNote>(
+        `${thingPath(refId)}/notes`,
+        sharedFrom ? { text, sharedFrom } : { text },
+      ),
     // Offline it fails at once: nobody expects it to happen later.
     networkMode: "always",
+    onSettled: () => {
+      if (sharedFrom) void qc.invalidateQueries({ queryKey: sharedKey(person) });
+    },
+    onError: (error) => {
+      // It may be there: the page is to say so.
+      if (sharedFrom && isUnclear(error)) {
+        void qc.invalidateQueries({ queryKey: thingKey(person, refId), exact: true });
+      }
+    },
     onSuccess: (note) =>
       change(({ notes, moreNotes }) => {
         const all = [note, ...notes.filter((one) => one.id !== note.id)];
@@ -498,6 +530,44 @@ export function useDeleteNote(refId: string) {
         void qc.invalidateQueries({ queryKey: thingKey(person, refId), exact: true });
       }
     },
+  });
+}
+
+const sharedKey = (person: string | null) => [...WORLD_MAP, person, "shared-by-me"] as const;
+
+/** All they have shared, the newest first. */
+export function useSharedByMe() {
+  const person = usePerson();
+  return useInfiniteQuery({
+    ...ANSWER,
+    queryKey: sharedKey(person),
+    queryFn: ({ pageParam }) =>
+      api.get<{ notes: SharedByMe[]; cursor: string | null }>(
+        pathWith("/world/notes/mine", { cursor: pageParam }),
+        { cache: "no-store" },
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.cursor,
+    enabled: person !== null,
+  });
+}
+
+export function useTakeBack() {
+  const person = usePerson();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      try {
+        await api.delete<void>(`/world/notes/${encodeURIComponent(id)}`);
+      } catch (error) {
+        // It is gone, as was asked.
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+    },
+    // Offline it fails at once: nobody expects it to happen later.
+    networkMode: "always",
+    // Also after a failure: it may be gone.
+    onSettled: () => qc.invalidateQueries({ queryKey: sharedKey(person) }),
   });
 }
 

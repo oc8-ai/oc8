@@ -17,7 +17,9 @@ the same key, and a file in `data_rights` those its run had when it was kept:
   only what others read is not written out of it (`world.notes`).
 
 * `oc8/directory:people` (`COLLEAGUES`): it holds what the directory told of
-  colleagues. That limits nobody inside; whoever may be outside never gets it.
+  colleagues, a colleague's words or name out of the map (`world.read`), or why
+  somebody said no to a call or how they answered a question. That
+  limits nobody inside; whoever may be outside never gets it.
 
 `<system>` is the system itself (`system_key`), never its name, which another
 one may have later. Entries are only ever added: a database trigger (migration
@@ -102,10 +104,13 @@ OUTSIDE_WORDS: Final = "oc8/outside:words"
 #: The entry of what may hold words out of a private conversation. Of no system,
 #: and it withholds nothing.
 PRIVATE_WORDS: Final = "oc8/private:words"
-#: The entry of what the directory told of colleagues (`world.colleagues`). Of no
-#: system: who may not look there still sees the work of who may.
+#: The entry of what the directory told of colleagues (`world.colleagues`), and of
+#: what the map told of them. Of no system: who may not look there still sees the
+#: work of who may.
 COLLEAGUES: Final = "oc8/directory:people"
 _OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES})
+#: In the context a run is made with: its task quotes what a colleague wrote.
+COLLEAGUES_KEY: Final = "colleagues_words"
 #: In what `FLOW_AREAS_KEY` holds: it would say if it had `PRIVATE_WORDS`.
 _SAYS_PRIVATE_KEY: Final = "says_private_words"
 #: In what `FLOW_AREAS_KEY` holds: the agents whose runs read it.
@@ -302,6 +307,14 @@ def without_private_words(stored: dict[str, Any] | None) -> dict[str, Any] | Non
 def with_private_words(stored: object) -> dict[str, Any]:
     """The mark of a flow run (`FLOW_AREAS_KEY`) that was told such words."""
     return (mark_of(stored) | TOLD_IN_PRIVATE).stored()
+
+
+def with_colleagues_words(stored: object) -> dict[str, Any]:
+    """The mark of a flow run (`FLOW_AREAS_KEY`) that was told what a colleague wrote. One
+    that did not say whether it has `PRIVATE_WORDS` still does not."""
+    said = isinstance(stored, Mapping) and stored.get(_SAYS_PRIVATE_KEY)
+    kept = (mark_of(stored) | Mark(frozenset({COLLEAGUES}))).stored()
+    return {key: value for key, value in kept.items() if said or key != _SAYS_PRIVATE_KEY}
 
 
 async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
@@ -565,8 +578,8 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
     """Take over the mark of whatever `run` was told: the message from outside
     that started it, the runs it goes on from, the answers in its chat or
     messenger conversation, what is pinned to its turn, the stages of its flow
-    before it, the runs or the flow behind the handoff it works on, and whether
-    it is of a private conversation itself. Called when
+    before it, the runs or the flow behind the handoff it works on, a colleague's
+    answer it carries out, and whether it is of a private conversation itself. Called when
     a run is made, as its task already quotes them, and when a leg starts."""
     from oc8.connections.causal import causal_ancestors
     from oc8.data_rights.pins import handed_on_in_chat, less_oscars_own, told_by_pins
@@ -606,6 +619,8 @@ async def inherit_areas(db: AsyncSession, run: m.AgentRun) -> None:
             readers=await run_readers(db, in_chat - {run.id}, entries) | pinned.readers,
         )
     told |= await _told_from_outside(db, run)
+    if ctx.get(COLLEAGUES_KEY):
+        told |= Mark(frozenset({COLLEAGUES}))
     if await begins_in_private(db, run):
         told |= TOLD_IN_PRIVATE
     if told.entries:

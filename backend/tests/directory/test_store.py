@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import io
+import json
+import tarfile
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -11,6 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from oc8 import models as m
+from oc8.backup.errors import BackupError
 from oc8.backup.service import RestoreResult, preview_restore, restore_from_archive
 from oc8.directory.store import FetchedPerson, entries, replace_fetched
 from tests.backup.test_oscar_chats_stay_out import _export, _read
@@ -39,6 +45,25 @@ async def _restore(acme: Firm, data: bytes) -> RestoreResult:
             actor_type="operator",
             actor_id=uuid.uuid4(),
         )
+
+
+def _with_rows(data: bytes, table: str, change: Callable[[dict[str, Any]], Any]) -> bytes:
+    """The archive as somebody may have written it: with other rows of `table`."""
+    path = f"tables/{table}.ndjson"
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        files = {one.name: tar.extractfile(one).read() for one in tar}  # type: ignore[union-attr]
+    rows = [json.dumps(change(json.loads(line))) for line in files[path].splitlines()]
+    files[path] = "".join(f"{row}\n" for row in rows).encode()
+    manifest = json.loads(files["manifest.json"])
+    manifest["tables"][table]["sha256"] = hashlib.sha256(files[path]).hexdigest()
+    files["manifest.json"] = json.dumps(manifest).encode()
+    changed = io.BytesIO()
+    with tarfile.open(fileobj=changed, mode="w:gz") as tar:
+        for name, blob in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(blob)
+            tar.addfile(info, io.BytesIO(blob))
+    return changed.getvalue()
 
 
 async def _rows(acme: Firm) -> dict[str, m.DirectoryPerson]:
@@ -137,8 +162,33 @@ async def test_a_restore_brings_in_nothing_uncleaned(acme: Firm) -> None:
     assert "a@b" not in str(await acme.shown())
     # Nobody could be told by such a name. They stay hidden.
     assert done.tables["directory_person"] == len(rows)
+    assert done.directory_left_out == 2
     async with acme.app_session(acme.tenant) as db:
         assert set(await db.scalars(select(m.DirectoryHidden.key))) == {"hand:blank"}
+
+
+@pytest.mark.parametrize("wrong", [7, ["Eve"], {"a": "Eve"}, True, None])
+@pytest.mark.parametrize("field", ["name", "department", "job_title"])
+async def test_a_restore_takes_only_text(acme: Firm, field: str, wrong: Any) -> None:
+    await acme.entry("Carl", there="carl")
+    await acme.entry("Dora", there="dora")
+    data = _with_rows(
+        await _export(acme.app_session, acme.tenant),
+        "directory_person",
+        lambda row: {**row, field: wrong} if row["there"] == "dora" else row,
+    )
+    if wrong is None and field != "name":
+        assert (await _restore(acme, data)).directory_left_out == 0
+        return
+    async with acme.app_session(acme.tenant) as db:
+        await db.execute(text("UPDATE directory_person SET name = 'Now' WHERE there = 'carl'"))
+    with pytest.raises(BackupError) as said:
+        await _restore(acme, data)
+    assert "Eve" not in str(said.value) and "dora" not in str(said.value)
+    assert {there: row.name for there, row in (await _rows(acme)).items()} == {
+        "carl": "Now",
+        "dora": "Dora",
+    }
 
 
 async def test_who_did_not_change_is_not_written_again(acme: Firm) -> None:

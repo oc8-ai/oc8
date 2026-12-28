@@ -20,7 +20,7 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.backup.archive import export_archive
 from oc8.chat.modes import MODES, mode_refusal
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import AREAS_KEY, OUTSIDE_WORDS, inherit_areas
+from oc8.data_rights.touched import AREAS_KEY, COLLEAGUES, OUTSIDE_WORDS, inherit_areas
 from oc8.guardrails import setup_audit
 from oc8.world import notes, read
 from oc8.world.retention import KEPT_FOR, prune
@@ -114,6 +114,7 @@ async def test_a_person_notes_something_and_takes_it_back(chart: Chart) -> None:
         "agent": None,
         "byAgent": False,
         "mine": True,
+        "sharedFrom": None,
         "mayDelete": True,
     }
     [his] = await _notes(chart, firm, BEN)
@@ -451,10 +452,11 @@ async def test_whoever_read_a_note_carries_what_it_was_made_from(chart: Chart) -
             return set((await db.get_one(m.AgentRun, run_id)).context[AREAS_KEY])
 
     without = await looks()
-    assert OUTSIDE_WORDS not in without
+    # Nothing was told: whoever is outside may still be told all that the run keeps.
+    assert not without & {OUTSIDE_WORDS, COLLEAGUES}
     mark = {AREAS_KEY: [OUTSIDE_WORDS]}
     await _put(chart, firm, {"text": "x", "by_agent": True, "data_rights": mark})
-    assert await looks() == without | {OUTSIDE_WORDS}
+    assert await looks() == without | {OUTSIDE_WORDS, COLLEAGUES}
 
 
 async def test_a_note_from_an_own_login_is_for_that_person(chart: Chart) -> None:

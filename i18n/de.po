@@ -6661,3 +6661,96 @@ msgstr "Oscar hat keine Antwort geliefert. Versuch es nochmal oder formuliere an
 
 msgid "You have no access to this dashboard"
 msgstr "Kein Zugriff auf dieses Dashboard"
+
+msgid "News can take about ten minutes to arrive."
+msgstr "Neues kann etwa zehn Minuten brauchen."
+
+msgid "You are only told of what you may see then."
+msgstr "Du erfährst nur, was du dann sehen darfst."
+
+msgid "News that only your own login shows can take longer, up to a few hours in a large company."
+msgstr "Was nur dein eigener Zugang zeigt, kann länger dauern, in einer großen Firma bis zu ein paar Stunden."
+
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Ein System hat deinen eigenen Zugang nicht angenommen. Bis das geklärt ist, erfährst du nicht, was nur er zeigt."
+
+msgid "Test it again or renew it under Connections"
+msgstr "Unter Verbindungen erneut testen oder erneuern"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Gerade startet sie nichts, weil der Agent pausiert ist."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Gerade startet sie nichts, weil du diesen Agenten nicht mehr von selbst starten lassen darfst."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Was inzwischen passiert, wird nicht nachgeholt."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "Der Agent findet dazu nichts, das er sehen darf, und wird deshalb nicht gestartet."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Diesen Agenten kann nur ein Mensch starten, wegen des Abos, über das sein Modell läuft. Wähle einen anderen."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Das siehst du nur über deinen eigenen Zugang, und damit wird kein Agent gestartet. Lass dir stattdessen Bescheid geben."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Es gibt keinen Agenten mehr, den eine Beobachtung starten darf. Wähle stattdessen „sag mir Bescheid“."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Etwas von dem, was du gewählt hast, wird nicht mehr angeboten. Sieh dir deine Auswahl noch einmal an."
+
+msgid "No longer offered"
+msgstr "Nicht mehr angeboten"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "Ob sich ein Agent starten lässt, konnte nicht geladen werden."
+
+msgid "A watch can no longer start {agent}."
+msgstr "Eine Beobachtung kann {agent} nicht mehr starten."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Diese Liste gibt es so, wie du sie gewählt hast, nicht mehr. Schließ das hier und wähle neu."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Etwas, das du gewählt hast, wird nicht mehr angeboten. Ändere es oben, dann geht es weiter."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "„{what}“ lässt sich nicht mehr als Bedingung wählen."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "Dass das offen ist, geht nicht mehr als Bedingung. Nimm das Häkchen weg, dann geht es weiter."
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
+msgstr "Wer die Läufe dieses Agenten lesen darf, kann diesen Auftrag lesen. Der Agent startet nur, wenn ihr beide den Eintrag sehen dürft."
+
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr "Gerade startet sie nichts, weil das Abo, über das das Modell des Agenten läuft, nur einen Start durch einen Menschen erlaubt."
+
+msgid "The watch from here has ended."
+msgstr "Die Beobachtung von hier ist beendet."
+
+msgid "End a watch"
+msgstr "Beobachtung beenden"
+
+msgid "End this watch"
+msgstr "Beobachtung beenden"
+
+msgid "New watch"
+msgstr "Neue Beobachtung"
+
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr "Sie startet den Agenten dann nicht mehr und steht nicht mehr unter deinen Beobachtungen."
+
+msgid "You are then no longer told, and what it has found is gone."
+msgstr "Du bekommst dann nicht mehr Bescheid, und was sie gefunden hat, ist weg."
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
+msgstr "oc8 sagt dir dann Bescheid. Neues kann etwa zehn Minuten brauchen, und du erfährst nur, was du dann sehen darfst."
+
+msgid "Looked at what you watch"
+msgstr "Nachgesehen, was du beobachtest"
+
+msgid "Looking at what you watch"
+msgstr "Sieht nach, was du beobachtest"

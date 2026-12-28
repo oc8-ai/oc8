@@ -96,6 +96,7 @@ from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import agent_runs_locally
 from oc8.learning import background
 from oc8.learning.calls import agent_of, ask_learning_model, learning_allowed
+from oc8.learning.outcomes import of_a_colleague
 from oc8.learning.reconcile import (
     Decision,
     Lesson,
@@ -665,11 +666,15 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
     # The run's words are embedded where the run's model may read them: a
     # restricted run's (or a local agent's) on a local model or not at all.
     locality = await _embedding_locality(db, agent, run)
-    # Neither call is shown a note the run itself could not have recalled.
+    colleagues = await of_a_colleague(db, run, outcomes)
+    # Neither call is shown a note the run itself could not have recalled, but for one of a
+    # colleague's words when the lesson is of such words too.
     usable: ColumnElement[bool] = true()
     if store is not None:
         asker = await resolve_asker(db, run)
-        usable = await usable_notes(db, store.id, agent=agent, asker=asker, run=run)
+        usable = await usable_notes(
+            db, store.id, agent=agent, asker=asker, run=run, colleagues_words=colleagues
+        )
     notes: list[m.MemoryRecord] = []
     if store is not None and task:
         # And here none that holds what the run does not, or that another agent
@@ -754,6 +759,7 @@ async def _reflect(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         target=target,
         member_id=member_id,
         pending=proposal,
+        colleagues_words=colleagues,
     )
     if record is None:
         return None

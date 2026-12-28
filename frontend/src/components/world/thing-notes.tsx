@@ -18,6 +18,14 @@ import {
   type WorldNote,
   type WorldThing,
 } from "@/lib/world-map-api";
+import { useSeenShared } from "./maybe-shared";
+import {
+  goneForAllText,
+  notReachedText,
+  sharedFromText,
+  takeBackQuestion,
+  writerName,
+} from "./own-texts";
 import { BUTTON, LIST, Note, Section } from "./thing-parts";
 import {
   busyText,
@@ -52,7 +60,7 @@ function refusalText(error: unknown, t: T): string {
 }
 
 function authorOf({ byAgent, agent, person }: WorldNote, t: T): string {
-  if (!byAgent) return person ?? t("Somebody", "Jemand");
+  if (!byAgent) return writerName(person, t);
   return agent ? `${agent} · ${t("Agent", "Agent")}` : t("An agent", "Ein Agent");
 }
 
@@ -65,17 +73,25 @@ export function NotesSection({ thing, refId }: { thing: WorldThing; refId: strin
   // Where the focus goes when the button it was on is gone.
   const list = useRef<HTMLDivElement>(null);
   const { notes, moreNotes } = thing;
+  useSeenShared(notes.filter((one) => one.mine));
 
-  const remove = async (id: string) => {
-    const yes = await confirm({
-      title: t("Delete this note?", "Diese Notiz löschen?"),
-      description: t(
-        "It is then gone for everybody. This cannot be taken back.",
-        "Sie ist dann für alle weg. Das lässt sich nicht zurücknehmen.",
-      ),
-      confirmLabel: t("Delete", "Löschen"),
-      cancelLabel: t("Cancel", "Abbrechen"),
-    });
+  const remove = async ({ id, mine, sharedFrom }: WorldNote) => {
+    const isTakenBack = mine && !!sharedFrom;
+    const yes = await confirm(
+      isTakenBack
+        ? takeBackQuestion(t)
+        : {
+            title: t("Delete this note?", "Diese Notiz löschen?"),
+            description: sharedFrom
+              ? `${goneForAllText(t)} ${notReachedText(t)}`
+              : t(
+                  "It is then gone for everybody. This cannot be taken back.",
+                  "Sie ist dann für alle weg. Das lässt sich nicht zurücknehmen.",
+                ),
+            confirmLabel: t("Delete", "Löschen"),
+            cancelLabel: t("Cancel", "Abbrechen"),
+          },
+    );
     if (!yes) return;
     try {
       await erase.mutateAsync(id);
@@ -94,19 +110,31 @@ export function NotesSection({ thing, refId }: { thing: WorldThing; refId: strin
                 <p className="whitespace-pre-line text-sm [overflow-wrap:anywhere]">{one.text}</p>
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                    {authorOf(one, t)} · {formatWhen(one.at, lang)}
+                    {[
+                      authorOf(one, t),
+                      one.sharedFrom && sharedFromText(one.sharedFrom, t),
+                      formatWhen(one.at, lang),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </span>
                   {one.mayDelete && (
                     <button
                       type="button"
                       aria-disabled={erase.isPending}
-                      aria-label={fill(t("Delete note by {name}", "Notiz von {name} löschen"), {
-                        name: authorOf(one, t),
-                      })}
-                      onClick={() => !erase.isPending && void remove(one.id)}
+                      aria-label={
+                        one.mine && one.sharedFrom
+                          ? t("Take back what you shared", "Zurücknehmen, was du geteilt hast")
+                          : fill(t("Delete note by {name}", "Notiz von {name} löschen"), {
+                              name: authorOf(one, t),
+                            })
+                      }
+                      onClick={() => !erase.isPending && void remove(one)}
                       className={BUTTON}
                     >
-                      {t("Delete", "Löschen")}
+                      {one.mine && one.sharedFrom
+                        ? t("Take back", "Zurücknehmen")
+                        : t("Delete", "Löschen")}
                     </button>
                   )}
                 </div>

@@ -61,6 +61,7 @@ from oc8.guardrails.save import plan_copy_rules
 from oc8.modelrouter.speech import not_a_chat_model
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.models.knowledge import KB_KIND_SHARED
+from oc8.triggers.world import not_a_watch
 
 if TYPE_CHECKING:
     from oc8.auth import Principal
@@ -232,6 +233,7 @@ async def _triggers_of(
                     # A flow's trigger listening through the agent is the flow's.
                     m.Trigger.flow_id.is_(None),
                     m.Trigger.kind.in_(_COPIED_TRIGGER_KINDS),
+                    not_a_watch(),
                     m.Trigger.enabled.is_(True),
                 )
                 .order_by(m.Trigger.created_at, m.Trigger.id)

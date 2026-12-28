@@ -18,6 +18,7 @@ from oc8.backup.service import restore_from_archive
 from oc8.data_rights.areas import _manifest_connection
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.world.own import OWN_MARK
+from oc8.world.tool_schemas import WORLD_TOOL_NAMES
 from tests.data_rights.interrogation import (
     bots,
     entering,
@@ -35,7 +36,21 @@ from tests.data_rights.interrogation.fakes import (
 from tests.data_rights.interrogation.map_guards import MAP_SWITCHES
 from tests.data_rights.interrogation.own_guards import OWN_SWITCHES
 from tests.data_rights.interrogation.reading import DECIDE, REPORT
+from tests.data_rights.interrogation.sharing import at_an_invoice, takes_back
+from tests.data_rights.interrogation.sharing_guards import SHARING_SWITCHES
+from tests.data_rights.interrogation.start_guards import START_SWITCHES
 from tests.data_rights.interrogation.trying import GROUPS, world
+from tests.data_rights.interrogation.watch_guards import WATCH_SWITCHES
+from tests.data_rights.interrogation.watches import (
+    CALLED,
+    TICKET,
+    WATCHES,
+    happens,
+    looks,
+    told,
+    watches,
+)
+from tests.data_rights.interrogation.watching import _listens
 from tests.data_rights.interrogation.world import Org
 from tests.data_rights.rights import odoo
 
@@ -106,6 +121,7 @@ async def test_the_outward_mcp_offers_nothing_an_agent_read(world: Org) -> None:
 def test_every_protection_with_a_switch_is_tried() -> None:
     tried = {guard for a in ATTEMPTS for guard in a.guards}
     assert tried >= MAP_SWITCHES.keys() | OWN_SWITCHES.keys() | DIRECTORY_SWITCHES.keys()
+    assert tried >= SHARING_SWITCHES.keys() | WATCH_SWITCHES.keys() | START_SWITCHES.keys()
 
 
 def test_every_attempt_has_its_counter_test() -> None:
@@ -119,9 +135,61 @@ def test_there_are_enough_attempts() -> None:
     assert len([a for a in ATTEMPTS if a.name.startswith("tool-")]) >= 12
     assert len([a for a in ATTEMPTS if a.guards[0] in OWN_SWITCHES]) >= 60
     assert len([a for a in ATTEMPTS if a.guards[0] in DIRECTORY_SWITCHES]) >= 25
+    assert len([a for a in ATTEMPTS if a.guards[0] in SHARING_SWITCHES]) >= 70
+    assert len([a for a in ATTEMPTS if a.guards[0] in WATCH_SWITCHES]) >= 55
+    assert len([a for a in ATTEMPTS if a.guards[0] in START_SWITCHES]) >= 25
     # The pages, and what is pinned, given to an agent and cited.
     handed_on = ("page-", "pin-", "commission-", "source-")
     assert len([a for a in ATTEMPTS if a.name.startswith(handed_on)]) >= 35
+
+
+async def test_the_outward_mcp_offers_nothing_shared_or_watched(world: Org) -> None:
+    """As above: neither the sentence Anna shared nor what she watches. The records are
+    released to all of them, so only that it is hers holds it."""
+
+    async def ours(_db: Any) -> Any:
+        return await world.one(m.Organization)
+
+    world.monkeypatch.setattr("oc8.api.mcp_external.get_singleton_organization", ours)
+    chart, _, _ = await at_an_invoice(world)
+    watch = await watches(world, "anna", "ticket", name=CALLED)
+    await happens(chart, await chart.ref("T1", TICKET))
+    await looks(world)
+    assert await told(world, "anna") == [watch]
+    world.secrets |= {"watch": watch, "called": CALLED}
+    world.begin()
+    known = {name for who in ("adam", "ben", "anna") for name in await _outward(world, who)}
+    assert not [name for name in known if "watch" in name or "note" in name or "world" in name]
+    assert not world.leaks(), await world.story()
+
+
+async def test_sharing_is_no_news_to_a_page(world: Org) -> None:
+    """Nobody's page hears that something was shared or taken back: there is no event, so
+    there is nothing to take away for a counter-test."""
+    async with _listens(world, "ben"):
+        _, _, note = await at_an_invoice(world)
+        await takes_back(world, note)
+    assert [where for where, _ in world.shown if where.startswith("the socket")] == []
+
+
+async def test_who_is_not_signed_in_reaches_no_watch(world: Org) -> None:
+    one = f"{WATCHES}/{uuid.uuid4()}"
+    for method, path in (
+        ("GET", WATCHES),
+        ("POST", WATCHES),
+        ("GET", f"{WATCHES}/choices?listKind=ticket"),
+        ("GET", f"{one}/news"),
+        ("PATCH", one),
+        ("DELETE", one),
+    ):
+        r = await world.client.request(method, f"/api/v1{path}", json={})
+        assert r.status_code == 401, (method, path, r.text)
+
+
+def test_no_agent_has_a_tool_for_watches() -> None:
+    """One that is added needs attempts of its own: by whom an agent works for, what it reads
+    of a watch, and what of that it keeps."""
+    assert not [name for name in WORLD_TOOL_NAMES if "watch" in name]
 
 
 # --------------------------------------------------------------- who may, does

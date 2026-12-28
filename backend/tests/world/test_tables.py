@@ -177,8 +177,9 @@ _FULL = {**dict.fromkeys(_ALL, 1), "world_ref": 2}
 
 
 async def test_every_table_of_the_map_is_tested_here() -> None:
-    # Members' own ones: `tests.world.own.test_tables`.
-    shared = {name for name in Base.metadata.tables if not name.startswith("world_own_")}
+    # Those of single members: `tests.world.own.test_tables`, `tests.world.watch.test_tables`.
+    personal = ("world_own_", "world_watch")
+    shared = {name for name in Base.metadata.tables if not name.startswith(personal)}
     assert {name for name in shared if name.startswith("world_")} == set(_ALL)
 
 

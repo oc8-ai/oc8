@@ -193,6 +193,7 @@ def test_control_tool_names_matches_the_schemas() -> None:
         "world_find",
         "world_look",
         "world_note",
+        "world_watch",
         "responsibility_open",
         "responsibility_update",
         "responsibility_close",

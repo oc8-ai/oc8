@@ -853,6 +853,7 @@ export interface BackupRestoreResultDTO {
   tables: Record<string, number>;
   secrets_restored: number;
   excluded: string[];
+  directory_left_out: number;
 }
 
 export interface BackupExportResult {

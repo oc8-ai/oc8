@@ -61,6 +61,17 @@ async def bind_member(db: AsyncSession, member_id: uuid.UUID | None) -> None:
     )
 
 
+async def bind_watch_matcher(db: AsyncSession) -> None:
+    """Let this transaction read what all members of the organisation watch, and what
+    happened at it, and add to the latter (`models.world_watch`). Only for the matcher in
+    `world.watch`, in a transaction that does nothing else: it holds until the end of it.
+    To change or delete such a row the member has to be bound."""
+    await db.execute(
+        text("SELECT set_config('app.world_watching', 'on', true)"),
+        execution_options={"autoflush": False},
+    )
+
+
 class NotLendable(RuntimeError):
     """The session cannot give its connection back now: something would be lost."""
 

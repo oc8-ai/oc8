@@ -47,6 +47,7 @@ class BackupRestoreResultDTO(BaseModel):
     tables: dict[str, int]
     secrets_restored: int
     excluded: list[str]
+    directory_left_out: int
 
 
 @router.post(
@@ -123,5 +124,8 @@ async def restore_backup(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     await db.commit()
     return BackupRestoreResultDTO(
-        tables=result.tables, secrets_restored=result.secrets_restored, excluded=result.excluded
+        tables=result.tables,
+        secrets_restored=result.secrets_restored,
+        excluded=result.excluded,
+        directory_left_out=result.directory_left_out,
     )

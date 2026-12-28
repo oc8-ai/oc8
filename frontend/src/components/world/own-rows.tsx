@@ -1,20 +1,22 @@
 // A row of a person's own appointments, mails and chats, wherever they are listed.
-import { Fragment, type ReactNode, type Ref } from "react";
+import { Fragment, useId, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, Circle, ExternalLink, Mail, MessagesSquare } from "lucide-react";
 
 import { useLang, useT } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { isWebAddress } from "@/lib/web-address";
 import type { OwnEntry, OwnPerson } from "@/lib/world-own-api";
 import { MailAddress, Outside } from "./own-outside";
 import { isVisible, peopleOf, roleOf, shortMail, whenText } from "./own-texts";
-import { LIST } from "./thing-parts";
+import { BUTTON, LIST } from "./thing-parts";
 
 export function OwnRows({
   entries,
   list,
   under = null,
   withThings = false,
+  onShare,
 }: {
   entries: OwnEntry[];
   list?: Ref<HTMLUListElement>;
@@ -22,11 +24,13 @@ export function OwnRows({
   under?: string | null;
   /** Leads to the records of the overview they have to do with. */
   withThings?: boolean;
+  /** Opens the dialog to share a sentence. Without it there is nothing to share to. */
+  onShare?: (entry: OwnEntry, button: HTMLElement) => void;
 }) {
   return (
     <ul ref={list} className={LIST}>
       {entries.map((one) => (
-        <OwnRow key={one.id} entry={one} under={under} withThings={withThings} />
+        <OwnRow key={one.id} entry={one} under={under} withThings={withThings} onShare={onShare} />
       ))}
     </ul>
   );
@@ -66,13 +70,16 @@ function OwnRow({
   entry,
   under,
   withThings,
+  onShare,
 }: {
   entry: OwnEntry;
   under: string | null;
   withThings: boolean;
+  onShare?: (entry: OwnEntry, button: HTMLElement) => void;
 }) {
   const t = useT();
   const { lang } = useLang();
+  const id = useId();
   const { Icon, name, untitled } = lookOf(entry.kind, t);
   const hasPeople = peopleOf(entry).length > 0;
   // A chat without a topic goes by who is in it.
@@ -103,7 +110,7 @@ function OwnRow({
             rel="noopener noreferrer"
             className="block text-sm transition [overflow-wrap:anywhere] hover:text-primary"
           >
-            {title}
+            <span id={id}>{title}</span>
             <ExternalLink
               className="ml-1 inline size-3 align-baseline text-muted-foreground"
               aria-hidden
@@ -111,7 +118,9 @@ function OwnRow({
             <span className="sr-only"> {t("(new tab)", "(neuer Tab)")}</span>
           </a>
         ) : (
-          <p className="text-sm [overflow-wrap:anywhere]">{title}</p>
+          <p id={id} className="text-sm [overflow-wrap:anywhere]">
+            {title}
+          </p>
         )}
         <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
           {about.map((one, n) => (
@@ -136,6 +145,17 @@ function OwnRow({
           </p>
         )}
       </div>
+      {/* Not of a kind that only a newer server knows. */}
+      {onShare && name && (
+        <button
+          type="button"
+          aria-describedby={id}
+          onClick={(event) => onShare(entry, event.currentTarget)}
+          className={cn(BUTTON, "shrink-0 self-start")}
+        >
+          {t("Share", "Teilen")}
+        </button>
+      )}
     </li>
   );
 }

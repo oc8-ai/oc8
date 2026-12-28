@@ -8571,3 +8571,96 @@ msgstr "Oscar n'a renvoyé aucune réponse. Réessayez ou reformulez."
 
 msgid "You have no access to this dashboard"
 msgstr "Vous n'avez pas accès à ce tableau de bord"
+
+msgid "News can take about ten minutes to arrive."
+msgstr "Les nouveautés peuvent mettre une dizaine de minutes à arriver."
+
+msgid "You are only told of what you may see then."
+msgstr "Vous n'êtes informé que de ce que vous avez le droit de voir à ce moment-là."
+
+msgid "News that only your own login shows can take longer, up to a few hours in a large company."
+msgstr "Les nouveautés que seul votre propre accès montre peuvent prendre plus de temps, jusqu'à quelques heures dans une grande entreprise."
+
+msgid "A system did not accept your own login. Until that is settled you are not told what only it shows."
+msgstr "Un système n'a pas accepté votre propre accès. Tant que ce n'est pas réglé, vous n'êtes pas informé de ce que lui seul montre."
+
+msgid "Test it again or renew it under Connections"
+msgstr "Testez-le à nouveau ou renouvelez-le sous Connexions"
+
+msgid "It starts nothing right now, because the agent is paused."
+msgstr "Elle ne lance rien pour l'instant, car l'agent est en pause."
+
+msgid "It starts nothing right now, because you may no longer have this agent started by itself."
+msgstr "Elle ne lance rien pour l'instant, car vous n'avez plus le droit de faire démarrer cet agent tout seul."
+
+msgid "What happens meanwhile is not caught up."
+msgstr "Ce qui se passe entre-temps n'est pas rattrapé."
+
+msgid "The agent finds nothing on this that it may see, so it is not started."
+msgstr "L'agent ne trouve rien à ce sujet qu'il ait le droit de voir, il n'est donc pas lancé."
+
+msgid "This agent can only be started by a person, because of the subscription its model runs on. Choose another one."
+msgstr "Seule une personne peut lancer cet agent, à cause de l'abonnement utilisé par son modèle. Choisissez-en un autre."
+
+msgid "You see this only through your own login, and no agent is started by that. Let it tell you instead."
+msgstr "Vous ne voyez ceci que par votre propre accès, et aucun agent n'est lancé par ce biais. Choisissez plutôt d'être informé vous-même."
+
+msgid "There is no agent left that a watch may start. Choose “tell me” instead."
+msgstr "Il n'y a plus d'agent pouvant être lancé automatiquement. Choisissez plutôt d'être informé vous-même."
+
+msgid "Something of what you chose is no longer offered. Look at your choice again."
+msgstr "Une partie de votre choix n'est plus proposée. Vérifiez votre choix."
+
+msgid "No longer offered"
+msgstr "N'est plus proposé"
+
+msgid "Whether an agent can be started could not be loaded."
+msgstr "Impossible de charger si un agent peut être lancé."
+
+msgid "A watch can no longer start {agent}."
+msgstr "{agent} ne peut plus être lancé automatiquement."
+
+msgid "This list is no longer there as you chose it. Close this and choose a list again."
+msgstr "Cette liste n'existe plus telle que vous l'avez choisie. Fermez ceci et choisissez à nouveau une liste."
+
+msgid "Something you chose is no longer offered. Change it above to go on."
+msgstr "Un élément choisi n'est plus proposé. Modifiez-le ci-dessus pour continuer."
+
+msgid "“{what}” can no longer be chosen as a condition."
+msgstr "« {what} » ne peut plus être choisi comme condition."
+
+msgid "That it is open can no longer be a condition. Untick it to go on."
+msgstr "Le fait que ce soit ouvert ne peut plus être une condition. Décochez pour continuer."
+
+msgid "Whoever may read this agent's runs can read this task. The agent only starts if both of you may see the entry."
+msgstr "Toute personne autorisée à lire les exécutions de cet agent peut lire cette tâche. L'agent ne démarre que si vous pouvez tous deux voir l'entrée."
+
+msgid "It starts nothing right now, because the subscription the agent's model runs on only allows a person to start it."
+msgstr "Elle ne lance rien pour l'instant, car l'abonnement utilisé par le modèle de l'agent n'autorise qu'une personne à le lancer."
+
+msgid "The watch from here has ended."
+msgstr "La surveillance créée ici est terminée."
+
+msgid "End a watch"
+msgstr "Arrêter une surveillance"
+
+msgid "End this watch"
+msgstr "Arrêter cette surveillance"
+
+msgid "New watch"
+msgstr "Nouvelle surveillance"
+
+msgid "It then no longer starts the agent, and is gone from your watches."
+msgstr "Elle ne lance alors plus l'agent et disparaît de vos surveillances."
+
+msgid "You are then no longer told, and what it has found is gone."
+msgstr "Vous n'êtes alors plus informé, et ce qu'elle a trouvé disparaît."
+
+msgid "oc8 then tells you. News can take about ten minutes to arrive, and you are only told of what you may see then."
+msgstr "oc8 vous informe alors. Les nouveautés peuvent mettre une dizaine de minutes à arriver, et vous n'êtes informé que de ce que vous pouvez voir à ce moment-là."
+
+msgid "Looked at what you watch"
+msgstr "A regardé ce que vous surveillez"
+
+msgid "Looking at what you watch"
+msgstr "Regarde ce que vous surveillez"

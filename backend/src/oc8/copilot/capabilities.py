@@ -100,6 +100,7 @@ from oc8.triggers.service import (
     create_trigger,
     polled_event_target,
 )
+from oc8.triggers.world import not_a_watch
 from oc8.triggers.zones import valid_timezone
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,8 @@ async def also_active_trigger_kinds(
             m.Trigger.chat_session_id.is_(None),
             # A flow listening through the agent does not start the agent.
             m.Trigger.flow_id.is_(None),
+            # Somebody's watch is nobody else's to know of.
+            not_a_watch(),
             m.Trigger.kind.in_(tuple(_TRIGGER_KIND_NAMES)),
             m.Trigger.kind != kind,
         )

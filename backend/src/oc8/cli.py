@@ -266,17 +266,21 @@ def main() -> None:
         from oc8.triggers.scheduler import run_scheduler
         from oc8.world.own.sync import run_own_sync
         from oc8.world.sync import run_world_sync
+        from oc8.world.watch.run import run_watch_matcher
+        from oc8.world.watch.telling import run_watch_teller
 
         async def _schedule() -> None:
-            # Polled event sources, the map, members' own feeds and the company's
-            # directory tick in their own tasks, so a slow outside system never
-            # delays a schedule.
+            # Polled event sources, the map, members' own feeds, the company's
+            # directory and what is watched in the map tick in their own tasks, so a
+            # slow outside system or a big organisation never delays a schedule.
             stop = asyncio.Event()
             beside = [
                 asyncio.create_task(run_event_poller(stop)),
                 asyncio.create_task(run_world_sync(stop)),
                 asyncio.create_task(run_own_sync(stop)),
                 asyncio.create_task(run_directory_sync(stop)),
+                asyncio.create_task(run_watch_matcher(stop)),
+                asyncio.create_task(run_watch_teller(stop)),
             ]
             try:
                 await run_scheduler()

@@ -16,12 +16,13 @@ from oc8 import models as m
 from oc8.agent.mcp_client import McpToolError
 from oc8.agent.preamble import build_run_preamble, run_context
 from oc8.authz.permissions import COPILOT_USE
-from oc8.data_rights.touched import AREAS_KEY, entries_of, of_systems, readers_of
+from oc8.data_rights.touched import AREAS_KEY, COLLEAGUES, entries_of, of_systems, readers_of
 from oc8.runtime.intake import enqueue_run
 from oc8.world import given
 from oc8.world.asking import QUESTIONS_AT_ONCE, Asked
 from tests.api.test_internal_agent import _agent_token
 from tests.data_rights.interrogation.fakes import DORA, MARKER, sent_text
+from tests.data_rights.interrogation.map_pages import noted
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.trying import world  # noqa: F401
 from tests.data_rights.interrogation.world import Org
@@ -101,6 +102,15 @@ async def test_the_agent_gets_an_overview_of_the_thing(o: Org) -> None:
     entries = entries_of(run.context)
     assert {entry.rpartition(":")[2] for entry in entries} == {"contacts", "sales"}
     assert {said[:36] for said in readers_of(run.context)} == {str(o.nora.id)}
+
+
+async def test_of_a_note_the_run_says_that_colleagues_wrote(o: Org) -> None:
+    """And of nothing, where there is none."""
+    chart, firm = await _customer(o, "contacts")
+    assert COLLEAGUES not in entries_of((await _worked(o, "ben", firm)).context)
+    await noted(chart, firm, "They pay late")
+    assert COLLEAGUES in entries_of((await _worked(o, "ben", firm)).context)
+    assert "They pay late" in _read_by_the_model(o)
 
 
 async def test_what_the_run_keeps_is_only_which_thing_it_was(o: Org) -> None:

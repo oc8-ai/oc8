@@ -402,6 +402,9 @@ class _Every(frozenset[str]):
     def __rand__(self, other: Any) -> Any:
         return other
 
+    def __or__(self, _: object) -> Any:
+        return self
+
     def __ge__(self, _: object) -> bool:
         return True
 

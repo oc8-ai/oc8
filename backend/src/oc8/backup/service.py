@@ -30,7 +30,7 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
-from oc8.backup.directory import ADDED_TO, as_kept
+from oc8.backup.directory import ADDED_TO, as_kept, was_fetched
 from oc8.backup.errors import BackupError
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
@@ -38,7 +38,7 @@ from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
 from oc8.directory.hiding import one_at_a_time, settle
-from oc8.directory.source import forget
+from oc8.directory.source import fetched_people, forget, note_change_over
 from oc8.secrets.service import store_secret
 from oc8.world.touches import forget_backfill
 
@@ -88,6 +88,8 @@ class RestoreResult:
     tables: dict[str, int]
     secrets_restored: int
     excluded: list[str]
+    #: Entries typed into the directory whose name nobody could be told by.
+    directory_left_out: int
 
 
 async def restore_from_archive(
@@ -128,6 +130,7 @@ async def restore_from_archive(
     # is already out of `exported_tables()` (see EXCLUDED_TABLES), because a
     # table the app may not DELETE cannot be replaced, only merged into.
     await one_at_a_time(db, tenant_id)
+    fetched_before = await fetched_people(db, tenant_id)
     for name in reversed(order):
         if name == ADDED_TO:
             continue
@@ -140,6 +143,7 @@ async def restore_from_archive(
     # from elsewhere cannot collide, and the delete above means an archive of
     # THIS company cannot collide with its own older rows either.
     rows_written: dict[str, int] = {}
+    directory_left_out = 0
     for name in order:
         table = table_by_name(name)
         payload = []
@@ -157,8 +161,11 @@ async def restore_from_archive(
                 # date from it would lift the data rights here.
                 row["data_rights_review_until"] = None
             elif name == "directory_person":
+                if was_fetched(row):
+                    continue
                 kept = as_kept(row)
                 if kept is None:
+                    directory_left_out += 1
                     continue
                 row = kept
             payload.append(row)
@@ -179,6 +186,7 @@ async def restore_from_archive(
     await settle(db, tenant_id)
     # Whoever was fetched went, and a reading that is under way must not write.
     await forget(db, tenant_id)
+    await note_change_over(db, tenant_id, known_before=fetched_before)
 
     # This instance's own identity and licensing are not the archive's to
     # set -- only the display fields move.
@@ -235,4 +243,9 @@ async def restore_from_archive(
         secrets_included=parsed.secrets_ciphertext is not None,
         oscar_chats_included=OSCAR_CHATS not in parsed.manifest.get("excluded", ()),
     )
-    return RestoreResult(tables=rows_written, secrets_restored=secrets_restored, excluded=excluded)
+    return RestoreResult(
+        tables=rows_written,
+        secrets_restored=secrets_restored,
+        excluded=excluded,
+        directory_left_out=directory_left_out,
+    )

@@ -1029,6 +1029,8 @@ async def test_credential(
         if record:
             cred.last_tested_at = dt.datetime.now(tz=dt.UTC)
             cred.last_test_ok = ok
+            if ok:
+                cred.refused_at = None
             await db.flush()
 
     cred = await get_credential(db, tenant_id=tenant_id, credential_id=credential_id, owner=owner)

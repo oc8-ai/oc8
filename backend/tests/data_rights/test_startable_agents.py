@@ -86,6 +86,8 @@ async def test_an_entry_says_who_it_is_and_no_more(world: Org) -> None:  # noqa:
         "status": "running",
         "departmentId": pia["departmentId"],
         "departmentName": "Anna",
+        # She has no role stored here, so none starts while she is away.
+        "byWatch": False,
     }
     names = [one["name"] for one in listed]
     assert names == sorted(names, key=str.lower)

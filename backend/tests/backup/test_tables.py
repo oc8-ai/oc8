@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import text
+import pytest
+from sqlalchemy import insert, select, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables, table_by_name
 from oc8.db.base import Base
@@ -157,3 +159,24 @@ async def test_dependency_order_puts_boards_members_and_departments_before_share
         order = await dependency_order(s, exported_tables())
     for parent in ("data_board", "org_member", "department"):
         assert order.index(parent) < order.index("data_board_share"), parent
+
+
+async def test_that_the_directory_changed_over_is_the_organisations_own_and_not_exported(
+    app_session: AppSessionFactory,
+) -> None:
+    """After a restore the list is another one again, and that is said anew."""
+    changed = table_by_name("directory_changed_over")
+    assert changed.name in EXCLUDED_TABLES
+    here, there = uuid.uuid4(), uuid.uuid4()
+    async with app_session(here) as s:
+        await s.execute(insert(changed).values(tenant_id=here))
+        assert (await s.execute(select(changed.c.changed_at))).scalar_one() is not None
+    async with app_session(there) as s:
+        assert (await s.execute(select(changed))).all() == []
+    with pytest.raises(DBAPIError, match="row-level security"):
+        async with app_session(there) as s:
+            await s.execute(insert(changed).values(tenant_id=here))
+    # One mark of an organisation, however often it changed.
+    with pytest.raises(IntegrityError):
+        async with app_session(here) as s:
+            await s.execute(insert(changed).values(tenant_id=here))

@@ -7,11 +7,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, PlainSerializer
+from pydantic import Field, PlainSerializer, model_validator
 
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
 from oc8.schemas.paging import Page
+from oc8.world.contract import EventCode, Kind
 from oc8.world.problems import Problem
 
 
@@ -1829,6 +1830,9 @@ class AgentToStartDTO(CamelModel):
     status: str
     department_id: uuid.UUID
     department_name: str
+    #: A watch of theirs on the company overview may start it, which takes more: it goes on
+    #: while they are away.
+    by_watch: bool
 
 
 class RunDTO(CamelModel):
@@ -3257,6 +3261,8 @@ class NotificationSettingDTO(CamelModel):
         "data_rights.review",
         "world.source_stopped",
         "world.own_stopped",
+        "directory.changed_over",
+        "world.watch",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True
@@ -4085,9 +4091,29 @@ class WorldNoteDTO(CamelModel):
     person: str | None
     agent: str | None
     mine: bool
+    #: They shared it out of their own appointments, mails or chats: the kind of entry.
+    shared_from: Literal["appointment", "mail", "chat"] | None = None
     #: `DELETE /world/notes/{id}`: whoever wrote it, whom the run that wrote it was for, or
     #: who may correct the map.
     may_delete: bool = False
+
+
+class WorldSharedNoteDTO(CamelModel):
+    """Taken back by `DELETE /world/notes/{id}`."""
+
+    id: uuid.UUID
+    text: str
+    shared_from: Literal["appointment", "mail", "chat"]
+    created_at: datetime
+    #: None: hidden from the person now, or gone. Which of them is not said.
+    thing: WorldCardDTO | None
+
+
+class WorldSharedNotesDTO(CamelModel):
+    """What the person shared out of their own, for them alone."""
+
+    notes: list[WorldSharedNoteDTO]
+    cursor: str | None = None
 
 
 class WorldCorrectionDTO(CamelModel):
@@ -4225,6 +4251,121 @@ class WorldSuggestedDTO(CamelModel):
     by_own_login: bool
 
 
+class WorldWatchEventDTO(CamelModel):
+    """What happens to a record of this kind. For a thing that is one linked to it as well:
+    a ticket of a customer."""
+
+    kind: Kind
+    what: EventCode
+
+
+class WorldWatchLinkDTO(CamelModel):
+    """Only while something of this kind is linked: `open`, only an open one."""
+
+    kind: Kind
+    open: bool
+
+
+class WorldWatchOnDTO(CamelModel):
+    """A thing or a list. A thing has no `record` where the person finds nothing: it looks
+    the same whether it is hidden from them or gone."""
+
+    kind: Literal["thing", "list"]
+    record: WorldCardDTO | None
+    list_kind: str | None
+
+
+class WorldWatchAgentDTO(CamelModel):
+    """Without a `name` the list of the agents does not show it to the person any more."""
+
+    id: uuid.UUID
+    name: str | None
+
+
+class WorldWatchDTO(CamelModel):
+    """What the person who asks watches. Nobody else is shown it."""
+
+    id: uuid.UUID
+    on: WorldWatchOnDTO
+    #: Sorted, each once.
+    events: list[WorldWatchEventDTO]
+    open_only: bool
+    link: WorldWatchLinkDTO | None
+    #: In their own words.
+    name: str | None
+    #: Their own login may be asked while they are away.
+    own_login: bool
+    #: A system it is about does not take that login, which is not tried again until it is
+    #: changed or checked: until then they are told nothing that only it shows.
+    own_login_refused: bool = False
+    state: Literal["on", "nothing_found", "ended"]
+    #: Something they were told of and have not looked at yet, and since when.
+    new_since: datetime | None
+    #: Whom it starts. None: it tells them.
+    agent: WorldWatchAgentDTO | None
+    #: False: the agent may see nothing at this entry, so it is not started. None: none is,
+    #: or the person may not start it.
+    agent_finds: bool | None = None
+    #: Why nothing starts it now: their right to set its triggers or to start it is gone, its
+    #: model may serve only what a person starts, or it is paused. What happens meanwhile is
+    #: not caught up.
+    agent_rests: Literal["not_allowed", "only_by_hand", "paused"] | None = None
+
+
+class WorldWatchCreateDTO(CamelModel):
+    """On the thing of `ref_id`, or on the list of `list_kind`."""
+
+    ref_id: uuid.UUID | None = None
+    list_kind: Kind | None = None
+    #: On a list all of its kind.
+    events: list[WorldWatchEventDTO] = Field(min_length=1)
+    open_only: bool = False
+    link: WorldWatchLinkDTO | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    own_login: bool = False
+    #: The agent to start, and what it is told, which whoever may read its
+    #: runs reads.
+    agent_id: uuid.UUID | None = None
+    task: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _is_one_watch(self) -> WorldWatchCreateDTO:
+        if (self.ref_id is None) == (self.list_kind is None):
+            raise ValueError("is on one thing or on one list")
+        if self.open_only and self.list_kind is None:
+            raise ValueError("only a list can be of the open ones")
+        if self.list_kind is not None and any(one.kind != self.list_kind for one in self.events):
+            raise ValueError("on a list only something of its kind can happen")
+        if (self.agent_id is None) != (self.task is None):
+            raise ValueError("an agent is started with a task")
+        if self.own_login and self.agent_id is not None:
+            raise ValueError("an agent is never started by what the own login shows")
+        for words in (self.name, self.task):
+            if words is not None and ("\0" in words or not words.strip()):
+                raise ValueError("a name and a task have words")
+        return self
+
+
+class WorldWatchEventChoiceDTO(CamelModel):
+    kind: str
+    what: list[EventCode]
+
+
+class WorldWatchLinkChoiceDTO(CamelModel):
+    kind: str
+    #: Its records can be open, as its system declares.
+    has_open: bool
+
+
+class WorldWatchChoicesDTO(CamelModel):
+    """What can be watched at a thing or on a list, of the kinds the person may see. Never
+    whether there is anything of these."""
+
+    events: list[WorldWatchEventChoiceDTO]
+    #: What can be linked, for a watch that holds only while something is.
+    links: list[WorldWatchLinkChoiceDTO]
+
+
 class WorldStateDTO(CamelModel):
     """What the menu and the empty page need. No system is asked for it."""
 
@@ -4235,6 +4376,8 @@ class WorldStateDTO(CamelModel):
     may_correct: bool
     #: The kinds they may see records of, not those there are any of.
     kinds: list[str]
+    #: Those of them whose records are open or closed.
+    open_kinds: list[str]
     #: They have calendars, mails or chats of their own here (`/world/own`), seen by nobody else.
     own: bool
     #: `/directory` opens to them. False also for who may not see it while it is on.
@@ -4441,9 +4584,7 @@ class DirectorySourceDTO(CamelModel):
     #: fewer than half of the people known before, and is not taken over unless an
     #: administrator says so. `failed`: it is tried again by itself. `not_enabled`: the
     #: capa that read it is switched off; the list stays as it was read last.
-    state: Literal[
-        "waiting", "reading", "ready", "needs_consent", "asks", "failed", "not_enabled"
-    ]
+    state: Literal["waiting", "reading", "ready", "needs_consent", "asks", "failed", "not_enabled"]
     #: The last one that was taken over.
     read_at: datetime | None
     people: int

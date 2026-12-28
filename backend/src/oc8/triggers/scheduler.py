@@ -33,6 +33,7 @@ from oc8.runtime.cancellation import AGENT_ARCHIVED
 from oc8.runtime.intake import enqueue_run
 from oc8.tenants.activity import TenantInactive, tenant_may_run
 from oc8.triggers.service import compute_next_run
+from oc8.triggers.world import is_watch
 
 if TYPE_CHECKING:
     from oc8.events.sources import PolledEvent
@@ -98,6 +99,7 @@ async def fire_trigger(
     login_id: uuid.UUID | None = None,
     conversation_login_id: uuid.UUID | None = None,
     cause: Asker = UNIDENTIFIED,
+    thing: uuid.UUID | None = None,
 ) -> bool:
     """Enqueue an AgentRun for `trigger` -- the same durable intake path
     POST /agents/{id}/run uses. Records last_run_at for any kind, and
@@ -128,6 +130,10 @@ async def fire_trigger(
     `cause` is who is behind an event the caller has no `event` for
     (`triggers.handler`); left out, nobody can tell. An event or webhook run
     always carries the answer (`oc8.data_rights.asker`).
+
+    `thing` is the entry of the map a watch starts the agent at. Such a trigger is
+    fired by `world.watch.starting` alone, which asked who may see it: without one
+    nothing starts, whatever event comes in under its name.
 
     `trigger_id` lets a tool in the user's context act through the trigger
     creator's account.
@@ -161,6 +167,8 @@ async def fire_trigger(
             login_id=login_id,
             cause=cause,
         )
+    if is_watch(trigger) != (thing is not None):
+        return False
     assert trigger.agent_id is not None  # ck_trigger_target: no flow_id
     agent = await db.get(m.Agent, trigger.agent_id)
     if agent is None or agent.deleted_at is not None:
@@ -228,6 +236,7 @@ async def fire_trigger(
         # past that point would drop it.
         fold_running=trigger.kind == "cron",
         fold_text=fold_text,
+        thing=thing,
     )
     return True
 

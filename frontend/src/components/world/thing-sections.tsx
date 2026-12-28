@@ -282,7 +282,7 @@ function Rest({
 }
 
 /** `own`: of the thing itself. `named`: it has several records, so which one. */
-function Line({ line, own, named }: { line: WorldLine; own: boolean; named: boolean }) {
+export function Line({ line, own, named }: { line: WorldLine; own: boolean; named: boolean }) {
   const t = useT();
   const { lang } = useLang();
   const { record } = line;

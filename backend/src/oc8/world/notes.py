@@ -8,6 +8,10 @@ read by then, so it also takes the rights to that, as an event of a run does. A 
 wrote it, maybe steered by a mail: it is shown as the agent's word, never as a fact.
 
 Who may see the record is the caller's to ask (`read.spot`, `read.view`).
+
+A person may write one out of their own appointments, mails and chats (`world.own`), and
+others are told of which kind the entry was. That is all there is of it here. Only their
+own web request says so: `write_for_run` has no such thing.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ from oc8.data_rights.private_work import holds_private_words
 from oc8.data_rights.touched import entries_of, holds_only, member_of
 from oc8.guardrails.setup_audit import take_within
 from oc8.world.joins import Name
+from oc8.world.own.store import Kind as OwnKind
+from oc8.world.paging import Place
 from oc8.world.sight import WorldSight
 from oc8.world.tool_schemas import MOST_NOTE_CHARS
 
@@ -109,6 +115,26 @@ async def own(db: AsyncSession, sight: WorldSight, note_id: uuid.UUID) -> m.Worl
     return found
 
 
+async def own_shared(
+    db: AsyncSession, sight: WorldSight, *, after: Place | None, limit: int
+) -> list[m.WorldNote]:
+    """What the asker shared out of their own, the newest first, whether or not they still
+    see the records."""
+    note = m.WorldNote
+    fits = [
+        note.tenant_id == sight.tenant_id,
+        note.member_id == sight.member_id,
+        note.member_id.is_not(None),
+        note.shared_from.is_not(None),
+    ]
+    if after is not None:
+        fits.append(tuple_(note.created_at, note.id) < (after.at, after.id))
+    rows = await db.scalars(
+        select(note).where(*fits).order_by(note.created_at.desc(), note.id.desc()).limit(limit)
+    )
+    return list(rows)
+
+
 async def for_member(
     db: AsyncSession, note_ids: Collection[uuid.UUID], member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
@@ -173,7 +199,8 @@ async def _the_same(
     db: AsyncSession, record: Name, words: str, by: uuid.UUID, *whose: ColumnElement[bool]
 ) -> m.WorldNote | None:
     """The note that says this there already. Whoever writes the same at the same time
-    waits here until the first one is stored."""
+    waits here until the first one is stored, and whoever takes it back until the caller is
+    done with it."""
     note = m.WorldNote
     key = "\x1f".join(("world-note", str(by), *record, words))
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
@@ -183,14 +210,22 @@ async def _the_same(
         .where(at == record, note.text == words, *whose)
         .order_by(note.created_at)
         .limit(1)
+        .with_for_update()
     )
     return found
 
 
 async def write(
-    db: AsyncSession, record: Name, words: str, *, actor: Principal, member_id: uuid.UUID | None
+    db: AsyncSession,
+    record: Name,
+    words: str,
+    *,
+    actor: Principal,
+    member_id: uuid.UUID | None,
+    shared_from: OwnKind | None = None,
 ) -> m.WorldNote:
-    """A person's. `words`: `cleaned`. The first one, when they just wrote the same."""
+    """A person's. `words`: `cleaned`. The first one, when they just wrote the same.
+    `shared_from`: the caller has asked `own.read.shows_any` whether they can."""
     if member_id is not None:
         whose = (
             m.WorldNote.tenant_id == actor.tenant_id,
@@ -198,8 +233,13 @@ async def write(
             m.WorldNote.created_at > func.clock_timestamp() - SAME_FOR,
         )
         if (first := await _the_same(db, record, words, member_id, *whose)) is not None:
+            # They press again, maybe after an answer that did not come: what they said
+            # last holds, and one note never tells of two origins.
+            first.shared_from = shared_from
+            await db.flush()
             return first
-    note = _note(actor.tenant_id, record, words, by_agent=False, member_id=member_id)
+    of = {"member_id": member_id, "shared_from": shared_from}
+    note = _note(actor.tenant_id, record, words, by_agent=False, **of)
     db.add(note)
     await db.flush()
     await _audit(db, note, "world.noted", actor)
@@ -270,6 +310,7 @@ __all__ = [
     "full",
     "has_written",
     "own",
+    "own_shared",
     "readable",
     "record_of",
     "remove",

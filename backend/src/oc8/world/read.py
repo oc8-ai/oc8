@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from oc8 import models as m
-from oc8.data_rights.touched import entries_of, holds_only
+from oc8.data_rights.touched import COLLEAGUES, entries_of, holds_only
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.world import joins, notes
@@ -195,6 +195,26 @@ class Note:
     agent: str | None
     #: The asker wrote it.
     mine: bool
+    #: A person shared it out of what is their own: the kind of entry, all that is known.
+    shared_from: str | None = None
+
+
+@dataclass(frozen=True)
+class SharedNote:
+    """What the asker shared, for themselves."""
+
+    id: uuid.UUID
+    text: str
+    shared_from: str
+    created_at: dt.datetime
+    #: None: hidden from them, or gone. Which of them is not said.
+    thing: Card | None
+
+
+@dataclass(frozen=True)
+class SharedNotes:
+    notes: list[SharedNote]
+    next: Place | None
 
 
 @dataclass(frozen=True)
@@ -635,6 +655,14 @@ async def visible_refs(
     return {ref.id: ref for ref in seen}
 
 
+async def seen_without_asking(
+    db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Those of `ref_ids` that releases show: the others `visible_refs` may still see."""
+    ref = m.WorldRef
+    return set(await db.scalars(select(ref.id).where(one_of(ref.id, ref_ids), visible(sight))))
+
+
 async def records(db: AsyncSession, sight: WorldSight, ref_ids: Collection[uuid.UUID]) -> Records:
     """These records alone, without what else belongs to the things they are of: one step
     for all of them."""
@@ -698,6 +726,17 @@ async def spot(db: AsyncSession, sight: WorldSight, ref_id: uuid.UUID) -> Spot |
     return Spot(ref, _named(sight, ref), _card(sight, ref), _marks(sight, [ref]))
 
 
+async def cards(db: AsyncSession, sight: WorldSight, names: Collection[Name]) -> dict[Name, Card]:
+    """Those of these records the asker sees: one that is hidden is missing, as one that is
+    gone is."""
+    await looked(db, sight)
+    refs = await _refs_named(db, sight, names)
+    seen = await visible_refs(db, sight, [ref.id for ref in refs])
+    # Two connections may read one record.
+    at = {_named(sight, seen[ref.id]): seen[ref.id] for ref in reversed(refs) if ref.id in seen}
+    return {name: _card(sight, ref) for name, ref in at.items()}
+
+
 async def as_note(db: AsyncSession, sight: WorldSight, row: m.WorldNote, at: Spot) -> Note:
     """A note at this record, as the asker sees it. Asks no system."""
     [told], _ = await _told_notes(db, sight, [row], [at.ref])
@@ -716,6 +755,29 @@ async def note(
         return None
     [told], _ = await _told_notes(db, sight, [found], list(seen.values()))
     return found, told
+
+
+async def shared_notes(
+    db: AsyncSession, sight: WorldSight, *, after: Place | None = None, with_map: bool = True
+) -> SharedNotes:
+    """What the asker shared out of their own. Of a note whose record is hidden or gone
+    only that it has none: the words are theirs, the record is not. `with_map`: off, they
+    are told as if the map had nothing."""
+    rows = await notes.own_shared(db, sight, after=after, limit=MOST_NOTES + 1)
+    page = rows[:MOST_NOTES]
+    at = await cards(db, sight, [notes.record_of(one) for one in page]) if with_map else {}
+    told = [
+        SharedNote(
+            id=one.id,
+            text=one.text,
+            shared_from=one.shared_from or "",
+            created_at=one.created_at,
+            thing=at.get(notes.record_of(one)),
+        )
+        for one in page
+    ]
+    last = page[-1] if len(rows) > MOST_NOTES else None
+    return SharedNotes(told, Place(last.created_at, last.id) if last is not None else None)
 
 
 async def _notes(
@@ -746,10 +808,14 @@ async def _told_notes(
             person=names.get(row.member_id) if row.member_id is not None else None,
             agent=names.get(row.agent_id) if row.agent_id is not None else None,
             mine=row.member_id is not None and row.member_id == sight.member_id,
+            shared_from=row.shared_from,
         )
         for row in rows
     ]
-    return told, frozenset[str]().union(*(entries_of(row.data_rights) for row in rows))
+    if not told:
+        return told, frozenset()
+    # What was written here stays in the house, also in what a run makes of it.
+    return told, frozenset({COLLEAGUES}).union(*(entries_of(row.data_rights) for row in rows))
 
 
 async def links(
@@ -1159,6 +1225,38 @@ async def _confirmed_if_private(
     return (await known(db, sight, theirs))[0]
 
 
+async def readable_events(
+    db: AsyncSession, sight: WorldSight, event_ids: Collection[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Those of these events that hold nothing the asker may not see. Whether they see the
+    record is still to be asked."""
+    event = m.WorldEvent
+    return set(
+        await db.scalars(
+            select(event.id).where(
+                event.tenant_id == sight.tenant_id, one_of(event.id, event_ids), _may_read(sight)
+            )
+        )
+    )
+
+
+async def happened(
+    db: AsyncSession,
+    sight: WorldSight,
+    seen: Mapping[uuid.UUID, SeenRef],
+    *,
+    after: Place | None = None,
+) -> History:
+    """These events, the newest first, a page from `after` on. `seen`: by the event's id, the
+    record as the asker sees it, maybe by another connection than the one that told of it."""
+    event = m.WorldEvent
+    rows = await db.execute(select(event.id, event.ref_id).where(one_of(event.id, seen)))
+    about = {ref_id: seen[id_] for id_, ref_id in rows.tuples()}
+    of_these = one_of(event.id, seen)
+    lines, next_, read = await _lines(db, sight, of_these, about, limit=MOST_EVENTS, after=after)
+    return History(lines, next_, sorted(sight.silent), sight.by_own_login, read)
+
+
 #: Where an event is among all, by time.
 _At = tuple[dt.datetime, uuid.UUID]
 _Happened = tuple[m.WorldEvent, m.WorldRef]
@@ -1245,8 +1343,11 @@ async def _lines(
     lines: list[Line] = []
     made_from: set[str] = set()
     for happened, one in kept[:limit]:
-        lines.append(_line(sight, names, happened, seen[one.id]))
+        line = _line(sight, names, happened, seen[one.id])
+        lines.append(line)
         made_from |= {seen[one.id].mark, *entries_of(happened.data_rights)}
+        if line.person or line.reason:
+            made_from.add(COLLEAGUES)  # As of a note (`_told_notes`).
     last = kept[limit - 1][0] if len(kept) > limit else None
     next_ = Place(last.happened_at, last.id) if last is not None else None
     return lines, next_, frozenset(made_from)
@@ -1722,13 +1823,17 @@ __all__ = [
     "Thing",
     "Way",
     "as_note",
+    "cards",
     "changes",
+    "happened",
     "history",
     "links",
     "note",
     "path",
+    "readable_events",
     "readers",
     "search",
+    "seen_without_asking",
     "spot",
     "suggestions",
     "things",

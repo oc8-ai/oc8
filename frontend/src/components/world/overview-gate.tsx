@@ -13,8 +13,14 @@ import { useWorldState, type WorldState } from "@/lib/world-map-api";
 import { nothingText } from "./world-texts";
 
 /** Shows `children` to who has the overview or something of their own in it, and to
- *  everybody else why not. */
-export function OverviewGate({ children }: { children: (state: WorldState) => ReactNode }) {
+ *  everybody else why not, with `left`: what is theirs all the same. */
+export function OverviewGate({
+  children,
+  left,
+}: {
+  children: (state: WorldState) => ReactNode;
+  left?: ReactNode;
+}) {
   const governance = useGovernance();
   const me = useAuth();
   const may = useMay();
@@ -23,7 +29,12 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
   const mayView = may("world:view");
   // Only a refusal says that there is nothing for them; any other failure passes.
   if (!state.data && state.error instanceof ApiError && state.error.status === 403) {
-    return <NothingVisible />;
+    return (
+      <>
+        <NothingVisible />
+        {left}
+      </>
+    );
   }
   const failed = [governance, me, state].find((one) => one.isError && !one.data);
   if (failed) {
@@ -41,7 +52,12 @@ export function OverviewGate({ children }: { children: (state: WorldState) => Re
     );
   }
   if (!state.data.on && !state.data.own) {
-    return mayView && may("world:manage") ? <NotOn /> : <NothingVisible />;
+    return (
+      <>
+        {mayView && may("world:manage") ? <NotOn /> : <NothingVisible />}
+        {left}
+      </>
+    );
   }
   return <>{children(state.data)}</>;
 }

@@ -200,12 +200,15 @@ export function CommissionDialog({
   );
 }
 
-function WhichAgent({
+export function WhichAgent({
   choice,
+  gone,
   value,
   onChange,
 }: {
   choice: AgentToStartDTO[];
+  /** Chosen before and no longer offered: it stays in sight, as what is chosen. */
+  gone?: { id: string; name: string };
   value: string;
   onChange: (id: string) => void;
 }) {
@@ -223,6 +226,11 @@ function WhichAgent({
         className="h-9 w-full min-w-0 rounded-md border border-input bg-panel px-2 text-base focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:text-sm"
       >
         <option value="">{t("Choose an agent", "Agenten wählen")}</option>
+        {gone && (
+          <option value={gone.id}>
+            {gone.name} · {t("No longer offered", "Nicht mehr angeboten")}
+          </option>
+        )}
         {choice.map((one) => (
           <option key={one.id} value={one.id}>
             {[
@@ -240,7 +248,7 @@ function WhichAgent({
   );
 }
 
-function WhatToDo({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+export function WhatToDo({ value, onChange }: { value: string; onChange: (text: string) => void }) {
   const t = useT();
   const id = useId();
   return (
@@ -253,7 +261,7 @@ function WhatToDo({ value, onChange }: { value: string; onChange: (text: string)
   );
 }
 
-function NobodyToAsk() {
+export function NobodyToAsk() {
   const t = useT();
   return (
     <div className="space-y-3 text-sm">

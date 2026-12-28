@@ -4747,15 +4747,16 @@ async def execute_control_tool(
             return ControlOutcome(output=f"ERROR: {decision.reason or 'denied'}")
         from oc8.world.tools import execute_world_tool
 
-        return ControlOutcome(
-            output=await execute_world_tool(
-                db,
-                run=await db.get(m.AgentRun, run_id) if run_id is not None else None,
-                agent=agent,
-                tc=tc,
-                originating_operator=originating_operator,
-            )
+        cards: list[dict[str, Any]] = []
+        of_the_map = await execute_world_tool(
+            db,
+            run=await db.get(m.AgentRun, run_id) if run_id is not None else None,
+            agent=agent,
+            tc=tc,
+            originating_operator=originating_operator,
+            cards=cards,
         )
+        return ControlOutcome(output=of_the_map, rendered_component=cards[0] if cards else None)
 
     if tc.name == FIND_TOOLS.name:
         return _execute_find_tools(tc, harness_state)

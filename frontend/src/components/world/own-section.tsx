@@ -8,6 +8,7 @@ import { useT } from "@/lib/i18n";
 import { useOwnAhead, useOwnBefore } from "@/lib/world-own-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
 import { OwnRows } from "./own-rows";
+import type { Sharing } from "./share-dialog";
 import {
   Nothing,
   ReadAgain,
@@ -23,7 +24,8 @@ import { heldUpText } from "./world-texts";
 const FEW_AHEAD = 3;
 const now = () => localIso(new Date());
 
-export function OwnSection({ refId }: { refId: string }) {
+/** `refId`: what the page was opened with. */
+export function OwnSection({ refId, onShare }: { refId: string; onShare: Sharing["onShare"] }) {
   const t = useT();
   const [all, setAll] = useState(false);
   const next = useFocusAfterMore<HTMLUListElement>();
@@ -62,7 +64,11 @@ export function OwnSection({ refId }: { refId: string }) {
           <h4 className="text-xs font-medium text-muted-foreground">
             {t("Coming up", "Demnächst")}
           </h4>
-          <OwnRows list={next.list} entries={all ? coming : coming.slice(0, FEW_AHEAD)} />
+          <OwnRows
+            list={next.list}
+            entries={all ? coming : coming.slice(0, FEW_AHEAD)}
+            onShare={onShare}
+          />
           {!all && (coming.length > FEW_AHEAD || ahead.hasNextPage) && (
             <button
               type="button"
@@ -92,7 +98,7 @@ export function OwnSection({ refId }: { refId: string }) {
           <h4 className="text-xs font-medium text-muted-foreground">
             {t("Mails, chats and past appointments", "Mails, Chats und frühere Termine")}
           </h4>
-          <OwnRows list={earlier.list} entries={past} />
+          <OwnRows list={earlier.list} entries={past} onShare={onShare} />
           {before.hasNextPage && !before.isFetchNextPageError && (
             <LoadMore
               loading={before.isFetchingNextPage}

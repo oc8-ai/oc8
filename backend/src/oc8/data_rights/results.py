@@ -395,12 +395,14 @@ async def recallable(
     *among: ColumnElement[bool],
     agent: m.Agent,
     asker: Asker,
+    colleagues_words: bool = False,
 ) -> ColumnElement[bool]:
     """The condition on rows with entries in `stored` for what `agent` may use
     for `asker`: what the gate would let them learn through it. Work nobody
     asked for, and an agent in review, use everything but what somebody's own
     login read, which is that member's alone. Of colleagues (`COLLEAGUES`) no
-    agent, in review or not, tells anybody it does not know."""
+    agent, in review or not, tells anybody it does not know, unless what comes of
+    it says that it holds `colleagues_words` and so is not told to them either."""
     entries = await distinct_entries(db, stored, *among)
     if not entries:
         return true()
@@ -411,6 +413,8 @@ async def recallable(
         allowed |= shared(entries)
     if asker.kind == "unidentified":
         allowed -= {COLLEAGUES}
+    if colleagues_words:
+        allowed |= {COLLEAGUES}
     return holds_only(stored, allowed)
 
 

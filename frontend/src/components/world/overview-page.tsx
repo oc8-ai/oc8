@@ -3,12 +3,13 @@
 // searches, the best fit first.
 import { useEffect, useState, type ReactNode, type Ref } from "react";
 import { Link } from "@tanstack/react-router";
-import { Lock } from "lucide-react";
+import { Eye, Lock } from "lucide-react";
 
 import { Panel } from "@/components/app-shell";
 import { DirectoryLink } from "@/components/directory/directory-link";
 import { LoadFailed, LoadingLine } from "@/components/data-rights/states";
 import { fill } from "@/components/connections/texts";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useMay } from "@/lib/governance-hooks";
 import { useLang, useT } from "@/lib/i18n";
@@ -21,13 +22,16 @@ import {
   type WorldState,
 } from "@/lib/world-map-api";
 import { LoadMore, useFocusAfterMore } from "./load-more";
+import { MyWatches } from "./my-watches";
 import { NotOn, Notice, OverviewGate } from "./overview-gate";
 import type { OverviewSearch, OverviewTab } from "./overview-search";
 import { OwnDay } from "./own-day";
 import { SearchBox } from "./search-box";
 import { useStanding } from "./thing-parts";
+import { useReturnFocus } from "./return-focus";
+import { SharedByMe } from "./shared-by-me";
+import { WatchDialog } from "./watch-dialog";
 import {
-  canBeOpen,
   formatCount,
   formatDay,
   heldUpText,
@@ -55,7 +59,14 @@ export function OverviewPage({ search, onChange }: { search: OverviewSearch; onC
   return (
     <>
       <DirectoryLink />
-      <OverviewGate>
+      <OverviewGate
+        left={
+          <div className="mt-4 space-y-4 empty:hidden">
+            <MyWatches led={search.watch} always={false} />
+            <SharedByMe always={false} />
+          </div>
+        }
+      >
         {(state) => <Overview state={state} search={search} onChange={onChange} />}
       </OverviewGate>
     </>
@@ -74,15 +85,37 @@ function Overview({
   const t = useT();
   const may = useMay();
   const company = state.on ? (
-    <Things kinds={inOrder(state.kinds)} search={search} onChange={onChange} />
+    <Things
+      kinds={inOrder(state.kinds)}
+      openKinds={state.openKinds}
+      search={search}
+      onChange={onChange}
+    />
   ) : (
     may("world:view") && may("world:manage") && <NotOn />
   );
-  if (!state.own) return company;
-  if (!company) return <OwnDay />;
+  const watches = !state.on && <MyWatches led={search.watch} always={false} />;
+  if (!state.own) {
+    return (
+      <div className="space-y-4">
+        {company}
+        {/* Their account is gone, what they shared is not. */}
+        <SharedByMe always={false} />
+      </div>
+    );
+  }
+  if (!company) {
+    return (
+      <div className="space-y-4">
+        {watches}
+        <OwnDay />
+      </div>
+    );
+  }
   return (
     <Tabs
-      value={search.tab ?? (state.on ? "company" : "mine")}
+      // A notice leads to the watches, which stand there.
+      value={search.tab ?? (state.on || search.watch ? "company" : "mine")}
       onValueChange={(tab) => onChange((now) => ({ ...now, tab: tab as OverviewTab }))}
     >
       <TabsList aria-label={t("Company overview", "Firmenübersicht")}>
@@ -92,8 +125,9 @@ function Overview({
           {t("My day", "Mein Tag")}
         </TabsTrigger>
       </TabsList>
-      <TabsContent value="company" className="mt-4">
+      <TabsContent value="company" className="mt-4 space-y-4">
         {company}
+        {watches}
       </TabsContent>
       <TabsContent value="mine" className="mt-4">
         <OwnDay />
@@ -104,10 +138,12 @@ function Overview({
 
 function Things({
   kinds,
+  openKinds,
   search,
   onChange,
 }: {
   kinds: string[];
+  openKinds: string[];
   search: OverviewSearch;
   onChange: Change;
 }) {
@@ -116,12 +152,19 @@ function Things({
   const chosen = search.kind && kinds.includes(search.kind) ? search.kind : undefined;
   const kind = chosen ?? (word ? undefined : kinds[0]);
   // Of a kind that is never open the switch would only empty the list.
-  const switchable = kind === undefined || canBeOpen(kind);
+  const switchable = kind === undefined || openKinds.includes(kind);
   const onlyOpen = switchable && search.open === true;
   const [said, say] = useState<Said | null>(null);
+  const [watching, setWatching] = useState(false);
+  // As it was when the button was pressed: the form never turns into one for another list.
+  const [watched, setWatched] = useState<{ listKind: string; openOnly: boolean } | null>(null);
+  const { openedBy, onCloseAutoFocus } = useReturnFocus();
+  // Only what a list holds can be watched, not what a word finds.
+  const listed = word ? undefined : kind;
 
   return (
     <div className="space-y-4">
+      <MyWatches led={search.watch} always />
       <Panel className="space-y-3 p-4">
         <SearchBox word={word} onWord={(q) => onChange((now) => ({ ...now, q }))} />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -152,6 +195,21 @@ function Things({
               {t("Only open", "Nur offene")}
             </Chip>
           )}
+          {listed !== undefined && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={(event) => {
+                openedBy(event.currentTarget);
+                setWatched({ listKind: listed, openOnly: onlyOpen });
+                setWatching(true);
+              }}
+            >
+              <Eye aria-hidden />
+              {t("Watch this list", "Diese Liste beobachten")}
+            </Button>
+          )}
         </div>
       </Panel>
       {word ? (
@@ -160,6 +218,19 @@ function Things({
         kind !== undefined && <Listed kind={kind} onlyOpen={onlyOpen} say={say} />
       )}
       <Results said={said} />
+      {watched && (
+        <WatchDialog
+          key={`${watched.listKind} ${watched.openOnly}`}
+          target={{ on: "list", ...watched }}
+          isGone={
+            !kinds.includes(watched.listKind) ||
+            (watched.openOnly && !openKinds.includes(watched.listKind))
+          }
+          open={watching}
+          onOpenChange={setWatching}
+          onCloseAutoFocus={onCloseAutoFocus}
+        />
+      )}
     </div>
   );
 }

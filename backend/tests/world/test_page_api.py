@@ -1235,8 +1235,9 @@ async def test_the_menu_is_told_what_there_is_without_asking_anybody(chart: Char
     await chart.acme.credential(owner=ben)
     await chart.person("eve")
     kinds = ["address", "company", "deal", "order", "person"]
-    anna = {"on": True, "mayCorrect": False, "kinds": kinds, "own": False, "directory": False}
-    empty = {"on": False, "mayCorrect": False, "kinds": [], "own": False, "directory": False}
+    rest = {"mayCorrect": False, "own": False, "directory": False}
+    anna = {"on": True, "kinds": kinds, "openKinds": ["deal", "order"], **rest}
+    empty = {"on": False, "kinds": [], "openKinds": [], **rest}
 
     async def state(who: str, role: str = "member") -> Any:
         got = await _call(chart, "GET", "/state", f"{who}@acme.test", role)
@@ -1249,7 +1250,9 @@ async def test_the_menu_is_told_what_there_is_without_asking_anybody(chart: Char
     await chart.ref("INV1", "account.move")
     assert await state("anna") == anna
     # Their own login may open less: no system is asked.
-    assert {"company", "invoice", "order", "ticket"} < set((await state("ben"))["kinds"])
+    ben_sees = await state("ben")
+    assert {"company", "invoice", "order", "ticket"} < set(ben_sees["kinds"])
+    assert {"invoice", "order", "ticket"} < set(ben_sees["openKinds"]) < set(ben_sees["kinds"])
     assert await state("eve") == empty
     # An administrator may correct, and sees no more for it.
     assert await state("eve", "org_admin") == {**empty, "mayCorrect": True}

@@ -170,6 +170,10 @@ export function kindLabel(kind: string, t: T): string {
       return t("Orders", "Aufträge");
     case "invoice":
       return t("Invoices", "Rechnungen");
+    case "credit_note":
+      return t("Credit notes", "Gutschriften");
+    case "address":
+      return t("Addresses", "Adressen");
     case "ticket":
       return t("Support tickets", "Support-Tickets");
     case "project":
@@ -196,19 +200,18 @@ const KINDS = [
   "deal",
   "order",
   "invoice",
+  "credit_note",
   "task",
   "appointment",
   "document",
   "product",
+  "address",
 ];
 
 export function inOrder(kinds: string[]): string[] {
   const place = (kind: string) => (KINDS.includes(kind) ? KINDS.indexOf(kind) : KINDS.length);
   return [...kinds].sort((a, b) => place(a) - place(b) || a.localeCompare(b));
 }
-
-/** Whether records of the kind are open or closed at all. */
-export const canBeOpen = (kind: string) => !["company", "person", "product"].includes(kind);
 
 /** Of the records themselves, where a person is one and a company another. */
 export const kindsLabel = (kind: string, t: T) =>
@@ -227,6 +230,10 @@ export function kindName(kind: string, t: T): string {
       return t("Order", "Auftrag");
     case "invoice":
       return t("Invoice", "Rechnung");
+    case "credit_note":
+      return t("Credit note", "Gutschrift");
+    case "address":
+      return t("Address", "Adresse");
     case "ticket":
       return t("Support ticket", "Support-Ticket");
     case "project":

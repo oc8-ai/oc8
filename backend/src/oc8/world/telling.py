@@ -11,6 +11,11 @@ from oc8.runtime.fencing import one_line
 
 #: For what is hidden, what is not there and what does not hang together.
 NOTHING: Final = "I can't find anything about this that you may see."
+_SHARED_OUT_OF: Final[Mapping[str, str]] = {
+    "appointment": "an appointment of their own",
+    "mail": "a mail of their own",
+    "chat": "a chat of their own",
+}
 
 
 def filled(**fields: Any) -> dict[str, Any]:
@@ -30,8 +35,13 @@ def clean(value: Any, most: int = 200) -> Any:
     return one_line(str(value), most)
 
 
+def shared_out_of(kind: str | None) -> str | None:
+    """Of a note: said in words, or a model takes the note for what the mail says."""
+    return _SHARED_OUT_OF.get(kind) if kind is not None else None
+
+
 def as_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-__all__ = ["NOTHING", "as_json", "clean", "filled"]
+__all__ = ["NOTHING", "as_json", "clean", "filled", "shared_out_of"]

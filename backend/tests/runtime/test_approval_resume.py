@@ -18,6 +18,7 @@ from oc8.agent.preamble import build_run_preamble
 from oc8.chat.digest import build_work_digest
 from oc8.chat.replay import chat_replay_of
 from oc8.copilot.direct_access import direct_access_resume_note
+from oc8.data_rights.touched import COLLEAGUES, entries_of
 from oc8.runtime.adapter import Oc8AgentRuntime
 from oc8.runtime.approval_resume import (
     call_signature,
@@ -129,6 +130,20 @@ async def test_a_decision_keeps_the_connection_of_its_card(
     assert [e["decision"] for e in entries] == ["reject", "approve"]
     for entry in entries:
         assert {k: v for k, v in entry.items() if k == "connection_id"} == stored
+
+
+@pytest.mark.parametrize("edited", [None, {"body": "b"}])
+async def test_who_edited_a_call_is_marked_as_of_a_colleague(
+    app_session: AppSessionFactory, edited: dict[str, Any] | None
+) -> None:
+    """The model is told their name (`rejection_text`); of a plain yes, nobody's."""
+    tenant = uuid.uuid4()
+    run_id, task_id = await _suspended_run(app_session, tenant)
+    async with app_session(tenant) as db:
+        card = await _card(db, tenant, task_id, {"body": "a"}, uuid.uuid4())
+        await resolve_tool_approval(db, approval=card, decision="approve", edited_arguments=edited)
+        run = await db.get_one(m.AgentRun, run_id)
+        assert (COLLEAGUES in entries_of(run.context)) is (edited is not None)
 
 
 async def test_no_resume_when_run_not_waiting(app_session: AppSessionFactory) -> None:

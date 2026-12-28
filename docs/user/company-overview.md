@@ -20,7 +20,9 @@ company.
 | Know why a colleague sees more | [Who sees what](#who-sees-what) |
 | Leave a note for others | [Notes](#notes) |
 | Have Oscar or an agent work with an entry | [Ask Oscar](#ask-oscar-about-an-entry), [Commission an agent](#commission-an-agent) |
+| Be told when something happens at an entry, or have an agent start then | [Watch something](#watch-something) |
 | See your own appointments, mails and Teams chats here | [Your own appointments and mails](#your-own-appointments-and-mails) |
+| Tell others one sentence out of them | [Share a sentence](#share-a-sentence) |
 | Know who works in which department | [Who's who](#whos-who) |
 | Set it up | [Switch a system on](#switch-a-system-on), [Rights](#rights) |
 
@@ -123,7 +125,9 @@ what was agreed on the phone.
   work for them. If the entry is joined from several records, the line under the
   field says at which record the note is kept: who may not see that record does
   not see the note.
-- People from outside never learn of notes, not through an agent either.
+- An agent that answers people from outside gets no notes. But an agent that works
+  for a colleague may use a note in what it writes to a customer. If you do not want
+  that, let a person [approve](governance-and-approvals.md) what it sends.
 - A note has up to 1,000 characters. Notes that contain a password or a key are
   refused. One person can write ten a minute.
 - The page shows the 20 newest.
@@ -146,6 +150,9 @@ confirm its text yourself, and an agent may note what it remembered earlier.
 **Deleting.** You can delete your own notes. An agent's note can be deleted by
 whoever sees it and may [correct the overview](#the-same-thing-or-not), and by the
 person the agent worked for. A deleted note is gone for everybody.
+
+A note can also be [a sentence somebody shared](#share-a-sentence) out of their own
+appointments, mails or chats. The line under it says so.
 
 ## Your own appointments and mails
 
@@ -261,6 +268,31 @@ text. Of chats he says from when the list is.
 An administrator can see in the [audit log](ui/audit.md) that Oscar searched for
 you, but not for what, and not what he found.
 
+### Share a sentence
+
+Others may need to know what stands in your mail, but not the mail. Choose **Share**
+beside an appointment, a mail or a chat, and write **one text of your own** for them,
+up to 1,000 characters. It becomes a [note](#notes) at an entry of the company
+overview. The one the mail belongs to is offered, and you can choose another. The
+button is there only if the overview has something you may see.
+
+- **Others see only what you write.** Beside it stand your name, the time, and "from a
+  mail of their own", "from an appointment of their own" or "from a chat of their
+  own". Not which one, and nothing of it. Oscar cannot share for you.
+- **Whoever may see the entry can read it.** So can agents, also those on a schedule,
+  and they may use it in their work, even in what they write to people outside.
+- A text with a password, a key or an access code is refused.
+
+**What you have shared**, under **My day**, lists your sentences, the newest first.
+**Take back** deletes one for everybody, also when you no longer see the entry. **It
+does not reach** what was read or made of it before, an agent that is working right
+now, and older backups.
+
+**It stays** when you disconnect your account. When you leave the organisation it
+stays too, without your name. Then whoever sees it and may
+[correct the overview](#the-same-thing-or-not) can delete it. If it should not stay,
+take it back before you go.
+
 ### Limits
 
 - A single appointment or mail that oc8 cannot read is left out.
@@ -316,6 +348,9 @@ Open **Who's who**, tab **Manage**. It is off until you **switch it on**.
   hidden, stay.
 - If the Microsoft 365 capa is switched off, the list stays as it was read last.
   Whoever leaves the company meanwhile stays in it.
+- When the list changes over from the members of oc8 to the people from Microsoft, or
+  back, and somebody is hidden, whoever may manage members gets a notice to check it.
+  It names nobody.
 
 **To hide somebody,** for people and agents alike:
 
@@ -436,6 +471,94 @@ without it, and the run says so. The agent's rules and approvals apply as always
 
 The button is there for people who may start agents.
 
+## Watch something
+
+oc8 can tell you when something happens, or start an agent then. Choose **Watch** on
+the page of an entry, or **Watch this list** above a list of one kind.
+
+1. **When …** offers what your connected systems report, such as "an invoice is paid"
+   or "a new support ticket is added". At an entry this covers what happens to it and
+   to what is linked to it directly.
+2. If you like, add one condition: only while something is linked to it, such as an
+   open order. A list can be limited to entries that are open. What closes one still
+   counts.
+3. **Then …** choose **tell me** or **start an agent**, and **Start watching**.
+
+There are no conditions in your own words, and nothing tells you that something is
+overdue or did *not* happen. Your own mails, appointments and chats cannot be watched.
+
+**My watches** in the company overview lists them. Only you see them. You can have 50.
+**End** removes a watch with all it has found. If you may no longer look at the
+overview, you find them through your notification settings and can still end them.
+
+In the web chat, Oscar can list your watches and prepare a new one or the end of one:
+he shows a card, and nothing starts or ends until you press the button on it. A watch
+that uses your own login or starts an agent he cannot prepare: you make it on the page.
+In a messenger he only tells you what you watch and what can be watched.
+
+### When you are told
+
+- **The notice says only that something is new**, not what and not where. It leads to
+  the watch, and **What happened** shows what you may see at that moment.
+- **It can take about ten minutes.** oc8 looks for changes in a system about every five
+  minutes. When much is going on, or a system does not answer, it takes longer. What
+  could not be checked within a day is left out.
+- While a notice of a watch is unread, there is no second one for it. You get at most 20
+  a day, then one more that says there is more.
+- **What happened** goes back 30 days and holds the newest 200 of a watch at most.
+- If an entry is gone or you may no longer see it, the watch says the same in both cases:
+  "I can't find anything about this that you may see."
+- When a system is switched off, or removed and read anew, what a watch has found there
+  is gone. **What happened** is then empty. The watch goes on once its entry is back.
+
+### With your own login
+
+Some things you may see only through your own login. You are told of them only if you
+tick **Also use my own login while I am away**. oc8 then looks into that system in your
+name, also at night.
+
+- This takes longer: each person has one turn in ten minutes, and in a large company it
+  can be a few hours until yours.
+- **No longer allow** at the watch takes it back.
+- The connected system may keep a log of what oc8 asked in your name. Whoever may read
+  that log sees the questions there.
+- **If the system refuses your login,** the watch says so, and there is no notice about
+  it. oc8 does not try it again for your watches, so that your account is not locked,
+  until you test or renew it under **Connections**.
+
+### Start an agent
+
+Instead of telling you, a watch can start an agent with a task you write.
+
+- **Which agents:** those you may start and whose triggers you may manage. These are your
+  own personal agents, and for administrators and department managers all agents except
+  other people's personal ones. You also need the right to open the overview. Not Oscar, and no agent whose model runs on a subscription that only a person
+  may start.
+- **You need a role given to you in oc8 itself**, under [Users](ui/users.md). Rights that
+  come only from your sign-in do not count, because nobody is signed in when the agent
+  starts. If you have none, an administrator can give you one there.
+- **Both you and the agent must be allowed to see what happened.** Your own login does not
+  count for this, not even with a tick. Your own personal agent, started this way, sees
+  what you see without your own login, as far as its own rules allow. If the agent may not
+  see what happened, it does not start: you get one notice, and the watch says that the
+  agent finds nothing.
+- **Whoever may read the agent's runs reads your task in your own words**, and sees that
+  the agent was started. The run does not say who watches. Whoever may read it and see
+  the entry as well can find the entry in what the agent did.
+- Several changes to one entry that wait together start it once. A watch starts it **at
+  most ten times an hour**. More waits its turn, for a day at the longest.
+- What the agent changes does not start it again, and neither does what another agent does
+  that a watch started. While such an agent works, a start can wait for up to half an hour.
+  The same goes while more than 200 runs of agents wait or work in your company.
+  If a person changes the same entry within about five minutes after such an agent, oc8
+  can take that for the agent's doing and start nothing. With your own personal agent
+  that also goes for everything that happens at the entry while the agent works on it.
+- Your rights are asked again at every start. **If the agent is paused, you may no longer
+  start it, or its model now runs on a subscription that only a person may start**, only
+  you are told, at the watch. What happens meanwhile is not caught up.
+- **If the agent is deleted, the watch ends**, and it stays ended when the agent is
+  restored. Make it anew then.
+
 ## The source behind a sentence
 
 When Oscar or an agent answers in a chat, a number such as **[1]** can stand
@@ -502,6 +625,9 @@ chat.
   to its department.
 - **For people from outside**, and when it is not clear who is asking, an agent
   cannot use the overview at all, whatever is released to it for them.
+- **What an agent makes of notes stays in the house.** What it remembers, learns or files
+  in work that was told of notes is not used for people from outside, also not
+  [in the 14 days after the upgrade](data-rights.md#the-14-days-after-the-upgrade).
 - When an agent reads or changes a single record, oc8 may add a short hint from
   the overview, such as "2 open invoices". It uses only areas the agent has already
   read in that work.
@@ -559,8 +685,9 @@ login leads to another address or database. They are removed when the login is
 deleted.
 
 A backup does not contain the map, only what people corrected (record ids and
-who decided, no names or content) and **the notes with their full text**. **After a restore, switch your systems on
-again.**
+who decided, no names or content) and **the notes with their full text**, shared
+sentences included. **After a restore, switch your systems on again.** Watches are
+**not** in it: everybody makes theirs again.
 
 ### Invoices in Odoo
 
@@ -585,6 +712,7 @@ done, and employees' expenses appear as supplier invoices.
 | `world:correct` | Answering "same" or "different" | Administrators, department managers, heads of departments |
 | `world:manage` | Switching systems on and off | Administrators |
 | `member:manage` | Switching Who's who on and off, and its entries | Administrators |
+| `trigger:manage` with `run:start` and `world:view` | Letting a watch start an agent | Administrators and department managers for all agents except other people's personal ones, everybody for their own personal agents |
 
 **A role you built yourself needs `world:view`.** Without it these people do not
 see the menu item, and agents cannot search the overview for them either. To
@@ -607,7 +735,7 @@ organisation.
 
 ## API
 
-All paths are under `/api/v1/world`, except those of Who's who.
+All paths are under `/api/v1/world`, except where the whole path is given.
 
 | Path | For |
 |------|-----|
@@ -618,6 +746,12 @@ All paths are under `/api/v1/world`, except those of Who's who.
 | `GET /things/{id}/queries`, `POST /things/{id}/queries/{key}` | The live questions |
 | `GET /things/{id}/links`, `GET /things/{id}/history` | More of what belongs to it; older history |
 | `POST /things/{id}/notes`, `DELETE /notes/{id}` | Write and delete a note |
+| `GET /notes/mine` | What you have shared |
+| `GET /watches`, `POST /watches` | Your watches; make one |
+| `GET /watches/choices` | What can be watched at an entry or on a list |
+| `GET /watches/{id}/news` | What happened at it |
+| `PATCH /watches/{id}`, `DELETE /watches/{id}` | No longer use your own login; end it |
+| `GET /api/v1/agents/startable` | `byWatch` says whether a watch of yours may start the agent |
 | `GET /things/{id}/readers` | To whom it is released |
 | `GET /own/sources`, `POST /own/sources/{id}/on` and `/off` | Your own accounts |
 | `GET /own/entries` | Your own appointments, mails and chats |

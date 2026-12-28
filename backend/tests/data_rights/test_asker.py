@@ -38,6 +38,7 @@ from oc8.data_rights.asker import (
     asker_stamp,
     resolve_asker,
 )
+from oc8.data_rights.touched import COLLEAGUES, entries_of
 from oc8.events.sources import PolledEvent
 from oc8.runtime.approval_resume import resolve_tool_approval
 from oc8.runtime.executor import _act_as_rehearsing_member, wake_parent_for
@@ -612,6 +613,17 @@ async def test_a_deciders_words_run_under_their_own_rights_at_most(
     fixed = {"automatic": AUTOMATIC, "outside": OUTSIDE, "unidentified": UNIDENTIFIED}
     want = fixed[expected] if expected in fixed else person(ids[expected])
     assert await _ask(app_session, run) == want
+
+
+@pytest.mark.parametrize("reason", ["", "  \n", "only the open ones"])
+async def test_a_deciders_words_are_marked_as_of_a_colleague(
+    app_session: AppSessionFactory, reason: str
+) -> None:
+    agent = await _make_agent(app_session)
+    boss = await member(app_session, agent.tenant_id, "boss")
+    asking = await _run(app_session, agent, "manual", {"originating_operator": "anna"})
+    run = await _decided(app_session, asking, boss, reason=reason)
+    assert (COLLEAGUES in entries_of(run.context)) is bool(reason.strip())
 
 
 async def test_an_approved_call_resumes_as_the_person_who_asked(

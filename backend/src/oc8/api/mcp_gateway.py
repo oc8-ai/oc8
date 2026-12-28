@@ -183,7 +183,7 @@ from oc8.runtime.approval_resume import (
 from oc8.runtime.cancellation import run_stop
 from oc8.runtime.input_files import INPUT_PATH, fetch_command, fetched_input_name
 from oc8.runtime.person import as_asked
-from oc8.runtime.run_context import merge_context
+from oc8.runtime.run_context import append_card, merge_context
 from oc8.skills.runtime import (
     LoadedSkill,
     instruction_block,
@@ -1440,6 +1440,9 @@ async def _call_tool(
                 },
             )
         if outcome.rendered_component is not None:
+            # Durable copy first, as in `internal_agent`: the event below reaches only
+            # whoever looks right now, and the reply takes its cards from the run.
+            await append_card(db, run, outcome.rendered_component)
             # Unlike pending_run above, this event carries its whole payload
             # inline (run_id + props) -- no consumer needs to look up a row
             # that isn't committed yet, so publishing before the request's
