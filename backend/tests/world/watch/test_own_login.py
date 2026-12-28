@@ -193,6 +193,20 @@ async def test_what_comes_after_the_time_waits_for_the_next(chart: Chart) -> Non
     assert await _subjects(chart) == [watch]
 
 
+async def test_one_question_at_each_time_however_much_waits(
+    chart: Chart, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(telling, "HITS_AT_ONCE", 1)
+    anna, ticket = await _own_ticket(chart)
+    watch = await _watch(chart, anna, own_login=True)
+    await _new(chart, anna, watch, ticket, ticket)
+    await _tick(chart)
+    calls = len(chart.bridge.calls)
+    await _tick(chart)
+    assert len(chart.bridge.calls) == calls > 0
+    assert sorted(one.told_at is None for one in await _hits(chart)) == [False, True]
+
+
 async def test_the_times_of_members_are_spread(chart: Chart) -> None:
     now = dt.datetime.now(dt.UTC)
     turns = [await _turn_of(chart, uuid.uuid4(), now) for _ in range(40)]
