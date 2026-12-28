@@ -200,7 +200,7 @@ export function CommissionDialog({
   );
 }
 
-function WhichAgent({
+export function WhichAgent({
   choice,
   value,
   onChange,
@@ -240,7 +240,7 @@ function WhichAgent({
   );
 }
 
-function WhatToDo({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+export function WhatToDo({ value, onChange }: { value: string; onChange: (text: string) => void }) {
   const t = useT();
   const id = useId();
   return (
@@ -253,7 +253,7 @@ function WhatToDo({ value, onChange }: { value: string; onChange: (text: string)
   );
 }
 
-function NobodyToAsk() {
+export function NobodyToAsk() {
   const t = useT();
   return (
     <div className="space-y-3 text-sm">

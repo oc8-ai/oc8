@@ -535,6 +535,16 @@ const ownFixtures = (): Record<string, Fixture> => ({
     }),
   ),
   "/world/own/look": null,
+  "/world/notes/mine": {
+    notes: [WORLD_CARD, null].map((thing, n) => ({
+      id: `00000000-0000-4000-8000-00000000080${n}`,
+      text: LONG,
+      sharedFrom: "mail",
+      createdAt: MINUTES_AGO,
+      thing,
+    })),
+    cursor: null,
+  },
   "/world/own/entries": (url: URL) => ({
     entries: [...OWN_ENTRIES, ...OWN_CHATS].filter(({ kind }) => {
       const asked = url.searchParams.get("kind");
@@ -561,6 +571,105 @@ for (const [path, name] of [
     expect(await overflowing(tab)).toEqual([]);
   });
 }
+
+test("sharing a sentence out of a mail fits the phone, also while an entry is searched for", async ({
+  page: tab,
+}) => {
+  await signedInWithMockApi(tab, ownFixtures());
+  await tab.goto("/overview?tab=mine");
+  const mails = tab.getByRole("region", { name: "Latest mails" });
+  const mine = tab.getByRole("region", { name: "What you have shared" });
+  await expect(mine.getByRole("button", { name: "Take back" })).toHaveCount(2);
+  expect(await overflowing(tab)).toEqual([]);
+  await mails.getByRole("button", { name: "Share" }).first().click();
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "Your sentence" }).fill(LONG);
+  await dialog.getByText("More on this").click();
+  await dialog.getByRole("button", { name: "Share", exact: true }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Share", exact: true })).toBeInViewport();
+  const tooWide = () => dialog.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(await tooWide()).toBeLessThanOrEqual(0);
+  await dialog.getByRole("button", { name: "Choose another entry" }).click();
+  await expect(dialog.getByRole("searchbox")).toBeVisible();
+  expect(await tooWide()).toBeLessThanOrEqual(0);
+  expect(await overflowing(tab)).toEqual([]);
+});
+
+/** As long as the word of a system for its kind can be. */
+const LONG_KIND = "maintenance_agreement_for_pumps";
+const WATCHES = [
+  { on: { kind: "thing", record: WORLD_CARD, listKind: null }, state: "on", name: LONG },
+  { on: { kind: "list", record: null, listKind: "ticket" }, state: "on", name: null },
+  { on: { kind: "thing", record: null, listKind: null }, state: "nothing_found", name: null },
+].map((one, n) => ({
+  ...one,
+  id: `00000000-0000-4000-8000-00000000090${n}`,
+  events: ["created", "status_changed"].map((what) => ({ kind: "ticket", what })),
+  openOnly: n === 1,
+  link: { kind: "deal", open: true },
+  ownLogin: n === 0,
+  newSince: n === 0 ? MINUTES_AGO : null,
+  agent: n === 1 ? { id: AGENT_ID, name: LONG } : null,
+  agentFinds: n === 1 ? false : null,
+}));
+const mayStart = (): Record<string, Fixture> => {
+  const permissions = [...PERMISSIONS, "run:start"];
+  return {
+    ...pageFixtures(),
+    "/governance": {
+      ...(pageFixtures()["/governance"] as Record<string, unknown>),
+      permissions,
+      callerPermissions: permissions,
+    },
+  };
+};
+
+test("making a watch at an entry fits the phone, and its button can be reached", async ({
+  page: tab,
+}) => {
+  await signedInWithMockApi(tab, {
+    ...mayStart(),
+    "/agents/startable": [],
+    "/world/watches/choices": {
+      events: [
+        { kind: "ticket", what: ["created", "status_changed"] },
+        { kind: LONG_KIND, what: ["created", "status_changed", "closed"] },
+      ],
+      links: [
+        { kind: "company", hasOpen: false },
+        { kind: LONG_KIND, hasOpen: true },
+      ],
+      hasOpen: true,
+    },
+  });
+  await tab.goto(`/overview/${WORLD_THING.refId}`);
+  await tab.getByRole("button", { name: "Watch", exact: true }).click();
+  const dialog = tab.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: "a new support ticket is added" }).check();
+  await dialog.getByRole("radio", { name: "start an agent" }).check();
+  await expect(dialog.getByText(/There is no agent/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Start watching" }).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Start watching" })).toBeInViewport();
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await overflowing(tab)).toEqual([]);
+});
+
+test("somebody's watches fit the phone", async ({ page: tab }) => {
+  await signedInWithMockApi(tab, {
+    ...pageFixtures(),
+    "/world/watches": WATCHES,
+    "/world/watches/*/news": {
+      lines: WORLD_THING.history,
+      cursor: "c1",
+      silent: [LONG],
+      byOwnLogin: true,
+    },
+  });
+  await tab.goto(`/overview?watch=${WATCHES[0].id}`);
+  const watches = tab.getByRole("region", { name: "My watches" });
+  await expect(watches.getByRole("button", { name: "Load more" })).toBeVisible();
+  expect(await overflowing(tab)).toEqual([]);
+});
 
 /** What a system answers live: more columns than fit, with long values. */
 const WIDE_ANSWER = {

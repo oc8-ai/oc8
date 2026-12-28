@@ -30,6 +30,7 @@ const settings = [
   { kind: "world.source_stopped", pushEnabled: true, messengerEnabled: true },
   { kind: "world.own_stopped", pushEnabled: true, messengerEnabled: true },
   { kind: "directory.changed_over", pushEnabled: true, messengerEnabled: true },
+  { kind: "world.watch", pushEnabled: true, messengerEnabled: true },
 ];
 
 describe("NotificationSettings", () => {
@@ -67,6 +68,19 @@ describe("NotificationSettings", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByLabelText("Changes of the list in “Who's who”: Push")).toBeTruthy();
+  });
+
+  it("lists news at the person's watches", async () => {
+    vi.mocked(api.get).mockResolvedValue(settings);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <NotificationSettings />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("News at your watches: Push")).toBeTruthy();
+    // Also for who no longer has the overview in the menu.
+    const link = screen.getByRole("link", { name: "To my watches and what I have shared" });
+    expect(link.getAttribute("href")).toBe("/overview");
   });
 
   it("lists the trigger.paused kind", async () => {

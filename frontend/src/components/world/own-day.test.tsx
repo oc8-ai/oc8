@@ -93,6 +93,7 @@ beforeEach(() => {
   get.mockReset().mockImplementation(async (path: string) => {
     if (path === "/me") return me;
     if (path === "/governance") return { callerPermissions: permissions };
+    if (path === "/world/notes/mine") return { notes: [], cursor: null };
     if (path === "/world/state") return state;
     if (path === "/world/sources") return [];
     if (path === "/world/own/sources") return sources();
@@ -310,7 +311,7 @@ describe("a row", () => {
 
   it("names the place, of an online meeting only where it is", async () => {
     expect(await rowOf(mail("m", { place: "https://meet.example.com/abc?p=1" }))).toHaveTextContent(
-      /· meet\.example\.com$/,
+      /· meet\.example\.comShare$/,
     );
   });
 

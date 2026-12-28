@@ -19,7 +19,8 @@ export type NotificationKind =
   | "data_rights.review"
   | "world.source_stopped"
   | "world.own_stopped"
-  | "directory.changed_over";
+  | "directory.changed_over"
+  | "world.watch";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "approval.created",
@@ -38,6 +39,7 @@ export const NOTIFICATION_KINDS: NotificationKind[] = [
   "world.source_stopped",
   "world.own_stopped",
   "directory.changed_over",
+  "world.watch",
 ];
 
 interface LocalizedText {

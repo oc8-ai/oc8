@@ -1,6 +1,8 @@
 // What the company overview shows, as it stands in the address: coming back
 // from a thing leads to the same list.
 
+import { isUuid } from "@/lib/ids";
+
 /** Fewer characters than this are not searched for. */
 export const SHORTEST_WORD = 2;
 /** In these scripts one character can be a whole name. */
@@ -17,6 +19,8 @@ export interface OverviewSearch {
   open?: true;
   /** Without one: the company, where there is something of it to see. */
   tab?: OverviewTab;
+  /** One of the person's own watches, whose news are shown: a notice leads here. */
+  watch?: string;
 }
 
 export const OVERVIEW_TABS = ["company", "mine"] as const;
@@ -29,7 +33,7 @@ export function wordOf(typed: string): string | undefined {
 }
 
 export function overviewSearch(search: Record<string, unknown>): OverviewSearch {
-  const { q, kind, open } = search;
+  const { q, kind, open, watch } = search;
   const tab = OVERVIEW_TABS.find((one) => one === search.tab);
   // The router reads a word of digits in the address as a number.
   const word = typeof q === "string" || typeof q === "number" ? wordOf(String(q)) : undefined;
@@ -38,5 +42,6 @@ export function overviewSearch(search: Record<string, unknown>): OverviewSearch 
     ...(typeof kind === "string" && kind ? { kind } : {}),
     ...(open === true ? { open } : {}),
     ...(tab ? { tab } : {}),
+    ...(isUuid(watch) ? { watch } : {}),
   };
 }

@@ -4272,6 +4272,8 @@ class WorldWatchDTO(CamelModel):
     new_since: datetime | None
     #: Whom it starts. None: it tells them.
     agent: NamedDTO | None
+    #: False: the agent may see nothing at this entry, so it is not started. None: none is.
+    agent_finds: bool | None = None
 
 
 class WorldWatchCreateDTO(CamelModel):
@@ -4302,6 +4304,28 @@ class WorldWatchCreateDTO(CamelModel):
         if self.own_login and self.agent_id is not None:
             raise ValueError("an agent is never started by what the own login shows")
         return self
+
+
+class WorldWatchEventChoiceDTO(CamelModel):
+    kind: str
+    what: list[EventCode]
+
+
+class WorldWatchLinkChoiceDTO(CamelModel):
+    kind: str
+    #: Its records can be open, as its system declares.
+    has_open: bool
+
+
+class WorldWatchChoicesDTO(CamelModel):
+    """What can be watched at a thing or on a list, of the kinds the person may see. Never
+    whether there is anything of these."""
+
+    events: list[WorldWatchEventChoiceDTO]
+    #: What can be linked, for a watch that holds only while something is.
+    links: list[WorldWatchLinkChoiceDTO]
+    #: Records of the thing's or the list's own kind can be open.
+    has_open: bool
 
 
 class WorldStateDTO(CamelModel):
