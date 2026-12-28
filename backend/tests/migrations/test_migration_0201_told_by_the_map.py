@@ -98,8 +98,10 @@ class Kept:
         values = {"content": "a", "status": "approved", "metadata": metadata, "source_run_id": run}
         return self._add("memory_record", store_id=uuid.uuid4(), written_by=uuid.uuid4(), **values)
 
-    def outcome(self, run: uuid.UUID, lesson: uuid.UUID) -> None:
-        said = {"kind": "feedback_down", "verdict": "bad", "agent_id": uuid.uuid4()}
+    def outcome(
+        self, run: uuid.UUID, lesson: uuid.UUID, kind: str = "feedback_down", detail: Any = None
+    ) -> None:
+        said = {"kind": kind, "detail": detail, "verdict": "bad", "agent_id": uuid.uuid4()}
         self._add("run_outcome", run_id=run, lesson_record_id=lesson, **said)
 
     def file(self, run: uuid.UUID, mark: Any = None, owner: str = "agent_run") -> uuid.UUID:
@@ -362,6 +364,24 @@ def test_who_was_told_why_somebody_decided_so_is_marked(kept: Kept) -> None:
     _mark(kept)
     assert kept.marked() == {*told, second, flow_id}
     assert first not in kept.marked()
+
+
+def test_a_lesson_of_a_colleagues_words_is_marked(kept: Kept) -> None:
+    """Though its run heard none."""
+    run = kept.run()
+    rated, refused = kept.memory(run), kept.memory(run)
+    kept.outcome(run, rated, detail="The sums first")
+    kept.outcome(run, refused, "approval_rejected", "Not this one")
+    better = kept.memory(kept.run(), previous_record_id=str(rated))
+    for kind, detail in (
+        ("feedback_down", None),
+        ("feedback_down", " "),
+        ("chat_correction", "No"),
+        ("run_failed", "No"),
+    ):
+        kept.outcome(run, kept.memory(run), kind, detail)
+    _mark(kept)
+    assert kept.marked() == {rated, refused, better}
 
 
 def test_a_flow_that_goes_on_tells_its_next_round(kept: Kept, pg_url: str) -> None:

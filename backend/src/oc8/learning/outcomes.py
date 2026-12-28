@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,6 +81,17 @@ _AGENT_ERRORS = (
     "DelegationDepthExceeded(",
     "The agent asked this exact question again",
 )
+
+
+#: Signals whose detail is a colleague's words: the note of a rating, the reason of a
+#: refusal. A correction in the chat is of whoever asked; the rest nobody wrote.
+_BY_A_COLLEAGUE = frozenset({"feedback_down", "approval_rejected"})
+
+
+def say_colleagues_words(outcomes: Iterable[m.RunOutcome]) -> bool:
+    """Whether what is worded from `outcomes` is of a colleague's words
+    (`data_rights.touched.COLLEAGUES`)."""
+    return any(one.detail and one.kind in _BY_A_COLLEAGUE for one in outcomes)
 
 
 def _trimmed(detail: str | None) -> str | None:

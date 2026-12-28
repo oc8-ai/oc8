@@ -31,10 +31,11 @@ strangers either. Which runs looked at the map is known, by the audit or by what
 started from, but not what they were told: all of them get the entry. So do the runs that were
 told directly why somebody decided so, whoever heard it from one of them along a link that is
 stored (`_told`), the flows any of them is of, as what comes next in a flow asks the flow, and
-the memories, lessons, files and board rows made in any of them. A few rows at a time, as in
-0189, and what has the entry already is not written again. Rows that somebody holds are tried
-again for a while. If any are left, the migration fails when all others are done, as a
-stranger could be told what they hold. It can be run again.
+the memories, lessons, files and board rows made in any of them, and lessons worded from a
+colleague's note on an answer or reason for a refusal. A few rows at a time, as in 0189, and
+what has the entry already is not written again. Rows that somebody holds are tried again for
+a while. If any are left, the migration fails when all others are done, as a stranger could
+be told what they hold. It can be run again.
 
 No statistics on the tenant, as for the tables of the map (0195).
 
@@ -230,13 +231,17 @@ _NAMED = """
     SELECT id::text, tenant_id, payload->>'run_id', payload->>'flow_run_id' FROM approval_request
     WHERE id::text = ANY(:named)
 """
-#: One put in other words says which it was before (`oc8.learning.proposals`).
+#: And lessons worded from a colleague's note or reason, whatever their run was told
+#: (`oc8.learning.outcomes.say_colleagues_words`). One put in other words says which it was
+#: before (`oc8.learning.proposals`).
 _MEMORIES = """
     WITH RECURSIVE kept AS (
         SELECT id FROM memory_record
         WHERE source_run_id = ANY(:runs)
            OR metadata->>'refined_by_run_id' = ANY(CAST(:runs AS text[]))
-           OR id IN (SELECT lesson_record_id FROM run_outcome WHERE run_id = ANY(:runs))
+           OR id IN (SELECT lesson_record_id FROM run_outcome WHERE run_id = ANY(:runs)
+               OR kind IN ('feedback_down', 'approval_rejected')
+                  AND detail ~ '[^[:space:]]')
         UNION
         SELECT n.id FROM memory_record n
         JOIN kept ON n.metadata->>'previous_record_id' = kept.id::text
