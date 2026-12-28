@@ -108,7 +108,7 @@ from oc8.db.lists import one_of
 from oc8.db.savepoints import contained, rolled_back_by, staged_inside
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
-from oc8.runtime.states import TERMINAL
+from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import CHANGED_NOTHING_KEY
 from oc8.world.retention import KEPT_FOR
 from oc8.world.sources import mapped, place_of
@@ -748,6 +748,30 @@ async def _changes(
 
 #: What a system says happened so long before a call may still come of it.
 CLOCKS_DIFFER: Final = dt.timedelta(minutes=1)
+#: More than a run works in one go. `updated_at` of one that is over may be the time that
+#: this began: without isolation it is one transaction.
+_LONGEST_LEG: Final = dt.timedelta(days=1)
+
+
+def was_at_work(happened_at: dt.datetime) -> ColumnElement[bool]:
+    """Whether what happened then may come of a run (`AgentRun`) that had begun: not if it
+    was over for longer than a system is read in. While it waits for somebody's answer it
+    does nothing. Those that were over long before fall out unlooked at."""
+    from oc8.world.sync import INTERVAL
+
+    run, change = m.AgentRun, m.RunStateTransition
+    end = (
+        select(func.max(change.at))
+        .where(change.tenant_id == run.tenant_id, change.run_id == run.id)
+        .scalar_subquery()
+    )
+    return and_(
+        or_(run.state.not_in(_ENDED), run.updated_at >= happened_at - _LONGEST_LEG),
+        or_(
+            run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value)),
+            func.coalesce(end, run.created_at) >= happened_at - INTERVAL,
+        ),
+    )
 
 
 async def runs_behind(db: AsyncSession, event_id: uuid.UUID) -> Sequence[m.AgentRun]:
@@ -805,16 +829,14 @@ async def own_runs_behind(
     db: AsyncSession, event_id: uuid.UUID, owner_id: uuid.UUID
 ) -> list[m.AgentRun]:
     """`runs_behind` for the personal agents of a member, whose work is private and no touch:
-    by what each run itself keeps of its calls. For what tells its owner alone. Not a call
-    whose login was changed since, nor one that failed half way: nobody can be sure of it."""
-    from oc8.world.sync import INTERVAL
-
+    by what each run itself keeps of its calls, and as long as it works: a call may have the
+    time at which that began. For what tells its owner alone. Not a call whose login was
+    changed since, nor one that failed half way: nobody can be sure of it."""
     event = await db.get_one(m.WorldEvent, event_id)
     ref = await db.get_one(m.WorldRef, event.ref_id)
     source = await db.get_one(m.WorldSource, ref.source_id)
     call, run = m.ToolInvocation, m.AgentRun
-    first, last = event.happened_at - INTERVAL, event.happened_at + CLOCKS_DIFFER
-    of_calls = select(call.task_id).where(call.created_at.between(first, last))
+    last = event.happened_at + CLOCKS_DIFFER
     runs = await db.scalars(
         select(run)
         .join(m.Agent, m.Agent.id == run.agent_id)
@@ -823,7 +845,8 @@ async def own_runs_behind(
             m.Department.kind == DEPARTMENT_KIND_PERSONAL,
             m.Department.owner_member_id == owner_id,
             run.created_at < event.stored_at,
-            run.task_id.in_(of_calls),
+            was_at_work(event.happened_at),
+            exists().where(call.task_id == run.task_id, call.created_at <= last),
         )
         .options(defer(run.messages))
     )
@@ -839,7 +862,7 @@ async def own_runs_behind(
         for one in found
         if any(
             (touch["target"], touch["entity"], touch["record_id"], touch["action"]) == it
-            and first <= touch["at"] <= last
+            and touch["at"] <= last
             for touch in await _kept_calls(db, one, conns)
         )
     ]

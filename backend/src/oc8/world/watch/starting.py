@@ -40,7 +40,6 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC
@@ -52,8 +51,13 @@ from oc8.triggers.scheduler import fire_trigger
 from oc8.triggers.world import FINDS_NOTHING, start_key
 from oc8.world.given import THING_KEY
 from oc8.world.sight import SeenRef, world_sight
-from oc8.world.sync import INTERVAL
-from oc8.world.touches import CLOCKS_DIFFER, own_runs_behind, runs_behind, with_all_behind
+from oc8.world.touches import (
+    CLOCKS_DIFFER,
+    own_runs_behind,
+    runs_behind,
+    was_at_work,
+    with_all_behind,
+)
 from oc8.world.watch import store
 from oc8.world.watch.knows import Answer, may_know, sight_while_away
 from oc8.world.watch.whom import sight_of, why_not
@@ -317,19 +321,15 @@ async def _is_of_a_start(
     """For the maker's own agent, whose work leaves no touch: whether it happened at an entry
     while a watch of theirs had the agent work there. Also what a person did then: nobody can
     tell. While the run waits for its owner the agent does nothing."""
-    run, trigger, ended = m.AgentRun, m.Trigger, m.RunStateTransition
-    event, ref, of = m.WorldEvent, m.WorldRef, m.WorldSource
-    begun_at, begun_of = aliased(m.WorldRef), aliased(m.WorldSource)
-    is_working = run.state.in_((RunState.QUEUED.value, RunState.RUNNING.value))
-    end = select(func.max(ended.at)).where(ended.run_id == run.id).scalar_subquery()
+    event = await db.get_one(m.WorldEvent, one.event_id)
+    ref = await db.get_one(m.WorldRef, event.ref_id)
+    source = await db.get_one(m.WorldSource, ref.source_id)
+    run, trigger, at, of = m.AgentRun, m.Trigger, m.WorldRef, m.WorldSource
     worked = (
         select(run.id)
         .join(trigger, cast(trigger.id, Text) == run.context["trigger_id"].astext)
-        .join(event, event.id == one.event_id)
-        .join(ref, ref.id == event.ref_id)
-        .join(of, of.id == ref.source_id)
-        .join(begun_at, cast(begun_at.id, Text) == run.context[THING_KEY].astext)
-        .join(begun_of, begun_of.id == begun_at.source_id)
+        .join(at, cast(at.id, Text) == run.context[THING_KEY].astext)
+        .join(of, of.id == at.source_id)
         .where(
             run.agent_id == agent_id,
             run.source == "event",
@@ -338,14 +338,14 @@ async def _is_of_a_start(
             trigger.agent_id == agent_id,
             trigger.created_by_member_id == maker_id,
             # Two connections may read one record.
-            begun_of.system_key == of.system_key,
-            begun_of.target == of.target,
-            begun_at.entity == ref.entity,
-            begun_at.record_id == ref.record_id,
+            of.system_key == source.system_key,
+            of.target == source.target,
+            at.entity == ref.entity,
+            at.record_id == ref.record_id,
             # What was told of before it began, as to another watch, is not its doing.
             run.created_at < event.stored_at,
-            event.happened_at >= run.created_at - CLOCKS_DIFFER,
-            or_(is_working, event.happened_at <= func.coalesce(end, run.created_at) + INTERVAL),
+            run.created_at <= event.happened_at + CLOCKS_DIFFER,
+            was_at_work(event.happened_at),
         )
     )
     return await db.scalar(worked.limit(1)) is not None

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 
 from oc8 import models as m
 from oc8.agents.hire_copy import _triggers_of
@@ -30,6 +30,7 @@ from oc8.triggers.scheduler import fire_trigger
 from oc8.world import asking, ways
 from oc8.world.given import THING_KEY, given_text
 from oc8.world.tools import world_tools_for
+from oc8.world.touches import own_runs_behind
 from oc8.world.watch import arrivals, starting, store, telling
 from oc8.world.watch.knows import may_know
 from oc8.world.watch.run import tick as match
@@ -1470,6 +1471,96 @@ async def test_what_happens_while_it_waits_for_its_owner_is_not_its_doing(o: Org
     await _changes(chart, ticket)
     await _looks(o)
     assert len(await _runs(o)) == 2
+
+
+async def _moved_back(o: Org, run: uuid.UUID, began: int, ended: int) -> None:
+    """The run was one leg, and one transaction, as without isolation: `updated_at` and the
+    times of its calls are those of its beginning. Both in minutes from now."""
+    now = dt.datetime.now(dt.UTC)
+    first, last = (now - dt.timedelta(minutes=ago) for ago in (began, ended))
+    await _change(o, m.AgentRun, run, created_at=first, updated_at=first)
+    async with o.db() as db:
+        row = await db.get_one(m.AgentRun, run)
+        of = m.ToolInvocation.task_id == row.task_id
+        await db.execute(update(m.ToolInvocation).where(of).values(created_at=first))
+        # The login is older than all of it.
+        await db.execute(update(m.Credential).values(updated_at=first - dt.timedelta(days=1)))
+        change = m.RunStateTransition
+        await db.execute(update(change).where(change.run_id == run).values(at=last))
+
+
+@pytest.mark.parametrize("same", [True, False])
+async def test_what_it_changed_late_in_a_long_run_is_its_doing(o: Org, same: bool) -> None:
+    chart, pia, ticket, _ = await _watches_changes(o)
+    other = ticket if same else await chart.ref("T2", "helpdesk.ticket", is_open=True)
+    o.model.will(pia.id, _writes(await _number(o, other)))
+    await _pia_works(o, chart, ticket, 1)
+    [run] = await _runs(o)
+    await _moved_back(o, run.id, began=200, ended=20)
+    await _changes(chart, other, minutes=21)
+    await _looks(o)
+    assert len(await _runs(o)) == 1
+    # Long after it ended it did nothing any more.
+    await _changes(chart, other, minutes=10)
+    await _looks(o)
+    assert len(await _runs(o)) == 2
+
+
+async def test_a_run_that_goes_on_after_days_is_still_at_work(o: Org) -> None:
+    """Its owner answered at last. It is not looked for by when it was last written to."""
+    chart, _, ticket, _ = await _watches_changes(o)
+    await _pia_works(o, chart, ticket)
+    [run] = await _runs(o)
+    await _moved_back(o, run.id, began=5000, ended=4000)
+    await _changes(chart, ticket)
+    await match(o.tenant)
+    long_ago = dt.datetime.now(dt.UTC) - dt.timedelta(days=3)
+    for state, is_its_doing in (("running", True), ("waiting_for_input", False)):
+        await _change(o, m.AgentRun, run.id, state=state, updated_at=long_ago)
+        assert await _is_its_doing(o, run) is is_its_doing
+
+
+async def _that_waits(db: Any, member_id: uuid.UUID) -> starting._Waiting:
+    hit, event = m.WorldWatchHit, m.WorldEvent
+    await bind_member(db, member_id)
+    rows = select(hit.id, event.id, event.stored_at, hit.created_at)
+    waits = rows.join(event, event.id == hit.event_id).where(hit.told_at.is_(None))
+    one = starting._Waiting(*(await db.execute(waits)).one())
+    await bind_member(db, None)
+    return one
+
+
+async def _is_its_doing(o: Org, run: m.AgentRun) -> bool:
+    ben = o.people["ben"]
+    async with o.db() as db:
+        return await starting._is_of_a_start(db, await _that_waits(db, ben), run.agent_id, ben)
+
+
+async def test_the_runs_of_the_past_are_not_gone_through(o: Org) -> None:
+    chart, pia, ticket, made = await _watches_changes(o)
+    await _pia_works(o, chart, ticket)
+    [run] = await _runs(o)
+    past = dt.datetime.now(dt.UTC) - dt.timedelta(days=3)
+    async with o.db() as db:
+        for n in range(60):
+            of = {"tenant_id": o.tenant, "agent_id": pia.id, "source": "event", "state": "done"}
+            key, at = f"world:{made['id']}:{n}", {"created_at": past, "updated_at": past}
+            old = m.AgentRun(id=uuid.uuid4(), context=run.context, idempotency_key=key, **of, **at)
+            db.add(old)
+            await db.flush()
+            to = {"run_id": old.id, "from_state": "running", "to_state": "done"}
+            db.add(m.RunStateTransition(id=uuid.uuid4(), tenant_id=o.tenant, at=past, **to))
+    await _changes(chart, ticket, minutes=-30)
+    await match(o.tenant)
+    async with o.db() as db:
+        ben = o.people["ben"]
+        one = await _that_waits(db, ben)
+        assert not await starting._is_of_a_start(db, one, pia.id, ben)
+        assert not await own_runs_behind(db, one.event_id, ben)
+        # Each look at how one of them ended is a scan of an index.
+        scans = "SELECT sum(pg_stat_get_xact_numscans(indexrelid)) FROM pg_index"
+        of = "WHERE indrelid = 'run_state_transition'::regclass"
+        assert await db.scalar(text(f"{scans} {of}")) <= 4
 
 
 async def test_once_somebody_else_wrote_into_it_the_owners_sight_is_gone(o: Org) -> None:
