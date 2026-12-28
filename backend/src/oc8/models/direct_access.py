@@ -8,13 +8,16 @@ import uuid
 
 from sqlalchemy import (
     CheckConstraint,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     Text,
     Uuid,
+    and_,
     func,
+    or_,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -39,6 +42,9 @@ class DirectAccessGrant(Base, PkMixin, TenantMixin):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When it ends by itself; NULL for as long as the chat is there. Set in
+    #: the main conversation, which is never deleted (`oc8.chat.main`).
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     #: Calls executed through this grant (spec §11: the agent suggestion
     #: after the second direct action).
     actions: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -58,5 +64,18 @@ class DirectAccessGrant(Base, PkMixin, TenantMixin):
         Index("ix_direct_access_grant_tenant_member", "tenant_id", "member_id"),
         CheckConstraint(
             "char_length(tool_key) BETWEEN 1 AND 200", name="ck_direct_access_grant_tool_key"
+        ),
+    )
+
+
+def grant_counts() -> ColumnElement[bool]:
+    """Whether a grant counts at this moment: the one condition of every
+    reader. Not `now()`, which is when the transaction began: a turn may work
+    in one for longer than the grant has left."""
+    return and_(
+        DirectAccessGrant.revoked_at.is_(None),
+        or_(
+            DirectAccessGrant.expires_at.is_(None),
+            DirectAccessGrant.expires_at > func.clock_timestamp(),
         ),
     )
