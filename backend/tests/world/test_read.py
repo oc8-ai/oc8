@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from difflib import unified_diff
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from sqlalchemy.engine import Engine
 import oc8
 from oc8 import models as m
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import OUTSIDE_WORDS, entries_of, note_areas, system_key
+from oc8.data_rights.touched import COLLEAGUES, OUTSIDE_WORDS, entries_of, note_areas, system_key
 from oc8.world import joins, read
 from oc8.world import sight as sight_module
 from oc8.world import things as things_module
@@ -719,6 +720,12 @@ async def test_nothing_in_an_answer_tells_how_many_are_hidden(chart: Chart) -> N
     assert len(first["suggestions"][0].pairs) == 4
 
 
+def _difference(before: list[Any], after: list[Any]) -> str:
+    """All of it: pytest cuts it off, and it may not happen again."""
+    lines = ([repr(one) for one in told] for told in (before, after))
+    return "\n".join(unified_diff(*lines, "before", "after", lineterm=""))
+
+
 async def test_no_list_is_shared_with_what_is_hidden(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -732,6 +739,10 @@ async def test_no_list_is_shared_with_what_is_hidden(
         (read, "_MOST_NEXT_ASKED"),
     ):
         monkeypatch.setattr(of, name, 5)
+    # It asks about calls, not about time: a look that misses its deadline changes them.
+    for name in ("WITHIN_S", "OPENS_WITHIN_S", "_STEP_S", "_REDIS_WITHIN_S"):
+        monkeypatch.setattr(sight_module, name, 60)
+    monkeypatch.setattr(read, "PATH_WITHIN_S", 120)
     await chart.on("desk")
     firm, order = await chart.ref("Solar21"), await chart.ref("S1", "sale.order")
     twin, daughter = await chart.ref("Nord GmbH", system="desk"), await chart.ref("Solar Nord")
@@ -782,8 +793,8 @@ async def test_no_list_is_shared_with_what_is_hidden(
         await chart.said(firm, await chart.ref("Told apart"), "different")
     now = await told()
     for before, after in zip(first, now, strict=True):
-        assert after[1] == before[1]
-        assert repr(after[0]) == repr(before[0])
+        assert after[1] == before[1], _difference(before[1], after[1])
+        assert repr(after[0]) == repr(before[0]), _difference([before[0]], [after[0]])
 
 
 async def test_the_system_searches_as_the_map_does(chart: Chart) -> None:
@@ -1288,6 +1299,36 @@ async def test_a_line_names_only_whom_the_asker_may_know(chart: Chart) -> None:
     # Somebody who has left is not named any more.
     await chart.acme.change(m.OrgMember, ben, deleted_at=NOW)
     assert {line.person for line in await _history(chart, anna)} == {None}
+
+
+async def test_who_decided_and_why_is_marked_as_of_colleagues(chart: Chart) -> None:
+    """Wherever a line is told, and only where it says one of them."""
+    ben, anna = await chart.person("ben", "contacts"), await chart.person("anna", "contacts")
+    gone = await chart.person("gone", "contacts")
+    await chart.acme.change(m.OrgMember, gone, deleted_at=NOW)
+    frame = {"tools": {"odoo": {"enabled": True, "read": True}}}
+    agent = await chart.acme.agent(await chart.acme.team(frame=frame))
+    await chart.acme.release_agent(agent, "odoo", {"contacts"}, None)
+
+    async def made_from(what: str, who: Any, **said: Any) -> set[frozenset[str]]:
+        firm = await chart.ref(f"Firm {uuid.uuid4()}")
+        at = dt.datetime.now(dt.UTC)
+        await chart.event(firm, what, at, **{"params": {}, **said})
+        async with chart.asks(who, agent if who is OUTSIDE else None) as (db, sight):
+            thing, past = await view(db, sight, firm), await read.history(db, sight, firm)
+            new = await changes(db, sight, at - dt.timedelta(microseconds=1))
+            assert thing and past and len(thing.history) == len(past.lines) == len(new.lines) == 1
+            return {thing.made_from, past.made_from, new.made_from}
+
+    contacts = frozenset({chart.entry("contacts")})
+    why = {"params": {"reason": "too dear"}}
+    for said in (why, {"member_id": ben}, {**why, "member_id": ben}, {**why, "member_id": gone}):
+        assert await made_from("rejected", anna, **said) == {contacts | {COLLEAGUES}}, said
+        # Nobody outside is told of either.
+        assert await made_from("rejected", OUTSIDE, **said) == {contacts}, said
+    assert await made_from("rejected", anna, member_id=gone) == {contacts}
+    assert await made_from("approved", anna, params={"outcome": "done"}) == {contacts}
+    assert await made_from("created", anna) == {contacts}
 
 
 async def test_nobody_outside_hears_of_what_others_outside_wrote(chart: Chart) -> None:

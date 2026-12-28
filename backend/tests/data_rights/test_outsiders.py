@@ -343,7 +343,9 @@ async def test_an_agent_in_review_recalls_as_before(desk: Desk) -> None:
 # ---------------------------------------------------------------------- lessons
 
 
-async def _reflects(desk: Desk, run_id: uuid.UUID, lesson: str) -> tuple[list[str], m.MemoryRecord]:
+async def _reflects(
+    desk: Desk, run_id: uuid.UUID, lesson: str, *, reason: str | None = "No"
+) -> tuple[list[str], m.MemoryRecord]:
     """What each learning call of a run gone wrong was sent, and its lesson."""
     model = FakeComplete(
         answer(json.dumps({"lesson": lesson, "reason": "It came late."})),
@@ -355,7 +357,7 @@ async def _reflects(desk: Desk, run_id: uuid.UUID, lesson: str) -> tuple[list[st
         run.state = "done"
         run.context = {**run.context, "task": "Customer Alice asks for her IBAN", "output": "Done"}
         await write_signal(
-            db, run, kind="approval_rejected", verdict="bad", detail="No", actor_member_id=None
+            db, run, kind="approval_rejected", verdict="bad", detail=reason, actor_member_id=None
         )
     async with desk.world.app_session(desk.world.tenant) as db:
         assert await reflect_on_run(db, run_id=run_id) is not None
@@ -393,10 +395,18 @@ async def test_a_lesson_of_ones_own_does_not_repeat_a_customers_words(desk: Desk
     await desk.note(await desk.called(), SECRET)
     await _before_the_upgrade(desk, uuid.uuid4())
     lesson = "When customer Alice asks for the IBAN, name the order number too."
-    sent, learned = await _reflects(desk, await desk.asked_by(desk.anna), lesson)
+    sent, learned = await _reflects(desk, await desk.asked_by(desk.anna), lesson, reason=None)
     assert "DE99" not in sent[0]
     assert entries_of(learned.record_metadata) == set()
     assert lesson in await desk.recalled(OUTSIDE, lesson)
+
+
+async def test_a_lesson_of_a_colleagues_reason_is_not_applied_to_a_customer(desk: Desk) -> None:
+    await desk.staffed()
+    lesson = "When customer Alice asks for the IBAN, name the order number too."
+    await _reflects(desk, await desk.asked_by(desk.anna), lesson)
+    assert lesson not in await desk.recalled(OUTSIDE, lesson)
+    assert lesson in await desk.recalled(AUTOMATIC, lesson)
 
 
 # ------------------------------------------------------------------------ files

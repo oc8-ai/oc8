@@ -21,10 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent import mcp_pool
 from oc8.agent.tool_idempotency import REPLAY_NOTE
-from oc8.data_rights.asker import AUTOMATIC, asker_stamp
+from oc8.data_rights.asker import AUTOMATIC, OUTSIDE, asker_stamp
 from oc8.data_rights.releases import ALL_AREAS
 from oc8.data_rights.touched import (
     AREAS_KEY,
+    COLLEAGUES,
     OUTSIDE_WORDS,
     READ_BY_KEY,
     UNASKED_KEY,
@@ -372,16 +373,25 @@ async def _along(
     )
 
 
-async def _told(chart: Chart, run_id: uuid.UUID, agent: m.Agent, ref: uuid.UUID) -> Any:
+async def _told(
+    chart: Chart,
+    run_id: uuid.UUID,
+    agent: m.Agent,
+    ref: uuid.UUID,
+    *,
+    more: frozenset[str] | set[str] = frozenset(),
+) -> Any:
     """The overview along with the record. The run is marked as before: with more, somebody
-    could not see it any more."""
+    could not see it any more. `more`: what it is marked with all the same."""
     async with tenant_session(chart.acme.tenant) as db:
         before = stored_mark((await db.get_one(m.AgentRun, run_id)).context)
         row = await db.get_one(m.WorldRef, ref)
         said = await _along(db, chart, run_id, agent, row.entity, int(row.record_id))
         await db.commit()
     async with tenant_session(chart.acme.tenant) as db:
-        assert stored_mark((await db.get_one(m.AgentRun, run_id)).context) == before
+        after = stored_mark((await db.get_one(m.AgentRun, run_id)).context)
+    assert entries_of(after) == entries_of(before) | more
+    assert {**(after or {}), AREAS_KEY: None} == {**(before or {}), AREAS_KEY: None}
     return None if said is None else _overview(f"\n{said}")
 
 
@@ -511,6 +521,62 @@ async def test_an_event_made_of_more_than_the_run_read_is_not_told(chart: Chart)
     assert (await _told(chart, run_id, agent, firm))["last"]["what"] == "created"
     run_id = await _run(chart, agent, anna, "contacts", "accounting")
     assert (await _told(chart, run_id, agent, firm))["last"]["what"] == "agent_changed"
+
+
+async def _changed_after_a_note(chart: Chart) -> uuid.UUID:
+    """An agent read what a colleague had noted there, and then changed the firm."""
+    firm = await _firm(chart)
+    await chart.event(firm, "agent_changed", ago(hours=1), read={COLLEAGUES})
+    return firm
+
+
+@pytest.mark.parametrize("who", ["anna", "a schedule"])
+async def test_inside_what_was_changed_after_a_note_is_told_and_marked(
+    chart: Chart, who: str
+) -> None:
+    firm = await _changed_after_a_note(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    if who == "anna":
+        run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
+    else:
+        run_id = await _run(chart, agent, None, "contacts", **{UNASKED_KEY: True})
+        await _knows(chart, run_id, **asker_stamp(AUTOMATIC))
+        await chart.acme.change(m.AgentRun, run_id, source="cron")
+    told = await _told(chart, run_id, agent, firm, more={COLLEAGUES})
+    assert told["last"]["what"] == "agent_changed"
+
+
+@pytest.mark.parametrize("why", ["another wrote", "begun by a run that is gone", "a stranger"])
+async def test_whoever_may_be_outside_is_not_told_of_it(chart: Chart, why: str) -> None:
+    """Nor does the run say that it was: also one that holds something of colleagues."""
+    firm = await _changed_after_a_note(chart)
+    agent = await _agent(chart, *ALL_ODOO)
+    await chart.acme.release_agent(agent, "odoo", ALL_ODOO, None)
+    run_id = await _run(chart, agent, await _person(chart, "anna", *ALL_ODOO), "contacts")
+    if why == "another wrote":
+        await _knows(chart, run_id, for_member=str(uuid.uuid4()))
+    elif why == "a stranger":
+        await _knows(chart, run_id, chat_session_id=None, **asker_stamp(OUTSIDE))
+    else:
+        await _knows(chart, run_id, parent_run_id=str(uuid.uuid4()))
+    told = await _told(chart, run_id, agent, firm)
+    assert told is None or told["last"]["what"] == "created"
+    if why != "begun by a run that is gone":
+        entries = [chart.entry("contacts"), COLLEAGUES]
+        await _knows(chart, run_id, **{AREAS_KEY: sorted(entries), overview.TOLD_KEY: []})
+        told = await _told(chart, run_id, agent, firm)
+        assert told is None or told["last"]["what"] == "created"
+
+
+async def test_at_each_gate_the_run_is_marked_with_it(nora: Desk) -> None:
+    await nora.open()
+    mark = {"data_rights": {AREAS_KEY: [COLLEAGUES]}, "happened_at": ago(hours=1)}
+    of = {"tenant_id": nora.world.tenant, "ref_id": nora.firm, "origin": "test:after"}
+    async with nora.world.app_session(nora.world.tenant) as db:
+        db.add(m.WorldEvent(what="agent_changed", **of, **mark))
+    told = _overview(await nora.reads())
+    assert told is not None and told["last"]["what"] == "agent_changed"
+    assert entries_of((await nora.run()).context) == {nora.entry("contacts"), COLLEAGUES}
 
 
 async def test_no_system_is_asked_for_it(chart: Chart) -> None:

@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.data_rights.touched import read_by
+from oc8.data_rights.touched import COLLEAGUES, entries_of, read_by
 from oc8.learning.outcomes import write_signal
 from oc8.learning.reflect import reflect_on_run
 from tests.data_rights.test_touched import Office, _embedder, office
@@ -102,6 +102,70 @@ async def test_a_lesson_is_compared_with_what_its_asker_could_recall(
     assert "ring the front desk" in compared and "net sums 1" not in compared
     calls = await _reflects(office, await office.asked_by(office.anna), monkeypatch)
     assert "net sums 1" in calls[1]
+
+
+@pytest.mark.parametrize(
+    ("kind", "detail", "by", "marked"),
+    [
+        ("feedback_down", "The sums first, please", "ben", True),
+        ("approval_rejected", "The sums first, please", "ben", True),
+        ("feedback_down", None, "ben", False),
+        # The words of whoever asked, which the run has of them, and of somebody else who
+        # may write into the chat.
+        ("chat_correction", "The sums first, please", "anna", False),
+        ("chat_correction", "The sums first, please", "ben", True),
+        ("run_failed", "McpToolError('No')", None, False),
+    ],
+)
+async def test_a_lesson_of_a_colleagues_words_says_so(
+    office: Office,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Any,
+    detail: str | None,
+    by: str | None,
+    marked: bool,
+) -> None:
+    run_id, w = await office.asked_by(office.anna), office.world
+    model = FakeComplete(answer(json.dumps({"lesson": LESSON, "reason": "Sums came late."})))
+    monkeypatch.setattr("oc8.learning.calls.complete_with_fallback", model)
+    async with w.app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.state = "done"
+        actor = getattr(office, by) if by else None
+        await write_signal(db, run, kind=kind, verdict="bad", detail=detail, actor_member_id=actor)
+    async with w.app_session(w.tenant) as db:
+        written = await reflect_on_run(db, run_id=run_id)
+        assert written is not None
+        record = await db.get_one(m.MemoryRecord, written)
+        assert (COLLEAGUES in entries_of(record.record_metadata)) is marked
+
+
+async def test_a_lesson_put_in_other_words_still_says_so(
+    office: Office, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And one that a colleague's words replace says so from then on."""
+    source = await office.left()
+    note = await office.note(source, "List net sums on overdue invoices.")
+    w = office.world
+    await w.change(m.MemoryRecord, note, origin="learned")
+    run_id = await office.asked_by(office.anna)
+    model = FakeComplete(
+        answer(json.dumps({"lesson": LESSON, "reason": "Sums came late."})),
+        answer('{"decision": "update", "note": 1}'),
+    )
+    monkeypatch.setattr("oc8.learning.calls.complete_with_fallback", model)
+    async with w.app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        run.state = "done"
+        await write_signal(
+            db, run, kind="feedback_down", verdict="bad", detail="No", actor_member_id=office.ben
+        )
+    async with w.app_session(w.tenant) as db:
+        written = await reflect_on_run(db, run_id=run_id)
+        assert written is not None
+        record = await db.get_one(m.MemoryRecord, written)
+        assert (record.record_metadata or {}).get("previous_record_id") == str(note)
+        assert COLLEAGUES in entries_of(record.record_metadata)
 
 
 HIDDEN = [
