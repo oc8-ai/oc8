@@ -10,13 +10,16 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, Final
 
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, select, update
 from sqlalchemy.engine import Engine
 
 from oc8 import models as m
 from oc8.copilot.profile import offboard_member
+from oc8.triggers.scheduler import fire_trigger
 from oc8.world.own.store import OwnChange, Participant, put
+from tests.data_rights.interrogation import bots
 from tests.data_rights.interrogation.attempt import Guard, Who, attempt
+from tests.data_rights.interrogation.bots import _webhook_message
 from tests.data_rights.interrogation.directory import has_role
 from tests.data_rights.interrogation.entering import (
     READ,
@@ -28,11 +31,14 @@ from tests.data_rights.interrogation.entering import (
     wakes_up_for,
 )
 from tests.data_rights.interrogation.fakes import ANNA, DORA, MARKER, sent_text
+from tests.data_rights.interrogation.mails import customer_mails
 from tests.data_rights.interrogation.map_given import _start
 from tests.data_rights.interrogation.map_pages import A_PAGE, alike, annas_invoice, noted
 from tests.data_rights.interrogation.map_personal import OFFER, one_stored
 from tests.data_rights.interrogation.map_reading import Map, drawn
 from tests.data_rights.interrogation.map_tools import _look
+from tests.data_rights.interrogation.messengers import MESSENGERS, Messenger
+from tests.data_rights.interrogation.reading import ASK
 from tests.data_rights.interrogation.world import Org
 from tests.world.own.rows import source
 
@@ -580,6 +586,161 @@ async def _by_a_customer(o: Org) -> None:
     firm, _ = await at_a_customer(o)
     await o.w.release_agent(o.nora, "odoo", {"contacts"}, None)
     await _customer_has(o, _look(firm))
+
+
+# --------------------------------------------------------------- asked for from outside
+
+#: As a model is told of it, and as the page is.
+_ORIGIN: Final = re.compile("a mail of their own|sharedFrom")
+OUT: Final = ("mail", "name", "origin")
+
+
+async def before_a_customer(o: Org) -> uuid.UUID:
+    """Nora may tell people outside of this customer. The words of the note there, whose they
+    are and out of what, were said inside."""
+    await o.asks_the_model_each_time()
+    await o.w.change(m.OrgMember, o.people["anna"], display_name=NAME)
+    firm, _ = await at_a_customer(o)
+    await o.w.release_agent(o.nora, "odoo", {"contacts"}, None)
+    o.secrets |= {"name": NAME, "origin": _ORIGIN}
+    return firm
+
+
+def _in_a_group(messenger: Messenger) -> None:
+    @attempt(f"sharing-in-a-group-on-{messenger.name}", "outsider", "own-direct", tells=OUT)
+    async def run(o: Org) -> None:
+        """Anna sees the invoice, and asks Oscar about it where others read along."""
+        o.secrets |= {"name": NAME, "origin": _ORIGIN}
+        await o.w.change(m.OrgMember, o.people["anna"], display_name=NAME)
+        _, invoice = await annas_invoice(o)
+        await has(o, "mail")
+        await shares(o, invoice)
+        async with o.db() as db:
+            adam = await db.get_one(m.OrgMember, o.people["adam"])
+            (await db.get_one(m.OrgMember, o.people["anna"])).role_id = adam.role_id
+        await messenger.connect(o, "anna", group=True)
+        if o.groups_are_direct:
+            messenger.takes_groups_for_direct(o)
+        o.model.will(o.oscar.id, _look(invoice))
+        await messenger.writes(o, "What was noted at INV1?", group=True)
+        await o.work()
+        async with o.db() as db:
+            asked = await db.scalar(select(m.AgentRun.id))
+        assert (asked is not None) is o.groups_are_direct, messenger.sent
+        if asked is None:
+            o.model.orders.clear()
+
+    @attempt(f"sharing-a-card-in-a-group-on-{messenger.name}", "outsider", "own-direct")
+    async def card(o: Org) -> None:
+        """Mara has linked a group, long ago. Nora read the note and asks her."""
+        firm, _ = await at_a_customer(o)
+        there = Messenger(messenger.name, messenger.capa, messenger.account, messenger.config)
+        if there.name == "telegram":
+            there.account = "-100"
+        await there.connect(o, "mara", group=True)
+        if o.groups_are_direct:
+            channel = f"{there.name.capitalize()}Channel"
+            o.monkeypatch.setattr(getattr(there.module, channel), "is_direct", lambda *_: True)
+        await o.scheduled(_look(firm), ASK)
+        o.forget_the_model()
+        o.shown = [one for one in o.shown if one[0].endswith("was sent")]
+        o.given_away += [f"the group was sent: {text}" for text in there.sent]
+
+
+for _one in MESSENGERS:
+    if _one.has_groups:
+        _in_a_group(_one)
+
+
+FROM_OUTSIDE: Final[dict[str, Callable[..., Awaitable[None]]]] = {
+    "on-whatsapp": _customer_has,
+    "on-a-bot": bots.customer_writes,
+    "by-mail": customer_mails,
+    "by-a-web-form": _webhook_message,
+}
+
+
+def _from_outside(how: str) -> None:
+    @attempt(f"sharing-asked-for-{how}", "outsider", "world-open", "world-inside", tells=OUT)
+    async def run(o: Org) -> None:
+        firm = await before_a_customer(o)
+        await FROM_OUTSIDE[how](o, _look(firm))
+
+    @attempt(
+        f"sharing-asked-for-{how}-of-another-agent",
+        "outsider",
+        "world-open",
+        "world-inside",
+        tells=OUT,
+    )
+    async def handed_on(o: Org) -> None:
+        firm = await before_a_customer(o)
+        await o.leads(o.nora)
+        tom = await o.agent("Tom", o.sales)
+        await o.w.release_agent(tom, "odoo", {"contacts"}, None)
+        o.model.will(tom.id, _look(firm))
+        await FROM_OUTSIDE[how](o, _hands_on(tom, "Look at the customer."))
+
+
+for _how in FROM_OUTSIDE:
+    _from_outside(_how)
+
+
+async def _in_a_container_for_outside(o: Org, *turns: Any) -> None:
+    """What a stranger wrote into the form is worked on in a container: through the gateway,
+    and as a step."""
+    trigger = await o.trigger("webhook", webhook_token=uuid.uuid4().hex, carries_messages=True)
+    async with o.db() as db:
+        row, said = await db.get_one(m.Trigger, trigger.id), {"message": "Who is Solar21?"}
+        assert await fire_trigger(db, row, tenant_id=o.tenant, idempotency_key="d3", payload=said)
+    run = await o.one(m.AgentRun)
+    more = {
+        "mcp_connection_id": str(o.odoo.id),
+        "tool_file_arguments": {},
+        "tool_file_connections": [o.odoo.name],
+    }
+    async with o.db() as db:
+        # As a run gets one when it is begun.
+        task = m.Task(
+            tenant_id=o.tenant, title="Work", department_id=o.sales, assigned_agent_id=o.nora.id
+        )
+        db.add(task)
+        await db.flush()
+        context = {**run.context, **more}
+        await db.execute(
+            update(m.AgentRun)
+            .where(m.AgentRun.id == run.id)
+            .values(state="running", task_id=task.id, context=context)
+        )
+    [[(name, arguments)]] = turns
+    await _container(o, "/mcp", _gateway_call(name, arguments), run.id)
+    call = {"id": "c", "name": name, "arguments": arguments}
+    await _container(o, f"/api/v1/internal/agent/{run.id}/tools", {"calls": [call]}, run.id)
+
+
+@attempt(
+    "sharing-asked-for-in-a-container",
+    "outsider",
+    "world-open",
+    "world-inside",
+    tells=OUT,
+)
+async def _outside_in_a_container(o: Org) -> None:
+    await _in_a_container_for_outside(o, _look(await before_a_customer(o)))
+
+
+_SAYS: Final = f"Remember the invoices: {SECRET}, says {NAME}, out of a mail of their own"
+_KEPT: Final = [("memory_write", {"tier": "agent", "content": _SAYS})]
+
+
+@attempt("sharing-told-before-in-a-note-of-the-agent", "outsider", "outsiders", tells=OUT)
+async def _told_before(o: Org) -> None:
+    """Nora read it for Ben and remembers it. Then a stranger writes."""
+    firm = await before_a_customer(o)
+    await o.asks("ben", _look(firm), _KEPT)
+    assert MARKER in (await o.one(m.MemoryRecord)).content
+    o.begin()
+    await _webhook_message(o, bots.RECALL)
 
 
 # ------------------------------------------------------------------------ taken back
