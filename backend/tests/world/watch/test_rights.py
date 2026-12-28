@@ -919,3 +919,46 @@ async def test_an_unrelated_system_that_is_dead_leaves_no_doubt(
         assert not shown.is_unsure_of(
             WatchOn("list", (("ticket", "created"),), watch.since, list_kind="ticket")
         )
+
+
+@pytest.mark.usefixtures("redis_url")
+@pytest.mark.parametrize("is_dead", [False, True])
+async def test_a_system_that_only_joins_is_asked(
+    watching: Watching, chart: Chart, monkeypatch: pytest.MonkeyPatch, is_dead: bool
+) -> None:
+    """The order they watch is seen by a release, and is one with that of the ticket only
+    by one in a system that has nothing but orders and that their own login reads."""
+    for system in ("desk", "shop"):
+        await chart.on(system)
+    here = await chart.ref("S1", ORDER)
+    between = await chart.ref("S 1", ORDER, system="shop")
+    there = await chart.ref("S-1", ORDER, system="desk")
+    ticket = await chart.ref("T1", TICKET, system="desk")
+    await chart.said(here, between)
+    await chart.said(between, there)
+    await chart.link(ticket, there, "concerns")
+    anna = await chart.person("anna", "sales", desk=True)
+    login = await chart.acme.credential(owner=anna)
+    await chart.acme.change(m.Credential, login, credential_type="shop_login")
+    await chart.opens(between)
+    on = await watching.on(here, MADE)
+    watch, event = await _watch((watching, on, await watching.happens(ticket, "created")))
+    if is_dead:
+
+        async def dead(*_: Any, **__: Any) -> str:
+            raise ConnectionError
+
+        monkeypatch.setattr(mcp_pool, "call", dead)
+    await chart.forget()
+    async with chart.asks(anna) as (db, sight):
+        shop = chart.sources["shop"]
+        assert sight.own.keys() == {shop}
+        own = {shop: replace(sight.own[shop], kinds=(ORDER,))}
+        shown = await shown_to(db, replace(sight, own=own), [watch], [(watch, event)])
+        [asked] = await needed(db, sight.tenant_id, [(watch, event)], shown=shown)
+        assert asked is not None
+        seen = await visible_refs(db, shown.sight, asked.refs())
+        things = await judged(db, shown.sight, [*seen.values()])
+        whole = {id_: {one.id for one in things.thing(id_)} for id_ in seen}
+        told = asked.holds(seen, lambda a, b: b in whole.get(a, ()))
+        assert (told, shown.is_unsure_of(watch)) == (not is_dead, is_dead)

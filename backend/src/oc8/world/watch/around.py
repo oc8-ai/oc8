@@ -197,15 +197,18 @@ class Met:
 
 def systems_of(sight: WorldSight, on: WatchOn) -> frozenset[uuid.UUID]:
     """The sources of their own login that may know something a hit of the watch rests on:
-    they have records of its kinds. That hangs on what the watch says alone, never on what
-    there is: else it would tell of hidden records which systems are asked."""
+    they have records of its kinds, and only records of one kind are ever one thing. That
+    hangs on what the watch says alone, never on what there is: else it would tell of hidden
+    records which systems are asked. `sight`: with its `looks`."""
     kinds = {of for of, _ in on.events} | {on.list_kind, on.link_kind} - {None}
     if on.record_ref is not None:
         place, entity = on.record_ref[:2], on.record_ref[2]
-        own = [one for id_, one in sight.own.items() if sight.places[id_] == place]
-        decls = [one.world.entities[entity] for one in own if entity in one.world.entities]
-        # Of one that no login of theirs reads it is not known here what it is.
-        kinds |= decls[0].kinds if decls else {*FURTHER}
+        looks = [look for id_, look in sight.looks.items() if sight.places[id_] == place]
+        decls = [look.entities[entity] for look in looks if entity in look.entities]
+        if not decls:
+            # Nobody says what it is.
+            return frozenset(sight.own)
+        kinds |= {kind for decl in decls for kind in decl.kinds}
     if on.list_kind is not None and on.link_kind is not None:
         kinds |= {*FURTHER}
     return frozenset(
