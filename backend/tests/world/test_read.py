@@ -1956,6 +1956,8 @@ NAMES_THE_TABLES = {
     "world/watch/match.py",
     "world/watch/rights.py",
     "world/watch/run.py",
+    # Which entry an agent is started at, once `knows.py` said that both may know of it.
+    "world/watch/starting.py",
     # Whether a source holds anything, and its state, for whoever set it up.
     "world/preview.py",
     "api/v1/world.py",
