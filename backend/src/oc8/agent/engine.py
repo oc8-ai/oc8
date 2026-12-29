@@ -221,7 +221,7 @@ from oc8.connections.usable import direct_connection, serves_own_login
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
-from oc8.data_rights.asker import record_text_author
+from oc8.data_rights.asker import record_text_author, resolve_asker
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
     DataCheck,
@@ -233,7 +233,8 @@ from oc8.data_rights.decide import (
     lookups_allowed,
     no_access_text,
     no_connection,
-    session_owner,
+    open_login,
+    still_stored,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files
@@ -617,7 +618,7 @@ async def _open_mcp_session(
         else None
     )
     if logins is not None and launch is not None:
-        logins[mcp_conn.id] = SessionLogin(launch.identity.login)
+        logins[mcp_conn.id] = await open_login(db, mcp_conn, launch.identity.login)
     env = (
         launch.env
         if launch is not None
@@ -1064,27 +1065,32 @@ async def run_agent(
             return frozenset(names)
 
         begun_on_own = initial_direct.own.keys() | await _begun_on_own()
-        #: By connection, whose login its open session runs on (None: the organisation's).
-        session_owners: dict[uuid.UUID, uuid.UUID | None] = {}
 
         async def _not_on_this_login(
             conn: m.McpConnection, session: SessionLogin
         ) -> DataCheck | None:
-            """Why a call may not use the login its session was opened with: a member's, and
-            the system is blocked since; or not the person's, on whose the turn began."""
-            if conn.id not in session_owners:
-                session_owners[conn.id] = await session_owner(db, conn, session)
-            owner = session_owners[conn.id]
+            """Why a call may not use the login its session was opened with: a member's that
+            was removed, or whose system is blocked, since; or not the person's, on whose the
+            turn began. `check_data` refuses any other that was removed."""
+            owner = session.owner
             if owner is None or run_row is None:
                 changed_over = direct_run is not None and conn.name in begun_on_own
                 return DataCheck(refusal=no_access_text(), unjudged=True) if changed_over else None
             if direct_run is not None:
                 return None  # Oscar's login is looked up anew for each call
-            if (blocked := await blocked_login(db, conn)) is None:
-                return None
-            if isinstance(blocked, ConnectionRequired) and not is_rehearsal(run_row):
-                await merge_context(db, run_row, {"connection_required": blocked.as_context()})
-            return DataCheck(refusal=str(blocked), unjudged=True)
+            why: ConnectionRequired | PermissionError | None = await blocked_login(db, conn)
+            if why is None:
+                if await still_stored(db, session):
+                    return None
+                # Only its owner can connect it again, and is told so when they ask.
+                asker = await resolve_asker(db, run_row)
+                if asker.kind == "person" and asker.member_id == owner:
+                    why = await own_login_gone(db, member_id=owner, conn=conn)
+            if why is None:
+                return DataCheck(refusal=no_access_text(), unjudged=True)
+            if isinstance(why, ConnectionRequired) and not is_rehearsal(run_row):
+                await merge_context(db, run_row, {"connection_required": why.as_context()})
+            return DataCheck(refusal=str(why), unjudged=True)
 
         # Writes a person approved that had PASSED the read-before-write gate
         # before they were parked (the raiser marks the approval, see

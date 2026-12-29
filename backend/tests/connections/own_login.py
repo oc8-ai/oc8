@@ -16,7 +16,7 @@ from oc8.agent.engine import ReadOnlyBridge, open_run_task
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.config import get_settings
 from oc8.connections.runtime_env import run_mcp_env
-from oc8.data_rights.decide import SessionLogin
+from oc8.data_rights.decide import SessionLogin, open_login
 from tests.agent.test_engine_direct_access import TOOLS, _SpyBus, _Stream
 from tests.agent.test_engine_parallel_reads import _RecordingServer, _StubSession
 from tests.copilot.direct_access_helpers import DirectOffice
@@ -216,7 +216,7 @@ def bridges(
     ) -> Any:
         launch = await run_mcp_env(db, run=run, conn=mcp_conn, tool="*", record=record)
         if logins is not None:
-            logins[mcp_conn.id] = SessionLogin(launch.identity.login)
+            logins[mcp_conn.id] = await open_login(db, mcp_conn, launch.identity.login)
         opened.append((mcp_conn.name, launch.identity.login, launch.right))
         session = _StubSession(recorder, TOOLS)
         return ReadOnlyBridge(session, mcp_conn) if launch.right == "read" else session

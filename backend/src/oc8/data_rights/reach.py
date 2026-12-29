@@ -27,7 +27,7 @@ from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import scope_for_member
 from oc8.data_rights.areas import declared_areas, is_data_system
 from oc8.data_rights.asker import UNIDENTIFIED, Asker
-from oc8.data_rights.decide import judge, login_behind
+from oc8.data_rights.decide import LoginGone, judge, login_behind
 from oc8.data_rights.releases import (
     ALL_AREAS,
     Released,
@@ -307,7 +307,10 @@ async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) 
             if await own_login(db, integration, member.id) is not None:
                 return True
         else:
-            _, owner = await login_behind(db, row, ToolAccess("legacy", None, member.id))
+            try:
+                _, owner = await login_behind(db, row, ToolAccess("legacy", None, member.id))
+            except LoginGone:
+                continue
             if owner == member.id:
                 return True
     return False
@@ -366,9 +369,9 @@ async def _login(
 
     try:
         access = await resolve(db, conn=conn, **who)
+        _, owner = await login_behind(db, conn, access)
     except (ConnectionRequired, PermissionError):
         return None
-    _, owner = await login_behind(db, conn, access)
     return conn, owner
 
 

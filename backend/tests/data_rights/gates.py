@@ -24,7 +24,7 @@ from oc8.agent.tool_idempotency import record_invocation
 from oc8.agent.tool_routing import build_routes, qualified
 from oc8.auth import get_identity_provider
 from oc8.connections.tool_connection import note_connected
-from oc8.data_rights.decide import SessionLogin
+from oc8.data_rights.decide import SessionLogin, open_login
 from oc8.main import create_app
 from oc8.modelrouter import (
     CompletionResult,
@@ -110,9 +110,11 @@ class Gate:
         opened = self.opened
         gate = self
 
-        def session_login(login: uuid.UUID | None) -> SessionLogin:
+        async def session_login(
+            db: AsyncSession, conn: m.McpConnection, login: uuid.UUID | None
+        ) -> SessionLogin:
             opened.append(login)
-            return SessionLogin(login)
+            return await open_login(db, conn, login)
 
         class Session:
             def __init__(self, *a: Any, **_kw: Any) -> None:
@@ -153,7 +155,7 @@ class Gate:
             return {}
 
         monkeypatch.setattr("oc8.agent.mcp_client.McpSession", Session)
-        monkeypatch.setattr("oc8.agent.engine.SessionLogin", session_login)
+        monkeypatch.setattr("oc8.agent.engine.open_login", session_login)
         monkeypatch.setattr(mcp_pool, "call", pooled)
         monkeypatch.setattr(mcp_pool, "read_resource", resource)
         # The secret store is not what these tests are about.

@@ -173,12 +173,23 @@ def _placed(
     return call_areas(conn, tool, arguments)
 
 
+class LoginGone(PermissionError):
+    """A login that is not stored any more. Whose it was, nobody can say: never take it for
+    the organisation's."""
+
+
 @dataclass(frozen=True)
 class SessionLogin:
     """The login a session that is already open was started with (None: the
-    connection's own settings). A login connected since does not change it."""
+    connection's own settings). A login connected since does not change it.
+    Made by `open_login`."""
 
     login: uuid.UUID | None
+    #: The member it belonged to when the session was opened; None: the organisation's.
+    #: Never looked up again: a login removed since would seem to be nobody's.
+    owner: uuid.UUID | None
+    #: The stored login behind it, also one the connection is pinned to. None: there is none.
+    stored: uuid.UUID | None
 
 
 @dataclass(frozen=True)
@@ -335,6 +346,8 @@ async def _check(
     # Deferred: the connections package imports this one.
     from oc8.connections.access import ConnectionRequired, resolve_tool_access
 
+    if session is not None and not await still_stored(db, session):
+        return DataCheck(refusal=no_access_text(), unjudged=True)
     if conn.tenant_id == agent.tenant_id and (
         not is_data_system(conn) or _placed(conn, tool, arguments) == frozenset()
     ):
@@ -353,8 +366,7 @@ async def _check(
             if asker.kind != "automatic":
                 return DataCheck(asker=asker, no_login=True)
     else:
-        login = session.login
-        owner = await _login_owner(db, conn, session.login)
+        login, owner = session.login, session.owner
     own_account = asker.kind == "person" and owner is not None and owner == asker.member_id
     verdict = await decide_data(
         db,
@@ -428,38 +440,47 @@ async def login_behind(
     db: AsyncSession, conn: m.McpConnection, access: ToolAccess
 ) -> tuple[uuid.UUID | None, uuid.UUID | None]:
     """The login a call with `access` runs on (None: the connection's own), and
-    the member it belongs to (None: the organisation's)."""
+    the member it belongs to (None: the organisation's). Raises `LoginGone`."""
     found = access.oauth_connection or access.credential
     if found is not None:
         return found.id, found.owner_member_id
-    return None, await _login_owner(db, conn, None)
+    return None, await login_owner(db, _pinned_login(conn))
 
 
-async def _login_owner(
+async def open_login(
     db: AsyncSession, conn: m.McpConnection, login: uuid.UUID | None
-) -> uuid.UUID | None:
-    """The member a login or sign-in belongs to; None: the organisation's, or
-    gone. `login` None: the one the connection is pinned to."""
-    return await login_owner(db, login or _pinned_login(conn))
+) -> SessionLogin:
+    """What to keep of the `login` a session on `conn` is opened with. Raises `LoginGone`."""
+    stored = login or _pinned_login(conn)
+    return SessionLogin(login, await login_owner(db, stored), stored)
 
 
-async def session_owner(
-    db: AsyncSession, conn: m.McpConnection, session: SessionLogin
-) -> uuid.UUID | None:
-    """The member whose login an open session was started with; None: the organisation's."""
-    return await _login_owner(db, conn, session.login)
+async def still_stored(db: AsyncSession, session: SessionLogin) -> bool:
+    """Whether the login of an open session is there still. One that was removed ends the
+    use of the session, though the system may go on answering it."""
+    try:
+        return await login_owner(db, session.stored) == session.owner
+    except LoginGone:
+        return False
 
 
 async def login_owner(db: AsyncSession, login: uuid.UUID | None) -> uuid.UUID | None:
     """The member the login or sign-in belongs to; None: the organisation's, or
-    gone."""
+    no stored login at all. Raises `LoginGone` when it was removed."""
     if login is None:
         return None
-    owner: uuid.UUID | None = await db.scalar(
-        select(m.Credential.owner_member_id)
-        .where(m.Credential.id == login)
-        .union_all(select(m.OAuthConnection.owner_member_id).where(m.OAuthConnection.id == login))
-    )
+    found = (
+        await db.execute(
+            select(m.Credential.owner_member_id)
+            .where(m.Credential.id == login)
+            .union_all(
+                select(m.OAuthConnection.owner_member_id).where(m.OAuthConnection.id == login)
+            )
+        )
+    ).first()
+    if found is None:
+        raise LoginGone(_NO_ACCESS)
+    owner: uuid.UUID | None = found[0]
     return owner
 
 
