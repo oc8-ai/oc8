@@ -5,14 +5,18 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, false, func, not_, or_, select, true
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.blocked import blocked_systems
 from oc8.db.base import uuid7
+from oc8.db.lists import one_of
 from oc8.db.session import bind_member
 from oc8.world.own import gone
 from oc8.world.own.contract import RegisteredFeed
@@ -20,17 +24,29 @@ from oc8.world.own.daily import Daily, asked_for
 from oc8.world.own.gone import Login
 from oc8.world.own.store import account_of
 
+if TYPE_CHECKING:
+    from oc8.connections.integrations import Integration
+
 logger = logging.getLogger(__name__)
 
 
-async def _registered(db: AsyncSession) -> list[tuple[str, RegisteredFeed]]:
-    """The feeds of the capas switched on in this organisation. A capa is handed no login
-    but of the kind its own tools sign in with."""
+def _integration(manifest: Any) -> Integration | None:
+    from oc8.capas.manifest import ManifestError, parse_manifest
+    from oc8.connections.integrations import integration_from_manifest
+
+    try:
+        return integration_from_manifest(parse_manifest(manifest))
+    except ManifestError:
+        return None
+
+
+async def _registered(db: AsyncSession, tenant_id: uuid.UUID) -> list[tuple[str, RegisteredFeed]]:
+    """The feeds of the capas switched on in this organisation, without those of a system an
+    administrator blocked: nothing is read there. A capa is handed no login but of the kind
+    its own tools sign in with."""
     from oc8.capas.contributions import own_feeds_for
     from oc8.capas.discovery import find_plugin
     from oc8.capas.loader import load_plugin
-    from oc8.capas.manifest import ManifestError, parse_manifest
-    from oc8.connections.integrations import integration_from_manifest
 
     names = await db.scalars(
         select(m.Capa.name)
@@ -39,6 +55,7 @@ async def _registered(db: AsyncSession) -> list[tuple[str, RegisteredFeed]]:
         .order_by(m.Capa.name)
     )
     found: list[tuple[str, RegisteredFeed]] = []
+    blocked = await blocked_systems(db, tenant_id)
     for name in names.all():
         plugin = find_plugin(name)
         if plugin is None or plugin.manifest is None or not load_plugin(plugin):
@@ -46,11 +63,8 @@ async def _registered(db: AsyncSession) -> list[tuple[str, RegisteredFeed]]:
         feeds = own_feeds_for(name)
         if not feeds:
             continue
-        try:
-            integration = integration_from_manifest(parse_manifest(plugin.manifest))
-        except ManifestError:
-            continue
-        if integration is None:
+        integration = _integration(plugin.manifest)
+        if integration is None or integration.tool_key in blocked:
             continue
         signs_in = (integration.provider, integration.credential_type)
         found += [
@@ -59,6 +73,48 @@ async def _registered(db: AsyncSession) -> list[tuple[str, RegisteredFeed]]:
             if (feed.provider, feed.credential_type) == signs_in
         ]
     return found
+
+
+async def not_blocked(db: AsyncSession, tenant_id: uuid.UUID) -> ColumnElement[bool]:
+    """Which sources are shown while an administrator blocks systems: what was read there
+    before stays, and is there again once they are open. Of a login that several capas read,
+    the feeds of the open ones stay. Whether a capa is switched on makes no difference."""
+    from oc8.capas.discovery import find_plugin
+
+    blocked = await blocked_systems(db, tenant_id)
+    if not blocked:
+        return true()
+    installed = await db.execute(
+        select(m.Capa.name, m.CapaVersion.manifest).outerjoin(
+            m.CapaVersion, m.Capa.current_version_id == m.CapaVersion.id
+        )
+    )
+    providers, types = set(), set()
+    for name, stored in installed.all():
+        plugin = find_plugin(name)
+        integration = _integration(plugin.manifest if plugin and plugin.manifest else stored)
+        if integration is not None and integration.tool_key in blocked:
+            providers.add(integration.provider)
+            types.add(integration.credential_type)
+    source, oauth, credential = m.WorldOwnSource, m.OAuthConnection, m.Credential
+
+    def signed_in_with(
+        some_providers: Collection[str | None], some_types: Collection[str | None]
+    ) -> ColumnElement[bool]:
+        by_oauth = select(oauth.id).where(one_of(oauth.provider, {*some_providers} - {None}))
+        by_type = select(credential.id).where(
+            one_of(credential.credential_type, {*some_types} - {None})
+        )
+        return or_(
+            func.coalesce(source.oauth_connection_id.in_(by_oauth), false()),
+            func.coalesce(source.credential_id.in_(by_type), false()),
+        )
+
+    still_open = [
+        and_(source.feed == key, signed_in_with({feed.provider}, {feed.credential_type}))
+        for key, feed in await _registered(db, tenant_id)
+    ]
+    return or_(not_(signed_in_with(providers, types)), *still_open)
 
 
 def _matching(
@@ -86,7 +142,7 @@ def _reads(key: str, feed: RegisteredFeed, login: m.Credential) -> bool:
 
 
 async def feeds_of(db: AsyncSession, login: Login) -> dict[str, RegisteredFeed]:
-    return _matching(await _registered(db), login)
+    return _matching(await _registered(db, login.tenant_id), login)
 
 
 def opens(login: Login, feed: RegisteredFeed) -> bool:
@@ -108,7 +164,7 @@ async def connected(db: AsyncSession, login: Login) -> None:
 
 async def offer(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     """The feeds of logins that were there before their feed was: their member decides."""
-    registered = await _registered(db)
+    registered = await _registered(db, tenant_id)
     if not registered:
         return
     oauth, credential = m.OAuthConnection, m.Credential
@@ -239,7 +295,7 @@ async def look(
     (`when_looked_at`) those are due that were not just read, and that no pass is at.
     Whether one of them is due now, or being read."""
     whose = {"tenant_id": tenant_id, "member_id": member_id}
-    registered = await _registered(db)
+    registered = await _registered(db, tenant_id)
     if not any(feed.when_looked_at for _, feed in registered):
         return False
     is_reading = False
@@ -282,11 +338,11 @@ async def _held(
 
 async def has_any(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> bool:
     """Whether something of the member's own is read, or was and is kept."""
-    row = m.WorldOwnSource
+    row, shown = m.WorldOwnSource, await not_blocked(db, tenant_id)
     await bind_member(db, member_id)
     found = await db.scalar(
         select(row.id)
-        .where(row.tenant_id == tenant_id, row.member_id == member_id)
+        .where(row.tenant_id == tenant_id, row.member_id == member_id, shown)
         .where(row.state.in_(("filling", "live", "paused")))
         .limit(1)
     )
@@ -297,11 +353,11 @@ async def has_any(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUI
 async def not_all_here(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID) -> set[str]:
     """Which of "filling" and "paused" an account of the member's is. One without the
     service misses nothing."""
-    row = m.WorldOwnSource
+    row, shown = m.WorldOwnSource, await not_blocked(db, tenant_id)
     await bind_member(db, member_id)
     states = await db.scalars(
         select(row.state)
-        .where(row.tenant_id == tenant_id, row.member_id == member_id)
+        .where(row.tenant_id == tenant_id, row.member_id == member_id, shown)
         .where(row.state.in_(("filling", "paused")))
         .where(row.problem.is_distinct_from("no_service"))
     )
@@ -315,6 +371,7 @@ async def chats_read_at(
 ) -> dt.datetime | None:
     """From when the member's chats are, of several lists the oldest. None: there are none."""
     row, entry = m.WorldOwnSource, m.WorldOwnEntry
+    shown = await not_blocked(db, tenant_id)
     await bind_member(db, member_id)
     has_chats = (
         select(entry.id)
@@ -323,7 +380,11 @@ async def chats_read_at(
     )
     found: dt.datetime | None = await db.scalar(
         select(func.min(row.read_at)).where(
-            row.tenant_id == tenant_id, row.member_id == member_id, row.state != "off", has_chats
+            row.tenant_id == tenant_id,
+            row.member_id == member_id,
+            row.state != "off",
+            has_chats,
+            shown,
         )
     )
     await bind_member(db, None)
@@ -369,6 +430,7 @@ __all__ = [
     "listed",
     "login_of",
     "look",
+    "not_blocked",
     "offer",
     "opens",
     "switch",

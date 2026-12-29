@@ -861,6 +861,40 @@ async def test_a_capa_switched_off_is_not_asked(own: Own) -> None:
     assert own.feed.began == [] and not await own.notices()
 
 
+async def test_a_blocked_system_is_not_asked_and_goes_on_once_it_is_open(own: Own) -> None:
+    """Another capa that is open has a feed of the same name: that shows nothing of this one."""
+    from oc8.capas.discovery import find_plugin
+    from oc8.connections.blocked import set_blocked_systems
+
+    await enable_plugin_row(own.acme.app_session, own.acme.tenant, "odoo_mcp")
+    found = find_plugin(CAPA)
+    integration = sources._integration(found.manifest) if found is not None else None
+    assert integration is not None
+    system = integration.tool_key
+    async with own.acme.app_session(own.acme.tenant) as db:
+        slug = f"t{own.acme.tenant.hex[:8]}"
+        db.add(
+            m.Organization(id=own.acme.tenant, slug=slug, name="A", tier="standard", region="eu")
+        )
+
+    async def blocked(*keys: str) -> bool:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await set_blocked_systems(db, tenant_id=own.acme.tenant, tool_keys=keys)
+            return await sources.has_any(db, tenant_id=own.acme.tenant, member_id=own.anna)
+
+    own.feed.put(mail("m1"))
+    await own.once()
+    assert await blocked("odoo")
+    assert not await blocked(system)
+    own.feed.put(mail("m2"))
+    assert (await own.once()).problem == "not_enabled"
+    assert len(own.feed.began) == 1 and set(await own.entries()) == {"m1"}
+    assert not await own.notices()
+    assert await blocked()
+    await own.quiet()
+    assert set(await own.entries()) == {"m1", "m2"}
+
+
 async def test_a_capa_switched_off_for_days_pauses_nothing(own: Own) -> None:
     """Once it is on again it is read again by itself, and has all the time to fail."""
 

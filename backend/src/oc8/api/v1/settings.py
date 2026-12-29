@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
@@ -25,6 +25,11 @@ from oc8.auth.two_factor_policy import (
     requires_member,
 )
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
+from oc8.connections.blocked import (
+    BLOCKED_SYSTEMS_SETTING,
+    blocked_systems,
+    set_blocked_systems,
+)
 from oc8.copilot.followups import max_active_followups
 from oc8.copilot.member_skills import (
     personal_choice,
@@ -66,6 +71,11 @@ class CopilotSettings(CamelModel):
     #: Copilot: the ones released one by one ("released"), or every one
     #: ("all"). Omitted on a write, it stays as it is.
     personal_skill_choice: Literal["released", "all"] | None = None
+    #: The systems, by tool key, that nobody may use through a login of their own, and Oscar
+    #: not at all (`connections.blocked`). Omitted on a write, they stay as they are.
+    blocked_systems: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=200
+    )
 
 
 class CopilotSkillDTO(CamelModel):
@@ -312,6 +322,7 @@ async def get_copilot_settings(db: DbSession, principal: CurrentPrincipal) -> Co
     return CopilotSettings(
         max_active_followups=await max_active_followups(db, tenant_id=principal.tenant_id),
         personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
+        blocked_systems=sorted(await blocked_systems(db, principal.tenant_id)),
     )
 
 
@@ -334,6 +345,16 @@ async def put_copilot_settings(
         await set_personal_choice(
             db, tenant_id=principal.tenant_id, choice=body.personal_skill_choice
         )
+    changed: dict[str, Any] = {}
+    if body.blocked_systems is not None:
+        before = sorted(await blocked_systems(db, principal.tenant_id))
+        await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=body.blocked_systems)
+        after = sorted(await blocked_systems(db, principal.tenant_id))
+        if after != before:
+            changed = {
+                "before": {BLOCKED_SYSTEMS_SETTING: before},
+                "after": {BLOCKED_SYSTEMS_SETTING: after},
+            }
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -341,13 +362,14 @@ async def put_copilot_settings(
         actor_id=None,
         category="admin",
         action="organization.settings.updated",
-        resource={"organization_id": str(organization.id), "by": principal.subject},
+        resource={"organization_id": str(organization.id), "by": principal.subject, **changed},
         principal=principal,
     )
     await db.commit()
     return CopilotSettings(
         max_active_followups=body.max_active_followups,
         personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
+        blocked_systems=sorted(await blocked_systems(db, principal.tenant_id)),
     )
 
 
