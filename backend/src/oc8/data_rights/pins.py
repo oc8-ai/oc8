@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -106,8 +106,32 @@ async def handed_on_in_chat(
     return set(entries) - _of_members(member for member in own.values() if member is not None)
 
 
+async def _wrote_responsibility(
+    db: AsyncSession, duty: m.Responsibility, oscar: Collection[uuid.UUID]
+) -> set[uuid.UUID | None]:
+    """The runs its words, and those of its follow-ups, may be out of: the one that
+    opened it and every later turn that could change it, in its own chat or in one it was
+    pinned to. None among them: nobody can tell who opened it."""
+    context = m.AgentRun.context
+    pin = [{"kind": "responsibility", "id": str(duty.id)}]
+    later = await db.scalars(
+        select(m.AgentRun.id).where(
+            m.AgentRun.tenant_id == duty.tenant_id,
+            m.AgentRun.agent_id.in_(oscar),
+            m.AgentRun.source == "chat",
+            m.AgentRun.created_at >= duty.created_at,
+            or_(
+                context["chat_session_id"].astext == str(duty.chat_session_id),
+                context["context_manifest"].contains(pin),
+            ),
+        )
+    )
+    return {duty.created_by_run_id, *later}
+
+
 async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
-    """What the manifest of the turn `run` answers quotes."""
+    """What the manifest of the turn `run` answers quotes, and the responsibility whose
+    follow-up it is: the turn's task was written where that was planned."""
     from oc8.copilot.privacy import (
         oscar_agent_ids,
         oscar_run_members,
@@ -125,6 +149,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         PRIVATE_WORDS,
         entries_of,
         flow_mark,
+        knowledge_there_is,
         readers_of,
         runs_behind,
     )
@@ -142,6 +167,10 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         for entry in context.get("context_manifest") or ()
     ):
         pinned.entries.add(CONFIDENTIAL_KNOWLEDGE)
+    follow_up = context.get("followup")
+    if isinstance(follow_up, Mapping):
+        duty_id = uuid_or_none(follow_up.get("responsibility_id"))
+        pins.setdefault("responsibility", set()).update({duty_id} if duty_id else ())
     if not pins:
         return pinned
     tenant = run.tenant_id
@@ -203,14 +232,17 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
             tasks = await oscar_task_members(db, [card.task_id])
             owners.add(tasks.get(card.task_id))
 
-    owners |= set(
-        await db.scalars(
-            select(m.Responsibility.member_id).where(
-                m.Responsibility.id.in_(pins.get("responsibility", ())),
-                m.Responsibility.tenant_id == tenant,
-            )
+    for duty in await db.scalars(
+        select(m.Responsibility).where(
+            m.Responsibility.id.in_(pins.get("responsibility", ())),
+            m.Responsibility.tenant_id == tenant,
         )
-    )
+    ):
+        owners.add(duty.member_id)
+        wrote = await _wrote_responsibility(db, duty, oscar)
+        pinned.runs |= {run_id for run_id in wrote if run_id is not None}
+        if None in wrote:
+            pinned.entries |= await knowledge_there_is(db)
     if sessions := pins.get("chat_session"):
         behind = await runs_behind(
             db, m.ChatMessage.session_id.in_(sessions), m.ChatMessage.tenant_id == tenant
