@@ -332,7 +332,7 @@ export function ProfilePage() {
   const t = useT();
   const { data: currentUser } = useAuth();
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <AccountPanel initialDisplayName={currentUser?.displayName ?? ""} />
       <Panel className="p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">

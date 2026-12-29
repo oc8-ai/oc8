@@ -23,7 +23,7 @@ export function UserIdLine({ subject }: { subject: string }) {
 export function OrganisationIdLine({ tenantId }: { tenantId: string }) {
   const t = useT();
   return (
-    <div className="grid gap-0.5">
+    <div className="grid grid-cols-1 gap-0.5">
       <CopyableIdLine
         label={t("Organisation ID", "Organisations-ID")}
         copyLabel={t("Copy organisation ID", "Organisations-ID kopieren")}
