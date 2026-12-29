@@ -6,7 +6,8 @@ the same key, and a file in `data_rights` those its run had when it was kept:
 * `<system>:<area>`: read under a login everybody shares;
 * `<system>:?`: such a read whose area nobody can tell;
 * `<system>:member:<member id>`: read on that member's own login, so only they
-  are known to be allowed to see it.
+  are known to be allowed to see it; and nobody while an administrator blocks the
+  system (`closed_entries`).
 
 * `oc8/outside:words` (`OUTSIDE_WORDS`): it holds what somebody outside the
   organisation wrote. That limits nobody inside; only another one outside, whom
@@ -245,6 +246,20 @@ def system_in(entry: str) -> str:
     """The system an entry is of (`system_key`)."""
     own = member_of(entry)
     return entry.removesuffix(f":member:{own}") if own is not None else area_of(entry)[0]
+
+
+async def closed_entries(
+    db: AsyncSession, tenant_id: uuid.UUID, entries: Collection[str]
+) -> frozenset[str]:
+    """Those read on some member's own login in a system an administrator blocked since: they
+    are shown and told to nobody, not even to that member, while the block lasts. What was
+    read on a login of the organisation is none of them (`connections.blocked`)."""
+    # Deferred: the connections package imports this one.
+    from oc8.connections.blocked import blocked_among
+
+    system_of_entry = {one: system_in(one) for one in entries if member_of(one) is not None}
+    closed = await blocked_among(db, tenant_id, set(system_of_entry.values()))
+    return frozenset(entry for entry, system in system_of_entry.items() if system in closed)
 
 
 async def note_areas(
@@ -824,8 +839,8 @@ async def _runs_told_in_chat(
     db: AsyncSession, run: m.AgentRun, session_id: uuid.UUID
 ) -> set[uuid.UUID | None]:
     """The runs behind the chat's messages, and those pinned to a turn of it.
-    Not those withheld from the model as somebody else than the chat's member
-    wrote the turn `run` answers and may not see them (`chat.told`)."""
+    Not those withheld from the model as whoever wrote the turn `run` answers
+    may not see them, or not now (`chat.told`)."""
     from oc8.chat.told import turn_writer
     from oc8.data_rights.results import hidden_among
 
@@ -841,8 +856,7 @@ async def _runs_told_in_chat(
     session = await db.get(m.ChatSession, session_id)
     if session is not None:
         writer = await turn_writer(db, run.context or {}, session=session)
-        if writer != session.member_id:
-            found -= await hidden_among(db, found, member_id=writer)
+        found -= await hidden_among(db, found, member_id=writer)
     return found
 
 
@@ -943,6 +957,7 @@ class _Look:
     tenant_id: uuid.UUID | None = None
     departments: frozenset[uuid.UUID] = frozenset()
     systems: Mapping[str, list[m.McpConnection]] = field(default_factory=dict)
+    closed: frozenset[str] = frozenset()
 
 
 async def _look(
@@ -961,10 +976,11 @@ async def _look(
     systems: dict[str, list[m.McpConnection]] = {}
     released: dict[str, Released] = {}
     seen: set[str] = set()
+    closed = await closed_entries(db, member.tenant_id, entries)
     for entry in set(entries):
         owner = member_of(entry)
         if owner is not None:
-            if owner == member.id:
+            if owner == member.id and entry not in closed:
                 seen.add(entry)
             continue
         if departments is None:
@@ -981,7 +997,7 @@ async def _look(
         names = [conn.name for conn in systems.get(system, [])]
         if any(name in released and released[name].covers(areas) for name in names):
             seen.add(entry)
-    return _Look(outside | seen, member.tenant_id, departments or frozenset(), systems)
+    return _Look(outside | seen, member.tenant_id, departments or frozenset(), systems, closed)
 
 
 @dataclass(frozen=True)
@@ -994,6 +1010,8 @@ class Sight:
 
     seen: frozenset[str]
     through: Mapping[uuid.UUID, frozenset[str]]
+    #: What nobody sees just now, also not whoever it was read for (`closed_entries`).
+    closed: frozenset[str] = frozenset()
 
     def shows(
         self, entries: Collection[str], readers: Collection[str], *, of: uuid.UUID | None = None
@@ -1079,13 +1097,14 @@ async def sight(
             if len(named[conn.name]) == 1:
                 unseen.setdefault(conn.name, set()).add(entry)
     if not unseen or not look.departments or look.tenant_id is None:
-        return Sight(look.seen, {})
+        return Sight(look.seen, {}, look.closed)
     through: dict[uuid.UUID, set[str]] = {}
     for agent_id, name in await agents_released_in_full(
         db, tenant_id=look.tenant_id, department_ids=look.departments, tool_keys=unseen
     ):
         through.setdefault(agent_id, set()).update(unseen[name])
-    return Sight(look.seen, {agent_id: frozenset(added) for agent_id, added in through.items()})
+    by_agent = {agent_id: frozenset(added) for agent_id, added in through.items()}
+    return Sight(look.seen, by_agent, look.closed)
 
 
 async def systems_in_use(

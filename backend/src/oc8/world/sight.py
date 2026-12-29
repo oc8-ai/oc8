@@ -57,7 +57,14 @@ from oc8.data_rights.releases import (
     shared_names,
     team_departments,
 )
-from oc8.data_rights.touched import COLLEAGUES, OUTSIDE_WORDS, UNPLACED, system_key, systems_in_use
+from oc8.data_rights.touched import (
+    COLLEAGUES,
+    OUTSIDE_WORDS,
+    UNPLACED,
+    system_in,
+    system_key,
+    systems_in_use,
+)
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
@@ -347,8 +354,13 @@ async def world_sight(
 
     `own_login`: whether this question may use the person's own login. Yes where they
     ask themselves; for a run what `asker_with_own_login` says of it. `through_oscar`:
-    whether a run's question may be for what is their own (`own.whose`)."""
+    whether a run's question may be for what is their own (`own.whose`).
+
+    A system an administrator blocked (`connections.blocked`) is none of Oscar's: he has no
+    record of it and nothing marked with it. Whoever else asks has them as before, but for
+    what was read there on a person's own login."""
     from oc8.authz.scope import scope_for_member
+    from oc8.connections.blocked import blocked_among
 
     tenant_id = await _tenant(db)
     await _plain_plans(db)
@@ -378,11 +390,18 @@ async def world_sight(
     places: dict[uuid.UUID, tuple[str, str]] = {}
     names: dict[uuid.UUID, str] = {}
     live: list[_System] = []
-    for source, conn in rows.tuples().all():
+    systems, sources = await systems_in_use(db, tenant_id), rows.tuples().all()
+    closed = await blocked_among(
+        db, tenant_id, {*systems, *(source.system_key for source, _ in sources)}
+    )
+    not_oscars = closed if agent is not None and agent.is_tenant_assistant else frozenset()
+    for source, conn in sources:
         places[source.id], names[source.id] = (source.system_key, source.target), conn.name
+        if source.system_key in not_oscars:
+            continue
         if (system := await _live(db, source, conn)) is not None:
             live.append(system)
-    releases = _Releases(db, tenant_id, await systems_in_use(db, tenant_id), live)
+    releases = _Releases(db, tenant_id, systems, live)
     granted = await _granted(releases, asker, member, agent, department)
     entries: dict[uuid.UUID, frozenset[str]] = {}
     shown: dict[uuid.UUID, frozenset[str]] = {}
@@ -406,11 +425,11 @@ async def world_sight(
             if decl.open_when is not None:
                 can_be_open |= decl.kinds
     inside = member is not None or asker.kind == "automatic"
-    marks = set(granted.opened.marks)
+    marks = {mark for mark in granted.opened.marks if system_in(mark) not in not_oscars}
     if inside:
         marks |= {OUTSIDE_WORDS, COLLEAGUES}
     if member is not None and granted.themselves and own_login:
-        marks |= {f"{key}:member:{member.id}" for key in releases.systems}
+        marks |= {f"{key}:member:{member.id}" for key in releases.systems.keys() - closed}
     themselves = agent is None or agent.is_tenant_assistant
     if member is not None and themselves:
         # Of no system, so always.

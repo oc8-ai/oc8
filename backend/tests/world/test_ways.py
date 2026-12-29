@@ -355,15 +355,17 @@ async def test_oscar_asks_on_the_persons_own_login_without_a_department(chart: C
     from oc8.capas.discovery import find_plugin
     from oc8.connections.blocked import set_blocked_systems
 
-    firm = await chart.ref("Solar21")
+    await chart.on("desk")
+    firm = await chart.ref("Solar21", system="desk")
     await _holds(chart, firm)
-    anna = await chart.person("anna", *ALL_ODOO)
+    anna = await chart.person("anna", desk=True)
     login = await chart.acme.credential(owner=anna, username="anna")
+    await chart.acme.change(m.Credential, login, credential_type="desk_login")
     oscar = await _agent(chart, is_tenant_assistant=True)
-    found = find_plugin("odoo_mcp")
+    found = find_plugin("desk_mcp")
     assert found is not None and found.manifest is not None
     async with chart.acme.app_session(chart.acme.tenant) as db:
-        capa = (await db.scalars(select(m.Capa).where(m.Capa.name == "odoo_mcp"))).one()
+        capa = (await db.scalars(select(m.Capa).where(m.Capa.name == "desk_mcp"))).one()
         version = m.CapaVersion(
             tenant_id=capa.tenant_id,
             capa_id=capa.id,
@@ -375,7 +377,7 @@ async def test_oscar_asks_on_the_persons_own_login_without_a_department(chart: C
         db.add(version)
         await db.flush()
         capa.current_version_id = version.id
-    own = DirectAccessView(anna, own={"odoo": ToolPolicy(enabled=True, read=True)})
+    own = DirectAccessView(anna, own={"desk": ToolPolicy(enabled=True, read=True)})
     assert await _offered(chart, anna, firm, oscar, grant=own) == EVERY
     chart.bridge.calls.clear()
     assert await _names(chart, anna, firm, agent=oscar, grant=own) == ["S1"]
@@ -391,8 +393,8 @@ async def test_oscar_asks_on_the_persons_own_login_without_a_department(chart: C
             m.Organization(id=chart.acme.tenant, slug=slug, name="A", tier="standard", region="eu")
         )
         await db.flush()
-        await set_blocked_systems(db, tenant_id=chart.acme.tenant, tool_keys=["odoo"])
-    assert await _offered(chart, anna, firm, oscar, grant=own) == []
+        await set_blocked_systems(db, tenant_id=chart.acme.tenant, tool_keys=["desk"])
+    assert await _offered(chart, anna, firm, oscar, grant=own) is None
     assert await _names(chart, anna, firm, agent=oscar, grant=own) is None
     assert not chart.bridge.calls
 
