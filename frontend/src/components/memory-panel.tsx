@@ -28,6 +28,8 @@ export interface MemoryItem {
   sourceRunId?: string | null;
   archived?: boolean;
   edited?: boolean;
+  /** Its text is kept back while an administrator blocks the system it is from. */
+  hidden?: string | null;
 }
 
 export interface MemoryPanelProps {
@@ -256,13 +258,20 @@ function MemoryRow({
               aria-label={t("Memory", "Erinnerung")}
               className="w-full rounded-md border border-border bg-background/30 p-2 text-sm text-foreground"
             />
+          ) : r.hidden ? (
+            <p className="italic text-muted-foreground">
+              {t(
+                "Hidden: this note is from a system your administrators have blocked for personal logins. It comes back when the block ends.",
+                "Ausgeblendet: Diese Notiz stammt aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Sie ist wieder da, wenn die Sperre endet.",
+              )}
+            </p>
           ) : (
             <p className="whitespace-pre-wrap text-foreground/90">{r.content}</p>
           )}
         </div>
         {mayManage && !editing && (
           <div className="flex shrink-0 items-center gap-0.5">
-            {kind === "proposal" && onAccept && (
+            {kind === "proposal" && onAccept && !r.hidden && (
               <button
                 type="button"
                 onClick={() => onAccept(r.id)}
@@ -284,7 +293,7 @@ function MemoryRow({
                 {t("Discard", "Verwerfen")}
               </button>
             )}
-            {kind === "archived" && onRestore && (
+            {kind === "archived" && onRestore && !r.hidden && (
               <button
                 type="button"
                 onClick={() => onRestore(r.id)}
@@ -295,7 +304,7 @@ function MemoryRow({
                 {t("Restore", "Wiederherstellen")}
               </button>
             )}
-            {onEdit && kind !== "archived" && (
+            {onEdit && kind !== "archived" && !r.hidden && (
               <button
                 type="button"
                 onClick={() => {

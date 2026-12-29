@@ -3115,6 +3115,9 @@ class CopilotNoteDTO(CamelModel):
     origin: str = "agent"
     #: Retired: recalled by no run, restorable (`POST .../restore`).
     archived: bool = False
+    #: Why its text is kept back (`content` is empty then). "blocked": it is from a system an
+    #: administrator has blocked for people's own logins since. It can still be deleted.
+    hidden: str | None = None
 
 
 class RunInputDTO(CamelModel):

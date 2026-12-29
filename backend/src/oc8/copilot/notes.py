@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +76,19 @@ async def list_notes(
         stmt = stmt.where(m.MemoryRecord.status != "rejected")
     rows = await db.execute(stmt)
     return list(rows.scalars())
+
+
+async def hidden_notes(
+    db: AsyncSession, tenant_id: uuid.UUID, notes: Collection[m.MemoryRecord]
+) -> frozenset[uuid.UUID]:
+    """Those that hold what was read on a person's own login from a system an administrator
+    has blocked since: until the block ends their text is shown to nobody, not even to that
+    person (`data_rights.touched.closed_entries`)."""
+    from oc8.data_rights.touched import closed_entries, entries_of
+
+    holds = {note.id: entries_of(note.record_metadata) for note in notes}
+    closed = await closed_entries(db, tenant_id, frozenset().union(*holds.values()))
+    return frozenset(note_id for note_id, entries in holds.items() if entries & closed)
 
 
 async def member_note(

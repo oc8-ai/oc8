@@ -286,3 +286,38 @@ describe("LearningSetting (organisation)", () => {
     expect(toggle).toBeDisabled();
   });
 });
+
+describe("a note from a blocked system", () => {
+  it("says why its text is hidden, and leaves only throwing it away", () => {
+    const kept = { content: "", createdAt: "2026-12-10T10:00:00Z", hidden: "blocked" };
+    const spies = { edit: vi.fn(), del: vi.fn(), reject: vi.fn() };
+    render(
+      <MemoryPanel
+        bare
+        records={[
+          { ...kept, id: "live" },
+          { ...kept, id: "proposed", status: "pending" },
+          { ...kept, id: "old", archived: true },
+        ]}
+        isLoading={false}
+        mayManage
+        onDelete={spies.del}
+        onEdit={spies.edit}
+        onRestore={vi.fn()}
+        onAccept={vi.fn()}
+        onReject={spies.reject}
+        busyId={null}
+        emptyLabel=""
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Archiviert/ }));
+    expect(screen.getAllByText(/^Ausgeblendet: .* gesperrt/)).toHaveLength(3);
+    for (const name of ["Bearbeiten", "Übernehmen", "Wiederherstellen"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    screen.getAllByRole("button", { name: "Löschen" }).forEach((b) => fireEvent.click(b));
+    expect(spies.del.mock.calls).toEqual([["live"], ["old"]]);
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+    expect(spies.reject).toHaveBeenCalledWith("proposed");
+  });
+});

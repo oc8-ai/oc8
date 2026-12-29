@@ -7,6 +7,7 @@ proposal API lives next door in `copilot.py`.)"""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -293,7 +294,20 @@ async def list_notes(db: DbSession, actor: Actor) -> list[CopilotNoteDTO]:
     rows = await nt.list_notes(
         db, tenant_id=tenant, member_id=actor.member.id, assistant_id=assistant.id
     )
-    return [_note_dto(n) for n in rows]
+    return await _note_dtos(db, actor, rows)
+
+
+async def _note_dtos(
+    db: DbSession, actor: HumanActor, notes: Collection[m.MemoryRecord]
+) -> list[CopilotNoteDTO]:
+    """The caller's own notes, as the page shows them."""
+    hidden = await nt.hidden_notes(db, actor.principal.tenant_id, notes)
+    return [
+        _note_dto(note).model_copy(update={"content": "", "hidden": "blocked"})
+        if note.id in hidden
+        else _note_dto(note)
+        for note in notes
+    ]
 
 
 def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
@@ -308,10 +322,11 @@ def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
 
 
 async def _my_note(
-    db: DbSession, actor: HumanActor, note_id: uuid.UUID
+    db: DbSession, actor: HumanActor, note_id: uuid.UUID, *, unread: bool = False
 ) -> tuple[m.Agent, m.MemoryRecord]:
     """Oscar and the caller's own note `note_id`; another member's note
-    is 404, like a missing one."""
+    is 404, like a missing one. One whose text is hidden from them is 409,
+    unless what they do needs no reading (`unread`)."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
     note = await nt.member_note(
@@ -323,6 +338,12 @@ async def _my_note(
     )
     if note is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    if not unread and await nt.hidden_notes(db, actor.principal.tenant_id, [note]):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This note is from a system your administrators have blocked for personal logins. "
+            "Until the block ends you can only delete it.",
+        )
     return assistant, note
 
 
@@ -336,7 +357,7 @@ async def update_note(
         await lp.edit_record(
             db, agent=assistant, record=note, content=body.content, member_id=actor.member.id
         )
-    dto = _note_dto(note)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -348,7 +369,7 @@ async def restore_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copil
     _assistant, note = await _my_note(db, actor, note_id)
     with domain_errors():
         await lp.restore_record(db, note)
-    dto = _note_dto(note)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -359,7 +380,7 @@ async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
     _assistant, note = await _my_note(db, actor, note_id)
     with domain_errors():
         await lp.accept_proposal(db, note, member_id=actor.member.id)
-    dto = _note_dto(note)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -367,10 +388,10 @@ async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
 @router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
 async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
     """Reject a lesson Oscar proposed to the caller: kept, never used."""
-    _assistant, note = await _my_note(db, actor, note_id)
+    _assistant, note = await _my_note(db, actor, note_id, unread=True)
     with domain_errors():
         await lp.reject_proposal(db, note)
-    dto = _note_dto(note)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 

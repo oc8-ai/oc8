@@ -61,6 +61,9 @@ export interface CopilotNoteDTO {
   origin?: string;
   /** Retired: recalled by no run, restorable. */
   archived?: boolean;
+  /** Why its text is kept back (`content` is empty then): "blocked", it is
+   *  from a system the administrators have blocked for personal logins. */
+  hidden?: string | null;
 }
 
 export const copilotKeys = {
