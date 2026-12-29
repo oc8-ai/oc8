@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -452,3 +453,24 @@ async def test_an_exec_without_a_timeout_gets_the_default_one() -> None:
         )
     assert res.status_code == 200
     assert seen == [get_settings().sandbox_exec_default_timeout_s]
+
+
+def test_a_session_root_that_is_not_mounted_is_said_at_the_start(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def start(root: Path) -> str:
+        caplog.clear()
+        create_provisioner_app(
+            token="provisioner-token",
+            driver=FakeDriver(),
+            policy=ProvisionerPolicy(
+                allowed_images={"oc8-runtime:1"},
+                agent_network="oc8_agents",
+                session_root=str(root),
+                platform_mounts={},
+            ),
+        )
+        return caplog.text
+
+    assert start(tmp_path) == ""
+    assert "at the same path as on the host" in start(tmp_path / "missing")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import posixpath
 from base64 import b64decode, b64encode
@@ -34,6 +35,8 @@ from oc8.sandbox.types import ArchiveTooLarge, SandboxError, SandboxHandle, Sand
 
 from .policy import ProvisionerPolicy
 from .store import ProvisionerStore
+
+logger = logging.getLogger(__name__)
 
 #: Room a seeded provision request may take beyond the seed itself: the JSON
 #: spec part and the multipart framing.
@@ -122,6 +125,15 @@ def create_provisioner_app(
         if archive_max_bytes is not None
         else get_settings().sandbox_archive_max_bytes
     )
+    root = active_policy.session_root
+    if not (os.path.isdir(root) and os.access(root, os.R_OK | os.X_OK)):
+        # Not fatal: only a runtime that mounts a run's folder needs it.
+        logger.error(
+            "the session root %s is not there or can not be read here: every sandbox that "
+            "mounts a run's folder will be refused. Mount it into this service, read-only, "
+            "at the same path as on the host",
+            root,
+        )
     store = ProvisionerStore()
     owner = hashlib.sha256(selected_token.encode("utf-8")).hexdigest()
     app = FastAPI(title="OC8 Runtime Provisioner", docs_url=None, redoc_url=None)

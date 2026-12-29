@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -108,27 +107,6 @@ def test_a_mount_belongs_to_the_run_the_sandbox_is_for(tmp_path: Path) -> None:
     ):
         with pytest.raises(SandboxError, match="mount"):
             _asks(tmp_path, source, run=run)
-
-
-@pytest.mark.parametrize("swapped", ["", "agent", "agent/CLAUDE.md"])
-def test_a_mount_leads_through_no_link(tmp_path: Path, swapped: str) -> None:
-    """A container of an earlier leg that still runs can put one there, and Docker would
-    follow it on the host. Not even to a folder below the session root."""
-    session = _folder_of_a_run(tmp_path)
-    theirs = _folder_of_a_run(tmp_path, OTHER)
-    ours = session / swapped
-    ours.rename(tmp_path / "away")
-    ours.symlink_to(theirs / swapped)
-    with pytest.raises(SandboxError, match="link"):
-        _asks(tmp_path, f"sessions/an-agent/{RUN}/agent/CLAUDE.md")
-
-
-def test_a_mount_that_is_not_there_or_is_a_pipe_is_refused(tmp_path: Path) -> None:
-    session = _folder_of_a_run(tmp_path)
-    os.mkfifo(session / "pipe")
-    for name in ("claude-home", "pipe"):
-        with pytest.raises(SandboxError, match="mount"):
-            _asks(tmp_path, f"sessions/an-agent/{RUN}/{name}")
 
 
 def test_default_policy_allows_the_three_cli_runtime_images_on_the_agent_network() -> None:

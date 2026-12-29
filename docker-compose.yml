@@ -360,9 +360,10 @@ services:
       <<: *backend-env
     volumes:
       - ${OC8_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
-      # Read-only: the provisioner only needs to validate that a caller-supplied
-      # mount falls inside this root (see ProvisionerPolicy._validate_mount);
-      # it never itself writes here.
+      # Read-only, and at the same path as on the host: before a run's folder
+      # is mounted, the provisioner looks whether the way there leads through a
+      # link (oc8.sandbox.mounts.require_real). Without this mount it refuses
+      # every sandbox that mounts one. It never itself writes here.
       - ${OC8_RUNTIME_SESSION_ROOT:-/var/lib/oc8/sessions}:${OC8_RUNTIME_SESSION_ROOT:-/var/lib/oc8/sessions}:ro
     command:
       - uvicorn

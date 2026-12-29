@@ -10,6 +10,8 @@ import asyncio
 import concurrent.futures
 import contextvars
 import io
+import logging
+import os
 import posixpath
 import tarfile
 import tempfile
@@ -33,6 +35,7 @@ from oc8.sandbox.linger import (
     relative_archive,
     tar_succeeded,
 )
+from oc8.sandbox.mounts import below, require_real
 from oc8.sandbox.scratch import validate_scratch
 from oc8.sandbox.types import (
     ArchiveTooLarge,
@@ -42,6 +45,8 @@ from oc8.sandbox.types import (
     SandboxSpec,
     ScratchDir,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Every container/label filter that acts on "ours" must match on both of
 #: these -- see oc8.sandbox.reaper. NAMESPACE_LABEL is deliberately NOT part
@@ -312,6 +317,37 @@ def _force_remove(container: Container) -> None:
         pass
 
 
+def _writes(container: Container) -> set[str]:
+    """The host folders a container has mounted writable. Both ways the daemon tells it: as
+    it was asked for, and as it resolved it."""
+    found = {
+        mount["Source"]
+        for mount in container.attrs.get("Mounts") or []
+        if mount.get("Type") == "bind" and mount.get("RW")
+    }
+    for bind in (container.attrs.get("HostConfig") or {}).get("Binds") or []:
+        source, _, mode = bind.split(":", 2) if bind.count(":") > 1 else (*bind.split(":"), "")
+        if "ro" not in mode.split(","):
+            found.add(source)
+    return {path for path in found if path.startswith("/")}
+
+
+def _gone(container: Container) -> bool:
+    """Remove a container and say whether it is away. Somebody else may be at it too."""
+    for _ in range(20):
+        try:
+            container.remove(force=True, v=True)
+        except NotFound:
+            return True
+        except docker.errors.APIError as exc:
+            if exc.response is None or exc.response.status_code != 409:
+                return False
+            time.sleep(0.5)
+        else:
+            return True
+    return False
+
+
 class DockerSandboxDriver:
     def __init__(self, client: docker.DockerClient | None = None) -> None:  # type: ignore[name-defined]
         self._client = client or docker.from_env()  # type: ignore[attr-defined]
@@ -319,6 +355,40 @@ class DockerSandboxDriver:
         # scratch dir asks; then remembered so later provisions do not pay a
         # refused create each.
         self._scratch_quota: bool | None = None
+
+    def _remove_leftovers(self, spec: SandboxSpec) -> None:
+        """A run has one container at a time that writes its folder: one leg follows the
+        other. If a worker died, that of the leg before may still run, and could change what
+        is mounted now. Everything else of the run stays: a sandbox without mounts, one
+        that only reads, one that writes elsewhere."""
+        # Deferred: oc8.sandbox.reaper imports this module.
+        from oc8.sandbox.reaper import RUN_LABEL, _ours_namespace
+
+        run = spec.labels.get(RUN_LABEL)
+        if not run or not spec.mounts:
+            return
+        root = get_settings().runtime_session_root
+
+        def place(path: str) -> str:
+            # Below the session root by its words: a link in there may be the leftover's.
+            inner = below(path, root)
+            return os.path.realpath(path if inner is None else root) + f"/{inner or ''}"
+
+        sources = [place(mount.host_path).rstrip("/") + "/" for mount in spec.mounts]
+        found = self._client.containers.list(
+            filters={"label": ["oc8.sandbox=1", f"{RUN_LABEL}={run}"]}, ignore_removed=True
+        )
+        for container in found:
+            written = _writes(container)
+            if not _ours_namespace(container) or not any(
+                source.startswith(place(folder).rstrip("/") + "/")
+                for folder in written
+                for source in sources
+            ):
+                continue
+            logger.warning("run %s: removing %s, left over from before", run, container.name)
+            if not _gone(container):
+                raise SandboxError("provision failed: a container of an earlier leg still runs")
 
     def _start(self, spec: SandboxSpec, run_kwargs: dict[str, object]) -> Container:
         """Create and start the container.
@@ -410,8 +480,14 @@ class DockerSandboxDriver:
             except docker.errors.DockerException as exc:
                 raise SandboxError(f"provision failed: {exc}") from exc
             if spec.mounts:
+                try:
+                    self._remove_leftovers(spec)
+                except docker.errors.DockerException as exc:
+                    raise SandboxError(f"provision failed: {exc}") from exc
+                # Only now: nothing is left that could swap a folder after the look.
+                require_real(spec.mounts, session_root=get_settings().runtime_session_root)
                 # Deliberately unvalidated here: the driver has no idea what root is
-                # legitimate for a given caller. `sandbox.mounts.validate_mounts`
+                # legitimate for a given caller beyond that. `sandbox.mounts.validate_mounts`
                 # is the gate, and every caller must pass through it.
                 run_kwargs["volumes"] = {
                     m.host_path: {"bind": m.container_path, "mode": "ro" if m.readonly else "rw"}

@@ -6,23 +6,13 @@ only this module decides which image, mount and network reaches Docker.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from oc8.sandbox.mounts import below
 from oc8.sandbox.reaper import RUN_LABEL
 from oc8.sandbox.scratch import validate_scratch
-from oc8.sandbox.shared_files import NotPlainError, open_file, open_folder
 from oc8.sandbox.types import BindMount, SandboxError, SandboxSpec
-
-
-def _below(path: str, root: str) -> str | None:
-    """`path` as it leads on from `root`, or None if it does not. By its words: a link on
-    the way is what `_validate_mount` looks for, so none is resolved here."""
-    for at in {root, os.path.realpath(root)}:
-        if path.startswith(at.rstrip("/") + "/"):
-            return path[len(at.rstrip("/")) + 1 :]
-    return None
 
 
 def _memory_bytes(value: str) -> int:
@@ -87,7 +77,7 @@ class ProvisionerPolicy:
             raise SandboxError("scratch size exceeds policy")
 
     def _validate_mount(self, mount: BindMount, *, run: str | None) -> None:
-        inner = _below(mount.host_path, self.session_root)
+        inner = below(mount.host_path, self.session_root)
         if inner is not None:
             # Inside the session root a run gets what is its own, read-only
             # included. The boundary that matters here is the per-run,
@@ -99,29 +89,14 @@ class ProvisionerPolicy:
             # `platform_mounts`, which is a static startup-time registry with
             # no per-request entries.
             #
-            # The path alone does not say whose it is: a container still alive
-            # from an earlier leg can put a link where one of its folders was,
-            # and Docker resolves it on the host. So the way there is walked
-            # without following any.
-            if not run or run not in inner.split("/"):
+            # The path alone does not say where it leads: a container still
+            # alive from an earlier leg can put a link where one of its folders
+            # was. The driver removes such a container first and looks then
+            # (`DockerSandboxDriver.provision`).
+            if not run or run not in inner.split("/") or ".." in inner.split("/"):
                 raise SandboxError("mount is not a folder of the run the sandbox is for")
-            self._must_be_real(inner)
             return
 
         expected_target = self.platform_mounts.get(str(Path(mount.host_path).resolve()))
         if expected_target != mount.container_path or not mount.readonly:
             raise SandboxError("mount is not allowed")
-
-    def _must_be_real(self, inner: str) -> None:
-        """`inner` below the session root is a folder or a regular file, reached and made
-        without a link. Raises otherwise, and also if it does not exist: Docker would make
-        it, as root."""
-        root = os.path.realpath(self.session_root)
-        try:
-            try:
-                fd = open_folder(root, inner)
-            except NotPlainError:
-                fd = open_file(root, inner)
-        except (OSError, SandboxError) as exc:
-            raise SandboxError("mount is a link, or is not there") from exc
-        os.close(fd)
