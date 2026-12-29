@@ -544,6 +544,54 @@ async def test_a_turn_that_quotes_a_chat_with_oscar_stays_her_own(
         assert r.json()["contentHidden"] is not sees, who
 
 
+async def _writes_in_another_chat(
+    office: Office, *, recorded: bool, member: uuid.UUID | None = None
+) -> OscarChat:
+    """Her responsibility, whose next step a run of another chat wrote, deleted since;
+    with `member` that chat is theirs, and is still there."""
+    oscar, other = await OscarChat(office).open(), await OscarChat(office).open()
+    async with office.world.app_session(office.world.tenant) as db:
+        for run in await db.scalars(
+            select(m.AgentRun).where(m.AgentRun.id.in_([oscar.run, other.run]))
+        ):
+            run.says_private_words = True
+        duty = await db.get_one(m.Responsibility, oscar.duty)
+        duty.next_step, duty.next_step_run_id = SECRET, other.run if recorded else None
+        chat = await db.get_one(m.ChatSession, other.id)
+        if member is not None:
+            chat.member_id = member
+        else:
+            await db.delete(chat)
+    return oscar
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_she_may_read_a_note_of_what_he_wrote_in_a_chat_she_deleted(
+    office: Office, recorded: bool
+) -> None:
+    oscar = await _writes_in_another_chat(office, recorded=recorded)
+    chat = await Chat(office).open()
+    office.run_id = await chat.turn(
+        office.anna, "Write to them", context_refs=[oscar.pin("responsibility")]
+    )
+    owned = [e for e in await office.areas(office.run_id) if e.startswith("oc8/oscar:member:")]
+    assert owned == [f"oc8/oscar:member:{office.anna}"]
+    await office.tool(office.run_id, "memory_write", content=SECRET, tier="agent")
+    assert SECRET in await office.recalled(person(office.anna))
+    assert SECRET not in await office.recalled(person(office.cleo))
+
+
+async def test_what_another_persons_run_wrote_into_it_stays_theirs_too(office: Office) -> None:
+    oscar = await _writes_in_another_chat(office, recorded=True, member=office.cleo)
+    chat = await Chat(office).open()
+    run_id = await chat.turn(
+        office.anna, "Write to them", context_refs=[oscar.pin("responsibility")]
+    )
+    assert {f"oc8/oscar:member:{who}" for who in (office.anna, office.cleo)} <= set(
+        await office.areas(run_id)
+    )
+
+
 async def test_what_such_a_turn_leaves_stays_hers_too(office: Office) -> None:
     oscar = await OscarChat(office).open()
     chat = await Chat(office).open()

@@ -289,6 +289,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
             tasks = await oscar_task_members(db, [card.task_id])
             owners.add(tasks.get(card.task_id))
 
+    of_duties: set[uuid.UUID] = set()
     for duty in await db.scalars(
         select(m.Responsibility).where(
             m.Responsibility.id.in_(pins.get("responsibility", ())),
@@ -298,7 +299,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         owners.add(duty.member_id)
         planned = uuid_or_none(follow_up.get("trigger_id")) if duty.id == served else None
         told = await told_by_responsibility(db, duty, follow_up=planned)
-        pinned.runs |= told.runs
+        of_duties |= told.runs
         pinned.entries |= told.entries
     if sessions := pins.get("chat_session"):
         behind = await runs_behind(
@@ -308,6 +309,11 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     if private or await private_chats(db, chats):
         pinned.entries.add(PRIVATE_WORDS)
     owners |= set((await oscar_run_members(db, pinned.runs)).values())
+    # What these wrote is of the member it was written for, added above, also when its
+    # chat was deleted since and the run is nobody's by now. Never less than whose it is.
+    wrote = await oscar_run_members(db, of_duties)
+    owners |= {member for member in wrote.values() if member is not None}
+    pinned.runs |= of_duties
     owners |= set((await oscar_session_members(db, chats)).values())
     if run.agent_id not in oscar:
         pinned.entries |= _of_members(owners)
