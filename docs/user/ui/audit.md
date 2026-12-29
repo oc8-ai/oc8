@@ -88,6 +88,16 @@ All of them name the chat's agent, so the rule for personal agents applies:
 for a personal agent's chat, content such as a rating's `note` or a search
 query is shown only to the person it belongs to.
 
+## Messenger links
+
+| Action | Written when | Holds |
+|--------|--------------|-------|
+| `channel.linked` | A member linked a messenger account | channel, member |
+| `channel.link_taken_over` | A link ended because somebody else linked the account | channel, the member who lost the link; the actor is who has it now |
+| `channel.link_ended` | A link was removed, was replaced by the same person's new one, or its member was removed | channel, member, the reason |
+
+None of them holds the messenger account itself.
+
 ## Where work goes next
 
 | Goal | Next |

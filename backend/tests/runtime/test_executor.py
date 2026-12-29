@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy import text as sql_text
 
 from oc8 import models as m
@@ -832,6 +832,9 @@ class _RecordingChannels:
             self.observed_states.append(run.state if run is not None else None)
         return {self._channel: self}
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification=self._max_classification)
 
@@ -855,11 +858,32 @@ async def _make_chat_run(
         agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="Dev")
         s.add(agent)
         await s.flush()
-        session = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=uuid.uuid4())
+        member = m.OrgMember(
+            tenant_id=tenant, subject=f"person-{uuid.uuid4()}", subject_uuid=uuid.uuid4()
+        )
+        s.add(member)
+        await s.flush()
+        session = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=member.id)
         s.add(session)
         await s.flush()
         session_id = session.id
         context: dict[str, Any] = {"task": "hi", "chat_session_id": str(session_id)}
+        if chat_channel is not None and chat_channel_external_id is not None:
+            # One account, one live link: an earlier test's is over.
+            await s.execute(
+                update(m.ApprovalChannelBinding)
+                .where(m.ApprovalChannelBinding.external_id == chat_channel_external_id)
+                .values(revoked_at=_now())
+            )
+            s.add(
+                m.ApprovalChannelBinding(
+                    tenant_id=tenant,
+                    channel=chat_channel,
+                    user_id=member.subject_uuid,
+                    member_id=member.id,
+                    external_id=chat_channel_external_id,
+                )
+            )
         if chat_channel is not None:
             context["chat_channel"] = chat_channel
         if chat_channel_external_id is not None:
@@ -946,10 +970,8 @@ async def test_a_terminal_chat_runs_reply_is_withheld_on_a_channel_left_at_the_d
     not just a real answer's content but the whole reason this hook exists:
     a run's output is exactly the kind of material an approval's `detail`
     already gets held back for at this ceiling."""
-    from oc8.channels.dispatch import _CONTENT_WITHHELD
-
     tenant = uuid.UUID(str(ACME_TENANT_ID))
-    run_id, _session_id = await _make_chat_run(
+    run_id, session_id = await _make_chat_run(
         app_session, tenant, chat_channel="telegram", chat_channel_external_id="555"
     )
     fake = _RecordingChannels(app_session, tenant, run_id, max_classification="public")
@@ -970,7 +992,9 @@ async def test_a_terminal_chat_runs_reply_is_withheld_on_a_channel_left_at_the_d
         runtime=_FnRuntime(fake_runner),
     )
 
-    assert fake.said == [("555", _CONTENT_WITHHELD)]
+    [(account, text)] = fake.said
+    assert account == "555" and "offen" not in text
+    assert text.endswith(f"/oscar?session={session_id}")
 
 
 async def test_a_telegram_send_failure_does_not_fail_the_run(

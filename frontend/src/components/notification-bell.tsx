@@ -58,6 +58,8 @@ const KIND_ICON = {
   "directory.changed_over": BookUser,
   // Says only that something is new: links to the watch in the company overview.
   "world.watch": Eye,
+  // Somebody else linked the messenger account: links to the profile.
+  "messenger.link_ended": Unplug,
 } as const;
 
 function relativeTime(iso: string, t: ReturnType<typeof useT>): string {

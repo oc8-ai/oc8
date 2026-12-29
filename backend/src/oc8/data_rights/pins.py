@@ -11,15 +11,17 @@ other of that agent."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import Text, and_, cast, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 
 OSCAR_SYSTEM: Final = "oc8/oscar"
@@ -106,8 +108,87 @@ async def handed_on_in_chat(
     return set(entries) - _of_members(member for member in own.values() if member is not None)
 
 
+async def told_by_responsibility(
+    db: AsyncSession, duty: m.Responsibility, *, follow_up: uuid.UUID | None = None
+) -> Pinned:
+    """What the words of a responsibility bring, and those of its `follow_up`: the runs
+    that wrote them, each in whichever chat of the member's. Where nobody can tell which
+    run did, or it is gone, every run of theirs with Oscar that may have, and what holds
+    for words of unknown origin. They count as confidential at least where even those
+    runs do not say all: one is gone, or older than the marks of what a run read."""
+    from oc8.data_rights.touched import (
+        CONFIDENTIAL_KNOWLEDGE,
+        OUTSIDE_WORDS,
+        PRIVATE_WORDS,
+        knowledge_there_is,
+    )
+
+    # When each was last written at the latest, by the clock that also dates the runs
+    # (`last_update_at` is by the worker's).
+    wrote = [(duty.created_by_run_id, duty.created_at)]
+    if duty.next_step:
+        wrote.append((duty.next_step_run_id, duty.updated_at))
+    if follow_up is not None:
+        planned = await db.get(m.Trigger, follow_up)
+        # No run rewrites its text; what a person does is theirs.
+        wrote.append(
+            (planned.written_by_run_id, planned.created_at)
+            if planned is not None
+            else (None, duty.updated_at)
+        )
+    named = {run_id for run_id, _ in wrote if run_id is not None}
+    there = set(await db.scalars(select(m.AgentRun.id).where(m.AgentRun.id.in_(named))))
+    told, all_said = Pinned(runs=there), named == there
+    unknown = [until for run_id, until in wrote if run_id not in there]
+    if unknown:
+        may_have, nobodys = await _oscars_runs_for(db, duty, until=max(unknown))
+        told.runs |= may_have
+        told.entries |= {OUTSIDE_WORDS, PRIVATE_WORDS} | await knowledge_there_is(db)
+        all_said = all_said and bool(may_have) and not nobodys
+    # A run that does not say this is from before 0.88.0, and maybe from before a run
+    # noted what it read in a connected system (0.86.0).
+    older = exists().where(
+        one_of(m.AgentRun.id, told.runs), m.AgentRun.says_private_words.is_not(True)
+    )
+    if not all_said or await db.scalar(select(older)):
+        told.entries.add(CONFIDENTIAL_KNOWLEDGE)
+    return told
+
+
+async def _oscars_runs_for(
+    db: AsyncSession, duty: m.Responsibility, *, until: dt.datetime
+) -> tuple[set[uuid.UUID], bool]:
+    """Oscar's runs for the member of `duty`, in any chat, that were at work between when
+    it was made and `until`; and whether there are some that nobody can tell the member
+    of. Those of a chat that was deleted since are nobody's to see, but what they read
+    still counts: they say themselves who wrote the turn."""
+    from oc8.copilot.privacy import oscar_agent_ids
+    from oc8.runtime.person import FOR_MEMBER, ctx_text, is_conversation_of_sql, run_columns
+
+    cols = run_columns()
+    chat, writer = ctx_text(cols, "chat_session_id"), ctx_text(cols, FOR_MEMBER)
+    chats = select(cast(m.ChatSession.id, Text)).where(m.ChatSession.tenant_id == duty.tenant_id)
+    deleted = and_(chat != "", chat.not_in(chats))
+    hers = or_(
+        is_conversation_of_sql(cols, duty.member_id),
+        and_(deleted, writer == str(duty.member_id)),
+    )
+    rows = await db.execute(
+        select(m.AgentRun.id, hers).where(
+            m.AgentRun.tenant_id == duty.tenant_id,
+            m.AgentRun.agent_id.in_(oscar_agent_ids()),
+            m.AgentRun.created_at <= until,
+            m.AgentRun.updated_at >= duty.created_at,
+            or_(hers, and_(deleted, writer == "")),
+        )
+    )
+    found = {run_id: of_her for run_id, of_her in rows.tuples()}
+    return {run_id for run_id, of_her in found.items() if of_her}, not all(found.values())
+
+
 async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
-    """What the manifest of the turn `run` answers quotes."""
+    """What the manifest of the turn `run` answers quotes, and the responsibility whose
+    follow-up it is: the turn's task was written where that was planned."""
     from oc8.copilot.privacy import (
         oscar_agent_ids,
         oscar_run_members,
@@ -120,6 +201,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         private_chats,
     )
     from oc8.data_rights.touched import (
+        CONFIDENTIAL_KNOWLEDGE,
         OUTSIDE_WORDS,
         PRIVATE_WORDS,
         entries_of,
@@ -134,6 +216,18 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     pinned = Pinned(runs=set(pins.get("run", ())))
     if pins_nobody_can_tell(context.get("context_manifest")):
         pinned.entries.add(PRIVATE_WORDS)
+    # Its name, and maybe a summary, are in the task. A restricted one is only a kind
+    # there (`manifest_text`), and what is read of either is noted then.
+    if any(
+        isinstance(entry, Mapping) and entry.get("classification") == "confidential"
+        for entry in context.get("context_manifest") or ()
+    ):
+        pinned.entries.add(CONFIDENTIAL_KNOWLEDGE)
+    follow_up = context.get("followup")
+    follow_up = follow_up if isinstance(follow_up, Mapping) else {}
+    served = uuid_or_none(follow_up.get("responsibility_id"))
+    if served is not None:
+        pins.setdefault("responsibility", set()).add(served)
     if not pins:
         return pinned
     tenant = run.tenant_id
@@ -195,14 +289,18 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
             tasks = await oscar_task_members(db, [card.task_id])
             owners.add(tasks.get(card.task_id))
 
-    owners |= set(
-        await db.scalars(
-            select(m.Responsibility.member_id).where(
-                m.Responsibility.id.in_(pins.get("responsibility", ())),
-                m.Responsibility.tenant_id == tenant,
-            )
+    of_duties: set[uuid.UUID] = set()
+    for duty in await db.scalars(
+        select(m.Responsibility).where(
+            m.Responsibility.id.in_(pins.get("responsibility", ())),
+            m.Responsibility.tenant_id == tenant,
         )
-    )
+    ):
+        owners.add(duty.member_id)
+        planned = uuid_or_none(follow_up.get("trigger_id")) if duty.id == served else None
+        told = await told_by_responsibility(db, duty, follow_up=planned)
+        of_duties |= told.runs
+        pinned.entries |= told.entries
     if sessions := pins.get("chat_session"):
         behind = await runs_behind(
             db, m.ChatMessage.session_id.in_(sessions), m.ChatMessage.tenant_id == tenant
@@ -211,6 +309,11 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     if private or await private_chats(db, chats):
         pinned.entries.add(PRIVATE_WORDS)
     owners |= set((await oscar_run_members(db, pinned.runs)).values())
+    # What these wrote is of the member it was written for, added above, also when its
+    # chat was deleted since and the run is nobody's by now. Never less than whose it is.
+    wrote = await oscar_run_members(db, of_duties)
+    owners |= {member for member in wrote.values() if member is not None}
+    pinned.runs |= of_duties
     owners |= set((await oscar_session_members(db, chats)).values())
     if run.agent_id not in oscar:
         pinned.entries |= _of_members(owners)

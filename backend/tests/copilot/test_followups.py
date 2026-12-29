@@ -526,7 +526,10 @@ async def test_failed_vs_quiet_vs_reporting_followup_replies(
         assert await reply("done", True) == 1
 
 
-async def test_executor_sender_uses_current_binding(app_session: AppSessionFactory) -> None:
+async def test_a_followup_answers_its_member_on_the_account_linked_now(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.channels.binding import account_of
     from oc8.runtime.executor import _current_chat_sender
 
     tenant, member_id, session_id, r_id, _ = await _world(app_session)
@@ -554,10 +557,12 @@ async def test_executor_sender_uses_current_binding(app_session: AppSessionFacto
         )
         db.add(run)
         await db.flush()
-        assert await _current_chat_sender(db, run) == ("telegram", "new")
+        assert await _current_chat_sender(db, run) == ("telegram", member_id)
+        asked = {"tenant_id": tenant, "member_id": member_id, "channel": "telegram"}
+        assert await account_of(db, **asked) == "new"
         binding.revoked_at = dt.datetime.now(tz=dt.UTC)
         await db.flush()
-        assert await _current_chat_sender(db, run) is None
+        assert await account_of(db, **asked) is None
 
 
 class _ParkingRuntime:

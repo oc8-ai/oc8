@@ -130,7 +130,7 @@ async def update_responsibility(
             raise ResponsibilityError(f"cannot move a {r.state} responsibility to {state}")
         r.state = state
     if next_step is not None:
-        r.next_step = next_step.strip()[:2000]
+        r.next_step, r.next_step_run_id = next_step.strip()[:2000], run_id
     if report and run_id is not None:
         r.last_report_run_id = run_id
     r.last_update_at = dt.datetime.now(tz=dt.UTC)

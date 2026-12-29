@@ -97,20 +97,21 @@ class ApprovalChannel(Protocol):
         """
         ...
 
-    # Optional, duck-typed like `say` and `poll` (not a Protocol member, so a
-    # channel without it still satisfies `ApprovalChannel`):
-    #
-    #     one_to_one: bool = True
-    #
-    # What `say` sends reaches the linked member alone, never a group or a
-    # channel. Without it core leaves out what only that member may read.
+    # Needed to be sent anything, though no Protocol member (a channel without it
+    # still loads, and is warned of in the log):
     #
     #     def is_direct(self, external_id: str) -> bool
     #
     # Whether a linked account is a chat with one person alone. Core sends
     # nothing to one that is not, and the app says that it has to be linked
-    # again. Needed only where links may exist from before a channel said
-    # `direct`; without it core sends to every account that is linked.
+    # again. `return True` for a platform without groups.
+    #
+    # Optional, duck-typed like `say` and `poll`:
+    #
+    #     one_to_one: bool = True
+    #
+    # What `say` sends reaches the linked member alone, never a group or a
+    # channel. Without it core leaves out what only that member may read.
     #
     #     async def point_to_direct_chat(self, update: Mapping[str, Any]) -> None
     #

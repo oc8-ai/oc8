@@ -33,9 +33,10 @@ What the model writes is untrusted (a mail it read may have written it):
   declares exactly (`link_seen`). Never anywhere else, not even another
   link on the same host;
 * a messenger gets the title, the link and the text with every URL in it
-  removed; a messenger not cleared for the content, and every messenger of a
-  run that read restricted material, gets a fixed line naming the agent and
-  the bell path instead. Push follows the same rule (`notifications.delivery`).
+  removed; a messenger not cleared for what the run read
+  (`channels.replies.classification_of`), and every one when that is
+  restricted, gets a fixed line naming the agent and the bell path instead.
+  Push follows the same rule (`notifications.delivery`).
 
 Limits, counted by the core: a title of at most 120 characters, a text of at
 most 1,000; 20 notifications per agent and person per UTC day
@@ -68,6 +69,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import append_event
 from oc8.authz.pdp import UsageLimit
+from oc8.channels.replies import classification_of
 from oc8.config import get_settings
 from oc8.notifications.service import AGENT_MESSAGE, notify
 
@@ -512,10 +514,12 @@ async def send(
     # paths only, so a web link's row opens the agent's Live tab.
     body = f"{message.text}\n\n{message.link}" if message.web_link else message.text
     bell_link = message.link if message.link.startswith("/") else f"/agents/{agent.id}?tab=live"
-    restricted = bool(run is not None and (run.context or {}).get("contains_restricted"))
+    # The model's words are as sensitive as a reply of the run. Without a run nobody can
+    # tell what they quote.
+    classification = await classification_of(db, run) if run is not None else "restricted"
     # Fixed words and the agent's name, which a person gave it: nothing the
     # model wrote. What a messenger below the content, and push above its
-    # ceiling, are sent; a restricted run sends it everywhere.
+    # ceiling, are sent; restricted content is above every channel.
     neutral = f"{agent.name}: Eine Nachricht wartet in oc8.\n{_absolute(bell_link)}"
     shown_link = message.link if message.web_link else _absolute(bell_link)
     full = f"{title[1]}\n{shown_link}\n{defused(message.text)}"
@@ -528,8 +532,8 @@ async def send(
         title=title,
         body=(body, body),
         link=bell_link,
-        classification="restricted" if restricted else "internal",
-        messenger_text=neutral if restricted else full,
+        classification=classification,
+        messenger_text=full,
         neutral_text=neutral,
         push_body=defused(message.text),
     )

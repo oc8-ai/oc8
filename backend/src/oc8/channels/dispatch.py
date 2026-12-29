@@ -187,10 +187,37 @@ _WAS_ASKED: Final = "Eine Freigabe"
 
 
 def may_be_sent(impl: Any, external_id: str) -> bool:
-    """False for a linked account that is a group (`is_direct`, `channels.base`):
-    such links were made before a direct chat was asked for."""
+    """Only to a linked account that is a chat with one person alone (`is_direct`,
+    `channels.base`): whatever goes out here is for that person. Links with a group were
+    made before a direct chat was asked for. A capa that cannot say it is sent nothing."""
     is_direct = getattr(impl, "is_direct", None)
-    return is_direct is None or is_direct(external_id) is True
+    if is_direct is None:
+        _warn_of_capa_without_is_direct(impl)
+        return False
+    return is_direct(external_id) is True
+
+
+def has_to_be_linked_again(impl: Any, external_id: str) -> bool:
+    """Whether the account is known to be a group. Linking again helps neither where the
+    channel is gone nor where its capa cannot say so."""
+    return getattr(impl, "is_direct", None) is not None and not may_be_sent(impl, external_id)
+
+
+#: The kinds of channel that were warned of in this process.
+_CANNOT_SAY_DIRECT: set[str] = set()
+
+
+def _warn_of_capa_without_is_direct(impl: Any) -> None:
+    kind = f"{type(impl).__module__}.{type(impl).__qualname__}"
+    if kind in _CANNOT_SAY_DIRECT:
+        return
+    _CANNOT_SAY_DIRECT.add(kind)
+    logger.warning(
+        "channel %s (%s) has no `is_direct`, so nothing is sent on it; "
+        "see docs/developer/plugin-types.md",
+        getattr(impl, "channel_id", "unknown"),
+        kind,
+    )
 
 
 async def _may_not_read(
@@ -604,6 +631,14 @@ async def tell_sender(impl: Any, external_id: str, text: str) -> None:
 _CONTENT_WITHHELD = "I have a reply, but this channel isn't cleared for it -- check oc8."
 
 
+def may_carry(impl: Any, classification: str) -> bool:
+    """Whether a channel may be sent words this sensitive: up to its ceiling, and
+    never restricted ones, which only a local model may read, whatever it is set to."""
+    return classification != "restricted" and not outranks(
+        classification, impl.capabilities().max_classification
+    )
+
+
 async def tell_sender_gated(
     impl: Any,
     external_id: str,
@@ -613,13 +648,12 @@ async def tell_sender_gated(
     withheld_text: str | None = None,
 ) -> None:
     """Like `tell_sender`, but for content that carries the same weight as an
-    approval's `detail` -- gated by the channel's own `max_classification`,
-    the identical check `announce()` applies to approvals (`outranks`,
-    `notice.py`). Every Assistant-produced reply sent through this door --
-    the ack, the final answer, a park or failure notice -- is treated as
+    approval's `detail` -- gated by the channel's own `max_classification` (`may_carry`),
+    the check `announce()` applies to approvals (`outranks`,
+    `notice.py`). A fixed sentence -- the ack, a park or failure notice -- is
     `internal`: the same value an approval carries when nothing says
-    otherwise (`_classification_of`'s fallback), since nothing here can yet
-    say more precisely what a given reply actually contains. A fresh channel
+    otherwise (`_classification_of`'s fallback). What quotes a run is as
+    sensitive as what the run read (`channels.replies`). A fresh channel
     (`max_classification` defaults to `public`) therefore carries none of it
     until an operator explicitly widens it -- the same friction `announce()`
     already applies, now applied consistently to this door too.
@@ -630,8 +664,7 @@ async def tell_sender_gated(
     `withheld_text` is a caller's own neutral line for any channel (an agent
     notification: the agent's name and the bell path, nothing the model
     wrote); sent above the ceiling in place of the bare notice."""
-    caps = impl.capabilities()
-    if outranks(classification, caps.max_classification):
+    if not may_carry(impl, classification):
         text = withheld_text or _CONTENT_WITHHELD
     await tell_sender(impl, external_id, text)
 
@@ -1071,11 +1104,7 @@ async def _answer_parked_question(
 
     if text.text.strip().lower() in _ESCAPE_WORDS:
         return False
-    if outranks("internal", impl.capabilities().max_classification):
-        # The numbered questions were withheld on this channel (`_tell_channel`
-        # sends `_CONTENT_WITHHELD` instead), so the sender never saw what a
-        # "1,3" would pick: nothing here can be an answer to them.
-        return False
+    from oc8.channels.replies import classification_of
     from oc8.chat.service import QuestionNotAnswerable, answer_parked_question
     from oc8.data_rights.results import asked_of_another
     from oc8.runtime.clarification import AnswerRefused
@@ -1111,6 +1140,12 @@ async def _answer_parked_question(
     if run is None or not may_answer_its_question(run.context, member):
         return False
     if await asked_of_another(db, run.id, member.id):
+        return False
+    classification = await classification_of(db, run)
+    if not may_carry(impl, classification):
+        # The numbered questions were withheld on this channel (`_tell_channel`
+        # sends a hint instead), so the sender never saw what a "1,3" would
+        # pick: nothing here can be an answer to them.
         return False
     session = await db.get(m.ChatSession, uuid.UUID(str(run.context["chat_session_id"])))
     clarification = (
@@ -1149,7 +1184,7 @@ async def _answer_parked_question(
     except QuestionError as exc:
         await db.rollback()
         await tell_sender_gated(
-            impl, text.external_id, f"{exc}\n\n{format_for_messenger(questions)}"
+            impl, text.external_id, f"{exc}\n\n{format_for_messenger(questions)}", classification
         )
         return True
     run_id = run.id

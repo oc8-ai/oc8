@@ -13472,6 +13472,9 @@ msgstr ""
 msgid "Your message was not sent. Try again."
 msgstr ""
 
+msgid "Your messenger is no longer linked"
+msgstr ""
+
 msgid "Your Microsoft administrator grants it in the Microsoft Entra admin center: App registrations, the app for oc8, API permissions, Add a permission, Microsoft Graph, Application permissions, User.Read.All. Then click “Grant admin consent” there, and “Read now” here."
 msgstr ""
 

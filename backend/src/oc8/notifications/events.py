@@ -208,6 +208,7 @@ async def on_board_created(
 
     async def _hook() -> None:
         agent = await db.get(m.Agent, board.agent_id) if board.agent_id else None
+        title: Localized = ("New dashboard", "Neues Dashboard")
         body = f"{board.title} · {agent.name}" if agent is not None else board.title
         members = await seat_holders(
             db, tenant_id=board.tenant_id, department_id=board.department_id
@@ -221,10 +222,15 @@ async def on_board_created(
             # Same kind and body shape as a share (`boards/sharing.py`):
             # "<board> · <agent>". The title carries the reason -- "New
             # dashboard" here, "Dashboard shared with you" there.
-            title=("New dashboard", "Neues Dashboard"),
+            title=title,
             body=(body, body),
             link="/workspace",
             classification="internal",
+            # An agent chose the wording of the title, out of a chat that may have read
+            # anything, and no board says which: it stays in oc8.
+            messenger_text=title[1],
+            neutral_text=title[1],
+            quiet_push=True,
         )
 
     await _guarded(db, f"board {board.id}", _hook)
@@ -613,7 +619,9 @@ async def on_clarification_created(
     door (the app, or the executor's reply on Telegram) already carries it."""
 
     async def _hook() -> None:
+        from oc8.channels.replies import classification_of
         from oc8.data_rights.results import for_one_alone
+        from oc8.knowledge.embedding_policy import strictest
 
         chat = await _chat_asker(db, run)
         if chat is not None:
@@ -649,7 +657,7 @@ async def on_clarification_created(
             link=link,
             # What an agent asks can quote anything it has read; the push
             # carries neutral words only, like a restricted notice.
-            classification="confidential",
+            classification=strictest("confidential", await classification_of(db, run)),
             neutral_text=_NEUTRAL_QUESTION,
             messenger=chat is None,
         )
@@ -821,6 +829,36 @@ async def on_directory_changed_over(
         messenger_text=_NEUTRAL_DIRECTORY,
         neutral_text=_NEUTRAL_DIRECTORY,
         quiet_push=True,
+    )
+
+
+async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -> None:
+    """Tell the member whose messenger account somebody else linked: not who, as an
+    account passed on is no reason to name either to the other. Not contained: the link
+    does not move without it."""
+    assert link.member_id is not None
+    await notify(
+        db,
+        tenant_id=link.tenant_id,
+        member_ids=[link.member_id],
+        kind="messenger.link_ended",
+        subject_id=link.id,
+        title=(
+            "Your messenger is no longer linked",
+            "Dein Messenger ist nicht mehr verknüpft",
+        ),
+        body=(
+            f"The account you had linked ({link.channel}) was linked by somebody else in your "
+            "organisation. Nothing of yours is sent there any more. To link one again, request "
+            "a new code in your profile. If you still use this account yourself, tell your "
+            "administrator.",
+            f"Das Konto, das du verknüpft hattest ({link.channel}), hat jemand anderes in "
+            "deiner Organisation verknüpft. Von dir geht nichts mehr dorthin. Um wieder eines "
+            "zu verknüpfen, fordere in deinem Profil einen neuen Code an. Wenn du dieses Konto "
+            "noch selbst nutzt, sag deiner Administration Bescheid.",
+        ),
+        link="/profile",
+        classification="internal",
     )
 
 

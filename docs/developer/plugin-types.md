@@ -96,13 +96,19 @@ account is linked, nothing is decided, and Oscar does not read it. A capa that
 never sets `direct` can therefore not be used with Oscar, and a warning in the
 log names it.
 
-Three optional methods go with it (`backend/src/oc8/channels/base.py`):
+**`is_direct(external_id)` is needed to send anything.** It says whether a linked account
+is a chat with one person alone. oc8 sends nothing to an account for which it is not
+`True`, and nothing at all on a channel whose capa does not have the method: no approval,
+no answer, no notice. A warning in the log then names the channel, once per process. For a
+messenger without groups, `return True` is enough. This is new in 0.91.1; a capa from
+before that has to add it.
+
+Two optional methods go with it (`backend/src/oc8/channels/base.py`):
 `point_to_direct_chat(update)` tells a group, in one fixed sentence, to write
-to the bot directly; `asked_in(update)` names that group if somebody there
+to the bot directly, and `asked_in(update)` names that group if somebody there
 turned to the bot itself (oc8 has each answered at most once an hour, and
-none without this method); and `is_direct(external_id)` says whether an account
-that was linked earlier is such a chat. oc8 sends nothing to one that is not,
-and shows on the profile page that it has to be linked again.
+none without this method). An account that was linked earlier and is a group is
+shown on the profile page as one that has to be linked again.
 
 ### A feed of a member's own appointments, mails or chats
 

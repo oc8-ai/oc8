@@ -679,6 +679,7 @@ async def retrieve_kb_context(
     owner_claim: OwnerClaim | None = None,
     lenders: Lenders | None = None,
     viewer: Viewer | None = None,
+    run: m.AgentRun | None = None,
 ) -> tuple[str, bool]:
     """Returns (context, contains_restricted). `contains_restricted` is true
     when any returned text is restricted or from a local-only base: text that
@@ -731,7 +732,11 @@ async def retrieve_kb_context(
     person, the top hits of such a source are then confirmed with the source
     itself (`live_check`): a document the source does not confirm is
     dropped, and when that was for want of an answer rather than a revoke the
-    context ends with `UNCONFIRMED_NOTE`."""
+    context ends with `UNCONFIRMED_NOTE`.
+
+    `run` is the run that is told the text: the strictest class of what it gets
+    is kept on it (`data_rights.touched.note_knowledge`), and with it on
+    whatever quotes the run."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
     if lenders is None:
         lenders = await lending_departments(db, agent=agent, owner_claim=owner_claim)
@@ -884,6 +889,12 @@ async def retrieve_kb_context(
     # Marks the run: the router then refuses a cloud model for it (and for any
     # fallback), and the department cache skips it.
     contains_restricted = any(h.classification == "restricted" or h.local_only for h in selected)
+
+    if run is not None:
+        from oc8.data_rights.touched import note_knowledge
+
+        labels = [h.classification for h in selected]
+        await note_knowledge(db, run, *labels, "restricted" if contains_restricted else None)
 
     by_kb: dict[uuid.UUID, list[_Hit]] = {}
     for h in selected:

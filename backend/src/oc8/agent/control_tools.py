@@ -2593,6 +2593,10 @@ class ControlOutcome:
     #: read on every later completion -- one-way, a run never becomes
     #: unrestricted again.
     contains_restricted: bool = False
+    #: The class of what an edition tool's `output` holds (public, internal,
+    #: confidential, restricted). None: it does not say, which counts as
+    #: confidential where the run's answer goes to a messenger.
+    classification: str | None = None
     #: Set only by a structured ask_user: the validated questions
     #: (`oc8.chat.questions.questions_to_json`). A field of its own, never a
     #: marker inside `output` -- `output` stays the readable text every model
@@ -3101,6 +3105,9 @@ async def _execute_read_context(
     if page is None:
         return await refuse("Source not available.", "the source cannot be read page by page")
     audit_resource["page"] = page.page
+    from oc8.data_rights.touched import note_knowledge
+
+    await note_knowledge(db, run, classification)
     await append_event(
         db,
         tenant_id=tenant_id,
@@ -3256,6 +3263,7 @@ async def _execute_search_chat_files(
             only_sources={chat_file_uri(chat_file_root(f)): _chat_file_name(f) for f in indexed},
             # Chat files carry no access list, so this hides nothing here.
             viewer=await viewer_for_run(db, run),
+            run=run,
         )
     await append_event(
         db,
@@ -4085,8 +4093,16 @@ async def _execute_edition_tool(
     # not park the run, start sub-runs, activate skills or render components.
     # The output is untrusted (it may carry web or document text), so the
     # seam fences it -- no edition has to remember to.
+    from oc8.data_rights.touched import note_knowledge
     from oc8.runtime.fencing import fence as fence_data
 
+    if (told := await db.get(m.AgentRun, run_id) if run_id is not None else None) is not None:
+        await note_knowledge(
+            db,
+            told,
+            outcome.classification or "confidential",
+            "restricted" if outcome.contains_restricted else None,
+        )
     return ControlOutcome(
         output=fence_data(outcome.output, tag="tool_output"),
         contains_restricted=outcome.contains_restricted,
@@ -4884,6 +4900,7 @@ async def execute_control_tool(
         # The model the run really uses, chat override included.
         locality = await _run_locality(db, agent, pinned, run_id)
         skipped_local: list[str] = []
+        searching = await db.get(m.AgentRun, run_id) if run_id is not None else None
         context, contains_restricted = await retrieve_kb_context(
             db,
             agent=agent,
@@ -4902,9 +4919,8 @@ async def execute_control_tool(
             owner_claim=_owner_claim(db, tenant_id=tenant_id, run_id=run_id),
             # A source that follows access shows only what the person this
             # answer goes back to may read there; any other run, nobody's.
-            viewer=await viewer_for_run(
-                db, await db.get(m.AgentRun, run_id) if run_id is not None else None
-            ),
+            viewer=await viewer_for_run(db, searching),
+            run=searching,
         )
         # A base that could not be searched with this model is said, once, in
         # a fixed line the chat shows the member under the answer's steps --

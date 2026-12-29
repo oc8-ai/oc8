@@ -10,7 +10,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +25,13 @@ from oc8.authz.pdp import Decision, Effect
 from oc8.channels.dispatch import tell_sender_gated
 from oc8.channels.notice import ChannelCapabilities
 from oc8.config import get_settings
+from oc8.data_rights.touched import note_knowledge, take_over
 from oc8.departments.personal import get_or_create_personal_department
 from oc8.modelrouter import ToolCall
 from oc8.notifications import delivery, service
 from oc8.records.links import enrich_and_remember, link_context
 from oc8.records.registry import link_scope, verified_links
+from oc8.runtime.repository import RunRepository
 from tests.conftest import AppSessionFactory
 
 MAIL_LINK = "https://outlook.office.com/mail/id/AAMkAD"
@@ -153,7 +155,7 @@ async def _world(
 
 
 async def _call(
-    db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task, run: m.AgentRun, **args: Any
+    db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task, run: m.AgentRun | None, **args: Any
 ) -> str:
     outcome = await execute_control_tool(
         db,
@@ -166,7 +168,7 @@ async def _call(
         active_skills=[],
         mcp_conn=None,
         originating_operator=None,
-        run_id=run.id,
+        run_id=run.id if run is not None else None,
     )
     assert outcome is not None
     return outcome.output
@@ -764,6 +766,9 @@ class _Channel:
         self._caps = ChannelCapabilities(max_classification=ceiling)
         self.said: list[tuple[str, str]] = []
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return self._caps
 
@@ -798,8 +803,11 @@ async def _deliver_to_messengers(
     *,
     context: dict[str, Any] | None = None,
     args: dict[str, Any] | None = None,
+    ceiling: str = "internal",
+    first: Callable[[Any, m.AgentRun, uuid.UUID], Awaitable[m.AgentRun | None]] | None = None,
 ) -> tuple[_Channel, _Channel, list[dict[str, Any]]]:
-    cleared, public = _Channel("internal"), _Channel("public")
+    """`first`: what happens before the call, and which run it is made in."""
+    cleared, public = _Channel(ceiling), _Channel("public")
     bindings: dict[uuid.UUID, str] = {}
     pushed: list[dict[str, Any]] = []
 
@@ -815,12 +823,14 @@ async def _deliver_to_messengers(
         pushed.append(payload)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
+    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
     monkeypatch.setattr(delivery, "send_push_to_members", _push)
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, task, run, people = await _world(db, tenant, context=context)
         bindings[people[0]] = "ext-ada"
+        if first is not None:
+            run = await first(db, run, people[0])
         out = await _call(db, tenant, agent, task, run, **(args or _ARGS))
         assert out.startswith("Sent"), out
     await _drain()
@@ -891,3 +901,77 @@ async def test_push_and_every_messenger_say_only_that_access_is_missing(
     [payload] = pushed
     assert (payload["title"], payload["body"]) == (title, body)
     assert payload["url"].startswith("/agents/")
+
+
+def _knows(label: str) -> Any:
+    async def first(db: Any, run: m.AgentRun, _member: uuid.UUID) -> m.AgentRun:
+        await note_knowledge(db, run, label)
+        return run
+
+    return first
+
+
+async def _read_her_mail(db: Any, run: m.AgentRun, member: uuid.UUID) -> m.AgentRun:
+    await take_over(db, run, {f"microsoft365/primary:member:{member}"}, readers=())
+    return run
+
+
+def _was_handed_on(before: Any) -> Any:
+    """The call is made by the run the first one handed its work to."""
+
+    async def first(db: Any, run: m.AgentRun, member: uuid.UUID) -> m.AgentRun:
+        await before(db, run, member)
+        return await RunRepository(db).create(
+            tenant_id=run.tenant_id,
+            agent_id=run.agent_id,
+            source="delegation",
+            context={"task": "tell her", "parent_run_id": str(run.id)},
+        )
+
+    return first
+
+
+async def _by_no_run(db: Any, run: m.AgentRun, member: uuid.UUID) -> None:
+    return None
+
+
+_WAITS = "Mail assistant: Eine Nachricht wartet in oc8."
+_URGENT = {**_ARGS, "link": "/runs?q=Weber", "urgency": "high"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first", "ceiling", "carried"),
+    [
+        pytest.param(_knows("internal"), "internal", True, id="usual knowledge"),
+        pytest.param(_knows("confidential"), "internal", False, id="knowledge"),
+        pytest.param(_knows("confidential"), "confidential", True, id="knowledge, cleared"),
+        pytest.param(_knows("restricted"), "restricted", False, id="restricted, cleared"),
+        pytest.param(_read_her_mail, "internal", False, id="connected data"),
+        pytest.param(_read_her_mail, "confidential", True, id="connected data, cleared"),
+        pytest.param(_was_handed_on(_read_her_mail), "internal", False, id="handed on"),
+        pytest.param(_was_handed_on(_knows("restricted")), "restricted", False, id="handed on, r"),
+        pytest.param(_by_no_run, "restricted", False, id="no run to ask"),
+    ],
+)
+async def test_a_message_is_as_sensitive_as_what_its_run_read(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    first: Any,
+    ceiling: str,
+    carried: bool,
+) -> None:
+    """Below that, on messengers and on a locked phone, not even how urgent it is."""
+    cleared, public, pushed = await _deliver_to_messengers(
+        app_session, monkeypatch, args=_URGENT, ceiling=ceiling, first=first
+    )
+    [(_, said)] = cleared.said
+    assert (_ARGS["title"] in said) is carried
+    assert carried or said.startswith(f"{_WAITS}\n")
+    [(_, said)] = public.said
+    assert said.startswith(f"{_WAITS}\n")
+    [payload] = pushed
+    if carried and ceiling == "internal":
+        assert _ARGS["title"] in payload["title"]
+    else:
+        assert (payload["title"], payload["body"]) == (_WAITS, "")

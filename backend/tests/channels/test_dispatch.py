@@ -42,6 +42,9 @@ class FakeChannel:
     said: list[tuple[str, str]] = field(default_factory=list)
     explode_for: str | None = None
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return self.caps
 
@@ -162,6 +165,9 @@ async def test_a_messenger_that_is_down_never_stops_the_approval(
 
     class Broken:
         channel_id = CHANNEL
+
+        def is_direct(self, external_id: str) -> bool:
+            return True
 
         def capabilities(self) -> ChannelCapabilities:
             raise RuntimeError("no config")

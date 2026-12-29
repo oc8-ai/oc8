@@ -25,6 +25,7 @@ from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, for_one_alone, hidden_among
 from oc8.data_rights.touched import (
     FLOW_AREAS_KEY,
+    KNOWLEDGE_MARKS,
     NO_MARK,
     Mark,
     flow_mark,
@@ -111,9 +112,12 @@ async def _mark_of(db: AsyncSession, work: _Work) -> Mark:
 
 async def read_data(db: AsyncSession, card: m.ApprovalRequest) -> bool:
     """Whether the work that raised the card read anything released area by
-    area. Work that is gone may have."""
+    area, or knowledge above the usual class. Work that is gone may have."""
     work = await _work_behind(db, [card])
-    return bool(work.lost) or bool(of_systems((await _mark_of(db, work)).entries))
+    if work.lost:
+        return True
+    entries = (await _mark_of(db, work)).entries
+    return bool(of_systems(entries)) or not entries.isdisjoint(KNOWLEDGE_MARKS)
 
 
 async def yes_if_unknown(

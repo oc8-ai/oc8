@@ -170,8 +170,8 @@ async def test_a_messenger_sender_gets_the_numbered_questions(
     options to reply to, instead of being told to go answer in oc8."""
     sent: list[str] = []
 
-    async def _tell(*, tenant_id: uuid.UUID, channel: str, external_id: str, text: str) -> None:
-        sent.append(text)
+    async def _tell(reply: Any) -> None:
+        sent.append(reply.text)
 
     monkeypatch.setattr("oc8.runtime.executor._tell_channel", _tell)
     monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: _AsksStructured())
@@ -181,12 +181,16 @@ async def test_a_messenger_sender_gets_the_numbered_questions(
         agent = m.Agent(tenant_id=tenant, department_id=uuid.uuid4(), name="Rep")
         db.add(agent)
         await db.flush()
+        chat = m.ChatSession(tenant_id=tenant, agent_id=agent.id, member_id=uuid.uuid4())
+        db.add(chat)
+        await db.flush()
         run = await RunRepository(db).create(
             tenant_id=tenant,
             agent_id=agent.id,
             source="chat",
             context={
                 "task": "plan the launch",
+                "chat_session_id": str(chat.id),
                 "chat_channel": "telegram",
                 "chat_channel_external_id": "42",
             },

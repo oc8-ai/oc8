@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -22,7 +23,9 @@ from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.chat.context.base import PAGE_CHARS, Viewer, paginate, viewer_for_member
 from oc8.chat.context.registry import RESOLVERS, resolve_ref, resolve_refs
 from oc8.chat.context.sources import KnowledgeBaseResolver
-from oc8.knowledge.connectors.base import BrowseEntry, ConnectorError, FetchedFile
+from oc8.knowledge.connectors.base import BrowseEntry, ConnectorError, FetchedFile, RawDocument
+from oc8.knowledge.ingest import ingest_raw_document
+from oc8.models.knowledge import EMBED_DIM
 from tests.conftest import AppSessionFactory
 
 
@@ -213,56 +216,78 @@ async def test_data_source_follows_knowledge_view(app_session: AppSessionFactory
     assert as_emp == []
 
 
-async def test_a_source_inside_a_local_only_base_is_restricted(
-    app_session: AppSessionFactory,
+class _Embeds:
+    async def embed(self, text: str, model: str | None = None, **_: object) -> list[float]:
+        return [1.0] * EMBED_DIM
+
+
+async def _syncs(db: AsyncSession, source: m.DataSource, kb: m.KnowledgeBase) -> None:
+    """One file of the source into the base, as a sync brings it. It does not name the
+    source in `source_ids`, and nothing here may lean on that."""
+    await ingest_raw_document(
+        db,
+        tenant_id=source.tenant_id,
+        data_source=source,
+        kb_id=kb.id,
+        raw=RawDocument(
+            source_uri=f"doc://{source.name}",
+            title=source.name,
+            content="Carl owes 4,200 EUR.",
+            content_type="text/plain",
+            content_hash="1",
+        ),
+    )
+    assert not kb.source_ids
+
+
+async def test_a_source_is_as_sensitive_as_the_bases_it_feeds(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The label its content carries once ingested (`knowledge/ingest.py`)."""
+    monkeypatch.setattr("oc8.knowledge.ingest.get_model_router", lambda: _Embeds())
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         admin, _emp = await _people(db, tenant)
         local_src = m.DataSource(tenant_id=tenant, connector_type="upload", name="Local")
         conf_src = m.DataSource(tenant_id=tenant, connector_type="upload", name="Conf")
+        own_src = m.DataSource(tenant_id=tenant, connector_type="upload", name="Own")
         free_src = m.DataSource(tenant_id=tenant, connector_type="upload", name="Free")
-        db.add_all([local_src, conf_src, free_src])
+        about = {"tenant_id": tenant, "embedding_model": "x"}
+        usual = m.KnowledgeBase(**about, name="Usual")
+        local = m.KnowledgeBase(**about, name="Local base", local_only=True)
+        conf = m.KnowledgeBase(**about, name="Conf base", classification="confidential")
+        gone = m.KnowledgeBase(**about, name="Gone", classification="restricted")
+        db.add_all([local_src, conf_src, own_src, free_src, usual, local, conf, gone])
         await db.flush()
-        gone = m.KnowledgeBase(
-            tenant_id=tenant,
-            name="Gone",
-            embedding_model="x",
-            classification="restricted",
-            source_ids=[str(free_src.id)],
-            deleted_at=datetime.now(tz=UTC),
-        )
-        db.add_all(
-            [
-                m.KnowledgeBase(
-                    tenant_id=tenant,
-                    name="Local base",
-                    embedding_model="x",
-                    local_only=True,
-                    source_ids=[str(local_src.id)],
-                ),
-                m.KnowledgeBase(
-                    tenant_id=tenant,
-                    name="Conf base",
-                    embedding_model="x",
-                    classification="confidential",
-                    source_ids=[str(conf_src.id), str(free_src.id) + "x"],
-                ),
-                gone,
-            ]
-        )
+        for source, kb in [
+            (local_src, usual),
+            (local_src, local),
+            (conf_src, conf),
+            (own_src, usual),
+            (free_src, usual),
+            (free_src, gone),
+        ]:
+            await _syncs(db, source, kb)
+        gone.deleted_at = datetime.now(tz=UTC)
         await db.flush()
+        # A passage keeps a label of its own when its base gets a lower one.
+        await db.execute(
+            update(m.KbChunk)
+            .where(m.KbChunk.data_source_id == own_src.id)
+            .values(classification="confidential")
+        )
         resolved = await resolve_refs(
             db,
             viewer=admin,
             refs=[
-                {"kind": "data_source", "id": str(s.id)} for s in (local_src, conf_src, free_src)
+                {"kind": "data_source", "id": str(s.id)}
+                for s in (local_src, conf_src, own_src, free_src)
             ],
         )
     assert [(r.label, r.classification) for r in resolved] == [
         ("Local", "restricted"),
         ("Conf", "confidential"),
+        ("Own", "confidential"),
         ("Free", "internal"),
     ]
 

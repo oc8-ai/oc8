@@ -29,6 +29,8 @@ from oc8.data_rights.touched import (
     PRIVATE_WORDS,
     READ_BY_KEY,
     entries_of,
+    knowledge_not_said,
+    knowledge_there_is,
     may_be_outside,
     readers_of,
     run_entries,
@@ -226,6 +228,23 @@ async def _may_be_from_outside(db: AsyncSession, notes: Collection[m.MemoryRecor
     return bool(set(silent) - set(await db.scalars(known)))
 
 
+async def _knowledge_not_said(
+    db: AsyncSession, notes: Collection[m.MemoryRecord]
+) -> frozenset[str]:
+    """What the notes may hold of knowledge without saying so: by the run each is of, or of
+    none that is known, unless a person wrote it. Not if they reworded it: an agent's own
+    note is `manual` from then on (`learning.proposals.edit_record`)."""
+    # Deferred: it imports this module.
+    from oc8.learning.reconcile import person_edited
+
+    if any(
+        note.source_run_id is None and (note.origin != "manual" or person_edited(note))
+        for note in notes
+    ):
+        return await knowledge_there_is(db)
+    return await knowledge_not_said(db, {note.source_run_id for note in notes})
+
+
 async def _pass_on_areas(
     db: AsyncSession, run: m.AgentRun | None, notes: list[m.MemoryRecord], *, asker: Asker
 ) -> None:
@@ -235,6 +254,8 @@ async def _pass_on_areas(
     entries.discard(PRIVATE_WORDS)
     if run is not None and await _may_be_from_outside(db, notes):
         entries.add(OUTSIDE_WORDS)
+    if run is not None:
+        entries |= await _knowledge_not_said(db, notes)
     if run is not None and entries:
         readers = {said for note in notes for said in readers_of(note.record_metadata)}
         await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
@@ -558,6 +579,7 @@ async def write_memory(
         entries |= {COLLEAGUES}
     if replaces is not None:
         entries |= entries_of(replaces.record_metadata)
+        entries |= await _knowledge_not_said(db, [replaces])
         readers |= readers_of(replaces.record_metadata)
         if await _may_be_from_outside(db, [replaces]):
             entries |= {OUTSIDE_WORDS}
