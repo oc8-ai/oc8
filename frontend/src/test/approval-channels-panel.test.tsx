@@ -33,7 +33,8 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
         { id: "zz_other", label: "Other Messenger", carriesContent: true },
       ],
     }),
-    useOwnChannelLinks: () => ({ data: own }),
+    // As the real one: switched off, it holds nothing.
+    useOwnChannelLinks: (enabled = true) => ({ data: enabled ? own : undefined }),
     useEndOwnChannelLink: () => ({ mutate: endOwnMock, isPending: false }),
     useChannelBindings: (enabled?: boolean) => {
       asked.bindings = enabled;
@@ -91,10 +92,24 @@ describe("Profile page — approval channels", () => {
   });
   const holds = (...held: string[]) => canMock.mockImplementation((p: string) => held.includes(p));
 
-  it("renders nothing for who may neither talk to Oscar nor see the channels", () => {
+  it("renders nothing for who has no right here and no link", () => {
     canMock.mockReturnValue(false);
+    own.length = 0;
     renderPage();
     expect(screen.queryByText(/approval channels/i)).not.toBeInTheDocument();
+  });
+
+  it("lets who may no longer talk to Oscar see and end their own link, and nothing else", async () => {
+    canMock.mockReturnValue(false);
+    renderPage();
+    const mine = await screen.findByRole("list", { name: "Your accounts" });
+    expect(screen.queryByRole("button", { name: /^link /i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/write to Oscar there/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/whole organisation/i)).not.toBeInTheDocument();
+    fireEvent.click(
+      within(mine).getByRole("button", { name: "Remove the link with Zett Messenger" }),
+    );
+    expect(endOwnMock.mock.calls[0][0]).toBe("mine");
   });
 
   it("lets a plain member request a link code, under the name of the capa", async () => {

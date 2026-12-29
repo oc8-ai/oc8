@@ -896,7 +896,7 @@ function ApprovalChannelsPanel() {
   const canView = can("channel:view");
   const canManage = can("channel:manage");
   const { data: channels = [] } = useAvailableChannels(canLink);
-  const { data: own = [] } = useOwnChannelLinks(canLink);
+  const { data: own = [] } = useOwnChannelLinks();
   const { data: bindings = [] } = useChannelBindings(canView);
   const requestLink = useRequestChannelLink();
   const endOwn = useEndOwnChannelLink();
@@ -906,7 +906,9 @@ function ApprovalChannelsPanel() {
   );
   const [copied, setCopied] = useState(false);
 
-  if (!canLink && !canView) return null;
+  // Whoever has a link may see and end it, also when they may no longer make one.
+  const showOwn = canLink || own.length > 0;
+  if (!showOwn && !canView) return null;
 
   const issuedFor = channels.find((c) => c.id === issued?.channel)?.label ?? issued?.channel;
   const toasts = {
@@ -1023,7 +1025,7 @@ function ApprovalChannelsPanel() {
         </div>
       )}
 
-      {canLink && (
+      {showOwn && (
         <div>
           <div className="mb-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
             {t("Your accounts", "Deine Konten")}
