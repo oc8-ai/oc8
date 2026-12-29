@@ -137,6 +137,26 @@ describe("the administrator's settings for Oscar", () => {
     get.mockRejectedValue(new Error("down"));
     shown();
     expect(await screen.findByText(/systems could not be loaded/i)).toBeInTheDocument();
+    expect(await screen.findByText(/messengers could not be loaded/i)).toBeInTheDocument();
+  });
+
+  it("says that it is loading", () => {
+    get.mockImplementation(() => new Promise(() => {}));
+    shown();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+  });
+
+  it("shows what is there now when a change was refused", async () => {
+    shown();
+    const one = await screen.findByRole("switch", { name: "Block Zz Unknown" });
+    // Somebody else has opened it meanwhile, and its system is gone.
+    systems = systems.slice(0, 1);
+    put.mockRejectedValue(new Error("no such system"));
+    fireEvent.click(one);
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "Block Zz Unknown" })).toBeNull(),
+    );
+    expect(screen.getByRole("switch", { name: "Block By hand" })).toBeInTheDocument();
   });
 });
 
@@ -154,6 +174,23 @@ describe("who decides everywhere through an old link", () => {
         allDepartments: false,
       }),
     );
+  });
+
+  it.each([[true], [false]])(
+    "says that not everybody was looked at (somebody found: %s)",
+    async (found) => {
+      if (!found) members = members.slice(1);
+      get.mockResolvedValue({ items: members, totalCount: 1500 });
+      shown(<DecideByLinking />);
+      expect(await screen.findByText(/only the first 1000 users/i)).toBeInTheDocument();
+      expect(screen.queryByText("Ada") !== null).toBe(found);
+    },
+  );
+
+  it("says so when the users could not be loaded", async () => {
+    get.mockRejectedValue(new Error("down"));
+    shown(<DecideByLinking />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/users could not be loaded/i);
   });
 
   it("is not there when nobody does", async () => {

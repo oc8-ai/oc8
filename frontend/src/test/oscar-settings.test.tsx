@@ -181,6 +181,14 @@ describe("Oscar's page", () => {
     expect(await within(by).findByText(/only a hint/i)).toHaveTextContent(/administrator/i);
   });
 
+  it("says that it does not know what arrives when that could not be loaded", async () => {
+    data["/channels/mine"] = [link("zz_unknown", "Zett Messenger", { receives: true })];
+    delete data["/channels"];
+    shown();
+    const by = await part("Report by");
+    expect(await within(by).findByText(/whether text or only a hint/i)).toBeInTheDocument();
+  });
+
   it("offers no choice and no dead switch without a messenger", async () => {
     shown();
     const by = await part("Report by");
@@ -190,12 +198,13 @@ describe("Oscar's page", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
-  it("counts the notes in use and those that wait, and leads to them", async () => {
+  it("counts the notes that hold, one of a blocked system too, and those that wait, and leads to them", async () => {
     data["/copilot/notes"] = [
       { id: "1", content: "Likes tea", status: "approved" },
       { id: "2", content: "", hidden: "blocked", status: "approved" },
       { id: "3", content: "old", status: "approved", archived: true },
       { id: "4", content: "new", status: "pending" },
+      { id: "5", content: "over", status: "approved", expiresAt: "2020-01-01T00:00:00Z" },
     ];
     shown();
     const notes = await part("What Oscar remembers");

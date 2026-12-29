@@ -126,7 +126,7 @@ function Systems() {
 function ReportBy() {
   const t = useT();
   const links = useOwnChannelLinks();
-  const { data: channels } = useAvailableChannels();
+  const { data: channels, isError: unknownChannels } = useAvailableChannels();
   const { data: profile } = useCopilotProfile();
   const to = links.data?.find((link) => link.receives);
   const hintOnly = channels?.find((one) => one.id === to?.channel)?.carriesContent === false;
@@ -160,6 +160,14 @@ function ReportBy() {
                   )}
             </p>
           )}
+          {to && unknownChannels && (
+            <p role="alert" className={SMALL}>
+              {t(
+                "Whether text or only a hint arrives there could not be loaded.",
+                "Ob dort Text oder nur ein Hinweis ankommt, konnte nicht geladen werden.",
+              )}
+            </p>
+          )}
           {to && hintOnly && (
             <p className={SMALL}>
               {hintOnlyText(t)}{" "}
@@ -185,7 +193,12 @@ function ReportBy() {
 function Notes() {
   const t = useT();
   const { data, isError } = useCopilotNotes();
-  const used = data?.filter((one) => one.status !== "pending" && !one.archived).length ?? 0;
+  const over = (end?: string | null) => !!end && new Date(end).getTime() <= Date.now();
+  // Those that hold now. One from a blocked system is kept and counts, though its text is not
+  // shown and Oscar is not given it until the block ends.
+  const used =
+    data?.filter((one) => one.status !== "pending" && !one.archived && !over(one.expiresAt))
+      .length ?? 0;
   const waiting = data?.filter((one) => one.status === "pending").length ?? 0;
   return (
     <Section title={t("What Oscar remembers", "Was Oscar sich merkt")}>

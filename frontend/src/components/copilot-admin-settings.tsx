@@ -12,6 +12,14 @@ import { ASSIGNEE_LIMIT, useAssignees, useCreateMember } from "@/lib/roles-hooks
 
 const SMALL = "text-[11px] text-muted-foreground";
 
+function NotLoaded({ children }: { children: string }) {
+  return (
+    <p role="alert" className="mt-2 text-xs text-muted-foreground">
+      {children}
+    </p>
+  );
+}
+
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="mt-5 border-t border-border pt-4">
@@ -23,7 +31,7 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
 
 function BlockedSystems() {
   const t = useT();
-  const { data: systems, isError } = useBlockableSystems(true);
+  const { data: systems, isError } = useBlockableSystems();
   const block = useBlockSystem();
   const { confirm, ConfirmDialog } = useConfirm();
 
@@ -81,16 +89,18 @@ function BlockedSystems() {
         )}
       </p>
       {isError ? (
-        <p role="alert" className="mt-2 text-xs text-muted-foreground">
+        <NotLoaded>
           {t("The systems could not be loaded.", "Die Systeme konnten nicht geladen werden.")}
-        </p>
-      ) : systems?.length === 0 ? (
+        </NotLoaded>
+      ) : !systems ? (
+        <p className="mt-2 text-xs text-muted-foreground">{t("Loading…", "Wird geladen…")}</p>
+      ) : systems.length === 0 ? (
         <p className="mt-2 text-xs text-muted-foreground">
           {t("No system is connected yet.", "Noch ist kein System verbunden.")}
         </p>
       ) : (
         <ul className="mt-2 divide-y divide-border">
-          {systems?.map((one) => (
+          {systems.map((one) => (
             <li key={one.toolKey} className="flex items-center justify-between gap-3 py-2">
               <span className="min-w-0 break-words text-sm">{one.label}</span>
               <Switch
@@ -111,10 +121,19 @@ function BlockedSystems() {
 /** What arrives on each messenger. Shown, not set: the one switch is in the capa's setup. */
 function Messengers() {
   const t = useT();
-  const { data: channels } = useAvailableChannels();
+  const { data: channels, isError } = useAvailableChannels();
+  const title = t("Oscar on messengers", "Oscar auf Messengern");
+  if (isError)
+    return (
+      <Part title={title}>
+        <NotLoaded>
+          {t("The messengers could not be loaded.", "Die Messenger konnten nicht geladen werden.")}
+        </NotLoaded>
+      </Part>
+    );
   if (!channels || channels.length === 0) return null;
   return (
-    <Part title={t("Oscar on messengers", "Oscar auf Messengern")}>
+    <Part title={title}>
       <ul className="mt-2 divide-y divide-border">
         {channels.map((one) => (
           <li
@@ -148,12 +167,13 @@ function Messengers() {
 export function DecideByLinking() {
   const t = useT();
   const may = useMay();
-  const { data } = useAssignees(may("member:view"));
+  const { data, isError } = useAssignees(may("member:view"));
   const save = useCreateMember();
   const { confirm, ConfirmDialog } = useConfirm();
   const members = Array.isArray(data?.items) ? data.items : [];
   const holders = members.filter((one) => one.allDepartmentsByLinking);
-  if (holders.length === 0) return null;
+  const cut = (data?.totalCount ?? 0) > members.length;
+  if (holders.length === 0 && !cut && !isError) return null;
 
   const takeBack = async (subject: string, name: string) => {
     const sure = await confirm({
@@ -188,37 +208,52 @@ export function DecideByLinking() {
       )}
     >
       <p className={`mt-1 ${SMALL}`}>
-        {t(
-          "Up to version 0.91.1, linking a messenger gave this right. It no longer does, but these people still have it.",
-          "Bis Version 0.91.1 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch diese Personen haben es noch.",
-        )}
-        {(data?.totalCount ?? 0) > members.length &&
+        {holders.length > 0
+          ? t(
+              "Up to version 0.91.1, linking a messenger gave this right. It no longer does, but these people still have it.",
+              "Bis Version 0.91.1 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch diese Personen haben es noch.",
+            )
+          : t(
+              "Up to version 0.91.1, linking a messenger gave this right. It no longer does, but whoever got it still has it.",
+              "Bis Version 0.91.1 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch wer es bekam, hat es noch.",
+            )}
+        {cut &&
           ` ${t(
             `Only the first ${ASSIGNEE_LIMIT} users were looked at.`,
             `Nur die ersten ${ASSIGNEE_LIMIT} Benutzer wurden durchgesehen.`,
           )}`}
+        {cut &&
+          holders.length === 0 &&
+          ` ${t("None of them has it.", "Von ihnen hat es niemand.")}`}
       </p>
-      <ul className="mt-2 divide-y divide-border">
-        {holders.map((one) => {
-          const name = one.displayName || one.email || one.subject;
-          return (
-            <li key={one.id} className="flex items-center justify-between gap-3 py-2">
-              <span className="min-w-0 break-words text-sm">{name}</span>
-              {may("member:manage") && (
-                <button
-                  type="button"
-                  disabled={save.isPending}
-                  onClick={() => void takeBack(one.subject, name)}
-                  aria-label={t(`Take back from ${name}`, `${name} entziehen`)}
-                  className="shrink-0 rounded-md border border-border px-2 py-1 text-xs transition hover:bg-muted disabled:opacity-50"
-                >
-                  {t("Take back", "Entziehen")}
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      {isError && (
+        <NotLoaded>
+          {t("The users could not be loaded.", "Die Benutzer konnten nicht geladen werden.")}
+        </NotLoaded>
+      )}
+      {holders.length > 0 && (
+        <ul className="mt-2 divide-y divide-border">
+          {holders.map((one) => {
+            const name = one.displayName || one.email || one.subject;
+            return (
+              <li key={one.id} className="flex items-center justify-between gap-3 py-2">
+                <span className="min-w-0 break-words text-sm">{name}</span>
+                {may("member:manage") && (
+                  <button
+                    type="button"
+                    disabled={save.isPending}
+                    onClick={() => void takeBack(one.subject, name)}
+                    aria-label={t(`Take back from ${name}`, `${name} entziehen`)}
+                    className="shrink-0 rounded-md border border-border px-2 py-1 text-xs transition hover:bg-muted disabled:opacity-50"
+                  >
+                    {t("Take back", "Entziehen")}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {ConfirmDialog}
     </Part>
   );

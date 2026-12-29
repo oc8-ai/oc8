@@ -1122,10 +1122,9 @@ export interface BlockableSystem {
 
 const BLOCKABLE_SYSTEMS = ["settings", "copilot", "systems"] as const;
 
-export function useBlockableSystems(enabled: boolean) {
+export function useBlockableSystems() {
   return useQuery({
     queryKey: BLOCKABLE_SYSTEMS,
-    enabled,
     queryFn: () => api.get<BlockableSystem[]>("/settings/copilot/systems"),
   });
 }
@@ -1142,6 +1141,8 @@ export function useBlockSystem() {
       qc.invalidateQueries({ queryKey: ["settings", "copilot"], exact: true });
       qc.invalidateQueries({ queryKey: ["connections"] });
     },
+    // Refused, the list was out of date: somebody else changed it, or the system is gone.
+    onError: () => qc.invalidateQueries({ queryKey: BLOCKABLE_SYSTEMS }),
   });
 }
 
