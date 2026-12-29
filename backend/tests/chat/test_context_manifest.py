@@ -4,8 +4,10 @@ handed to the run through keys a caller can never set itself."""
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 import uuid
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -21,6 +23,7 @@ from oc8.chat.context.manifest import (
     manifest_text,
 )
 from oc8.chat.service import regenerate_reply, send_message
+from oc8.models.knowledge import KB_KIND_CHAT
 from oc8.schemas.requests import ChatContextRefRequest, SendChatMessageRequest
 from tests.conftest import AppSessionFactory
 
@@ -59,6 +62,18 @@ async def _upload(
     db.add(att)
     await db.flush()
     return att
+
+
+def _passage(base: m.KnowledgeBase, source: m.DataSource, **fields: Any) -> m.KbChunk:
+    """What a sync of `source` leaves in `base`."""
+    return m.KbChunk(
+        tenant_id=base.tenant_id,
+        kb_id=base.id,
+        data_source_id=source.id,
+        content="A passage",
+        source_uri="doc://1",
+        **fields,
+    )
 
 
 def _fenced_everywhere(text: str, needle: str) -> bool:
@@ -159,11 +174,22 @@ async def test_a_pinned_source_releases_the_bases_it_feeds(app_session: AppSessi
         source = m.DataSource(tenant_id=tenant, name="Drive", connector_type="local", config={})
         db.add(source)
         await db.flush()
-        fed = m.KnowledgeBase(
-            tenant_id=tenant, name="Docs", embedding_model="x", source_ids=[str(source.id)]
-        )
+        fed = m.KnowledgeBase(tenant_id=tenant, name="Docs", embedding_model="x")
         other = m.KnowledgeBase(tenant_id=tenant, name="Other", embedding_model="x")
-        db.add_all([fed, other])
+        emptied = m.KnowledgeBase(
+            tenant_id=tenant, name="Emptied", embedding_model="x", source_ids=[str(source.id)]
+        )
+        gone = m.KnowledgeBase(
+            tenant_id=tenant, name="Gone", embedding_model="x", deleted_at=dt.datetime.now(dt.UTC)
+        )
+        chats = m.KnowledgeBase(
+            tenant_id=tenant, name="Files", embedding_model="x", kind=KB_KIND_CHAT
+        )
+        db.add_all([fed, other, emptied, gone, chats])
+        await db.flush()
+        for base in (fed, gone, chats):
+            db.add(_passage(base, source))
+        db.add(_passage(emptied, source, deleted_at=dt.datetime.now(dt.UTC)))
         await db.flush()
         session.pinned_refs = [{"kind": "data_source", "id": str(source.id)}]
         await db.flush()
@@ -604,11 +630,11 @@ async def _fed_source(
     source = m.DataSource(tenant_id=tenant, name=name, connector_type="website", config={})
     db.add(source)
     await db.flush()
-    fed = m.KnowledgeBase(
-        tenant_id=tenant, name="Site", embedding_model="x", source_ids=[str(source.id)]
-    )
+    fed = m.KnowledgeBase(tenant_id=tenant, name="Site", embedding_model="x")
     other = m.KnowledgeBase(tenant_id=tenant, name="Other", embedding_model="x")
     db.add_all([fed, other])
+    await db.flush()
+    db.add(_passage(fed, source))
     await db.flush()
     return source, fed
 
