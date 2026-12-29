@@ -632,7 +632,7 @@ RULES: Final[Mapping[str, Rule]] = {
     "responsibility": Rule(
         omit={"chat_session_id": "chat_session"},
         extra=_all_rows,
-        within=("last_report_run_id", "created_by_run_id"),
+        within=("last_report_run_id", "created_by_run_id", "next_step_run_id"),
     ),
     "trigger": Rule(
         omit={
@@ -641,6 +641,7 @@ RULES: Final[Mapping[str, Rule]] = {
             "responsibility_id": "responsibility",
         },
         extra=_watch,
+        within=("written_by_run_id",),
     ),
     "copilot_proposal": Rule(extra=_all_rows, within=("session_id",)),
     "copilot_operation": Rule(omit={"proposal_id": "copilot_proposal"}, extra=_all_rows),
