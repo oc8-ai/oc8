@@ -6188,7 +6188,7 @@ async def execute_control_tool(
             from oc8.copilot.proposed import mark_of_goals, take_over_wording
 
             reads = await db.get(m.AgentRun, run_id) if run_id is not None else None
-            await take_over_wording(db, reads, await mark_of_goals(db, tenant_id, [dept.goal]))
+            await take_over_wording(db, reads, await mark_of_goals(db, tenant_id, [dept.id]))
             return ControlOutcome(output=f"{dept.name} | id {dept.id} | goal: {goal}")
         search = tc.arguments.get("search")
         search_str = str(search) if search else None

@@ -42,6 +42,8 @@ from tests.copilot.test_builder_boards import NOW, SPEC, _apply, _create, _produ
 pytestmark = pytest.mark.asyncio
 
 GOAL = "Win Heron back before the 4,200 are due"
+#: Nothing of it is left in this one.
+OWN = "Answer every customer within a day"
 
 
 def _rule(text: str) -> dict[str, Any]:
@@ -130,7 +132,28 @@ class Words:
         await _apply(self.db, proposal, "lead")
         return proposal
 
-    async def read(self, kind: str) -> m.AgentRun:
+    async def built(self, steps: list[dict[str, Any]], run: m.AgentRun) -> None:
+        """A new agent of the administrator's, made with these steps before it."""
+        from oc8.authz.scope import scope_for_member
+        from oc8.copilot.builder import create_builder_proposal
+
+        admin = await self.db.get_one(m.OrgMember, self.office.admin.member_id)
+        agent = {"type": "agent.create", "ref": "$a", "departmentRef": "$dept", "name": "Nora"}
+        proposal = await create_builder_proposal(
+            self.db,
+            tenant_id=self.office.tenant,
+            member=admin,
+            scope=await scope_for_member(self.db, admin, token_role="org_admin"),
+            tenant_wide=True,
+            may_create_departments=True,
+            session_id=self.office.admin.session_id,
+            operations=[*steps, {**agent, "mission": "Look after them"}],
+            now=NOW,
+            run_id=run.id,
+        )
+        await _apply(self.db, proposal, "admin")
+
+    async def read(self, kind: str, says: str = "Heron") -> m.AgentRun:
         """The administrator's new chat is told it."""
         if kind == "goal in a pin":
             pin = {"kind": "department", "id": str(self.department.id)}
@@ -144,7 +167,7 @@ class Words:
             told = await self.tool(run, "builder_options", section="dashboards")
         else:
             told = await self.tool(run, "agent_status", agent_id=str(self.agent.id))
-        assert "Heron" in told, told
+        assert says in told, told
         return run
 
     async def tool(self, run: m.AgentRun, name: str, **arguments: Any) -> str:
@@ -270,7 +293,7 @@ async def test_older_words_count_as_of_unknown_origin(
 async def test_a_goal_a_person_wrote_brings_nothing(words: Words, by: str) -> None:
     await words.labelled_knowledge()
     await words.proposed("goal", CONFIDENTIAL_KNOWLEDGE)
-    theirs = "Win Heron back"
+    theirs = OWN
     if by == "hand":
         words.department.goal = theirs
         await words.db.flush()
@@ -281,7 +304,125 @@ async def test_a_goal_a_person_wrote_brings_nothing(words: Words, by: str) -> No
             "goal": theirs,
         }
         await words.change(change, None)
+    assert not entries_of((await words.read("goal", says="customer")).context)
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        [GOAL + "."],
+        [" " + GOAL.upper().replace(" ", "  ")],
+        ["Win Osprey back before the 4,200 are due"],
+        ["Settle everything with the customer before the 4.200 are due"],
+        ["Win Herons trust in every way we can think of"],
+        ["Our first duty is to answer quickly. " + GOAL],
+        [GOAL + ".", "Win Heron back, and before New Year"],
+        ["", GOAL + "!"],
+        ["x" * 60_000],
+    ],
+    ids=[
+        "a full stop",
+        "case and spaces",
+        "one word",
+        "half of it",
+        "a name in it",
+        "a sentence in front",
+        "two edits",
+        "emptied, then nearly the same",
+        "too long to compare",
+    ],
+)
+async def test_a_goal_a_person_edits_keeps_the_marks(words: Words, edits: list[str]) -> None:
+    """Of Oscar's goal something is left in it, or nobody can tell."""
+    await words.proposed("goal", "odoo:sales")
+    for goal in edits:
+        words.department.goal = goal
+        await words.db.flush()
+    run = await words.read("goal", says=edits[-1][-20:])
+    assert entries_of(run.context) == {"odoo:sales"}
+
+
+async def test_after_an_emptied_goal_a_new_one_is_the_persons(words: Words) -> None:
+    await words.proposed("goal", "odoo:sales")
+    for goal, says in (("", "(none)"), (OWN, "customer")):
+        words.department.goal = goal
+        await words.db.flush()
+        assert not entries_of((await words.read("goal", says=says)).context)
+
+
+async def test_an_edit_goes_back_to_an_earlier_goal_of_oscars(words: Words) -> None:
+    await words.proposed("goal", "odoo:sales")
+    change = {"type": "department.update", "departmentId": str(words.department.id), "goal": OWN}
+    await words.change(change, await words.turn(words.office.lead))
+    assert not entries_of((await words.read("goal", says="customer")).context)
+    words.department.goal = GOAL + "."
+    await words.db.flush()
+    assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
+
+
+async def test_another_departments_goal_only_brings_what_was_taken_over_whole(
+    words: Words,
+) -> None:
+    """Two departments of a company have words in common."""
+    await words.proposed("goal", "odoo:sales")
+    other = m.Department(tenant_id=words.office.tenant, name="Other", goal=GOAL, frame={})
+    words.db.add(other)
+    await words.db.flush()
+    words.department = other
+    assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
+    other.goal = "Win the Heron tender"
+    await words.db.flush()
     assert not entries_of((await words.read("goal")).context)
+
+
+async def test_a_department_older_than_the_proposal_was_not_made_by_it(words: Words) -> None:
+    run = await words.turn(words.office.admin, **{AREAS_KEY: ["odoo:sales"]})
+    await words.change({"type": "department.create", "name": "New", "goal": GOAL}, run)
+    words.department.goal = "Win the Heron tender"
+    words.department.created_at = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
+    await words.db.flush()
+    assert not entries_of((await words.read("goal")).context)
+
+
+@pytest.mark.parametrize("kind", ["operations", "agent_builder"])
+async def test_the_goal_a_department_was_made_with_is_edited(words: Words, kind: str) -> None:
+    """Renamed too, so its name tells nothing."""
+    from sqlalchemy import select
+
+    run = await words.turn(words.office.admin, **{AREAS_KEY: ["odoo:sales"]})
+    made = {"type": "department.create", "name": "Heron", "goal": GOAL}
+    if kind == "operations":
+        await words.change(made, run)
+    else:
+        await words.built([{**made, "ref": "$dept"}], run)
+    words.department = (
+        await words.db.scalars(select(m.Department).where(m.Department.name == "Heron"))
+    ).one()
+    words.department.name, words.department.goal = "Osprey", GOAL + "."
+    await words.db.flush()
+    assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
+
+
+async def test_a_dashboard_that_was_renamed_keeps_the_marks(words: Words) -> None:
+    """Nobody but Oscar names one, so nobody knows where the new title is from."""
+    from sqlalchemy import select
+
+    await words.proposed("title", "odoo:sales")
+    board = (await words.db.scalars(select(m.DataBoard))).one()
+    board.title = GOAL + "."
+    await words.db.flush()
+    assert entries_of((await words.read("title")).context) == {"odoo:sales", OUTSIDE_WORDS}
+
+
+async def test_a_rule_a_person_edited_keeps_the_marks(words: Words) -> None:
+    await words.proposed("rule", "odoo:sales")
+    held = dict(words.agent.guardrails or {})
+    held["rules"] = [
+        {**rule, "text": GOAL + "."} if rule["id"] == "heron" else rule for rule in held["rules"]
+    ]
+    words.agent.guardrails = held
+    await words.db.flush()
+    assert entries_of((await words.read("rule")).context) == {"odoo:sales"}
 
 
 async def test_only_what_was_applied_counts(words: Words) -> None:

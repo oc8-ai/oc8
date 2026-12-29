@@ -242,12 +242,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     owners: set[uuid.UUID | None] = set()
 
     if departments := pins.get("department"):
-        goals = await db.scalars(
-            select(m.Department.goal).where(
-                m.Department.id.in_(departments), m.Department.tenant_id == tenant
-            )
-        )
-        worded = await mark_of_goals(db, tenant, goals)
+        worded = await mark_of_goals(db, tenant, departments)
         pinned.entries |= worded.entries
         pinned.readers |= worded.readers
 

@@ -395,7 +395,8 @@ He writes none in a [temporary chat](#temporary-chat) or when he follows somethi
 on his own. An answer for which he read a note from protected knowledge counts as
 protected too: a messenger that is not cleared for it gets a hint instead of the
 answer. The same goes for an answer for which he read a department's goal, a dashboard's
-title or an agent's rule that he once proposed in a chat with protected knowledge. For
+title or an agent's rule that he once proposed in a chat with protected knowledge. If you
+edit such a goal, that stays so until nothing of his wording is left. For
 those from before version 0.92.0 nobody can tell, so they count as protected if your
 organisation has knowledge that is marked confidential or restricted.
 
