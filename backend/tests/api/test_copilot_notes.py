@@ -174,6 +174,7 @@ async def test_each_refusal_has_a_code_for_the_page(page: Page) -> None:
         (note, {"content": SECRET}, "credential"),
         (note, {"lastDay": "2020-01-01"}, "past_end"),
         (note, {"lastDay": "9999-12-31"}, "far_end"),
+        (note, {"lastDay": "9000-01-01"}, "far_end"),
         (lesson, {"content": "word " * 200}, "lesson_too_long"),
     ):
         refused = await page.call("PATCH", f"/{of['id']}", body)
@@ -181,6 +182,27 @@ async def test_each_refusal_has_a_code_for_the_page(page: Page) -> None:
         assert refused.json()["detail"]["code"] == code
     refused = await page.call("POST", f"/{note['id']}/restore")
     assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "note_changed")
+
+
+async def test_a_note_with_an_end_too_far_away_does_not_cost_the_list(page: Page) -> None:
+    """One that is there already. It is not brought back, but its end can be changed."""
+    async with page.sessions(page.tenant) as db:
+        zone = "Europe/Berlin"
+        db.add(m.Organization(id=page.tenant, slug=str(page.tenant), name="A", timezone=zone))
+    note = await page.save("Likes tea")
+    old = await page.save("Berlin office")
+    async with page.sessions(page.tenant) as db:
+        for one in (note, old):
+            stored = await db.get_one(m.MemoryRecord, uuid.UUID(one["id"]))
+            stored.expires_at = dt.datetime(9999, 12, 31, 23, 59, 59, tzinfo=dt.UTC)
+        stored.archived_at = dt.datetime.now(dt.UTC)
+    listed = await page.call("GET")
+    assert {n["lastDay"] for n in listed.json()} == {"9999-12-31"}
+    refused = await page.call("POST", f"/{old['id']}/restore")
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "far_end")
+    for body in ({"content": "Likes green tea"}, {"lastDay": LATER}):
+        changed = await page.call("PATCH", f"/{note['id']}", body)
+        assert changed.status_code == 200, changed.text
 
 
 async def test_no_way_past_the_cap(page: Page) -> None:

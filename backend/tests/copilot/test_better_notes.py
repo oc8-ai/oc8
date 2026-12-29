@@ -824,6 +824,7 @@ async def test_a_refused_password_is_stored_nowhere(
 ) -> None:
     """The audit chain cannot be mended afterwards."""
     from oc8.agent.engine import run_agent
+    from oc8.capas.claude_hooks.runner import DispatchResult
     from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
     from tests.audit.helpers import flush_audit
 
@@ -858,6 +859,15 @@ async def test_a_refused_password_is_stored_nowhere(
 
     router = Router()
     monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
+    hooked: list[tuple[str, Any]] = []
+
+    async def hook(tenant: uuid.UUID, event: str, payload: Any, **_: Any) -> DispatchResult:
+        if event.startswith(("PreToolUse", "PostToolUse")):
+            hooked.append((event, payload["tool_input"]))
+        # One is refused by the plugin.
+        return DispatchResult(blocked=event == "PreToolUse" and len(hooked) == 1)
+
+    monkeypatch.setattr("oc8.agent.engine.dispatch_claude_event", hook)
     result = await run_agent(
         desk.db,
         agent=desk.oscar,
@@ -875,10 +885,32 @@ async def test_a_refused_password_is_stored_nowhere(
     assert len(told) == len(written) == len(result.tool_calls)
     assert value not in str(told)
     assert value not in str(result.tool_calls)
+    assert len(hooked) == 2 * len(written) and value not in str(hooked)
+    assert {"tier": "agent", "content": "Likes tea"} in [given for _event, given in hooked]
     await desk.db.refresh(desk.run)
     assert value not in str(desk.run.context)
     # What is kept may be told, as before.
     assert {"tier": "agent", "content": "Likes tea"} in [one["arguments"] for one in told]
+
+
+FAR = ["9999-12-31T23:59:59+00:00", "9999-12-30", "9000-01-01T00:00:00+00:00"]
+
+
+@pytest.mark.parametrize("end", FAR)
+async def test_an_end_nobody_can_reckon_with_is_refused(desk: Desk, end: str) -> None:
+    """East of Greenwich the last moment there is lies in no year at all."""
+    zone = "Europe/Berlin"
+    desk.db.add(m.Organization(id=desk.tenant, slug=str(desk.tenant), name="A", timezone=zone))
+    await desk.db.flush()
+    assert "too far away" in await desk.write("Likes tea", expires_at=end)
+    assert await desk.notes() == []
+    old = await desk.note(
+        "Likes tea", expires_at=dt.datetime(9999, 12, 31, 23, 59, 59, tzinfo=dt.UTC)
+    )
+    assert "too far away" in await desk.write("Likes green tea", replaces=[str(old.id)])
+    assert "recorded" in await desk.write(
+        "Likes green tea", replaces=[str(old.id)], expires_at="8999-12-30"
+    )
 
 
 # ------------------------------------------------------------ how he is told

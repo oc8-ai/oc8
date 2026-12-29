@@ -74,6 +74,10 @@ SIMILAR_MIN_SCORE: Final = 0.75
 QUOTED_IN_FULL: Final = 500
 
 
+#: From here on an end cannot be told in every timezone, and "never" is no end.
+FAR_END: Final = dt.datetime(9000, 1, 1, tzinfo=dt.UTC)
+
+
 class _Unset:
     """An argument that was not given, where None means something."""
 
@@ -539,7 +543,13 @@ def _keep_their_settings(
 def _checked_end(expires_at: dt.datetime | None) -> dt.datetime | None:
     if expires_at is not None and expires_at <= dt.datetime.now(dt.UTC):
         raise MemoryWriteError("a note cannot end in the past", code="past_end")
+    _refuse_far_end(expires_at)
     return expires_at
+
+
+def _refuse_far_end(expires_at: dt.datetime | None) -> None:
+    if expires_at is not None and expires_at >= FAR_END:
+        raise MemoryWriteError("that day is too far away", code="far_end")
 
 
 def _end_of(replaced: Sequence[m.MemoryRecord]) -> dt.datetime | None:
@@ -621,6 +631,7 @@ async def save_note(
     end_is_derived = isinstance(expires_at, _Unset)
     if isinstance(expires_at, _Unset):
         expires_at = _end_of(of_old)
+        _refuse_far_end(expires_at)
 
     # Judged by what it comes to, not by what was said: the rest is derived.
     theirs = [note for note in replaced if written_by_member(note)]
@@ -740,7 +751,11 @@ def _state(note: m.MemoryRecord) -> tuple[object, ...]:
 
 def last_day(expires_at: dt.datetime, timezone: dt.tzinfo) -> str:
     """The last day a note holds on, as `parse_end` takes it."""
-    return (expires_at - dt.timedelta(microseconds=1)).astimezone(timezone).date().isoformat()
+    last = expires_at - dt.timedelta(microseconds=1)
+    try:
+        return last.astimezone(timezone).date().isoformat()
+    except OverflowError:  # One stored before `FAR_END` was.
+        return last.date().isoformat()
 
 
 def end_of(last: dt.date, timezone: dt.tzinfo) -> dt.datetime:
@@ -853,6 +868,7 @@ async def restore_note(
     chain = [version.id for version in await chain_of(db, note)]
     await _hold(db, chain)
     await db.refresh(note)
+    _refuse_far_end(note.expires_at)
     if note.archived_at is not None and note.kind == "always" and not has_expired(note):
         await check_room(
             db,
