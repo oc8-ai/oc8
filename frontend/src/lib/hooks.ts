@@ -1091,6 +1091,9 @@ export interface CopilotSettingsDTO {
    *  Copilot: those released one by one, or all. Omitted on a write, it
    *  stays as it is. */
   personalSkillChoice?: "released" | "all";
+  /** The systems (tool keys) nobody may use through a login of their own.
+   *  Omitted on a write, they stay as they are. */
+  blockedSystems?: string[];
 }
 
 export function useCopilotSettings() {

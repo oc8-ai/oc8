@@ -142,6 +142,7 @@ export interface ConnectionRequiredInfo {
     | "not_configured"
     | "ambiguous"
     | "incomplete"
+    | "blocked"
     | "update_required";
   /** `incomplete`: the required field keys the login leaves empty. */
   missing?: string[];

@@ -395,6 +395,12 @@ export function builderRefusalText(
         "The access for this change was revoked, so it can't be made. Reject it; Oscar can ask again.",
         "Der Zugriff für diese Änderung wurde entzogen, sie kann nicht mehr ausgeführt werden. Lehn sie ab; Oscar kann neu fragen.",
       );
+    // Not a builder's either: an administrator blocked the system since.
+    case "direct_access_blocked":
+      return t(
+        "Your administrators have blocked this system, so this change can't be made. Reject it.",
+        "Die Administration hat dieses System gesperrt, die Änderung kann nicht ausgeführt werden. Lehn sie ab.",
+      );
     case "department_unknown":
       return t("That department no longer exists.", "Diese Abteilung gibt es nicht mehr.");
     case "connection_not_allowed":

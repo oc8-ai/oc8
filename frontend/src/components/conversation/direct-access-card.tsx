@@ -93,12 +93,14 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           : {}),
       },
       {
-        onError: (error) =>
+        onError: (error) => {
+          const code = builderRefusalCode(error);
           setProblem(
-            builderRefusalCode(error) === "direct_access_revoked"
-              ? builderRefusalText("direct_access_revoked", null, t)
+            code === "direct_access_revoked" || code === "direct_access_blocked"
+              ? builderRefusalText(code, null, t)
               : error.message,
-          ),
+          );
+        },
         onSuccess: (dto) => {
           setProblem(null);
           setDecided(
