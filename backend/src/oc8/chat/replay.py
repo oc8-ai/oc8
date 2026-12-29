@@ -11,7 +11,7 @@ never reaches the prompt. Earlier images are named, never loaded.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -28,6 +28,8 @@ from oc8.modelrouter import NeutralMessage
 #: What a restricted answer becomes for a model that is not local (spec
 #: §5.1a): its text and its digest may both hold restricted data.
 RESTRICTED_PLACEHOLDER: Final = "[restricted answer withheld from this model]"
+#: The same for a person's answer to a question that holds such data.
+RESTRICTED_ANSWER_PLACEHOLDER: Final = "[answer to a restricted question withheld from this model]"
 #: Opens the digest block under an answer's text.
 WORK_DONE_HEADER: Final = "[Work done in this turn]"
 #: An answer without text: its run ended with tool calls only, or failed.
@@ -86,9 +88,20 @@ def new_turn_text(run_context: Mapping[str, Any], task_text: str) -> str:
     return task_text
 
 
-def withheld(message: m.ChatMessage, *, model_locality: str) -> bool:
+def withheld(message: m.ChatMessage, *, model_locality: str, told: Told) -> bool:
     """Whether `message` may not reach a model of `model_locality`."""
-    return message.restricted and model_locality != "local"
+    return (message.restricted or message.id in told.restricted) and model_locality != "local"
+
+
+def tells_restricted(messages: Iterable[m.ChatMessage], *, model_locality: str, told: Told) -> bool:
+    """Whether a model of `model_locality` is told restricted content of `messages`, which
+    makes its run restricted, as a restricted hit in a knowledge base does."""
+    return any(
+        message.id in told.restricted
+        and message.id not in told.hidden
+        and not withheld(message, model_locality=model_locality, told=told)
+        for message in messages
+    )
 
 
 async def replay_path(db: AsyncSession, *, replay: ChatReplay) -> list[m.ChatMessage]:
@@ -110,7 +123,7 @@ def last_answer(
     for message in reversed(path):
         if message.role == "assistant":
             if (
-                withheld(message, model_locality=model_locality)
+                withheld(message, model_locality=model_locality, told=told)
                 or message.id in told.hidden
                 or not message.content
             ):
@@ -156,7 +169,7 @@ async def _run_states(db: AsyncSession, path: list[m.ChatMessage]) -> dict[uuid.
 def _assistant_text(
     message: m.ChatMessage, *, model_locality: str, states: Mapping[uuid.UUID, str], told: Told
 ) -> str:
-    if withheld(message, model_locality=model_locality):
+    if withheld(message, model_locality=model_locality, told=told):
         return RESTRICTED_PLACEHOLDER
     text = told.answer(message)
     if not text:
@@ -188,7 +201,10 @@ async def message_turns(
             turns.append(NeutralMessage(role="assistant", content=content))
         elif message.role == "user":
             files = notes.get(message.id)
-            content = "\n".join([message.content, *files]) if files else message.content
+            if withheld(message, model_locality=model_locality, told=told):
+                content = RESTRICTED_ANSWER_PLACEHOLDER
+            else:
+                content = "\n".join([message.content, *files]) if files else message.content
             turns.append(NeutralMessage(role="user", content=told.marked(message, content)))
         else:
             content = f"{_speaker(message.role, message.content)}: {message.content}"

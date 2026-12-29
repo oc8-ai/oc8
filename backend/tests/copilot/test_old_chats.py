@@ -581,9 +581,9 @@ async def test_a_title_is_content(desk: Desk) -> None:
 # ------------------------------------------------------------- what goes with the words
 
 
-async def _on_a_local_model(desk: Desk) -> None:
+async def _on_a_local_model(desk: Desk, provider: str = "ollama") -> None:
     async with desk.acme.app_session(desk.acme.tenant) as db:
-        (await db.get_one(m.Agent, desk.oscar.id)).presentation = {"provider": "ollama"}
+        (await db.get_one(m.Agent, desk.oscar.id)).presentation = {"provider": provider}
 
 
 async def _on_a_messenger(desk: Desk, who: uuid.UUID, run_id: uuid.UUID, text: str) -> str:
@@ -746,6 +746,52 @@ async def test_what_was_looked_for_is_in_no_record_others_read(
         events = list(await db.scalars(select(m.AuditEvent)))
         lines = list(await db.scalars(select(m.ActivityEvent)))
     assert [one for one in events if one.action == "world.read"]
+async def test_an_answer_to_a_restricted_question_is_restricted_too(
+    desk: Desk, through: Through
+) -> None:
+    """It quotes the question, and is stored as the person's own message."""
+    anna = await _person(desk, "anna")
+    asking = await desk.run(RESTRICTED_KNOWLEDGE, context={"contains_restricted": True})
+    parts = [{"type": "answers", "runId": str(asking)}]
+    quoted = {"content": "Is the heron ill? - yes", "parts": parts}
+    chat = await desk.chat(anna, "How is it?", "Wait", quoted, title="A bird")
+    named = await desk.chat(anna, quoted, "Fine", title="Ill heron", title_source="auto")
+    ways = (
+        {"action": "search", "text": "ill"},
+        {"action": "read", "chat": str(chat.id)},
+        {"action": "list"},
+    )
+    for arguments in ways:
+        await _on_a_local_model(desk)
+        now = await desk.turn(anna)
+        answer = await desk.says(now, through, **arguments)
+        assert ("Is the heron ill?" in answer) is (arguments["action"] != "list")
+        assert (await desk.context(now))["contains_restricted"] is True, arguments
+
+        await _on_a_local_model(desk, "openai")
+        now = await desk.turn(anna)
+        answer = await desk.says(now, through, **arguments)
+        assert "heron" not in answer.lower(), arguments
+        assert "contains_restricted" not in await desk.context(now)
+        assert (NOTHING in answer) is (arguments["action"] == "search")
+    read = _inside(await desk.says(now, through, action="read", chat=str(named.id)))
+    assert (read["title"], [one["text"] for one in read["messages"]]) == ("Chat", ["Fine"])
+
+
+async def test_an_answer_to_an_ordinary_question_is_not(desk: Desk) -> None:
+    """Neither one whose run was only told near such knowledge, nor one whose run is gone."""
+    anna = await _person(desk, "anna")
+    ran = [await desk.run(), await desk.run(RESTRICTED_KNOWLEDGE), uuid.uuid4()]
+    for i, run_id in enumerate(ran):
+        parts = [{"type": "answers", "runId": str(run_id)}]
+        await desk.chat(anna, {"content": f"Heron {i}? - yes", "parts": parts})
+    for provider in ("openai", "ollama"):
+        await _on_a_local_model(desk, provider)
+        now = await desk.turn(anna)
+        assert len(await desk.finds(now, "heron")) == 3
+        assert "contains_restricted" not in await desk.context(now)
+
+
     for one in (*events, *lines):
         told = str({c.name: getattr(one, c.key, None) for c in one.__table__.columns}).lower()
         assert "heron" not in told and "oak" not in told and "birds" not in told
@@ -760,3 +806,16 @@ async def test_a_pinned_chat_names_who_wrote_in_it_too(desk: Desk) -> None:
         summary = await RESOLVERS["chat_session"].summary(db, chat)
     assert "user (ben@acme.test, a colleague): Approve the heron" in summary
     assert "user: Thanks" in summary
+
+
+async def test_a_pinned_chat_tells_nothing_restricted(desk: Desk) -> None:
+    """Which model reads the summary nobody knows when it is made."""
+    anna = await _person(desk, "anna")
+    asking = await desk.run(context={"contains_restricted": True})
+    quoted = {"content": "Is it ill? - yes", "parts": [{"type": "answers", "runId": str(asking)}]}
+    secret = {"content": "The heron is ill", "restricted": True}
+    chat = await desk.chat(anna, "How is it?", secret, quoted, "Fine")
+    async with desk.acme.app_session(desk.acme.tenant) as db:
+        summary = await RESOLVERS["chat_session"].summary(db, chat)
+    assert "How is it?" in summary and "Fine" in summary
+    assert " ill" not in summary and summary.count("(restricted)") == 2

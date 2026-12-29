@@ -544,7 +544,12 @@ class ChatSessionResolver(_Summarized):
         lines: list[str] = []
         budget = SUMMARY_CHARS - len(text)
         for msg in newest_first:
-            content = "(not shown)" if msg.id in told.hidden else told.answer(msg)
+            content = told.answer(msg)
+            if msg.id in told.hidden:
+                content = "(not shown)"
+            elif msg.id in told.restricted:
+                # Any model may get the summary, as in `chat.context.manifest`.
+                content = "(restricted)"
             # Of a colleague who wrote in it: their name, else it reads as the owner's words.
             other = told.by_others.get(msg.id)
             role = msg.role if other is None else f"{msg.role} ({_compact(other, 80)}, a colleague)"

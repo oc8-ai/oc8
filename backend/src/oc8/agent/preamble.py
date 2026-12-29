@@ -58,7 +58,7 @@ from oc8.chat.replay import (
     new_turn_text,
     replay_messages,
     replay_path,
-    withheld,
+    tells_restricted,
 )
 from oc8.chat.told import told_in_run
 from oc8.chat.turn_context import flattened_task_text_for_model
@@ -727,12 +727,7 @@ async def build_run_preamble(
             query_text = task_text if answer is None else f"{task_text}\n{answer}"
             # A restricted answer replayed in full (a local model) puts
             # restricted data into this run, as a restricted KB hit does.
-            replay_restricted = any(
-                msg.restricted
-                and msg.id not in told.hidden
-                and not withheld(msg, model_locality=model_locality)
-                for msg in path
-            )
+            replay_restricted = tells_restricted(path, model_locality=model_locality, told=told)
     department = await db.get(m.Department, agent.department_id)
     department_name = department.name if department is not None else "unassigned"
 

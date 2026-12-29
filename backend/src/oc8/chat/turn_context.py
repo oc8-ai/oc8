@@ -50,13 +50,18 @@ def transcript_lines(
     withheld as the native replay withholds it; without it, every message as
     stored -- what the external runtimes have always been given. `told`: for
     whom (`chat.told`)."""
-    from oc8.chat.replay import RESTRICTED_PLACEHOLDER, withheld
+    from oc8.chat.replay import (
+        RESTRICTED_ANSWER_PLACEHOLDER,
+        RESTRICTED_PLACEHOLDER,
+        withheld,
+    )
 
     lines = []
     for msg in history[-_TRANSCRIPT_TURNS:]:
         content = told.answer(msg)
-        if model_locality is not None and withheld(msg, model_locality=model_locality):
-            content = RESTRICTED_PLACEHOLDER
+        if model_locality is not None and withheld(msg, model_locality=model_locality, told=told):
+            by_person = msg.role == "user"
+            content = RESTRICTED_ANSWER_PLACEHOLDER if by_person else RESTRICTED_PLACEHOLDER
         if msg.id in told.hidden:
             content = HIDDEN_PLACEHOLDER
         if msg.id in told.by_others:
@@ -119,16 +124,11 @@ async def flattened_task_text_for_model(
     task = str(context.get("task", ""))
     if "transcript_until" not in context:
         return task, False
-    from oc8.chat.replay import withheld
+    from oc8.chat.replay import tells_restricted
 
     path = await _transcript_path(db, context)
     told = await told_in_run(db, run, path)
     shown = path[-_TRANSCRIPT_TURNS:]
-    restricted = any(
-        msg.restricted
-        and msg.id not in told.hidden
-        and not withheld(msg, model_locality=model_locality)
-        for msg in shown
-    )
+    restricted = tells_restricted(shown, model_locality=model_locality, told=told)
     lines = transcript_lines(path, told=told, model_locality=model_locality)
     return "\n".join([*lines, task]), restricted

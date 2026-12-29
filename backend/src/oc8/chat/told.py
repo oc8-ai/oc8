@@ -40,6 +40,8 @@ _NAME_CHARS: Final = 80
 class Told:
     #: Messages told without their content.
     hidden: frozenset[uuid.UUID] = frozenset()
+    #: Messages only a local model may be told (`restricted_among`).
+    restricted: frozenset[uuid.UUID] = frozenset()
     #: By message a person wrote who is not the turn's writer: their name.
     by_others: Mapping[uuid.UUID, str] = field(default_factory=dict)
     #: By answer the parts that are shown (`shown_parts`).
@@ -179,6 +181,25 @@ async def hidden_messages(
     return frozenset(hidden)
 
 
+async def restricted_among(
+    db: AsyncSession, messages: Iterable[m.ChatMessage]
+) -> frozenset[uuid.UUID]:
+    """Those of `messages` that hold restricted or local-only content: they say so, or the
+    run behind them does. A person's answer to a question quotes it, and was stored without
+    saying so by versions before this. One whose run is gone is as it says itself. Not by
+    the areas a run is marked with: they also name what it was only told near."""
+    messages = list(messages)
+    said = {message.id for message in messages if message.restricted}
+    rest = {message.id for message in messages} - said
+    behind = await runs_behind(db, one_of(m.ChatMessage.id, rest)) if rest else {}
+    if behind:
+        flag = m.AgentRun.context["contains_restricted"].astext == "true"
+        runs = select(m.AgentRun.id).where(one_of(m.AgentRun.id, set(behind.values())), flag)
+        flagged = set(await db.scalars(runs))
+        said |= {message_id for message_id, run_id in behind.items() if run_id in flagged}
+    return frozenset(said)
+
+
 async def turn_writer(
     db: AsyncSession, context: Mapping[str, Any], *, session: m.ChatSession
 ) -> uuid.UUID:
@@ -209,6 +230,7 @@ async def told_to(
             names[member_id] = member.display_name or member.subject
     return Told(
         hidden=await hidden_messages(db, path, member_id=writer),
+        restricted=await restricted_among(db, path),
         parts=await shown_parts(db, path, member_id=writer),
         by_others={
             message_id: names.get(author or owner, "a colleague")

@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat.replay import withheld
-from oc8.chat.told import told_to
+from oc8.chat.told import restricted_among, told_to
 from oc8.chat.tree import visible_ids
 from oc8.config import get_settings
 from oc8.copilot.privacy import oscar_agent_ids
@@ -268,7 +268,9 @@ async def _shown(
         rows = [by_id[one] for one in some if one in by_id]
         told = await told_to(db, rows, writer=asking.member_id, owner=asking.member_id)
         for row in rows:
-            if row.id in told.hidden or withheld(row, model_locality=asking.model_locality):
+            if row.id in told.hidden or withheld(
+                row, model_locality=asking.model_locality, told=told
+            ):
                 continue
             text = told.answer(row) if row.role == "assistant" else row.content
             if not text.strip():
@@ -302,7 +304,7 @@ async def _title(db: AsyncSession, asking: Asking, chat_id: uuid.UUID) -> Title:
     if first is None:
         return Title(text)
     told = await told_to(db, [first], writer=asking.member_id, owner=asking.member_id)
-    if first.id in told.hidden or withheld(first, model_locality=asking.model_locality):
+    if first.id in told.hidden or withheld(first, model_locality=asking.model_locality, told=told):
         return Title(_NO_TITLE, may_be_told=False)
     return Title(text, first)
 
@@ -446,7 +448,7 @@ async def _mark(
     behind = await runs_behind(db, one_of(m.ChatMessage.id, {message.id for message in told}))
     mark = await runs_mark(db, behind.values())
     await take_over(db, run, mark.entries, readers=mark.readers)
-    if any(message.restricted for message in told):
+    if await restricted_among(db, told):
         await merge_context(db, run, {"contains_restricted": True})
 
 

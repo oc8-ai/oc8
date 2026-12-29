@@ -428,6 +428,44 @@ async def test_a_restricted_checkpoint_is_never_replayed_to_a_cloud_model(
     assert not any("SECRET-XYZ" in str(t.content) for t in cloud)
 
 
+async def test_a_summary_with_the_answer_to_a_restricted_question_is_restricted(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also one from before the answer was: by its run it is seen to hold that."""
+    complete = _FakeComplete("NEW SUMMARY")
+    monkeypatch.setattr("oc8.chat.checkpoint.complete_with_fallback", complete)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        asking = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=session.agent_id,
+            source="chat",
+            state="done",
+            context={"contains_restricted": True},
+        )
+        db.add(asking)
+        await db.flush()
+        parts = [{"type": "answers", "runId": str(asking.id)}]
+        rows = await _chain(
+            db,
+            session,
+            [("user", "SECRET-XYZ " + "q" * 200, {"parts": parts}), *_alternating(9, 200)],
+        )
+        replay = ChatReplay(session.id, rows[-1].id)
+        db.add(_checkpoint_row(session, rows[1], "OLD SECRET SUMMARY"))
+        await db.flush()
+        cloud = await replay_messages(db, replay=replay, model_locality="cloud", window=1000)
+        assert not any("SECRET" in str(turn.content) for turn in cloud)
+        assert not any("SECRET" in str(one.content) for call in complete.calls for one in call)
+        made = await checkpoint.make_checkpoint(
+            db, session=session, path=rows, window=1000, model_locality="local"
+        )
+        assert made is not None and made.restricted is True
+        cloud = await replay_messages(db, replay=replay, model_locality="cloud", window=100_000)
+        assert not any("SUMMARY" in str(turn.content) for turn in cloud)
+
+
 async def test_the_background_job_checkpoints_the_reply_path_once(
     app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
