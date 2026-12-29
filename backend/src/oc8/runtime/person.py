@@ -235,6 +235,38 @@ async def took_words_from_a_messenger(db: AsyncSession, run: Any) -> bool:
     return taken is not False
 
 
+def _here_with_another_role(member: Any, role: str) -> bool:
+    """Whether the member's last visit was with another role than `role`, or with none. The
+    request that `role` comes from stored it first. Nothing stored: no visit is known."""
+    if member.last_token_role is None and member.last_token_role_at is None:
+        return False
+    return bool(member.last_token_role != role)
+
+
+async def starter_role(db: AsyncSession, flow_run: Any) -> str | None:
+    """The role claim of the token a flow was started with, for what its starter may do. It
+    ends once they have been here with another role, or with none. Not with time, unlike
+    `claimed_role`: a flow may wait for an approval for days."""
+    from oc8 import models as m
+    from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
+
+    role = (flow_run.context or {}).get(STARTER_TOKEN_ROLE_KEY)
+    if not isinstance(role, str) or not role or flow_run.started_by is None:
+        return None
+    starter = (
+        await db.execute(
+            select(m.OrgMember.last_token_role, m.OrgMember.last_token_role_at).where(
+                m.OrgMember.id == flow_run.started_by,
+                m.OrgMember.tenant_id == flow_run.tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if starter is None or _here_with_another_role(starter, role):
+        return None
+    return role
+
+
 async def claimed_role(
     db: AsyncSession, run: Any, member_id: uuid.UUID, kept: KeptRole = "operator_role"
 ) -> str | None:
@@ -270,12 +302,9 @@ async def claimed_role(
             )
         )
     ).one_or_none()
-    if sender is None:
+    if sender is None or _here_with_another_role(sender, role):
         return None
     began = run.created_at
-    # The request that began the run stored its role first. No date: they were never here.
-    if sender.last_token_role != role and sender.last_token_role_at is not None:
-        return None
     a_day_ago = dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE
     if began < a_day_ago and (sender.last_seen_at is None or sender.last_seen_at < a_day_ago):
         return None
