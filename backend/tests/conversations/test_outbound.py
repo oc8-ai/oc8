@@ -19,6 +19,7 @@ from sqlalchemy import text as sql_text
 
 from oc8 import config
 from oc8 import models as m
+from oc8.agent import engine
 from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.capas.manifest import CredentialTypeSpec, SetupFieldSpec
 from oc8.conversations.log import ConversationRef, recent, record
@@ -26,9 +27,14 @@ from oc8.conversations.outbound import message_id_of, record_outbound_call
 from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
+from oc8.modelrouter import ToolCall
+from tests.agent.test_engine_direct_access import _copilot, _held, _patch, _run
+from tests.agent.test_engine_parallel_reads import _RecordingServer, _turn
+from tests.agent.test_engine_yes_after_the_end import _end, _resume, _yes
 from tests.api.test_internal_agent import _post_tool
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row
+from tests.copilot.direct_access_helpers import chat_run, direct_office, grant
 from tests.data_rights.rights import release_agent
 from tests.factories import _make_agent
 
@@ -754,3 +760,75 @@ async def test_a_send_that_failed_part_way_logs_what_was_delivered(
         "wamid.p1",
         login_id,
     )
+
+
+@pytest.mark.parametrize("whose", ["own", "department"])
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_send_on_a_persons_yes_is_logged_under_the_login_it_went_out_on(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: type[_Bridge],
+    ended: bool,
+    whose: str,
+) -> None:
+    """Oscar sends for a person whose access has ended since: the one call they approved goes
+    out on their own login, or the one their department lends them, and the log says so."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        dept = await db.get(m.Department, office.department_id)
+        conn = await db.get(m.McpConnection, office.connection_id)
+        assert dept is not None and conn is not None
+        dept.frame = FRAME
+        conn.name, conn.config, conn.department_id, conn.server_url = KEY, CFG, None, ""
+        conn.scopes = {"read": ["chat_look"], "modify": ["chat_send"]}
+        await db.flush()
+        agent = await _copilot(db, office)
+        await release_agent(db, agent, office.department_id, KEY)
+        used = m.Credential(
+            tenant_id=tenant,
+            name="Login",
+            credential_type=TYPE,
+            field_values={"token": "t"},
+            secret_refs={},
+            owner_member_id=office.member_id if whose == "own" else None,
+        )
+        db.add(used)
+        await db.flush()
+        if whose == "department":
+            await set_departments(
+                db, used, department_ids={office.department_id}, all_departments=False
+            )
+        used_id = used.id
+        row = await grant(db, office, tool_key=KEY)
+        run_id = (await chat_run(db, office)).id
+    await enable_plugin_row(app_session, tenant, PLUGIN)
+    sent = {"to": CUSTOMER, "text": "Hallo!"}
+    recorder = _RecordingServer(delay_s=0)
+    opens = engine._open_mcp_session
+    _patch(
+        monkeypatch,
+        recorder,
+        [
+            _turn("", ToolCall(id="c1", name="chat_send", arguments=dict(sent))),
+            _turn("", ToolCall(id="c2", name="chat_send", arguments=dict(sent))),
+            *[_turn("done") for _ in range(6)],
+        ],
+    )
+    # The real way to open a session: it says which login it opened with.
+    monkeypatch.setattr(engine, "_open_mcp_session", opens)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, office.copilot_id)
+        run = await db.get(m.AgentRun, run_id)
+        assert agent is not None and run is not None
+        assert (await _run(db, office, agent, run)).status == "waiting_for_approval"
+        run.state = "waiting_for_approval"
+        if ended:
+            stored = await db.get(m.DirectAccessGrant, row.id)
+            assert stored is not None
+            await _end(db, stored)
+        await _yes(db, office, await _held(db))
+        await _resume(db, office, agent, run)
+    assert bridge.sent == [sent]
+    [logged] = await _rows(app_session, tenant)
+    assert (logged.text, logged.login_id, logged.run_id) == ("Hallo!", used_id, run_id)

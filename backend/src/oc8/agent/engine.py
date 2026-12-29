@@ -1514,7 +1514,13 @@ async def run_agent(
                 return
             await append_tool_call(db, run_row, entry)
             # A message sent into a conversation goes into its log.
-            await record_outbound_call(db, run_row, entry)
+            conn_id = _conn_id(entry.get("connection"))
+            await record_outbound_call(
+                db,
+                run_row,
+                entry,
+                sent_on=session_logins.get(conn_id) if conn_id is not None else None,
+            )
             await publish_run_tool_call(
                 tenant_id, run_id=run_id, agent_id=agent.id, call=entry, db=db
             )
