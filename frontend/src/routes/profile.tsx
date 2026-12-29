@@ -35,6 +35,8 @@ import {
   useAuthConfig,
   useAvailableChannels,
   useChannelBindings,
+  useEndOwnChannelLink,
+  useOwnChannelLinks,
   useRequestChannelLink,
   useRevokeChannelBinding,
   useRevokeToolAllowRule,
@@ -44,15 +46,6 @@ import { useCan } from "@/lib/governance-hooks";
 import { EditionProfileSections } from "@/edition/slots";
 import { cn } from "@/lib/utils";
 import { PushDeviceSection } from "@/components/push-device-section";
-
-const CHANNEL_LABELS: Record<string, string> = {
-  telegram: "Telegram",
-  whatsapp: "WhatsApp",
-};
-
-function channelLabel(id: string): string {
-  return CHANNEL_LABELS[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
-}
 
 export const Route = createFileRoute("/profile")({
   component: ProfilePage,
@@ -843,26 +836,86 @@ export function TwoFactorPanel() {
   );
 }
 
+/** One linked account, in the caller's own list and in the organisation's. */
+function ChannelLinkRow({
+  label,
+  notes,
+  needsRelink,
+  onEnd,
+  ending,
+}: {
+  label: string;
+  notes?: string[];
+  needsRelink?: boolean;
+  /** Absent: the caller may only look. */
+  onEnd?: () => void;
+  ending: boolean;
+}) {
+  const t = useT();
+  const said = needsRelink
+    ? [
+        t(
+          "Not known to be a direct chat, so nothing is sent there any more. Link it again in a direct chat with the bot.",
+          "Nicht als Direktchat erkennbar, deshalb wird dorthin nichts mehr gesendet. Verknüpfe es im Direktchat mit dem Bot neu.",
+        ),
+      ]
+    : (notes ?? []);
+  return (
+    <li className="flex items-center justify-between gap-2 rounded-md border border-border bg-background/30 px-2.5 py-1.5 text-xs">
+      <div className="min-w-0">
+        <span className="font-medium text-foreground">{label}</span>
+        {said.map((note) => (
+          <p key={note} className="mt-0.5 text-muted-foreground">
+            {note}
+          </p>
+        ))}
+      </div>
+      {onEnd && (
+        <button
+          type="button"
+          onClick={onEnd}
+          disabled={ending}
+          aria-label={t(`Remove the link with ${label}`, `Verknüpfung mit ${label} entfernen`)}
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:text-destructive disabled:opacity-50"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </li>
+  );
+}
+
 /** Personal channel linking (§5.6) -- distinct from a capa's own admin setup
- * (bot token, done once via CapaSetupDialog): this is the step a PERSON takes
- * to bind their own chat so approvals reach them there. `channels/bindings`
- * is tenant-wide (an operator has to audit who can decide from a phone), so
- * this table is honestly labelled as such rather than claimed as "mine". */
+ * (bot token, done once via CapaSetupDialog): the step a PERSON takes to link
+ * their own chat, so that Oscar answers and approvals reach them there. The
+ * organisation's list below it is for who has to audit who can decide from a phone. */
 function ApprovalChannelsPanel() {
   const t = useT();
   const can = useCan();
-  const canRequest = can("channel:manage");
+  const canLink = can("copilot:use");
   const canView = can("channel:view");
-  const { data: channels = [] } = useAvailableChannels();
-  const { data: bindings = [] } = useChannelBindings();
+  const canManage = can("channel:manage");
+  const { data: channels = [] } = useAvailableChannels(canLink);
+  const { data: own = [] } = useOwnChannelLinks();
+  const { data: bindings = [] } = useChannelBindings(canView);
   const requestLink = useRequestChannelLink();
+  const endOwn = useEndOwnChannelLink();
   const revokeBinding = useRevokeChannelBinding();
   const [issued, setIssued] = useState<{ channel: string; code: string; expiresAt: string } | null>(
     null,
   );
   const [copied, setCopied] = useState(false);
 
-  if (!canRequest && !canView) return null;
+  // Whoever has a link may see and end it, also when they may no longer make one.
+  const showOwn = canLink || own.length > 0;
+  if (!showOwn && !canView) return null;
+
+  const issuedFor = channels.find((c) => c.id === issued?.channel)?.label ?? issued?.channel;
+  const toasts = {
+    onSuccess: () => toast.success(t("Link removed", "Verknüpfung entfernt")),
+    onError: () =>
+      toast.error(t("Couldn't remove the link", "Verknüpfung konnte nicht entfernt werden")),
+  };
 
   function request(channel: string) {
     setIssued(null);
@@ -885,49 +938,72 @@ function ApprovalChannelsPanel() {
     setTimeout(() => setCopied(false), 1500);
   }
 
+  function notesFor(link: { channel: string; receives: boolean }): string[] {
+    const notes: string[] = [];
+    if (link.receives) {
+      notes.push(
+        t(
+          "Your notices and approvals arrive here.",
+          "Hier kommen deine Benachrichtigungen und Freigaben an.",
+        ),
+      );
+    }
+    if (channels.find((c) => c.id === link.channel)?.carriesContent === false) {
+      notes.push(
+        t(
+          "Only a hint is sent there that something waits; the content stays in oc8.",
+          "Dorthin geht nur der Hinweis, dass etwas wartet; der Inhalt bleibt in oc8.",
+        ),
+      );
+    }
+    return notes;
+  }
+
   return (
     <Panel className="p-4 md:col-span-2">
       <h2 className="mb-3 text-sm font-semibold text-foreground">
         {t("Approval channels", "Freigabe-Kanäle")}
       </h2>
-      <p className="mb-3 text-xs text-muted-foreground">
-        {t(
-          "Link your own Telegram or WhatsApp so approvals reach you there. This is separate from a capa's admin setup (bot token) — this step binds YOUR chat.",
-          "Verknüpfe dein eigenes Telegram oder WhatsApp, damit Freigaben dort ankommen. Das ist getrennt vom Admin-Setup einer Capa (Bot-Token) — dieser Schritt verknüpft DEIN Chat.",
-        )}
-      </p>
 
-      {canRequest && (
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          {channels.length === 0 && (
-            <p className="text-xs text-muted-foreground">
-              {t(
-                "No approval-channel capa is installed and enabled yet.",
-                "Noch keine Freigabe-Kanal-Capa installiert und aktiviert.",
-              )}
-            </p>
-          )}
-          {channels.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              disabled={requestLink.isPending}
-              onClick={() => request(c.id)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-panel px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              {t(`Link ${channelLabel(c.id)}`, `${channelLabel(c.id)} verknüpfen`)}
-            </button>
-          ))}
-        </div>
+      {canLink && (
+        <>
+          <p className="mb-3 text-xs text-muted-foreground">
+            {t(
+              "Link your own messenger account to write to Oscar there and to get your approvals.",
+              "Verknüpfe dein eigenes Messenger-Konto, um Oscar dort zu schreiben und deine Freigaben zu bekommen.",
+            )}
+          </p>
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            {channels.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  "No approval-channel capa is installed and enabled yet.",
+                  "Noch keine Freigabe-Kanal-Capa installiert und aktiviert.",
+                )}
+              </p>
+            )}
+            {channels.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                disabled={requestLink.isPending}
+                onClick={() => request(c.id)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-panel px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {t(`Link ${c.label}`, `${c.label} verknüpfen`)}
+              </button>
+            ))}
+          </div>
+        </>
       )}
 
       {issued && (
         <div className="mb-4 rounded-md border border-primary/40 bg-primary/5 p-3 text-xs">
           <p className="mb-2 text-foreground/90">
             {t(
-              `Send this code to the ${channelLabel(issued.channel)} bot in a direct chat, not in a group (e.g. /start <code>), before it expires.`,
-              `Sende diesen Code dem ${channelLabel(issued.channel)}-Bot im Direktchat, nicht in einer Gruppe (z. B. /start <code>), bevor er abläuft.`,
+              `Send this code to the ${issuedFor} bot in a direct chat, not in a group (e.g. /start <code>), before it expires.`,
+              `Sende diesen Code dem ${issuedFor}-Bot im Direktchat, nicht in einer Gruppe (z. B. /start <code>), bevor er abläuft.`,
             )}
           </p>
           <div className="flex items-center gap-2">
@@ -949,54 +1025,57 @@ function ApprovalChannelsPanel() {
         </div>
       )}
 
-      {canView && (
+      {showOwn && (
         <div>
           <div className="mb-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
-            {t("Linked in this tenant", "Verknüpft in diesem Mandanten")}
+            {t("Your accounts", "Deine Konten")}
+          </div>
+          {own.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {t("You have not linked an account yet.", "Du hast noch kein Konto verknüpft.")}
+            </p>
+          ) : (
+            <ul className="space-y-1.5" aria-label={t("Your accounts", "Deine Konten")}>
+              {own.map((link) => (
+                <ChannelLinkRow
+                  key={link.id}
+                  label={link.label}
+                  needsRelink={link.needsRelink}
+                  notes={notesFor(link)}
+                  onEnd={() => endOwn.mutate(link.id, toasts)}
+                  ending={endOwn.isPending}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {canView && (
+        <div className="mt-4">
+          <div className="mb-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
+            {t("Linked in the whole organisation", "Verknüpft in der ganzen Organisation")}
           </div>
           {bindings.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               {t("No channel is linked yet.", "Noch kein Kanal verknüpft.")}
             </p>
           ) : (
-            <ul className="space-y-1.5">
+            <ul
+              className="space-y-1.5"
+              aria-label={t(
+                "Linked in the whole organisation",
+                "Verknüpft in der ganzen Organisation",
+              )}
+            >
               {bindings.map((b) => (
-                <li
+                <ChannelLinkRow
                   key={b.id}
-                  className={cn(
-                    "flex items-center justify-between gap-2 rounded-md border border-border bg-background/30 px-2.5 py-1.5 text-xs",
-                  )}
-                >
-                  <div className="min-w-0">
-                    <span className="font-medium text-foreground">{channelLabel(b.channel)}</span>
-                    {b.needsRelink && (
-                      <p className="mt-0.5 text-muted-foreground">
-                        {t(
-                          "Not known to be a direct chat, so nothing is sent there any more. Link it again in a direct chat with the bot.",
-                          "Nicht als Direktchat erkennbar, deshalb wird dorthin nichts mehr gesendet. Verknüpfe es im Direktchat mit dem Bot neu.",
-                        )}
-                      </p>
-                    )}
-                  </div>
-                  {canRequest && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        revokeBinding.mutate(b.id, {
-                          onSuccess: () =>
-                            toast.success(t("Binding revoked", "Verknüpfung entfernt")),
-                          onError: () =>
-                            toast.error(t("Couldn't revoke", "Konnte nicht entfernt werden")),
-                        })
-                      }
-                      disabled={revokeBinding.isPending}
-                      aria-label={t("Revoke", "Entfernen")}
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:text-destructive disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </li>
+                  label={b.label}
+                  needsRelink={b.needsRelink}
+                  onEnd={canManage ? () => revokeBinding.mutate(b.id, toasts) : undefined}
+                  ending={revokeBinding.isPending}
+                />
               ))}
             </ul>
           )}

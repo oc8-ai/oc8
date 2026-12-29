@@ -3,8 +3,10 @@
 Two kinds of route with opposite trust, deliberately in one file so the
 difference is impossible to miss.
 
-The `/channels/...` routes below the router are ordinary authenticated API: an
-operator asks for a binding code, lists what is bound, revokes one.
+The `/channels/...` routes below the router are ordinary authenticated API. Whoever may
+talk to Oscar (`copilot:use`) asks for a code, sees what they have linked and ends it
+(`/channels/mine`) -- their own alone; an operator sees and ends everybody's
+(`/channels/bindings`).
 
 `/channels/{channel}/webhook/{tenant_id}` is the exception and the only one in
 oc8: it is called by Telegram or Meta, not by a user, so it cannot carry an oc8
@@ -39,16 +41,20 @@ from oc8.api.deps import (
     CurrentPrincipal,
     DbSession,
     client_address,
+    require_departmental,
     require_permission,
     unguarded,
 )
-from oc8.audit import append_event
-from oc8.authz.authority import granted_for_member
-from oc8.authz.permissions import APPROVAL_DECIDE_ANY, CHANNEL, MANAGE, VIEW, perm
+from oc8.authz.permissions import CHANNEL, COPILOT_USE, MANAGE, VIEW, perm
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
-from oc8.channels.binding import issue_code, revoke
-from oc8.channels.dispatch import has_to_be_linked_again, process_inbound
-from oc8.channels.registry import channels_for_tenant
+from oc8.channels.binding import channel_for, end_own, is_live, issue_code, own_links, revoke
+from oc8.channels.dispatch import (
+    carries_content,
+    has_to_be_linked_again,
+    process_inbound,
+    reaches,
+)
+from oc8.channels.registry import channels_for_tenant, label_of
 from oc8.db.session import tenant_session
 from oc8.events import webhooks
 from oc8.schemas.base import CamelModel
@@ -57,9 +63,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+#: Looking and ending need no right: who loses the one to talk to Oscar must not be left with
+#: a link they cannot see or end.
+_OWN_LINKS_REASON = "every member sees and ends their own messenger links, and nobody else's"
+
 
 class AvailableChannelDTO(CamelModel):
     id: str
+    #: What its capa calls it.
+    label: str
+    #: Whether what oc8 says arrives there, or only a hint that something waits.
+    carries_content: bool
 
 
 class LinkCodeDTO(CamelModel):
@@ -68,9 +82,21 @@ class LinkCodeDTO(CamelModel):
     expires_at: str
 
 
+class OwnLinkDTO(CamelModel):
+    id: str
+    channel: str
+    label: str
+    #: As `BindingDTO.needs_relink`.
+    needs_relink: bool
+    #: Whether the caller's notices and approvals go here (`channels.binding.channel_for`).
+    receives: bool
+    created_at: str
+
+
 class BindingDTO(CamelModel):
     id: str
     channel: str
+    label: str
     user_id: str
     #: Deliberately NOT the account id. Which chat an approver reads is theirs;
     #: an operator needs to know a binding exists and be able to revoke it.
@@ -84,10 +110,21 @@ class WebhookAck(BaseModel):
     ok: bool = True
 
 
+async def _caller(db: DbSession, principal: CurrentPrincipal) -> m.OrgMember:
+    try:
+        member, _scope = await scope_for_principal(db, principal, upsert=True)
+    except PermissionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    if member is None:  # pragma: no cover - `upsert=True` mints or raises
+        # Raised, not asserted: `python -O` strips asserts.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "could not resolve the caller")
+    return member
+
+
 @router.get(
     "/channels",
     response_model=list[AvailableChannelDTO],
-    dependencies=[Depends(require_permission(perm(CHANNEL, VIEW)))],
+    dependencies=[Depends(require_departmental(perm(CHANNEL, VIEW), or_tenant_wide=COPILOT_USE))],
 )
 async def list_available_channels(
     db: DbSession, principal: CurrentPrincipal
@@ -101,68 +138,28 @@ async def list_available_channels(
     registry stays capa-agnostic.
     """
     channels = await channels_for_tenant(db, tenant_id=principal.tenant_id)
-    return [AvailableChannelDTO(id=channel_id) for channel_id in sorted(channels)]
+    return [
+        AvailableChannelDTO(id=channel, label=label_of(channel), carries_content=carries_content(i))
+        for channel, i in sorted(channels.items(), key=lambda item: item[0])
+    ]
 
 
 @router.post(
     "/channels/{channel}/link",
     response_model=LinkCodeDTO,
-    dependencies=[Depends(require_permission(perm(CHANNEL, MANAGE)))],
+    dependencies=[Depends(require_permission(COPILOT_USE))],
 )
 async def create_link_code(channel: str, db: DbSession, principal: CurrentPrincipal) -> LinkCodeDTO:
     """A code for the caller to send to the bot. Theirs alone -- it binds THEIR
     account, so it is minted for the authenticated subject and shown once.
 
-    This is also where the messenger door gets its authority, and the only place
-    it could: the webhook carries no token, so `approval:decide_any` -- the claim
-    that makes a CEO unrestricted -- is unreadable there. Rather than mirror the
-    role on every request (two sources of truth for one fact, stale in exactly
-    the direction that costs money), it is written ONCE here, at an authenticated
-    moment, as a durable and revocable row, and audited.
+    It says who the phone speaks for and gives no right: what that person may do from it
+    is asked each time (`authz.off_request`).
     """
     channels = await channels_for_tenant(db, tenant_id=principal.tenant_id)
     if channel not in channels:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such approval channel")
-    try:
-        member, _scope = await scope_for_principal(db, principal, upsert=True)
-    except PermissionError as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
-    if member is None:  # pragma: no cover - `upsert=True` mints or raises
-        # An `assert` and not this line until now, on a value the next statement
-        # hands `all_departments` to. `python -O` strips asserts, so under it that
-        # degraded to an AttributeError and a 500 -- the same reason
-        # `scope_for_principal` raises `PermissionError` rather than asserting its
-        # `kind` (`authz/scope.py`). It fails closed either way; it should fail
-        # closed on purpose.
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "could not resolve the caller")
-
-    # RESOLVED, not read off the token. This line writes a DURABLE ROW granting
-    # company-wide decide authority, and the row outlives whatever authorised it
-    # -- so a demoted administrator minting a link code here would have kept
-    # `all_departments = True` after the assignment that took it away, and
-    # revoking the role afterwards would not have taken it back. It is the one
-    # place in the system where reading the wrong source is not merely a wrong
-    # answer but a permanent one.
-    granted, _source = await granted_for_member(db, principal, member)
-    if APPROVAL_DECIDE_ANY in granted and not member.all_departments:
-        member.all_departments = True
-        await append_event(
-            db,
-            tenant_id=principal.tenant_id,
-            actor_type="operator",
-            actor_id=member.id,
-            category="member",
-            action="member.all_departments_granted",
-            resource={"member_id": str(member.id), "channel": channel},
-            # "requested a link code", not "linked": the code is minted here and
-            # redeemed later in the messenger, and it may never be. The audit line
-            # said "linked an approval channel" for an act that had not happened
-            # yet -- and this row is a grant of company-wide decide authority, so
-            # the sentence beside it has to be the one that is true.
-            reason="requested an approval-channel link code while holding approval:decide_any",
-            principal=principal,
-        )
-
+    member = await _caller(db, principal)
     row = await issue_code(
         db,
         tenant_id=principal.tenant_id,
@@ -178,6 +175,46 @@ async def create_link_code(channel: str, db: DbSession, principal: CurrentPrinci
 
 
 @router.get(
+    "/channels/mine",
+    response_model=list[OwnLinkDTO],
+    dependencies=[Depends(unguarded(_OWN_LINKS_REASON))],
+)
+async def list_own_links(db: DbSession, principal: CurrentPrincipal) -> list[OwnLinkDTO]:
+    """What the caller has linked, and nothing of anybody else's."""
+    member = await _caller(db, principal)
+    own = {"tenant_id": principal.tenant_id, "member_id": member.id}
+    rows = await own_links(db, **own)
+    if not rows:
+        return []
+    channels = await channels_for_tenant(db, tenant_id=principal.tenant_id)
+    receiving = await channel_for(db, **own, reaches=reaches(channels))
+    return [
+        OwnLinkDTO(
+            id=str(r.id),
+            channel=r.channel,
+            label=label_of(r.channel),
+            needs_relink=has_to_be_linked_again(channels.get(r.channel), r.external_id or ""),
+            receives=receiving is not None and receiving.id == r.id,
+            created_at=r.created_at.isoformat(),
+        )
+        for r in rows
+    ]
+
+
+@router.delete(
+    "/channels/mine/{binding_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(unguarded(_OWN_LINKS_REASON))],
+)
+async def end_own_link(binding_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> None:
+    """End a link of the caller's own. Every other id is answered alike."""
+    member = await _caller(db, principal)
+    if not await end_own(db, member=member, binding_id=binding_id, principal=principal):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such link")
+    await db.commit()
+
+
+@router.get(
     "/channels/bindings",
     response_model=list[BindingDTO],
     dependencies=[Depends(require_permission(perm(CHANNEL, VIEW)))],
@@ -185,23 +222,13 @@ async def create_link_code(channel: str, db: DbSession, principal: CurrentPrinci
 async def list_bindings(db: DbSession, principal: CurrentPrincipal) -> list[BindingDTO]:
     """Every live binding in the tenant. An operator has to be able to see who
     can approve from a phone -- that is the question an audit asks first."""
-    rows = (
-        (
-            await db.execute(
-                select(m.ApprovalChannelBinding).where(
-                    m.ApprovalChannelBinding.revoked_at.is_(None),
-                    m.ApprovalChannelBinding.external_id.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    rows = (await db.execute(select(m.ApprovalChannelBinding).where(is_live()))).scalars().all()
     channels = await channels_for_tenant(db, tenant_id=principal.tenant_id) if rows else {}
     return [
         BindingDTO(
             id=str(r.id),
             channel=r.channel,
+            label=label_of(r.channel),
             user_id=str(r.user_id),
             bound=True,
             needs_relink=has_to_be_linked_again(channels.get(r.channel), r.external_id or ""),
@@ -217,10 +244,7 @@ async def list_bindings(db: DbSession, principal: CurrentPrincipal) -> list[Bind
     dependencies=[Depends(require_permission(perm(CHANNEL, MANAGE)))],
 )
 async def revoke_binding(binding_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> None:
-    try:
-        member, _scope = await scope_for_principal(db, principal, upsert=True)
-    except PermissionError as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    member = await _caller(db, principal)
     row = await revoke(
         db,
         tenant_id=principal.tenant_id,

@@ -5,8 +5,10 @@ import {
   type UseQueryResult,
   type UseMutationResult,
 } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { api } from "@/lib/api";
 import type { RunDTO } from "@/lib/hooks";
+import { browserTimezone } from "@/lib/timezones";
 import type { CopilotStatus } from "@/lib/copilot-status";
 
 export type { CopilotStatus } from "@/lib/copilot-status";
@@ -23,6 +25,10 @@ export interface CopilotProfileDTO {
   status: CopilotStatus;
   activeCount: number;
   agentId: string;
+  /** The messenger chosen for notices and approvals; null: the last used. */
+  channel?: string | null;
+  /** The member's own time zone; null: the organisation's. */
+  timezone?: string | null;
 }
 
 export interface ResponsibilityDTO {
@@ -98,6 +104,37 @@ export function useCopilotProfile(enabled = true): UseQueryResult<CopilotProfile
     enabled,
     queryFn: () => api.get<CopilotProfileDTO>("/copilot/profile"),
   });
+}
+
+export function useUpdateCopilotProfile(): UseMutationResult<
+  CopilotProfileDTO,
+  Error,
+  { channel?: string | null; timezone?: string | null }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (change) => api.patch<CopilotProfileDTO>("/copilot/profile", change),
+    onSuccess: (profile) => {
+      qc.setQueryData(copilotKeys.profile, profile);
+      qc.invalidateQueries({ queryKey: ["channels", "mine"] });
+    },
+  });
+}
+
+/** Tell the server this browser's time zone when it has another one stored. At most once
+ *  while the page is open: with a second device in another zone the two would otherwise
+ *  answer each other for ever. */
+export function useReportTimezone(profile: CopilotProfileDTO | undefined): void {
+  const reported = useRef(false);
+  const { mutate } = useUpdateCopilotProfile();
+  const stored = profile?.timezone;
+  useEffect(() => {
+    // undefined: not loaded yet, or a server that does not know it.
+    if (stored === undefined || reported.current) return;
+    reported.current = true;
+    const here = browserTimezone();
+    if (here !== stored) mutate({ timezone: here });
+  }, [stored, mutate]);
 }
 
 export function usePauseCopilot(): UseMutationResult<CopilotProfileDTO, Error, void> {

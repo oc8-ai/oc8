@@ -21,12 +21,13 @@ own question.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import (
     ColumnElement,
@@ -195,14 +196,119 @@ def may_answer_its_question(context: Mapping[str, Any], member: Any) -> bool:
     return bool(person_behind(context) == member.subject)
 
 
-def claimed_role(run: Any, member_id: uuid.UUID) -> str | None:
-    """The role claim of the token a chat turn was sent with, for the member who
-    sent it (`wrote_the_turn`) -- None for anybody else: a claim is never lent."""
+#: How long the role a web turn was sent with goes on counting: from the start of its run,
+#: or from when its sender was last here. For what goes on from that run, from its start alone
+#: (`control_tools.person_token_role`).
+INHERITED_ROLE_MAX_AGE: Final = dt.timedelta(hours=24)
+#: Set on a run that words from a messenger went into by another way than as an input: with a
+#: decision, or as the turn it answers.
+SIGN_IN_ROLE_ENDED: Final = "sign_in_role_ended"
+
+#: The roles a web turn's run keeps: the sender's, and the chat's member's when they sent it.
+KeptRole = Literal["operator_role", "acting_token_role"]
+
+
+def keeps_a_sign_in_role(run: Any) -> bool:
+    """Whether the run was started with the role of somebody's token, still good or not."""
     ctx = run.context if isinstance(run.context, Mapping) else {}
-    role = ctx.get("operator_role")
+    return present(ctx.get("operator_role")) or present(ctx.get("acting_token_role"))
+
+
+async def took_words_from_a_messenger(db: AsyncSession, run: Any) -> bool:
+    """Whether `run` itself answers a messenger's turn, or words from one went into it. What
+    it goes on from is `connections.causal.words_came_by_messenger`'s to tell."""
+    from oc8 import models as m
+
+    # From the database: the session of a run may have read it long ago.
+    context = m.AgentRun.context
+    taken = await db.scalar(
+        select(
+            or_(
+                func.coalesce(context["chat_channel"].astext, "") != "",
+                func.coalesce(context[SIGN_IN_ROLE_ENDED].astext, "") == "true",
+                select(m.RunInput.id)
+                .where(m.RunInput.run_id == m.AgentRun.id, m.RunInput.from_messenger.is_(True))
+                .exists(),
+            )
+        ).where(m.AgentRun.id == run.id)
+    )
+    return taken is not False
+
+
+def _here_with_another_role(member: Any, role: str) -> bool:
+    """Whether the member's last visit was with another role than `role`, or with none. The
+    request that `role` comes from stored it first. Nothing stored: no visit is known."""
+    if member.last_token_role is None and member.last_token_role_at is None:
+        return False
+    return bool(member.last_token_role != role)
+
+
+async def starter_role(db: AsyncSession, flow_run: Any) -> str | None:
+    """The role claim of the token a flow was started with, for what its starter may do. It
+    ends once they have been here with another role, or with none. Not with time, unlike
+    `claimed_role`: a flow may wait for an approval for days."""
+    from oc8 import models as m
+    from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
+
+    role = (flow_run.context or {}).get(STARTER_TOKEN_ROLE_KEY)
+    if not isinstance(role, str) or not role or flow_run.started_by is None:
+        return None
+    starter = (
+        await db.execute(
+            select(m.OrgMember.last_token_role, m.OrgMember.last_token_role_at).where(
+                m.OrgMember.id == flow_run.started_by,
+                m.OrgMember.tenant_id == flow_run.tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if starter is None or _here_with_another_role(starter, role):
+        return None
+    return role
+
+
+async def claimed_role(
+    db: AsyncSession, run: Any, member_id: uuid.UUID, kept: KeptRole = "operator_role"
+) -> str | None:
+    """The role claim of the token a chat turn was sent with, for the member who
+    sent it (`wrote_the_turn`) -- None for anybody else: a claim is never lent.
+    The one place that reads it, so that nobody misses when it ends:
+
+    - a day after the run began, unless its sender was here within a day (`last_seen_at`);
+    - once they have been here with another role, or with none;
+    - once words went into the run from a messenger, which never uses a claim. An assigned
+      role let them in there, and may be taken away before the run ends.
+
+    Whoever takes a claim from a run further up asks about each run between too."""
+    ctx = run.context if isinstance(run.context, Mapping) else {}
+    role = ctx.get(kept)
     if run.source != "chat" or not isinstance(role, str) or not role:
         return None
-    return role if wrote_the_turn(ctx, member_id) else None
+    if not wrote_the_turn(ctx, member_id) or await took_words_from_a_messenger(db, run):
+        return None
+    from oc8 import models as m
+
+    # Read again, as above.
+    sender = (
+        await db.execute(
+            select(
+                m.OrgMember.last_token_role,
+                m.OrgMember.last_token_role_at,
+                m.OrgMember.last_seen_at,
+            ).where(
+                m.OrgMember.id == member_id,
+                m.OrgMember.tenant_id == run.tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if sender is None or _here_with_another_role(sender, role):
+        return None
+    began = run.created_at
+    a_day_ago = dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE
+    if began < a_day_ago and (sender.last_seen_at is None or sender.last_seen_at < a_day_ago):
+        return None
+    return role
 
 
 # -- Whose run ----------------------------------------------------------------

@@ -40,8 +40,9 @@ from oc8.approvals.repo import (
 )
 from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
+from oc8.authz.last_seen import moves_a_run
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
-from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
+from oc8.authz.scope import AgentActor, ChannelActor, DecisionActor, HumanActor
 from oc8.db.session import tenant_session
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -746,14 +747,13 @@ async def _announce(db: AsyncSession, approval: m.ApprovalRequest) -> None:
         from oc8.channels.registry import channels_for_tenant
 
         channels = await channels_for_tenant(db, tenant_id=approval.tenant_id)
-        if not channels:
-            return
-        handles = await announce(db, approval, channels=channels)
-        if handles:
-            # Kept on the approval so `close_out` can withdraw the exact messages
-            # it sent, rather than guessing which chat holds which.
-            approval.payload = {**(approval.payload or {}), "channel_handles": handles}
-            await db.flush()
+        handles = await announce(db, approval, channels=channels) if channels else {}
+        # Kept on the approval so `close_out` can withdraw the exact messages it
+        # sent, rather than guessing which chat holds which. Kept when nobody was
+        # told, too, or there was no channel yet: without a record it tells everybody
+        # who may have been.
+        approval.payload = {**(approval.payload or {}), "channel_handles": handles}
+        await db.flush()
     except Exception:
         logger.warning("could not announce approval %s on any channel", approval.id, exc_info=True)
 
@@ -1063,6 +1063,10 @@ async def decide_approval(
     23:40, the trail should say so rather than leave it looking like somebody was
     at a desk.
     """
+    moves_a_run(db)
+    from_messenger = isinstance(actor, ChannelActor) or (
+        isinstance(actor, AgentActor) and actor.from_messenger
+    )
     # FIRST, and before the row's own state is looked at (`AlreadyDecided` names
     # the status and the time): may this actor decide this row at all?
     refusal = await decision_refusal(db, approval, actor=actor)
@@ -1102,6 +1106,17 @@ async def decide_approval(
     # Choosing an agent is an answer to a direct-access offer only.
     if agent_id is not None and approval.action_type != "direct_access":
         raise UnknownOption("only a direct-access offer starts a chosen agent")
+    direct = (approval.payload or {}).get("direct_access")
+    if decision == "approve" and approval.action_type == "tool_send" and isinstance(direct, dict):
+        from oc8.connections.direct_access import was_taken_back
+
+        session_id = uuid_or_none(direct.get("session_id"))
+        if session_id is not None and await was_taken_back(
+            db, session_id=session_id, tool_key=str(direct.get("tool_key") or "")
+        ):
+            # The run would refuse the call: said now, instead of "approved". One that ended
+            # by itself is no reason (`connections.direct_access.on_a_yes`). "No" stays possible.
+            raise EffectRefused("direct_access_revoked")
     edited: dict[str, Any] | None = None
     if arguments is not None:
         from oc8.runtime.approval_resume import InvalidEdit as BadEdit
@@ -1190,7 +1205,12 @@ async def decide_approval(
         # decision becomes a NEW run that carries it out. A rejection travels
         # too -- somebody still has to tell the customer no.
         await carry_out_decision(
-            db, approval=approval, decision=decision, reason=reason or "", option=option
+            db,
+            approval=approval,
+            decision=decision,
+            reason=reason or "",
+            option=option,
+            from_messenger=from_messenger,
         )
         # enqueue_run COMMITS, and the RLS GUC is transaction-local: everything
         # below (the audit append, the DTO) would otherwise run unbound and fail
@@ -1212,7 +1232,11 @@ async def decide_approval(
 
         resumes_run = True
         resumed_run = await resolve_tool_approval(
-            db, approval=approval, decision=decision, edited_arguments=edited
+            db,
+            approval=approval,
+            decision=decision,
+            edited_arguments=edited,
+            from_messenger=from_messenger,
         )
         if resumed_run is None:
             # Nothing to resume -- the run is gone, already moved on, or was never

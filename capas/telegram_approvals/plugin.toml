@@ -22,6 +22,7 @@
 
 [plugin]
 name = "telegram_approvals"
+label = "Telegram"
 version = "1.5.0"
 type = "approval_channel"
 trust = "first_party"

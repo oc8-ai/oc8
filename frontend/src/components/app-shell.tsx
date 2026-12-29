@@ -77,7 +77,7 @@ import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
 import { CopilotAvatar, OSCAR_NAME } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
-import { useCopilotProfile } from "@/lib/hooks-copilot";
+import { useCopilotProfile, useReportTimezone } from "@/lib/hooks-copilot";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
 import { useWorldState } from "@/lib/world-map-api";
 import { cn } from "@/lib/utils";
@@ -657,6 +657,7 @@ export function AppShell() {
   const workCount = approvals.length + clarifications.length;
   const workCountReady = approvalsLoaded && clarificationsLoaded;
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
+  useReportTimezone(copilotProfile);
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
       {copilotProfile?.status === "working" && (

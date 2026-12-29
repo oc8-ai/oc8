@@ -19,9 +19,12 @@ from oc8 import models as m
 from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
+from oc8.api.v1._chat_common import actor_viewer, session_detail
 from oc8.api.v1.run import reader_doors_of, run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
+from oc8.channels.binding import own_links
+from oc8.chat.main import MemberGone, get_or_create_main_session
 from oc8.copilot import followups as fu
 from oc8.copilot import member_skills as ms
 from oc8.copilot import notes as nt
@@ -33,6 +36,7 @@ from oc8.learning import proposals as lp
 from oc8.memory.router import MemoryWriteError, title_of
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
+    ChatSessionDTO,
     CopilotMySkillsDTO,
     CopilotNoteDTO,
     CopilotOrganisationSkillDTO,
@@ -75,6 +79,8 @@ async def _profile_dto(db: DbSession, actor: HumanActor) -> CopilotProfileDTO:
         status=status_,
         active_count=count,
         agent_id=str(assistant.id),
+        channel=p.channel,
+        timezone=p.timezone,
     )
 
 
@@ -100,15 +106,46 @@ async def get_profile(db: DbSession, actor: Actor) -> CopilotProfileDTO:
     return dto
 
 
+@router.get("/copilot/main-session", response_model=ChatSessionDTO)
+async def get_main_session(db: DbSession, actor: Actor) -> ChatSessionDTO:
+    """The caller's main conversation, created on first use."""
+    tenant = actor.principal.tenant_id
+    assistant = await get_or_create_assistant(db, tenant_id=tenant)
+    try:
+        session = await get_or_create_main_session(
+            db, tenant_id=tenant, member_id=actor.member.id, assistant_id=assistant.id
+        )
+    except MemberGone as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "member not found") from exc
+    dto = await session_detail(db, viewer=await actor_viewer(db, actor), session=session)
+    await db.commit()
+    return dto
+
+
 @router.patch("/copilot/profile", response_model=CopilotProfileDTO)
-async def patch_profile(body: UpdateCopilotProfileRequest) -> CopilotProfileDTO:
-    """Kept so an older client gets a clear answer, not a 405: every field it
-    could send (`displayName`, `avatar`) is refused by the request model, and
-    an empty body has nothing to change."""
-    raise HTTPException(
-        status.HTTP_422_UNPROCESSABLE_CONTENT,
-        "Oscar's name and look cannot be changed; the profile has nothing to edit.",
-    )
+async def patch_profile(
+    body: UpdateCopilotProfileRequest, db: DbSession, actor: Actor
+) -> CopilotProfileDTO:
+    """The messenger for the caller's notices and approvals, and their time zone."""
+    tenant = actor.principal.tenant_id
+    if not body.model_fields_set:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "nothing to change")
+    profile = await pr.get_or_create_profile(db, tenant_id=tenant, member_id=actor.member.id)
+    if "channel" in body.model_fields_set:
+        if body.channel is not None:
+            links = await own_links(db, tenant_id=tenant, member_id=actor.member.id)
+            if body.channel not in {link.channel for link in links}:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT, "you have no messenger linked there"
+                )
+        profile.channel = body.channel
+    if "timezone" in body.model_fields_set:
+        profile.timezone = body.timezone
+    await db.flush()
+    dto = await _profile_dto(db, actor)
+    await db.commit()
+    await publish_copilot_changed(tenant, member_id=actor.member.id, kind="profile")
+    return dto
 
 
 @router.post("/copilot/pause", response_model=CopilotProfileDTO)

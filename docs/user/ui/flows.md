@@ -579,7 +579,8 @@ in the flow panel of the editor (in the spec, `trigger.from_department_id`).
   agent in the flow. This is checked before anything starts.
 - **Agent stages act as the person who started the run**, not as whoever
   published the flow. If that person has since lost the right, the stage
-  fails with a readable reason instead of running.
+  fails with a readable reason instead of running. The same holds for a right
+  that came from their sign-in, once they have signed in without it.
 - **Anyone who can see the flow sees the results** of the stages whose agent
   they may see, including those stages' result fields. Do not put in a result field what that audience should not
   read.

@@ -54,7 +54,6 @@ from oc8.collab.flow_agent_stage import (
 from oc8.collab.flow_context import (
     EVENT_FIELDS_KEY,
     MAX_INSTRUCTION_CHARS,
-    STARTER_TOKEN_ROLE_KEY,
     from_outside,
     read_path,
     render,
@@ -67,6 +66,7 @@ from oc8.collab.flow_engine import FlowError, record_outcome
 from oc8.collab.flow_spec import ITEM, TASK_COLUMN, FlowSpec, FlowSpecError, Stage, parse_flow_spec
 from oc8.data_rights.asker import TEXT_AUTHORS_KEY, narrow_flow
 from oc8.realtime.emit import call_after_commit
+from oc8.runtime.person import starter_role
 
 logger = logging.getLogger(__name__)
 
@@ -341,12 +341,11 @@ async def _start(
         refusal = NO_STARTER
     if refusal is None:
         assert run.started_by is not None
-        token_role = run.context.get(STARTER_TOKEN_ROLE_KEY)
         reasons = await check_start_reach(
             db,
             member_id=run.started_by,
             agent_ids=[body.agent_id],
-            token_role=token_role if isinstance(token_role, str) else None,
+            token_role=await starter_role(db, run),
         )
         refusal = reasons[0] if reasons else None
     if refusal is not None:

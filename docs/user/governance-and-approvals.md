@@ -368,8 +368,8 @@ budgets.
 - **Names on suggestions** stay after a person is removed from the tenant,
   as in the audit trail.
 - **A person whose role was lowered** in the sign-in provider may still get
-  the Telegram hint (and lesson notices) until they next sign in. Accepting
-  always checks their current rights.
+  the Telegram hint for up to 30 days after they last opened oc8, and lesson
+  notices until they next sign in. Accepting always checks their current rights.
 
 ## Roles and permissions
 
@@ -405,6 +405,17 @@ linked a group earlier, nothing is sent there any more. Your profile then says
 that you have to link again: request a new code under **Approval channels** and
 send it to the bot in a direct chat.
 
+**Everybody links their own account.** Whoever may talk to Oscar requests a code in their
+profile. Only the newest code counts, and only as long as they may still talk to Oscar.
+Everybody sees in their profile what they have linked and can end it, also when they may no
+longer talk to Oscar. Only administrators see the links of the whole organisation.
+
+**Notices and approvals arrive on one messenger**, also if you have linked several: the one
+you choose in your profile, otherwise the one you last wrote from. If it cannot be reached,
+no other is tried; everything is in oc8 as well. Oscar answers where you wrote to him. An
+approval that was already sent is closed where it was sent, even if you choose another
+messenger in between.
+
 **Who gets what is sent there:**
 
 - Oscar's answers, questions and notices go to the account you have linked **at that
@@ -415,6 +426,16 @@ send it to the bot in a direct chat.
   you, without saying who it was. If you still use that account, tell your
   administrator.
 - When a member is removed, their links and unused codes end.
+- **Linking gives no rights.** Cards of departments reach, and are decided by, whoever
+  has the right in oc8 at that moment: a role an administrator has given them, a seat in
+  the department, or **All departments** on their page. A role that comes only from the
+  sign-in decides no department card on a messenger, and what you write there does not go
+  into an answer you asked for in oc8 with such a role: you are told that it is running, or
+  a new answer starts.
+- **In oc8, too, a role from the sign-in does not last.** An answer that waits goes on with
+  it for a day, or as long as you open oc8 every day, and not once you have signed in with
+  another role. Oscar then does what you may do without it. Approve in oc8 and it goes on as
+  before.
 - Linking, ending and taking over a link are in the [audit log](ui/audit.md#messenger-links).
 
 **What may be shown there** is set by *Highest allowed confidentiality* in the capa's

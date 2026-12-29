@@ -130,6 +130,7 @@ async def _may_be_told(db: AsyncSession, run: m.AgentRun, card_id: uuid.UUID) ->
     member = await db.get(m.OrgMember, asker.member_id)
     if member is None:
         return False
-    scope = await scope_for_member(db, member, token_role=claimed_role(run, member.id))
+    token_role = await claimed_role(db, run, member.id)
+    scope = await scope_for_member(db, member, token_role=token_role)
     card = await load_for_actor(db, card_id, actor=AgentActor(member=member, scope=scope))
     return card is not None

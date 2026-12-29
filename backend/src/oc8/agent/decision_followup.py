@@ -34,7 +34,15 @@ from oc8.data_rights.asker import asker_after_words, asker_stamp, resolve_asker
 from oc8.data_rights.private_work import PRIVATE_WORDS_KEY
 from oc8.data_rights.touched import COLLEAGUES_KEY
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SEVERAL_PEOPLE, Whose, present, whose_run
+from oc8.runtime.person import (
+    FOR_MEMBER,
+    FOR_PERSON,
+    SEVERAL_PEOPLE,
+    SIGN_IN_ROLE_ENDED,
+    Whose,
+    present,
+    whose_run,
+)
 from oc8.tenants.activity import TenantInactive
 
 logger = logging.getLogger(__name__)
@@ -212,12 +220,14 @@ async def carry_out_decision(
     decision: str,
     reason: str,
     option: str | None,
+    from_messenger: bool = False,
 ) -> uuid.UUID | None:
     """Record which option was picked and enqueue the run that acts on it.
 
     COMMITS `db` (via `enqueue_run`); see its docstring. Returns None, and
     commits nothing, when the organisation may not run: the decision is still
-    recorded by the caller, but no run carries it out.
+    recorded by the caller, but no run carries it out. `from_messenger`: `reason`
+    was written there.
     """
     agent_id = approval.agent_id
     if agent_id is None:
@@ -239,6 +249,8 @@ async def carry_out_decision(
     }
     if reason.strip():
         context[COLLEAGUES_KEY] = True
+        if from_messenger:
+            context[SIGN_IN_ROLE_ENDED] = True
     if PRIVATE_WORDS_KEY in (approval.payload or {}):
         context[PRIVATE_WORDS_KEY] = True
     try:

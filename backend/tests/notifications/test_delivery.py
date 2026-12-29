@@ -85,13 +85,19 @@ def _channels(
     async def _channels_for_tenant(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
         return channels
 
-    async def _binding(
-        db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
-    ) -> str | None:
-        return bindings.get(member_id)
+    async def _links(
+        db: Any, *, member_ids: list[uuid.UUID], **_kw: Any
+    ) -> dict[uuid.UUID, m.ApprovalChannelBinding]:
+        """One link each, the first member's on the first channel and so on."""
+        names = list(channels)
+        return {
+            mid: m.ApprovalChannelBinding(channel=names[n % len(names)], external_id=bindings[mid])
+            for n, mid in enumerate(member_ids)
+            if mid in bindings
+        }
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
+    monkeypatch.setattr("oc8.channels.binding.chosen_links", _links)
 
 
 @pytest.fixture
@@ -343,23 +349,24 @@ async def test_messenger_still_delivers_after_a_dead_push_subscription_is_pruned
         return sub
 
     monkeypatch.setattr(push, "_send_one", _dead)
-    seen: list[str | None] = []
     chan = _FakeChannel("internal")
+    # A real lookup through RLS: it only sees rows when the tenant is bound in the
+    # transaction this messenger step runs in.
+    async with app_session(tenant) as db:
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=tenant,
+                channel="zz_unknown",
+                user_id=uuid.uuid4(),
+                member_id=a,
+                external_id="ext-a",
+            )
+        )
 
     async def _channels_for_tenant(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
-        return {"telegram": chan}
-
-    async def _binding(
-        db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
-    ) -> str | None:
-        # A real lookup through RLS: it only sees rows when the tenant is bound
-        # in the transaction this messenger step runs in.
-        found = await db.scalar(select(m.OrgMember.id).where(m.OrgMember.id == member_id))
-        seen.append(str(found) if found else None)
-        return "ext-a" if found else None
+        return {"zz_unknown": chan}
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
     await _deliver(tenant, [a])
     async with app_session(tenant) as db:
         assert (await db.execute(select(m.PushSubscription))).scalars().all() == []

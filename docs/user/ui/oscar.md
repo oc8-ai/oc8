@@ -503,9 +503,10 @@ Assistant** in that chat:
   message from someone who has not linked their account. A total stranger
   gets no reply at all; only a sender whose account was linked before (and
   has since been unlinked) gets the usual refusal.
-- A linked member also needs a **role that allows the Assistant**; a member
-  whose role does not (or who has no role) is refused on the channel, for
-  typed and spoken messages alike.
+- A linked member also needs the right to **use Oscar**, from a role given in
+  oc8 or from their sign-in. A role that comes only from the sign-in counts
+  for 30 days after they last opened oc8. Everybody else is refused on the
+  channel, for typed and spoken messages alike.
 - A **one-word** message ("Thanks", "Hallo") from a linked member reaches the
   Assistant too; it is no longer taken for a link code.
 - A voice message that cannot be turned into text gets a short reply instead

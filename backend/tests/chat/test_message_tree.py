@@ -272,6 +272,7 @@ async def test_carried_over_turn_follows_its_runs_anchor(
             ),
             text="and also this",
             anchor_id=u1.id,
+            from_messenger=False,
         )
         await _commit(db, tenant)
         staged = (
@@ -420,6 +421,7 @@ async def test_carried_over_turn_with_a_vanished_anchor_appends_to_the_leaf(
             ),
             text="orphaned steer",
             anchor_id=uuid.uuid4(),
+            from_messenger=False,
         )
         await _commit(db, tenant)
         staged = (

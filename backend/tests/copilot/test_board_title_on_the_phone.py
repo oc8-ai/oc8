@@ -48,14 +48,14 @@ async def test_the_title_stays_in_oc8(
     async def channels(*_a: Any, **_kw: Any) -> dict[str, Any]:
         return {"phone": phone}
 
-    async def account(*_a: Any, **_kw: Any) -> str:
-        return "1"
+    async def links(*_a: Any, member_ids: list[uuid.UUID], **_kw: Any) -> dict[Any, Any]:
+        return {i: m.ApprovalChannelBinding(channel="phone", external_id="1") for i in member_ids}
 
     async def send_one(_sub: Any, payload: dict[str, Any]) -> None:
         pushed.append(payload)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", channels)
-    monkeypatch.setattr("oc8.channels.binding.account_of", account)
+    monkeypatch.setattr("oc8.channels.binding.chosen_links", links)
     monkeypatch.setattr(push, "_send_one", send_one)
     for key in ("vapid_public_key", "vapid_private_key"):
         monkeypatch.setattr(get_settings(), key, "x")

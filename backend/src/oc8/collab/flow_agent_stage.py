@@ -48,7 +48,6 @@ from oc8.collab.flow_context import (
     FLOW_ROOT_KEY,
     FLOW_SOURCE,
     FLOW_STAGE_KEY,
-    STARTER_TOKEN_ROLE_KEY,
     TRIGGER_DEPTH_KEY,
     TRIGGER_ID_KEY,
     attempt_of,
@@ -77,6 +76,7 @@ from oc8.data_rights.asker import flow_person_keys, narrow_flow
 from oc8.modelrouter.sampling import budget_exhausted_tokens, refusal_message
 from oc8.realtime.emit import call_after_commit
 from oc8.runtime.ended import NO_PROGRESS_OUTPUT, STEP_LIMIT_OUTPUT, TOKEN_LIMIT_OUTPUT
+from oc8.runtime.person import starter_role
 from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
@@ -223,8 +223,9 @@ async def check_start_reach(
     then asked the question the run route asks: `agents.repo.agent_runnable_in`
     on their `run:start` reach. `token_role` is the one term storage cannot
     answer (a member with no assigned role holds what their token's role
-    grants); pass it only when it is THIS member's token, captured when they
-    started the flow. Without it the row terms alone apply -- fail closed.
+    grants); pass it only when it is THIS member's token: live, or the one they
+    started the flow with (`runtime.person.starter_role`). Without it the row
+    terms alone apply -- fail closed.
     """
     from oc8.agents.repo import agent_runnable_in, start_reach
     from oc8.authz.authority import authority_for_member
@@ -371,12 +372,11 @@ async def _run_context(
         return refusal
     if run.started_by is None:
         return NO_STARTER
-    token_role = run.context.get(STARTER_TOKEN_ROLE_KEY)
     reasons = await check_start_reach(
         db,
         member_id=run.started_by,
         agent_ids=[stage.agent.agent_id],
-        token_role=token_role if isinstance(token_role, str) else None,
+        token_role=await starter_role(db, run),
     )
     if reasons:
         return reasons[0]

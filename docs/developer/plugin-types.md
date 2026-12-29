@@ -103,6 +103,9 @@ no answer, no notice. A warning in the log then names the channel, once per proc
 messenger without groups, `return True` is enough. This is new in 0.91.1; a capa from
 before that has to add it.
 
+**Give the capa a `label`** in `plugin.toml` (`label = "My messenger"`): the profile page and
+the notification settings name the channel by it. Without one they show its id.
+
 Two optional methods go with it (`backend/src/oc8/channels/base.py`):
 `point_to_direct_chat(update)` tells a group, in one fixed sentence, to write
 to the bot directly, and `asked_in(update)` names that group if somebody there

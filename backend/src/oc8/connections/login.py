@@ -109,7 +109,12 @@ async def asker_with_own_login(
     if run is None or run.source not in _BEGINS | _GOES_ON:
         return None
     # Deferred: all of them reach modules that import this one.
-    from oc8.connections.causal import LIVE_ORIGIN_MAX_AGE, causal_root, has_causal_link
+    from oc8.connections.causal import (
+        LIVE_ORIGIN_MAX_AGE,
+        causal_root,
+        has_causal_link,
+        words_came_by_messenger,
+    )
     from oc8.copilot.agent_match import member_may_run_agent
     from oc8.data_rights.asker import ASKER_KEY, resolve_asker
     from oc8.runtime.person import claimed_role, person_context
@@ -132,7 +137,8 @@ async def asker_with_own_login(
             return None
         if not await _consented(db, root, asker.member_id):
             return None
-        claim = claimed_role(root, asker.member_id)
+        if not await words_came_by_messenger(db, run):
+            claim = await claimed_role(db, root, asker.member_id)
         if run.source not in _GOES_ON:
             started_with = root.agent_id  # it goes on with its own work
     elif run.source in _GOES_ON:

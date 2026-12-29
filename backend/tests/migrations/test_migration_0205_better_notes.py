@@ -39,7 +39,7 @@ def test_a_note_from_before_is_looked_up_and_only_a_members_is_always_present(
     tenant, personal, shared = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     command.upgrade(cfg, "head")
     try:
-        command.downgrade(cfg, "0202")
+        command.downgrade(cfg, "0204")
         with psycopg.connect(pg_url.replace("+psycopg", ""), autocommit=True) as conn:
             assert conn.execute(_COLUMNS).fetchall() == []
             assert conn.execute(_RUN).fetchall() == []
@@ -63,7 +63,7 @@ def test_a_note_from_before_is_looked_up_and_only_a_members_is_always_present(
             for kind, note in (("always", shared), ("sometimes", personal)):
                 with pytest.raises(psycopg.errors.CheckViolation):
                     conn.execute(always, (kind, note))
-            command.downgrade(cfg, "0202")
+            command.downgrade(cfg, "0204")
             assert conn.execute(_COLUMNS).fetchall() == []
             conn.execute("DELETE FROM memory_record WHERE tenant_id = %s", (tenant,))
     finally:

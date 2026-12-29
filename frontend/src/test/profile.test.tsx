@@ -91,6 +91,8 @@ vi.mock("@/lib/hooks", async (importOriginal) => {
   return {
     ...actual,
     useAvailableChannels: () => ({ data: [] }),
+    useOwnChannelLinks: () => ({ data: [] }),
+    useEndOwnChannelLink: () => ({ mutate: vi.fn(), isPending: false }),
     useChannelBindings: () => ({ data: [] }),
     useRequestChannelLink: () => ({ mutate: vi.fn(), isPending: false }),
     useRevokeChannelBinding: () => ({ mutate: vi.fn(), isPending: false }),

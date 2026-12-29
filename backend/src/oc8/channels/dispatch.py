@@ -12,9 +12,11 @@ Best-effort by design, in both directions:
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import logging
 import uuid
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any, Final
@@ -26,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.decision_followup import option_labels
-from oc8.authz.authority import member_holds_assigned_permission as _member_has_permission
+from oc8.authz.off_request import off_request_rights
 from oc8.channels import binding
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.binding import BindingError, redeem_code
@@ -203,8 +205,34 @@ def has_to_be_linked_again(impl: Any, external_id: str) -> bool:
     return getattr(impl, "is_direct", None) is not None and not may_be_sent(impl, external_id)
 
 
+def reaches(channels: Mapping[str, Any]) -> Callable[[m.ApprovalChannelBinding], bool]:
+    """Whether anything can be sent to a link, given the organisation's channels as they are
+    now: not on one that is switched off, nor to a group (`may_be_sent`)."""
+
+    def _reaches(link: m.ApprovalChannelBinding) -> bool:
+        impl = channels.get(link.channel)
+        if impl is None or link.external_id is None:
+            return False
+        try:
+            return may_be_sent(impl, link.external_id)
+        except Exception:
+            logger.warning("channel %s could not say who reads it", link.channel, exc_info=True)
+            return False
+
+    return _reaches
+
+
 #: The kinds of channel that were warned of in this process.
 _CANNOT_SAY_DIRECT: set[str] = set()
+
+
+def carries_content(impl: Any) -> bool:
+    """Whether the channel is cleared for what oc8 usually says, or gets a hint only."""
+    try:
+        return may_carry(impl, "internal")
+    except Exception:
+        logger.warning("a channel could not say what it may carry", exc_info=True)
+        return False
 
 
 def _warn_of_capa_without_is_direct(impl: Any) -> None:
@@ -242,9 +270,23 @@ async def _may_not_read(
                 continue
             if part:
                 unread[person.id] = PART_WAITS
-            else:
+            elif await _decides_from_here(db, approval, person):
                 del unread[person.id]
     return unread
+
+
+async def _decides_from_here(
+    db: AsyncSession, approval: m.ApprovalRequest, person: m.ApprovalChannelBinding
+) -> bool:
+    """`approval_deciders` counts the role of the last sign-in, however long ago that
+    was. It opens nothing on a phone, where it decides nothing."""
+    member = await binding.member_now(db, person.member_id) if person.member_id else None
+    if member is None:
+        return False
+    rights = await off_request_rights(db, member)
+    if _audience(approval)[1] is not None:
+        return rights.may_decide_own
+    return rights.scope.may_decide(approval.department_id)
 
 
 async def _messenger_muted(
@@ -320,8 +362,11 @@ class _Hints:
             if self._hint is None or self._agent is None or self._row is None or self._db is None:
                 return None
             member = await self._db.get(m.OrgMember, member_id)
-            if member is None or not await may_edit_agent(
-                self._db, member_id=member_id, agent=self._agent, token_role=member.last_token_role
+            if member is None:
+                return None
+            read_role = (await off_request_rights(self._db, member)).read_role
+            if not await may_edit_agent(
+                self._db, member_id=member_id, agent=self._agent, token_role=read_role
             ):
                 return None
             if not await visible_to(self._db, [self._row], member_id=member_id):
@@ -352,9 +397,10 @@ async def announce(
     *,
     channels: dict[str, ApprovalChannel],
 ) -> dict[str, dict[str, str]]:
-    """Tell everyone bound to an enabled channel.
+    """Tell everyone bound to an enabled channel, each on one (`binding.channel_for`).
 
-    Returns channel -> {account: message handle}. Keyed by ACCOUNT, not by
+    Returns channel -> {account: message handle}, the handle empty where the
+    channel gave none or failed, as the card may have arrived. Keyed by ACCOUNT, not by
     position: `close_out` runs after a human has had time to act, and by then
     somebody may have bound or revoked an account -- pairing two lists by index
     would then withdraw the wrong message from the wrong chat.
@@ -387,6 +433,9 @@ async def _announce_to(
     hints: _Hints,
     handles: dict[str, dict[str, str]],
 ) -> None:
+    # Asked once per member: whoever writes from another messenger while the first is being
+    # told would else be told on both, or on neither.
+    goes_to: dict[uuid.UUID, m.ApprovalChannelBinding] = {}
     for channel_id, channel in channels.items():
         try:
             caps = channel.capabilities()
@@ -416,13 +465,18 @@ async def _announce_to(
                 # A person's own web card: their phone, nobody else's.
                 only_member=allowed_only,
             )
+            goes_to |= await binding.chosen_links(
+                db,
+                tenant_id=approval.tenant_id,
+                member_ids={p.member_id for p in people if p.member_id} - goes_to.keys(),
+                reaches=reaches(channels),
+            )
+            here = {link.id for link in goes_to.values()}
+            people = [p for p in people if p.id in here]
             unread = await _may_not_read(db, approval, people)
             muted = await _messenger_muted(db, approval.tenant_id, [p.member_id for p in people])
-            sent: dict[str, str] = {}
             for person in people:
                 if person.external_id is None or person.member_id in muted:
-                    continue
-                if not may_be_sent(channel, person.external_id):
                     continue
                 personal = outgoing
                 if person.id in unread:
@@ -445,11 +499,10 @@ async def _announce_to(
                         channel_id,
                         exc_info=True,
                     )
-                    continue
-                if handle:
-                    sent[person.external_id] = handle
-            if sent:
-                handles[channel_id] = sent
+                    # Nor does an error say that nothing arrived: noted as sent without a
+                    # handle, so that it is closed there as well as the channel can.
+                    handle = None
+                handles.setdefault(channel_id, {})[person.external_id] = handle or ""
         except Exception:
             logger.warning(
                 "approval channel %s failed while announcing %s",
@@ -467,7 +520,9 @@ async def close_out(
     outcome: str,
     handles: dict[str, dict[str, str]] | None = None,
 ) -> None:
-    """Withdraw the question everywhere it is still standing.
+    """Withdraw the question everywhere it is still standing: from the accounts in
+    `handles` (what `announce` returned), wherever a new card of theirs would go by now.
+    Without `handles` nobody knows where it went, and all who may have it are told.
 
     Called after a decision arrives, whichever channel carried it. Without this
     the request sits in the other chats looking open, and the next person to
@@ -479,23 +534,13 @@ async def close_out(
         # a phone that never had the question would carry the person's title.
         return
     notice = notice_for(approval)
-    by_channel = handles or {}
     for channel_id, channel in channels.items():
         try:
             # The same RULE the announcement used, recomputed -- which is not the
             # same thing as the same audience, and the difference is stated rather
-            # than glossed. A seat granted between the announcement and the
-            # decision gets a withdrawal for a message it never received (`handle`
-            # is then None, so the channel posts rather than edits); a seat revoked
-            # in between keeps a message that still reads as pending.
-            #
-            # Recomputed on purpose: `channel_handles` records only the accounts
-            # whose delivery returned a handle, so driving the withdrawal off it
-            # alone would stop telling everybody whose channel returned an empty
-            # one -- and `approvals/service.py` already consumes that map for the
-            # narrower job of editing the exact message. Closing the window means
-            # recording the announced audience itself, which is §10's escalation
-            # ladder work, not a comment.
+            # than glossed. A seat revoked between the announcement and the decision
+            # keeps a message that still reads as pending; one granted in between
+            # was sent nothing, so there is nothing to withdraw.
             people = await binding.recipients(
                 db,
                 tenant_id=approval.tenant_id,
@@ -503,16 +548,19 @@ async def close_out(
                 department_id=approval.department_id,
                 action_type=approval.action_type,
                 only_member=only_member,
+                to_answer=False,
             )
             unread = await _may_not_read(db, approval, people)
-            known = by_channel.get(channel_id) or {}
+            known = handles.get(channel_id) or {} if handles is not None else {}
             for person in people:
                 if person.external_id is None or not may_be_sent(channel, person.external_id):
+                    continue
+                if handles is not None and person.external_id not in known:
                     continue
                 await channel.withdraw(
                     notice.without_content(_WAS_ASKED) if person.id in unread else notice,
                     external_id=person.external_id,
-                    handle=known.get(person.external_id),
+                    handle=known.get(person.external_id) or None,
                     outcome=outcome,
                 )
         except Exception:
@@ -556,9 +604,9 @@ async def decision_from(
     if who is None:
         raise PermissionError(REFUSED)
 
-    # The messenger door has no token, so the ONLY term available here is the row:
-    # the member this binding was issued for, their `all_departments` flag and
-    # their live seats. `scope_for_binding` returns `(None, empty)` -- never a
+    # The messenger door has no token, so only what is stored counts: the member this
+    # binding was issued for, their assigned role, their `all_departments` flag and
+    # their live seats, as they are now. It returns `(None, empty)` -- never a
     # different exception -- for a binding with no member, a removed member and a
     # member in another tenant, so all three collapse into the sentence above.
     member, scope = await scope_for_binding(db, who)
@@ -581,8 +629,9 @@ async def decision_from(
     if only_member is not None:
         # A person's own web card: no department decides it, so `may_decide`
         # (None = tenant-wide) is not its question. Its owner alone, the same
-        # check `load_for_actor` made and `decide_approval` makes again.
-        if member.id != only_member:
+        # check `load_for_actor` made and `decide_approval` makes again -- while they
+        # may still do anything here at all.
+        if member.id != only_member or not (await off_request_rights(db, member)).may_decide_own:
             raise PermissionError(REFUSED)
     elif not scope.may_decide(approval.department_id):
         raise PermissionError(REFUSED)
@@ -669,25 +718,44 @@ async def tell_sender_gated(
     await tell_sender(impl, external_id, text)
 
 
+_CONNECTED: Final = "Connected. Approvals will arrive here from now on."
+_CONNECTED_ELSEWHERE: Final = (
+    "Connected. You can write to Oscar here. Approvals go on arriving on {channel}; "
+    "you can change that in your profile."
+)
+
+
 async def bind_from_link(
     db: AsyncSession, impl: Any, *, tenant_id: uuid.UUID, channel: str, link: ChannelLink
-) -> None:
+) -> bool:
     """Redeem a one-time link code a person sent the bot into a live binding.
+    Returns whether it was a message of an account linked already, and accepted.
     Reused identically by the inbound webhook and the poll-based ingress
     (`oc8.channels.poll`) -- whichever delivery mechanism a platform uses,
     the code itself is turned into a binding the same way."""
     try:
-        await redeem_code(
+        row = await redeem_code(
             db,
             tenant_id=tenant_id,
             channel=channel,
             code=link.code,
             external_id=link.external_id,
         )
+        connected = _CONNECTED
+        if row.member_id is not None:
+            from oc8.channels.registry import channels_for_tenant, label_of
+
+            receiving = await binding.channel_for(
+                db,
+                tenant_id=tenant_id,
+                member_id=row.member_id,
+                reaches=reaches(await channels_for_tenant(db, tenant_id=tenant_id)),
+            )
+            if receiving is not None and receiving.id != row.id:
+                connected = _CONNECTED_ELSEWHERE.format(channel=label_of(receiving.channel))
         await db.commit()
-        await tell_sender(
-            impl, link.external_id, "Connected. Approvals will arrive here from now on."
-        )
+        await tell_sender(impl, link.external_id, connected)
+        return False
     except BindingError:
         await db.rollback()
         # A platform reads any single word as a possible code, so a linked
@@ -704,25 +772,25 @@ async def bind_from_link(
             db, tenant_id=tenant_id, channel=channel, external_id=link.external_id
         )
         if bound is not None:
-            await bind_from_free_text(
+            return await bind_from_free_text(
                 db,
                 impl,
                 tenant_id=tenant_id,
                 channel=channel,
                 text=ChannelFreeText(text=link.code, external_id=link.external_id),
             )
-            return
         # The same sentence whatever went wrong -- expired, spent, never issued.
         # Anything more specific turns the bot into an oracle for live codes.
         await tell_sender(impl, link.external_id, "This code is not valid.")
+        return False
 
 
 async def apply_decision(
     db: AsyncSession, impl: Any, *, tenant_id: uuid.UUID, channel: str, decision: ChannelDecision
-) -> None:
+) -> bool:
     """An approve/reject tapped on a channel, taken through `decision_from`
-    and reported back to the sender. Reused identically by the inbound
-    webhook and the poll-based ingress."""
+    and reported back to the sender. Returns whether it was recorded. Reused
+    identically by the inbound webhook and the poll-based ingress."""
     from oc8.approvals import (
         AlreadyDecided,
         ApprovalError,
@@ -749,20 +817,20 @@ async def apply_decision(
     except (PermissionError, NotYourDepartment, NotYourSayAtAll):
         await db.rollback()
         await tell_sender(impl, decision.external_id, "You're not authorized to decide this.")
-        return
+        return False
     except AlreadyDecided as exc:
         await db.rollback()
         when = f" ({exc.decided_at:%d.%m. %H:%M})" if exc.decided_at else ""
         await tell_sender(impl, decision.external_id, f"Already decided: {exc.status}{when}.")
-        return
+        return False
     except OnlyReject as exc:
         await db.rollback()
         await tell_sender(impl, decision.external_id, str(exc))
-        return
+        return False
     except ApprovalError:
         await db.rollback()
         await tell_sender(impl, decision.external_id, "That couldn't be recorded.")
-        return
+        return False
 
     run_id = result.resumed_run_id
     await db.commit()
@@ -773,13 +841,15 @@ async def apply_decision(
 
         await publish_run(run_id=run_id, tenant_id=tenant_id)
     await tell_sender(impl, decision.external_id, f"Recorded: {result.approval.status}.")
+    return True
 
 
 async def bind_from_free_text(
     db: AsyncSession, impl: Any, *, tenant_id: uuid.UUID, channel: str, text: ChannelFreeText
-) -> None:
+) -> bool:
     """A free-text message to the bot: authorize the sender, then post it
-    into their shared ChatSession with the tenant's Assistant agent.
+    into their shared ChatSession with the tenant's Assistant agent. Returns whether the
+    sender may talk to Oscar from there, whatever becomes of the words.
 
     Silent for an account with no binding row at all. Before this door existed,
     unrecognised text parsed to `None` and `process_inbound` dropped it without
@@ -790,7 +860,7 @@ async def bind_from_free_text(
     it send messages, and could keep doing it.
 
     The non-oracle property is untouched: a sender who KNOWS a chat is bound
-    still cannot tell "linked but lacks copilot:manage" from "linked and
+    still cannot tell "linked but lacks copilot:use" from "linked and
     refused" from "revoked", because all of those still get the identical
     `REFUSED` sentence. What changes is only that a total stranger is not
     answered at all.
@@ -805,13 +875,13 @@ async def bind_from_free_text(
     if text.audio_ref is not None and getattr(impl, "fetch_audio", None) is None:
         if not text.text.strip():
             logger.info("ignoring a voice message on %s: the channel cannot fetch audio", channel)
-            return
+            return False
         text = replace(text, audio_ref=None)
     member = await authorized_member(
         db, impl, tenant_id=tenant_id, channel=channel, external_id=text.external_id
     )
     if member is None:
-        return
+        return False
     if text.audio_ref is not None:
         from oc8.channels.voice_job import NOT_QUEUED, enqueue_channel_voice
 
@@ -827,10 +897,11 @@ async def bind_from_free_text(
             # Said, not raised: a poll batch that raised would be handled again.
             logger.warning("could not queue a voice message on %s: %s", channel, type(exc).__name__)
             await tell_sender(impl, text.external_id, NOT_QUEUED)
-        return
+        return True
     await continue_free_text(
         db, impl, tenant_id=tenant_id, channel=channel, member=member, text=text
     )
+    return True
 
 
 async def authorized_member(
@@ -842,12 +913,11 @@ async def authorized_member(
     external_id: str,
     quiet: bool = False,
 ) -> m.OrgMember | None:
-    """The linked member who may talk to the Assistant from this account, or
-    None -- after telling a once-linked sender `REFUSED`, and telling a total
-    stranger nothing (`bind_from_free_text`'s docstring says why). `quiet`
-    tells nobody anything: a check repeated later in the same exchange."""
-    from oc8.authz.permissions import COPILOT, MANAGE, perm
-
+    """The linked member who may talk to the Assistant from this account
+    (`off_request_rights`), or None -- after telling a once-linked sender
+    `REFUSED`, and telling a total stranger nothing (`bind_from_free_text`'s
+    docstring says why). `quiet` tells nobody anything: a check repeated
+    later in the same exchange."""
     bound = await binding.resolve(db, tenant_id=tenant_id, channel=channel, external_id=external_id)
     if bound is None or bound.member_id is None:
         if not await binding.has_ever_been_bound(
@@ -866,7 +936,7 @@ async def authorized_member(
     if (
         member is None
         or member.deleted_at is not None
-        or not await _member_has_permission(db, member=member, permission=perm(COPILOT, MANAGE))
+        or not (await off_request_rights(db, member)).may_chat
     ):
         if not quiet:
             await tell_sender(impl, external_id, REFUSED)
@@ -954,6 +1024,12 @@ _STOPPED = "Stopped."
 #: stopped, and a second run beside it would answer the same chat twice.
 _NOT_STEERABLE = 'The running answer takes no messages. Write "stop" if you want to cancel it.'
 
+#: Sent when the running answer was asked for in oc8 with a role from sign-in.
+_ANSWERING_IN_OC8 = (
+    "An answer is still running in oc8, and it takes no messages from here. "
+    'Write "stop" if you want to cancel it.'
+)
+
 #: Sent when the running answer already holds the most messages it may.
 _TOO_MANY_WAITING = (
     'Too many messages are already waiting for the running answer. Wait a moment or write "stop".'
@@ -1004,6 +1080,7 @@ async def _steer_running_turn(
     running, or the run is somebody else's)."""
     from sqlalchemy import select
 
+    from oc8.connections.causal import goes_on_with_a_sign_in_role
     from oc8.runtime.person import whose_run
     from oc8.runtime.run_inputs import (
         InputRefused,
@@ -1038,11 +1115,18 @@ async def _steer_running_turn(
         return True
     if not whose.is_steered_by(member.id):
         return False
+    if member.role_id is None and await goes_on_with_a_sign_in_role(db, run):
+        # It would act on their words with a role that may be gone since, and that never
+        # counts here. A parked one may wait for days: a new turn, as for a question.
+        if run.state == "waiting_for_approval":
+            return False
+        await tell_sender_gated(impl, text.external_id, _ANSWERING_IN_OC8)
+        return True
     if not await run_accepts_inputs(db, run):
         await tell_sender_gated(impl, text.external_id, _NOT_STEERABLE)
         return True
     try:
-        await add_run_input(db, run=run, member=member, text=text.text)
+        await add_run_input(db, run=run, member=member, text=text.text, from_messenger=True)
     except InputRefused as exc:
         if exc.code == "finished":
             # The run ended before the text got to it: it is a new turn after
@@ -1270,9 +1354,38 @@ async def process_inbound(
     if not parsed.direct:
         await _point_to_direct_chat(impl, tenant_id, channel, update)
         return
+    now = dt.datetime.now(dt.UTC)
+    accepted = False
     if isinstance(parsed, ChannelLink):
-        await bind_from_link(db, impl, tenant_id=tenant_id, channel=channel, link=parsed)
+        accepted = await bind_from_link(db, impl, tenant_id=tenant_id, channel=channel, link=parsed)
     elif isinstance(parsed, ChannelDecision):
-        await apply_decision(db, impl, tenant_id=tenant_id, channel=channel, decision=parsed)
+        accepted = await apply_decision(
+            db, impl, tenant_id=tenant_id, channel=channel, decision=parsed
+        )
     elif isinstance(parsed, ChannelFreeText):
-        await bind_from_free_text(db, impl, tenant_id=tenant_id, channel=channel, text=parsed)
+        accepted = await bind_from_free_text(
+            db, impl, tenant_id=tenant_id, channel=channel, text=parsed
+        )
+    if accepted:
+        await _note_use(
+            db, tenant_id=tenant_id, channel=channel, external_id=parsed.external_id, at=now
+        )
+
+
+async def _note_use(
+    db: AsyncSession, *, tenant_id: uuid.UUID, channel: str, external_id: str, at: dt.datetime
+) -> None:
+    """After the sender was answered, and in a transaction of its own: no message is slower
+    for it, and none is lost with it -- raising would have the platform send it again."""
+    await db.commit()
+    try:
+        await db.execute(
+            sql_text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+        )
+        await binding.note_use(
+            db, tenant_id=tenant_id, channel=channel, external_id=external_id, at=at
+        )
+        await db.commit()
+    except Exception:
+        logger.warning("could not note the use of a link on %s", channel, exc_info=True)
+        await db.rollback()

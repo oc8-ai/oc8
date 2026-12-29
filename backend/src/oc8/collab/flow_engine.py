@@ -20,7 +20,6 @@ from oc8.collab.flow_context import (
     FLOW_WITHHELD_KEY,
     HISTORY_KEY,
     REPEAT_KEY,
-    STARTER_TOKEN_ROLE_KEY,
     read_path,
     replace_stage,
     round_of,
@@ -289,6 +288,7 @@ async def _starter_sees_stage_work(
     from oc8.authz.authority import authority_for_member, tenant_wide_read
     from oc8.authz.permissions import AGENT, VIEW, perm
     from oc8.authz.scope import scope_for_member
+    from oc8.runtime.person import starter_role
 
     stage = next((s for s in spec.stages if s.id == stage_id), None) if spec else None
     kind = stage.kind if stage is not None else stage_state(run, stage_id).get("kind")
@@ -297,8 +297,7 @@ async def _starter_sees_stage_work(
     member = await db.get(m.OrgMember, run.started_by) if run.started_by else None
     if member is None:
         return False
-    role = (run.context or {}).get(STARTER_TOKEN_ROLE_KEY)
-    token_role = role if isinstance(role, str) else None
+    token_role = await starter_role(db, run)
     authority = await authority_for_member(db, member, token_role=token_role)
     tenant_wide = tenant_wide_read(authority, perm(AGENT, VIEW))
     body = (stage.agent or stage.for_each) if stage is not None else None

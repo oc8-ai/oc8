@@ -32,6 +32,7 @@ from oc8.guardrails.model import ENTITY_PATTERN
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import WidgetInstanceDTO
+from oc8.triggers.zones import valid_timezone
 
 
 def _normalized_address(value: str) -> str:
@@ -1355,11 +1356,21 @@ class CreateDashboardPresetRequest(CamelModel):
 
 
 class UpdateCopilotProfileRequest(CamelModel):
-    """Nothing of the profile is editable any more: Oscar's name and look are
-    fixed. A client still sending `displayName` or `avatar` gets a 422 for the
-    unknown field instead of a 200 that silently changed nothing."""
+    """What a member sets of their own. What is not sent stays; null takes it back.
+    Oscar's name and look are fixed: a client still sending `displayName` or `avatar`
+    gets a 422 for the unknown field instead of a 200 that silently changed nothing."""
 
     model_config = ConfigDict(extra="forbid")
+
+    #: Where notices and approvals go: a messenger the member has linked. Null: the last used.
+    channel: str | None = Field(default=None, max_length=200)
+    #: An IANA name. Null: the organisation's.
+    timezone: str | None = Field(default=None, max_length=64)
+
+    @field_validator("timezone")
+    @classmethod
+    def _a_known_zone(cls, value: str | None) -> str | None:
+        return valid_timezone(value) if value is not None else None
 
 
 class CopilotSkillChoiceRequest(CamelModel):

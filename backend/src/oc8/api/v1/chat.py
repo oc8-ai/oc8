@@ -40,6 +40,7 @@ from oc8.chat.export import (
     export_markdown,
 )
 from oc8.chat.feedback import answer_model
+from oc8.chat.main import MainSessionKept
 from oc8.chat.model_choice import ModelOption, is_allowed_override, model_options
 from oc8.chat.modes import ASSISTANT_ONLY_REFUSAL, MODES, ModeNotAvailable
 from oc8.chat.port import session_access
@@ -673,7 +674,10 @@ async def rename_chat_session(
 ) -> ChatSessionDTO:
     session = await session_owned_by_caller(session_id, db, actor)
     refuse_if_temporary(session, "be renamed")
-    await rename_session(db, session=session, title=body.title)
+    try:
+        await rename_session(db, session=session, title=body.title)
+    except MainSessionKept as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await db.commit()
     return session_dto(session)
 
@@ -688,13 +692,16 @@ async def delete_chat_session(
     ],
 ) -> None:
     session = await session_owned_by_caller(session_id, db, actor)
-    await delete_session(
-        db,
-        tenant_id=actor.principal.tenant_id,
-        session=session,
-        actor_id=actor.member.id,
-        principal=actor.principal,
-    )
+    try:
+        await delete_session(
+            db,
+            tenant_id=actor.principal.tenant_id,
+            session=session,
+            actor_id=actor.member.id,
+            principal=actor.principal,
+        )
+    except MainSessionKept as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await db.commit()
 
 

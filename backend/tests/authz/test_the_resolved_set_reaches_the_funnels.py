@@ -317,7 +317,7 @@ async def test_a_demoted_administrator_cannot_mint_himself_company_wide_authorit
     decide every department's approvals from her phone with an authority nothing
     on any screen explains.
 
-    `channel:manage` is `NEVER_DELEGATABLE`, so she cannot reach this route
+    Her new role does not hold `copilot:use`, so she cannot reach this route
     through HTTP at all once she is demoted -- which is itself the first half of
     the answer and is asserted. The body is then called directly for the second
     half: if the route is ever reached by a caller whose token is richer than his

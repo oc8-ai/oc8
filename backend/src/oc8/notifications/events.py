@@ -16,14 +16,14 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
-from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, and_, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.authz.authority import assigned_role_holds
 from oc8.authz.permissions import (
     APPROVAL_DECIDE_ANY,
     BUILTIN_ROLE_PERMISSIONS,
-    DELEGATABLE_PERMISSIONS,
     DEPARTMENT,
     MANAGE,
     MEMBER,
@@ -411,33 +411,9 @@ async def _candidates(
         token_roles = [
             r for r in BUILTIN_ROLE_PERMISSIONS if APPROVAL_DECIDE_ANY in permissions_for(r)
         ]
-        role = m.Role
-        grants = (
-            select(role.id)
-            .outerjoin(
-                m.RolePermission,
-                (m.RolePermission.role_id == role.id)
-                & (m.RolePermission.tenant_id == role.tenant_id),
-            )
-            .where(
-                role.id == member.role_id,
-                role.deleted_at.is_(None),
-                or_(
-                    and_(role.builtin.is_(True), role.name.in_(token_roles)),
-                    # A tenant-defined role's grant counts only if the permission
-                    # is delegable (`authority._role_and_permissions`).
-                    and_(
-                        role.builtin.is_(False),
-                        m.RolePermission.permission == APPROVAL_DECIDE_ANY,
-                        literal(APPROVAL_DECIDE_ANY in DELEGATABLE_PERMISSIONS),
-                    ),
-                ),
-            )
-            .exists()
-        )
         reach: list[ColumnElement[bool]] = [
             member.all_departments.is_(True),
-            and_(member.role_id.is_not(None), grants),
+            assigned_role_holds(APPROVAL_DECIDE_ANY),
             and_(member.role_id.is_(None), member.last_token_role.in_(token_roles)),
         ]
         if department_id is not None:
@@ -836,7 +812,10 @@ async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -
     """Tell the member whose messenger account somebody else linked: not who, as an
     account passed on is no reason to name either to the other. Not contained: the link
     does not move without it."""
+    from oc8.channels.registry import label_of
+
     assert link.member_id is not None
+    messenger = label_of(link.channel)
     await notify(
         db,
         tenant_id=link.tenant_id,
@@ -848,11 +827,11 @@ async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -
             "Dein Messenger ist nicht mehr verknüpft",
         ),
         body=(
-            f"The account you had linked ({link.channel}) was linked by somebody else in your "
+            f"The account you had linked ({messenger}) was linked by somebody else in your "
             "organisation. Nothing of yours is sent there any more. To link one again, request "
             "a new code in your profile. If you still use this account yourself, tell your "
             "administrator.",
-            f"Das Konto, das du verknüpft hattest ({link.channel}), hat jemand anderes in "
+            f"Das Konto, das du verknüpft hattest ({messenger}), hat jemand anderes in "
             "deiner Organisation verknüpft. Von dir geht nichts mehr dorthin. Um wieder eines "
             "zu verknüpfen, fordere in deinem Profil einen neuen Code an. Wenn du dieses Konto "
             "noch selbst nutzt, sag deiner Administration Bescheid.",

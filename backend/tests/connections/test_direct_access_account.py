@@ -4,6 +4,7 @@ path keeps refusing a fallback."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -17,6 +18,7 @@ from oc8.connections.access import (
     resolve_direct_access,
     resolve_tool_access,
 )
+from oc8.connections.direct_access import on_a_yes
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row, enable_plugin_row, member, oauth_row
 
@@ -207,6 +209,75 @@ async def test_a_grant_of_another_member_never_lends_its_account(
         monkeypatch.setattr("oc8.connections.access.resolve_direct_access", _spy)
         await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
         assert taken == []
+
+
+@pytest.mark.parametrize(
+    ("ended", "revoked", "keys", "lent"),
+    [
+        (True, False, ["odoo"], True),
+        (True, False, [], False),
+        (True, False, ["other"], False),
+        (True, True, ["odoo"], False),
+        (False, True, ["odoo"], False),
+    ],
+)
+async def test_an_ended_grant_lends_its_login_to_the_approved_call_alone(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    ended: bool,
+    revoked: bool,
+    keys: list[str],
+    lent: bool,
+) -> None:
+    """`on_a_yes`: never for one the person took back, whether it has ended since or not."""
+    tenant, anna, conn_id, copilot_id = await _office(app_session, seated=True)
+    await credential_row(app_session, tenant, owner=None, name="Org")
+    now = dt.datetime.now(dt.UTC)
+    async with app_session(tenant) as db:
+        session = m.ChatSession(tenant_id=tenant, agent_id=copilot_id, member_id=anna, main=True)
+        db.add(session)
+        approval = m.ApprovalRequest(
+            tenant_id=tenant,
+            agent_id=copilot_id,
+            action_type="direct_access",
+            title="t",
+            status="approved",
+            payload={},
+        )
+        db.add(approval)
+        await db.flush()
+        db.add(
+            m.DirectAccessGrant(
+                tenant_id=tenant,
+                chat_session_id=session.id,
+                member_id=anna,
+                tool_key="odoo",
+                approval_id=approval.id,
+                expires_at=now + dt.timedelta(hours=-1 if ended else 1),
+                revoked_at=now - dt.timedelta(hours=2) if revoked else None,
+            )
+        )
+        context = {"chat_session_id": str(session.id), "door": "web", "on_behalf_of": str(anna)}
+        run = m.AgentRun(tenant_id=tenant, agent_id=copilot_id, source="chat", context=context)
+        other = m.AgentRun(tenant_id=tenant, agent_id=copilot_id, source="chat", context=context)
+        db.add_all([run, other])
+        await db.flush()
+        conn = await db.get(m.McpConnection, conn_id)
+        copilot = await db.get(m.Agent, copilot_id)
+        assert conn is not None and copilot is not None
+
+        taken: list[uuid.UUID] = []
+
+        async def _spy(*_a: Any, member_id: uuid.UUID, **_kw: Any) -> Any:
+            taken.append(member_id)
+
+        monkeypatch.setattr("oc8.connections.access.resolve_direct_access", _spy)
+        with on_a_yes(run, keys):
+            await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
+            assert taken == ([anna] if lent else [])
+            await resolve_tool_access(db, run=other, agent=copilot, conn=conn)
+        await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
+        assert taken == ([anna] if lent else [])
 
 
 async def test_other_paths_still_refuse_a_fallback(app_session: AppSessionFactory) -> None:

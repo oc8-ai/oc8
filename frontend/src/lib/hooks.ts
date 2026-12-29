@@ -122,6 +122,8 @@ export interface DirectAccessInfo {
   agents?: { id: string; name: string; department: string; score: number }[];
   /** The name of the login the direct path would use. */
   loginName?: string;
+  /** After how many hours a yes to this offer ends by itself; null: with its chat. */
+  grantHours?: number | null;
   /** The person's own message that an agent would be handed. */
   request?: string;
   /** Set once the person chose an agent: the run it started. */
@@ -4479,6 +4481,22 @@ export function useTestCredential() {
 
 export interface AvailableChannelDTO {
   id: string;
+  /** What its capa calls it. */
+  label: string;
+  /** False: only a hint arrives there that something waits. */
+  carriesContent: boolean;
+}
+
+/** An account the caller has linked themselves. */
+export interface OwnChannelLinkDTO {
+  id: string;
+  channel: string;
+  label: string;
+  /** Not known to be a direct chat: nothing is sent there any more. */
+  needsRelink: boolean;
+  /** Their notices and approvals go here. */
+  receives: boolean;
+  createdAt: string;
 }
 
 export interface ChannelLinkCodeDTO {
@@ -4490,6 +4508,7 @@ export interface ChannelLinkCodeDTO {
 export interface ChannelBindingDTO {
   id: string;
   channel: string;
+  label: string;
   userId: string;
   bound: boolean;
   /** Not known to be a direct chat: nothing is sent there any more. */
@@ -4497,16 +4516,36 @@ export interface ChannelBindingDTO {
   createdAt: string;
 }
 
-export function useAvailableChannels() {
+export function useAvailableChannels(enabled = true) {
   return useQuery({
     queryKey: ["channels", "available"],
+    enabled,
     queryFn: () => api.get<AvailableChannelDTO[]>("/channels"),
   });
 }
 
-export function useChannelBindings() {
+export function useOwnChannelLinks(enabled = true) {
+  return useQuery({
+    queryKey: ["channels", "mine"],
+    enabled,
+    queryFn: () => api.get<OwnChannelLinkDTO[]>("/channels/mine"),
+  });
+}
+
+export function useEndOwnChannelLink() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => api.delete<void>(`/channels/mine/${linkId}`),
+    // After a failure too: the link may have ended elsewhere meanwhile.
+    onSettled: () => qc.invalidateQueries({ queryKey: ["channels"] }),
+  });
+}
+
+/** Everybody's links in the organisation (`channel:view`). */
+export function useChannelBindings(enabled = true) {
   return useQuery({
     queryKey: ["channels", "bindings"],
+    enabled,
     queryFn: () => api.get<ChannelBindingDTO[]>("/channels/bindings"),
   });
 }
@@ -4522,7 +4561,7 @@ export function useRevokeChannelBinding() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (bindingId: string) => api.delete<void>(`/channels/bindings/${bindingId}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["channels", "bindings"] }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["channels"] }),
   });
 }
 

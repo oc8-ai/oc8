@@ -19,7 +19,7 @@ blocked; what comes before it is committed then, and can be run again.
 The version before runs on this schema: `kind` has a default, the others are nullable.
 
 Revision ID: 0205
-Revises: 0202
+Revises: 0204
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0205"
-down_revision: str | None = "0202"
+down_revision: str | None = "0204"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -27,7 +27,7 @@ from oc8.models.knowledge import McpConnection
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
 from oc8.runtime.fencing import one_line
-from oc8.runtime.person import is_withheld
+from oc8.runtime.person import SIGN_IN_ROLE_ENDED, is_withheld
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import (
     append_consumed_approval,
@@ -297,6 +297,7 @@ async def resolve_tool_approval(
     approval: ApprovalRequest,
     decision: str,
     edited_arguments: dict[str, Any] | None = None,
+    from_messenger: bool = False,
 ) -> AgentRun | None:
     """Record a tool_send approval decision on its run and re-queue the run.
 
@@ -314,6 +315,9 @@ async def resolve_tool_approval(
     that is somebody else (`end_persons_part`, R62): in this transaction, so
     they never lie in the run without the mark. The call they approved still
     runs as it was asked (`as_asked` on its entry, `runs_as_asked`).
+
+    `from_messenger`: decided from one. With words the run also no longer uses the role its
+    web turn was sent with, whoever wrote them (`person.claimed_role`).
     """
     if approval.task_id is None:
         return None
@@ -329,6 +333,8 @@ async def resolve_tool_approval(
     words = bool((approval.reason or "").strip())
     ended = await end_persons_part(db, run, approval.decided_by) if words else {}
     as_it_was_asked = bool(ended) and not is_withheld(run.context)
+    if words and from_messenger:
+        ended = {**ended, SIGN_IN_ROLE_ENDED: True}
     if ended:
         await merge_context(db, run, ended)
     if PRIVATE_WORDS_KEY in approval.payload:
@@ -627,6 +633,21 @@ class Decisions:
         """Forget one approval found used up elsewhere."""
         if key in self.open:
             self.open.remove(key)
+
+    def carries(self, call: HeldCall, connection_id: uuid.UUID | None) -> bool:
+        """Whether an unused approval of this very call takes it to that system. Never a call
+        without a system of its own (a core tool, one whose system is gone), whatever
+        connection the run would fall back to for it."""
+        return (
+            connection_id is not None
+            and call.connection_id == str(connection_id)
+            and self.available(call) > 0
+        )
+
+    def open_systems(self) -> set[uuid.UUID]:
+        """The connections an approved call not made yet goes to."""
+        ids = (uuid_or_none(self.entries[key].get("connection_id")) for key in self.open)
+        return {each for each in ids if each is not None}
 
     def claimed_call(self, call_id: str, call: HeldCall) -> str | None:
         """The approval claimed for this very call -- same id AND the same

@@ -32,7 +32,7 @@ async def _http() -> AsyncIterator[AsyncClient]:
 
 async def test_lists_the_channels_the_registry_discovers(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _channels(_db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
-        return {"whatsapp": object(), "telegram": object()}
+        return {"zz_unknown": object(), "zz_other": object()}
 
     monkeypatch.setattr("oc8.api.v1.channels.channels_for_tenant", _channels)
 
@@ -44,7 +44,10 @@ async def test_lists_the_channels_the_registry_discovers(monkeypatch: pytest.Mon
     assert r.status_code == 200, r.text
     # Sorted: the frontend renders these in a stable, predictable order rather
     # than whatever dict-iteration order the registry happened to build.
-    assert r.json() == [{"id": "telegram"}, {"id": "whatsapp"}]
+    # One that cannot say what it may carry is shown as carrying a hint only.
+    assert r.json() == [
+        {"id": name, "label": name, "carriesContent": False} for name in ("zz_other", "zz_unknown")
+    ]
 
 
 async def test_empty_when_nothing_is_configured(monkeypatch: pytest.MonkeyPatch) -> None:

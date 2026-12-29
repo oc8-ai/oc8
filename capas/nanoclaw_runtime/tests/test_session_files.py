@@ -703,9 +703,9 @@ def test_a_line_nobody_can_read_does_not_cost_the_answer(session: str) -> None:
 def test_of_a_long_transcript_the_end_is_read(
     session: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from runtime import runtime
+    from runtime import runtime, transcript
 
-    monkeypatch.setattr(runtime, "MAX_TRANSCRIPT_BYTES", 2000, raising=False)
+    monkeypatch.setattr(transcript, "MAX_TRANSCRIPT_BYTES", 2000)
     _transcript(session, _turn("Zuerst."), _turn("x" * 5000), _turn("Erledigt."))
     assert runtime._unsent_answer(session) == "[von oc8 nachgereicht] Erledigt."
     _transcript(session, _turn("Zuerst."), _turn("x" * 5000))
@@ -759,19 +759,19 @@ def test_many_internal_marks_do_not_hold_the_worker(session: str, closed: bool) 
         check=True,
         timeout=30,
     ).stdout
-    prefix = len("[von oc8 nachgereicht] ")
-    assert int(said) == prefix + (len("Erledigt.") if closed else len(text))
+    assert int(said) == (len("[von oc8 nachgereicht] Erledigt.") if closed else 0)
 
 
-def test_what_is_marked_internal_is_left_out_as_before() -> None:
-    from runtime.runtime import _without_internal
+def test_what_is_marked_internal_is_left_out() -> None:
+    """To the end, where the mark is not closed."""
+    from runtime.transcript import without_internal
 
-    before = re.compile(r"<internal>.*?</internal>", re.DOTALL)
+    before = re.compile(r"<internal>.*?(?:</internal>|\Z)", re.DOTALL)
     parts = ("<internal>", "</internal>", "a", "\n")
     for length in range(7):
         for some in itertools.product(parts, repeat=length):
             text = "".join(some)
-            assert _without_internal(text) == before.sub("", text), text
+            assert without_internal(text) == before.sub("", text), text
 
 
 def test_a_turn_that_is_too_long_is_no_answer(session: str) -> None:

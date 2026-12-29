@@ -152,23 +152,26 @@ async def _send_messenger(
     # Imported here: the channel registry pulls in a
     # large part of the app, which itself reaches the notification service.
     from oc8.channels import registry
-    from oc8.channels.binding import account_of
-    from oc8.channels.dispatch import tell_sender_gated
+    from oc8.channels.binding import chosen_links
+    from oc8.channels.dispatch import reaches, tell_sender_gated
 
     try:
         channels = await registry.channels_for_tenant(db, tenant_id=tenant_id)
     except Exception:
         logger.warning("could not load messenger channels for a notification", exc_info=True)
         return
-    for channel, impl in channels.items():
-        for member_id in member_ids:
-            try:
-                external_id = await account_of(
-                    db, tenant_id=tenant_id, member_id=member_id, channel=channel
-                )
-                if external_id:
-                    await tell_sender_gated(
-                        impl, external_id, text, classification, withheld_text=neutral_text
-                    )
-            except Exception:
-                logger.warning("notification messenger send failed (%s)", channel, exc_info=True)
+    # One messenger each: a notice that cannot be delivered there is in oc8.
+    links = await chosen_links(
+        db, tenant_id=tenant_id, member_ids=member_ids, reaches=reaches(channels)
+    )
+    for link in links.values():
+        try:
+            await tell_sender_gated(
+                channels[link.channel],
+                link.external_id or "",
+                text,
+                classification,
+                withheld_text=neutral_text,
+            )
+        except Exception:
+            logger.warning("notification messenger send failed (%s)", link.channel, exc_info=True)

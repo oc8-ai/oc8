@@ -23,6 +23,7 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.runtime.person import keeps_a_sign_in_role, took_words_from_a_messenger
 
 #: How old the run at the root of a chain may be for a run further down to
 #: still use the own login of the person who asked.
@@ -99,3 +100,26 @@ async def causal_root(
     if root is None or has_causal_link(root, through_decisions=through_decisions):
         return None
     return root
+
+
+async def words_came_by_messenger(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether words from a messenger went into `run` or a run it goes on from, decisions
+    included: what it does may then be what they say. Also when that cannot be told."""
+    last = run
+    if await took_words_from_a_messenger(db, run):
+        return True
+    async for last in causal_ancestors(db, run, through_decisions=True):
+        if await took_words_from_a_messenger(db, last):
+            return True
+    return has_causal_link(last, through_decisions=True)
+
+
+async def goes_on_with_a_sign_in_role(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether `run`, or a run it goes on from, was started with the role of somebody's
+    token, still good or not."""
+    if keeps_a_sign_in_role(run):
+        return True
+    async for before in causal_ancestors(db, run, through_decisions=True):
+        if keeps_a_sign_in_role(before):
+            return True
+    return False

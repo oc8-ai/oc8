@@ -35,6 +35,11 @@ class CopilotProfile(Base, PkMixin, TenantMixin, TimestampMixin):
         server_default=text("""'{"shape": "round", "color": "indigo"}'::jsonb"""),
     )
     paused_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The messenger the member chose for notices and approvals. None, or one they have no
+    #: live link on: the one they used last (`channels.binding.channel_for`).
+    channel: Mapped[str | None] = mapped_column(Text)
+    #: An IANA name; read through `triggers.zones.zone_for_member`.
+    timezone: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "member_id", name="uq_copilot_profile_member"),

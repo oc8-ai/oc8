@@ -657,9 +657,9 @@ event, `agent.guardrail_setup_read` (`setup_audit.SETUP_READ_AUDIT`).
   reached; the agent-page banner still does.
 - A visible approver who was soft-deleted keeps their name on suggestions
   (history, as in the audit).
-- A stale `last_token_role` can keep the Telegram hint (and lesson notices)
-  for a demoted SSO user until their next login. Accepting re-checks the
-  rights.
+- A stale `last_token_role` can keep lesson notices for a demoted SSO user until
+  their next login, and the hint on a messenger for 30 days after they were last
+  here (`authz.off_request`). Accepting re-checks the rights.
 
 ## The instant parser and its shared fixture
 

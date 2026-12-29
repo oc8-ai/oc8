@@ -36,7 +36,7 @@ from oc8.authz.permissions import MANAGE, MEMBER, MEMBER_ROLE, VIEW, perm
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
 from oc8.config import get_settings
 from oc8.connections.revoke import purge_member_connections
-from oc8.copilot.profile import offboard_member
+from oc8.copilot.profile import delete_main_conversation, offboard_member
 from oc8.mail.send import SmtpConfig, deliver, resolve_smtp_config
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.dto import MemberDTO, MemberPasswordResetDTO
@@ -52,6 +52,7 @@ from oc8.workspace.members import (
     MemberRow,
     UnknownSeatRole,
     delete_member,
+    everywhere_by_linking,
     get_member,
     grant_seat,
     list_members,
@@ -151,6 +152,7 @@ async def _member_dto(db: AsyncSession, member: m.OrgMember) -> MemberDTO:
     would come back empty and the response would say the person holds nothing.
     """
     names = await role_names_for(db, tenant_id=member.tenant_id, role_ids=[member.role_id])
+    by_linking = await everywhere_by_linking(db, tenant_id=member.tenant_id, members=[member])
     return member_to_dto(
         MemberRow(
             id=member.id,
@@ -162,6 +164,7 @@ async def _member_dto(db: AsyncSession, member: m.OrgMember) -> MemberDTO:
             role_id=member.role_id,
             role_name="" if member.role_id is None else names.get(member.role_id, ""),
             email=member.email,
+            all_departments_by_linking=member.id in by_linking,
         )
     )
 
@@ -234,8 +237,8 @@ async def create_member(
     row this request created, 200 for one it merged into -- so a client that
     branches on it is not told a lie.
 
-    `allDepartments` is tri-state and this is the ONLY writer of it in either
-    direction: omitted leaves it alone, `true` grants company-wide view and
+    `allDepartments` is tri-state and this is the ONLY route that changes it, in
+    either direction: omitted leaves it alone, `true` grants company-wide view and
     decide, `false` takes it back. It only ever widened until now, so an
     administrator revoking it was answered 200 while the flag stayed set -- and
     the flag outlives the role that earned it, so a person demoted elsewhere
@@ -373,11 +376,11 @@ async def create_member(
         )
     if body.all_departments is not None:
         # Audited on every request that ASSERTS it, in either direction, and not
-        # only on the one that changed the value. `all_departments` is the only
-        # unrestricted term the messenger door can read -- a Telegram message
-        # carries no token -- so asserting it is an act whatever the previous
-        # value was, and "when did this stop being true" is the question an audit
-        # asks about a revocation.
+        # only on the one that changed the value. `all_departments` lets somebody
+        # decide everywhere, from a messenger too, so asserting it is an act
+        # whatever the previous value was (`everywhere_by_linking` reads the last
+        # one), and "when did this stop being true" is the question an audit asks
+        # about a revocation.
         granted = body.all_departments
         action = "member.all_departments_granted" if granted else "member.all_departments_revoked"
         await append_event(
@@ -392,6 +395,9 @@ async def create_member(
             principal=principal,
         )
     dto = await _member_dto(db, member)
+    if body.all_departments is not None:
+        # An administrator's word now; its event is written with the commit only.
+        dto.all_departments_by_linking = False
     await db.commit()
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
 
@@ -833,6 +839,7 @@ async def delete_member_route(
     # themselves (provider revoke best-effort, tokens and secrets deleted).
     await purge_member_connections(db, tenant_id=principal.tenant_id, member_id=member.id)
     await _spend_unused_tokens(db, tenant_id=principal.tenant_id, member_id=member.id)
+    await delete_main_conversation(db, tenant_id=principal.tenant_id, member_id=member.id)
     await append_event(
         db,
         tenant_id=principal.tenant_id,

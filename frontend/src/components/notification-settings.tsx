@@ -1,6 +1,9 @@
 import { toast } from "sonner";
 
 import { Switch } from "@/components/ui/switch";
+import { useCan } from "@/lib/governance-hooks";
+import { useOwnChannelLinks } from "@/lib/hooks";
+import { useCopilotProfile, useUpdateCopilotProfile } from "@/lib/hooks-copilot";
 import { useT } from "@/lib/i18n";
 import {
   NOTIFICATION_KINDS,
@@ -9,6 +12,55 @@ import {
   useNotificationSettings,
   useSaveNotificationSettings,
 } from "@/lib/notifications-api";
+
+/** Which of several linked messengers the "Messenger" switches below mean. */
+function MessengerChoice() {
+  const t = useT();
+  const mayLink = useCan()("copilot:use");
+  const { data: links } = useOwnChannelLinks(mayLink);
+  const { data: profile } = useCopilotProfile(mayLink);
+  const save = useUpdateCopilotProfile();
+  if (!mayLink || !profile || !Array.isArray(links)) return null;
+  const chosen = profile.channel ?? "";
+  const linked = new Map(links.map((link) => [link.channel, link.label]));
+  if (linked.size < 2 && !chosen) return null;
+  return (
+    <label className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-foreground">
+      {t("Messenger for notices and approvals", "Messenger für Benachrichtigungen und Freigaben")}
+      <select
+        value={chosen}
+        disabled={save.isPending}
+        onChange={(e) =>
+          save.mutate(
+            { channel: e.target.value || null },
+            {
+              onError: () =>
+                toast.error(
+                  t(
+                    "Could not save your notification settings",
+                    "Deine Benachrichtigungseinstellungen konnten nicht gespeichert werden",
+                  ),
+                ),
+            },
+          )
+        }
+        className="rounded-md border border-border bg-panel px-2 py-1 text-xs"
+      >
+        <option value="">{t("The one I used last", "Der zuletzt benutzte")}</option>
+        {[...linked].map(([channel, label]) => (
+          <option key={channel} value={channel}>
+            {label}
+          </option>
+        ))}
+        {chosen && !linked.has(chosen) && (
+          <option value={chosen}>
+            {t(`${chosen} (no longer linked)`, `${chosen} (nicht mehr verknüpft)`)}
+          </option>
+        )}
+      </select>
+    </label>
+  );
+}
 
 export function NotificationSettings() {
   const t = useT();
@@ -79,6 +131,7 @@ export function NotificationSettings() {
 
   return (
     <div className="space-y-2">
+      <MessengerChoice />
       {NOTIFICATION_KINDS.map((kind) => {
         const s = current(kind);
         return (

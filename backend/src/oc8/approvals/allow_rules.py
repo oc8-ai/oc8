@@ -225,7 +225,7 @@ async def _deciding_member(
     member = await db.get(m.OrgMember, rule.member_id, populate_existing=True)
     if member is None or member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return None
-    token_role = claimed_role(run, member.id)
+    token_role = await claimed_role(db, run, member.id)
     authority = await authority_for_member(db, member, token_role=token_role)
     scope = await scope_for_member(db, member, token_role=token_role)
     if not (

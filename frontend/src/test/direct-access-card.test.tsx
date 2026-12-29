@@ -69,6 +69,35 @@ describe("direct access in the chat", () => {
     m.revoke.mockReset();
   });
 
+  it("says how long a yes lasts where it ends by itself", () => {
+    const { rerender } = render(<DirectAccessCard approval={offer} />);
+    expect(screen.getByText(/allowed for the rest of this chat/)).toBeInTheDocument();
+    const ends = { ...offer, directAccess: { ...offer.directAccess!, grantHours: 24 } };
+    rerender(<DirectAccessCard approval={ends} />);
+    expect(screen.getByText(/allowed for 24 hours/)).toBeInTheDocument();
+    expect(screen.queryByText(/rest of this chat/)).toBeNull();
+  });
+
+  it("shows until when an access that ends by itself lasts", () => {
+    const expiresAt = "2026-12-29T13:05:00Z";
+    const until = new Date(expiresAt).toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    m.grants = [{ ...grant, expiresAt }];
+    const { unmount } = render(<DirectAccessBanner sessionId="s1" />);
+    expect(screen.getByRole("status")).toHaveTextContent(new RegExp(`read, until .*${until}`));
+    unmount();
+    render(<DirectAccessCard approval={{ ...offer, status: "approved" }} />);
+    expect(screen.getByText(new RegExp(`Approved until .*${until}`))).toBeInTheDocument();
+  });
+
+  it("names no end where there is none", () => {
+    m.grants = [grant];
+    render(<DirectAccessBanner sessionId="s1" />);
+    expect(screen.getByRole("status")).not.toHaveTextContent("until");
+  });
+
   it("says that an approved write was not made, as its system changed since", () => {
     vi.spyOn(governance, "useMay").mockReturnValue(() => true);
     vi.spyOn(hooks, "useApprovals").mockReturnValue({
@@ -76,6 +105,17 @@ describe("direct access in the chat", () => {
     } as never);
     render(<DirectAccessCard approval={{ ...write, status: "approved" }} />);
     expect(screen.getByRole("alert")).toHaveTextContent(/renamed or removed since/);
+  });
+
+  it("says that a write can't be made once its access was revoked", () => {
+    m.decide.mockImplementation((_vars, { onError }) =>
+      onError(new ApiError("agent_builder:direct_access_revoked", 409)),
+    );
+    render(<DirectAccessCard approval={write} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/access for this change was revoked/);
+    expect(screen.queryByText("Approved")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
   });
 
   it("is registered as a turn approval card", () => {

@@ -687,7 +687,7 @@ KEPT: Final[Mapping[str, str]] = {
     "agent_version": _AGENT_SETTING,
     "guardrail_modify_legacy": _AGENT_SETTING,
     "memory_store": "names whose store it is; the notes are memory_record",
-    "copilot_profile": "Oscar's look and whether he is paused, per member",
+    "copilot_profile": "Oscar's look, whether he is paused, the chosen messenger, the time zone",
     "copilot_member_skill": "an instruction a member wrote in their settings, not in a chat",
     "copilot_member_skill_choice": "which skills a member chose",
     "chat_project": "a member's named folder and its instructions, written by hand; see `PINS`",
@@ -819,10 +819,20 @@ def _pin(ref: Any) -> tuple[str, str] | None:
     return str(ref["kind"]), str(ref.get("id"))
 
 
+#: Columns no archive says anything in. After a restore nobody was here lately, so a role
+#: known only from sign-in counts again from its holder's next visit (`authz.off_request`).
+#: Nor when a link was last used: until it is again, the one linked last counts.
+EMPTIED: Final[Mapping[str, tuple[str, ...]]] = {
+    "org_member": ("last_seen_at",),
+    "approval_channel_binding": ("last_used_at",),
+}
+
+
 def without_oscars_ids(table: Table, row: Mapping[str, Any], out: LeftOut) -> dict[str, Any]:
-    """`row`, which stays in, naming nothing that stayed out."""
+    """`row`, which stays in, naming nothing that stayed out, without what is `EMPTIED`."""
     rule = RULES.get(table.name)
     clean = dict(row)
+    clean.update(dict.fromkeys(EMPTIED.get(table.name, ())))
     for column in rule.clear if rule else ():
         if str(clean[column]) in out.ids:
             clean[column] = None

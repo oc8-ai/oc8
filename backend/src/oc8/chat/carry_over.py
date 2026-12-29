@@ -9,7 +9,7 @@ publishes the run after its commit.
 A carried-over turn is a turn the person did not send just now, so every
 check the door would make NOW is made again first (the person is still a
 member, still owns the chat, can still reach the agent, may still start
-runs there; on a messenger, still has a live binding and `copilot:manage`;
+runs there; on a messenger, still has a live binding and may chat from it;
 the secret gate). If any refuses, nothing is started and the inputs stay
 unread -- "the run finished before it read this", never "answered as a new
 message" without a turn behind it.
@@ -28,9 +28,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.causal import words_came_by_messenger
 from oc8.db.session import tenant_session
 from oc8.runtime import run_inputs
-from oc8.runtime.person import whose_run
+from oc8.runtime.person import SIGN_IN_ROLE_ENDED, claimed_role, whose_run
 from oc8.runtime.run_inputs import (
     CARRIED_OVER_STEP,
     ConsumedInput,
@@ -126,6 +127,7 @@ async def stage_carried_over_turn(
         # may search. Availability and restricted material are checked again
         # when it does (`web_search`).
         web_search=any(row.web and row.delivery == "next_turn" for row in rows),
+        from_messenger=await words_came_by_messenger(db, run),
     )
     now = dt.datetime.now(tz=dt.UTC)
     for row in rows:
@@ -213,8 +215,9 @@ async def _refusal(
     """The door's checks, made now, in `db` -- a session of their own, so
     every row is read as it is now. A reason when refused, else the owner's
     member id and the door the turn goes through."""
-    from oc8.authz.authority import authority_for_member, member_holds_assigned_permission
-    from oc8.authz.permissions import COPILOT, MANAGE, RUN_START, perm
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.off_request import off_request_rights
+    from oc8.authz.permissions import RUN_START
     from oc8.channels.binding import account_of
     from oc8.chat.reach import member_can_reach_agent
     from oc8.copilot.redaction import carries_secret_value
@@ -243,18 +246,16 @@ async def _refusal(
         return "the secret gate"
     channel = ctx.get("chat_channel")
     if channel and ctx.get("chat_channel_external_id"):
-        # The messenger door (`bind_from_free_text`): a live binding of THIS
+        # The messenger door (`dispatch.authorized_member`): a live binding of THIS
         # member on that channel -- whose current external id is where the
-        # turn goes, never the one stored on the run -- and copilot:manage.
+        # turn goes, never the one stored on the run -- and the right to chat.
         external_id = await account_of(
             db, tenant_id=run.tenant_id, member_id=member.id, channel=str(channel)
         )
         if not external_id:
             return "no live binding on the channel"
-        if not await member_holds_assigned_permission(
-            db, member=member, permission=perm(COPILOT, MANAGE)
-        ):
-            return "no copilot:manage"
+        if not (await off_request_rights(db, member)).may_chat:
+            return "the owner may not talk to Oscar from there"
         return (
             member.id,
             _Door(
@@ -268,8 +269,7 @@ async def _refusal(
     # RUN_START unless it is the Assistant -- under the member's stored rights
     # and the token role only if this run recorded HER live one (Ruling 33),
     # else none: fail closed.
-    raw_role = ctx.get("acting_token_role")
-    token_role = str(raw_role) if isinstance(raw_role, str) and raw_role else None
+    token_role = await claimed_role(db, run, member.id, "acting_token_role")
     if not await member_can_reach_agent(
         db, member=member, agent_id=agent.id, token_role=token_role
     ):
@@ -299,6 +299,7 @@ async def _stage_turn(
     text: str,
     anchor_id: uuid.UUID | None,
     web_search: bool = False,
+    from_messenger: bool,
 ) -> uuid.UUID:
     """`send_message`'s turn, without its commit: the user message, the run
     answering it (queued, unpublished) and its announcement after commit. No
@@ -347,6 +348,8 @@ async def _stage_turn(
     if web_search:
         # As `send_message` sets it: never through `extra_context`.
         context[WEB_SEARCH_CONTEXT_KEY] = True
+    if from_messenger:
+        context[SIGN_IN_ROLE_ENDED] = True
     if session.task_id is None:
         from oc8.agent.engine import open_run_task
 

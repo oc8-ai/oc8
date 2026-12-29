@@ -674,3 +674,34 @@ async def test_agent_names_on_the_card_are_cleaned_like_the_title(
         (offer,) = await _offers(db)
         name = offer.payload["direct_access"]["agents"][0]["name"]
         assert name == "Quote Writer"
+
+
+@pytest.mark.asyncio
+async def test_in_the_main_conversation_the_offer_says_when_the_access_ends(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    from oc8.api.v1._serializers import approval_to_dto
+    from oc8.chat.main import get_or_create_main_session
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        main = await get_or_create_main_session(
+            db, tenant_id=tenant, member_id=office.member_id, assistant_id=office.copilot_id
+        )
+        agent = await db.get(m.Agent, office.copilot_id)
+        assert agent is not None
+        run = await chat_run(db, office)
+        in_main = await chat_run(db, office, extra={"chat_session_id": str(main.id)})
+        shown = {}
+        for one in (run, in_main):
+            block = await direct_access_block(db, run=one, agent=agent)
+            assert block is not None
+            await _offer(db, office, one)
+            shown[one.id] = block
+        assert "the rest of this conversation" in shown[run.id]
+        assert "the next 24 hours" in shown[in_main.id]
+        offers = await _offers(db)
+        infos = [approval_to_dto(offer).direct_access for offer in offers]
+        hours = {info.session_id: info.grant_hours for info in infos if info is not None}
+        assert hours == {str(office.session_id): None, str(main.id): 24}

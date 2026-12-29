@@ -181,6 +181,8 @@ class DirectAccessInfoDTO(CamelModel):
     #: The person approved; the department whose own policy holds the write
     #: still has to (person first, then the department -- spec §1).
     awaiting_department: bool = False
+    #: An offer whose yes ends by itself: after so many hours. None: with its chat.
+    grant_hours: int | None = None
     #: Fitting agents the person may run instead, best first (may be empty).
     agents: list[DirectAccessAgentDTO] = []
     #: The login the direct path would use ("Do it myself with {login}").
@@ -198,6 +200,8 @@ class DirectAccessGrantDTO(CamelModel):
     label: str
     approval_id: str
     granted_at: str
+    #: When it ends by itself; None: with its chat.
+    expires_at: str | None = None
 
 
 class HeldFileDTO(CamelModel):
@@ -618,6 +622,10 @@ class MemberDTO(CamelModel):
     #: by hand; a failed or skipped send never fails the request that created
     #: the member.
     invite_sent: bool = False
+    #: `all_departments` was set by linking a messenger (up to 0.91.1), not by an
+    #: administrator. Linking gives no right any more; who still has this one keeps it
+    #: until an administrator takes it back or confirms it (`POST /members`).
+    all_departments_by_linking: bool = False
 
 
 class MemberPasswordResetDTO(CamelModel):
@@ -2022,6 +2030,9 @@ class ChatSessionDTO(CamelModel):
     #: A chat that is not kept (spec §5.6): no feedback, pin, project or
     #: export, deleted when the person leaves it.
     temporary: bool = False
+    #: The member's one lasting conversation with Oscar: first in the list,
+    #: never deleted or renamed.
+    main: bool = False
 
 
 class BuilderChoiceDTO(CamelModel):
@@ -3029,6 +3040,10 @@ class CopilotProfileDTO(CamelModel):
     status: str
     active_count: int
     agent_id: str
+    #: The messenger chosen for notices and approvals; None: the last used.
+    channel: str | None = None
+    #: The member's own time zone; None: the organisation's.
+    timezone: str | None = None
 
 
 class CopilotOrganisationSkillDTO(CamelModel):

@@ -7,6 +7,7 @@ and who is allowed to answer.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,7 +17,7 @@ import pytest
 from oc8 import models as m
 from oc8.authz.scope import subject_uuid_for
 from oc8.channels import ChannelCapabilities
-from oc8.channels.binding import issue_code, redeem_code
+from oc8.channels.binding import issue_code
 from oc8.channels.dispatch import (
     _CONTENT_WITHHELD,
     announce,
@@ -26,6 +27,7 @@ from oc8.channels.dispatch import (
     tell_sender_gated,
 )
 from oc8.channels.notice import ApprovalNotice
+from tests.channels.linking import redeem_code
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -154,7 +156,8 @@ async def test_one_unreachable_approver_does_not_silence_the_others(
         handles = await announce(db, ar, channels={CHANNEL: channel})
 
     assert [w for w, _ in channel.delivered] == ["chat-2"]
-    assert handles[CHANNEL] == {"chat-2": "msg-chat-2"}
+    # An error does not say that nothing arrived, so the first is on record as well.
+    assert handles[CHANNEL] == {"chat-1": "", "chat-2": "msg-chat-2"}
 
 
 async def test_a_messenger_that_is_down_never_stops_the_approval(
@@ -353,6 +356,7 @@ async def _suggested_office(
     editor = await db.get(m.OrgMember, o.editor)
     approver = await db.get(m.OrgMember, o.approver)
     editor.last_token_role = "org_admin"
+    editor.last_seen_at = dt.datetime.now(dt.UTC)
     editor.all_departments = True
     approver.last_token_role = "member"
     for member, ext in ((editor, "chat-editor"), (approver, "chat-approver")):
@@ -411,6 +415,14 @@ async def test_an_editor_gets_the_suggestion_hint(
     assert "1.900" in sent["chat-editor"].hint
     assert sent["chat-editor"].hint_url.endswith("?tab=guardrails")
     assert "/agents/" in sent["chat-editor"].hint_url
+
+
+async def test_a_role_from_a_sign_in_long_ago_gets_no_hint(
+    app_session: AppSessionFactory, _own_sessions: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.authz.off_request.SIGN_IN_ROLE_MAX_AGE", dt.timedelta(0))
+    channel = await _announce_suggested(app_session)
+    assert not dict(channel.delivered)["chat-editor"].hint
 
 
 async def test_an_editor_gets_the_domains_hint(

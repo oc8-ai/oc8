@@ -81,10 +81,9 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: a set has to be remembered every time a department is created, and the one
     #: time it is forgotten a CEO silently stops seeing a department's approvals.
     #:
-    #: It is also the ONLY unrestricted term available on the messenger door,
-    #: which has no token to carry `approval:decide_any`. It is written at an
-    #: authenticated moment (`POST /channels/{channel}/link`), audited, and
-    #: revocable -- never inferred from a phone number.
+    #: Given and taken back by an administrator (`POST /members`), audited. Until 0.91.1
+    #: linking a messenger set it too, for whoever could decide everywhere just then;
+    #: `GET /members` marks those who still have it from there.
     all_departments: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
@@ -145,6 +144,11 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: change of the claim takes effect at the next sign-in.
     last_token_role: Mapped[str | None] = mapped_column(Text)
     last_token_role_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When this person was last here with a sign-in of their own, at most a day behind
+    #: (`authz.last_seen`). With nobody signed in, `last_token_role` counts for 30 days
+    #: after it (`authz.off_request`), and NULL is not recent. Unlike `last_token_role_at`
+    #: it moves when the role stays the same.
+    last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     #: When this person was told what the end of the review changes for agents
     #: of their own personal department (`reach.ends_for_owner`), and when they

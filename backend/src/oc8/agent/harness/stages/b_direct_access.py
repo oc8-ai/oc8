@@ -51,6 +51,9 @@ class DirectAccessView:
     #: only for keys with an active grant in this conversation that the member
     #: may still use. Ordered by department name.
     granted: Mapping[str, tuple[tuple[uuid.UUID, ToolPolicy], ...]] = field(default_factory=dict)
+    #: The keys of `granted` whose grant has ended by itself: only the one call a person
+    #: approved may still go there, and it must use that approval up.
+    ended: frozenset[str] = frozenset()
 
     @property
     def present_member(self) -> bool:

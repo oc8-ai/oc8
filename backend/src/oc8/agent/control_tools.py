@@ -19,7 +19,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import case, or_, select
 from sqlalchemy import text as sql_text
@@ -67,7 +67,7 @@ from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.config import get_settings
-from oc8.connections.causal import causal_ancestors
+from oc8.connections.causal import causal_ancestors, words_came_by_messenger
 from oc8.copilot.notes import (
     ALWAYS_CHARACTERS,
     ALWAYS_NOTES,
@@ -118,11 +118,13 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
+    INHERITED_ROLE_MAX_AGE,
     claimed_role,
     is_withheld,
     named_member_sql,
     person_behind,
     run_literals,
+    took_words_from_a_messenger,
     wrote_the_turn,
 )
 from oc8.runtime.repository import RunRepository
@@ -2865,7 +2867,9 @@ async def _resolve_agent_actor(
         member,
         token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
-    return AgentActor(member=member, scope=scope)
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    from_messenger = run is not None and await words_came_by_messenger(db, run)
+    return AgentActor(member=member, scope=scope, from_messenger=from_messenger)
 
 
 async def _acting_token_role(
@@ -2908,13 +2912,7 @@ async def _acting_token_role(
     # tenant or another door has no business supplying one.
     if run is None or run.tenant_id != tenant_id:
         return None
-    return claimed_role(run, member.id)
-
-
-#: How old the person's web turn may be for a later turn of its causal chain
-#: to judge with its role claim: a token lives for a request, a claim recorded
-#: from it is trusted for a day at most, never for as long as a chain lasts.
-INHERITED_ROLE_MAX_AGE: Final = dt.timedelta(hours=24)
+    return await claimed_role(db, run, member.id)
 
 
 async def person_token_role(
@@ -2934,7 +2932,8 @@ async def person_token_role(
     `wake_of_run_id` (the sub-run that finished) -> `parent_run_id` (the run
     that delegated) -> ... up to the first run that carries a claim, which must
     be that person's own web turn (by id, `claimed_role`) and at most
-    `INHERITED_ROLE_MAX_AGE` old. Nothing else in the conversation lends a
+    `INHERITED_ROLE_MAX_AGE` old. Words from a messenger in any run on the way
+    end it there: they never act with a claim. Nothing else in the conversation lends a
     claim: a follow-up, a messenger turn or any run with no causal web parent
     gets None, and the assigned role decides alone (fail closed). Never
     anything the model said.
@@ -2943,13 +2942,17 @@ async def person_token_role(
     if start is None or start.tenant_id != tenant_id or is_withheld(start.context):
         return None
     if _carries_a_claim(start):
-        return claimed_role(start, person.id)
+        return await claimed_role(db, start, person.id)
+    if await took_words_from_a_messenger(db, start):
+        return None
     async for current in causal_ancestors(db, start):
         if not _carries_a_claim(current):
+            if await took_words_from_a_messenger(db, current):
+                return None
             continue
         if current.created_at < dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE:
             return None
-        return claimed_role(current, person.id)
+        return await claimed_role(db, current, person.id)
     return None
 
 
@@ -3110,10 +3113,8 @@ async def _acting_viewer(
     member = await _chat_owner_of_run(db, tenant_id=tenant_id, run=run)
     if member is None:
         return None
-    role = (run.context or {}).get("acting_token_role")
-    return await viewer_for_member(
-        db, member, token_role=role if isinstance(role, str) and role else None
-    )
+    role = await claimed_role(db, run, member.id, "acting_token_role")
+    return await viewer_for_member(db, member, token_role=role)
 
 
 async def _released_for_member(

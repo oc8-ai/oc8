@@ -811,35 +811,48 @@ async def _deliver_to_messengers(
     ceiling: str = "internal",
     first: Callable[[Any, m.AgentRun, uuid.UUID], Awaitable[m.AgentRun | None]] | None = None,
 ) -> tuple[_Channel, _Channel, list[dict[str, Any]]]:
-    """`first`: what happens before the call, and which run it is made in."""
-    cleared, public = _Channel(ceiling), _Channel("public")
-    bindings: dict[uuid.UUID, str] = {}
-    pushed: list[dict[str, Any]] = []
+    """Once with the owner's one link on a cleared channel and once with it on a public one;
+    the pushes are those of the first. `first`: what happens before the call, and which run it
+    is made in."""
+    channels = {"cleared": _Channel(ceiling), "public": _Channel("public")}
+    pushed: dict[str, list[dict[str, Any]]] = {name: [] for name in channels}
 
     async def _channels_for_tenant(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
-        return {"cleared": cleared, "public": public}
-
-    async def _binding(
-        db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
-    ) -> str | None:
-        return bindings.get(member_id)
-
-    async def _push(*a: Any, payload: dict[str, Any], **kw: Any) -> None:
-        pushed.append(payload)
+        return channels
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
-    monkeypatch.setattr(delivery, "send_push_to_members", _push)
-    tenant = uuid.uuid4()
-    async with app_session(tenant) as db:
-        agent, task, run, people = await _world(db, tenant, context=context)
-        bindings[people[0]] = "ext-ada"
-        if first is not None:
-            run = await first(db, run, people[0])
-        out = await _call(db, tenant, agent, task, run, **(args or _ARGS))
-        assert out.startswith("Sent"), out
-    await _drain()
-    return cleared, public, pushed
+    for name in channels:
+        owner: list[uuid.UUID] = []
+
+        async def _links(
+            db: Any,
+            *,
+            member_ids: list[uuid.UUID],
+            _name: str = name,
+            _owner: list[uuid.UUID] = owner,
+            **_kw: Any,
+        ) -> dict[uuid.UUID, m.ApprovalChannelBinding]:
+            return {
+                mid: m.ApprovalChannelBinding(channel=_name, external_id="ext-ada")
+                for mid in member_ids
+                if mid in _owner
+            }
+
+        async def _push(*a: Any, payload: dict[str, Any], _name: str = name, **kw: Any) -> None:
+            pushed[_name].append(payload)
+
+        monkeypatch.setattr("oc8.channels.binding.chosen_links", _links)
+        monkeypatch.setattr(delivery, "send_push_to_members", _push)
+        tenant = uuid.uuid4()
+        async with app_session(tenant) as db:
+            agent, task, run, people = await _world(db, tenant, context=context)
+            owner.append(people[0])
+            if first is not None:
+                run = await first(db, run, people[0])
+            out = await _call(db, tenant, agent, task, run, **(args or _ARGS))
+            assert out.startswith("Sent"), out
+        await _drain()
+    return channels["cleared"], channels["public"], pushed["cleared"]
 
 
 @pytest.mark.asyncio
