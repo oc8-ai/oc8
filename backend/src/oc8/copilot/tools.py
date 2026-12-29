@@ -34,6 +34,8 @@ from oc8.copilot.responsibilities import (
     update_responsibility,
 )
 from oc8.copilot.schedule import FollowupRejected, validate_followup
+from oc8.data_rights.pins import told_by_responsibility
+from oc8.data_rights.touched import runs_mark, take_over
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.realtime.emit import publish_copilot_changed
@@ -212,6 +214,18 @@ async def _dispatch(
         return ControlOutcome(output="ERROR: responsibility_id is required")
     if door == "followup" and tc.name != SCHEDULE_FOLLOWUP.name and rid != own:
         return ControlOutcome(output="ERROR: a follow-up can only change its own responsibility")
+    shown = await get_owned(db, tenant_id=tenant_id, member_id=member.id, responsibility_id=rid)
+    if shown is not None and run_id is not None:
+        # Before it is written over: the answer, its card or the follow-up's text say words
+        # that a turn of another chat may have written.
+        told = await told_by_responsibility(db, shown)
+        mark = await runs_mark(db, told.runs - {run_id})
+        await take_over(
+            db,
+            await db.get_one(m.AgentRun, run_id),
+            mark.entries | told.entries,
+            readers=mark.readers,
+        )
     if tc.name == RESPONSIBILITY_UPDATE.name:
         state = _text(args, "state")
         if state is not None and state not in ("active", "paused"):
@@ -292,6 +306,7 @@ async def _dispatch(
         spec=spec,
         prompt=prompt,
         member_subject=member.subject,
+        run_id=run_id,
     )
     owned = await get_owned(db, tenant_id=tenant_id, member_id=member.id, responsibility_id=rid)
     # The next fire in the trigger's own zone, so "09:00" reads as 09:00.

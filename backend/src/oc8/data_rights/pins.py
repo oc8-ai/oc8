@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -106,27 +106,24 @@ async def handed_on_in_chat(
     return set(entries) - _of_members(member for member in own.values() if member is not None)
 
 
-async def _wrote_responsibility(
-    db: AsyncSession, duty: m.Responsibility, oscar: Collection[uuid.UUID]
-) -> set[uuid.UUID | None]:
-    """The runs its words, and those of its follow-ups, may be out of: the one that
-    opened it and every later turn that could change it, in its own chat or in one it was
-    pinned to. None among them: nobody can tell who opened it."""
-    context = m.AgentRun.context
-    pin = [{"kind": "responsibility", "id": str(duty.id)}]
-    later = await db.scalars(
-        select(m.AgentRun.id).where(
-            m.AgentRun.tenant_id == duty.tenant_id,
-            m.AgentRun.agent_id.in_(oscar),
-            m.AgentRun.source == "chat",
-            m.AgentRun.created_at >= duty.created_at,
-            or_(
-                context["chat_session_id"].astext == str(duty.chat_session_id),
-                context["context_manifest"].contains(pin),
-            ),
-        )
-    )
-    return {duty.created_by_run_id, *later}
+async def told_by_responsibility(
+    db: AsyncSession, duty: m.Responsibility, *, follow_up: uuid.UUID | None = None
+) -> Pinned:
+    """What the words of a responsibility bring, and those of its `follow_up`: the runs
+    that wrote them, each in whichever chat of the member's. Of one nobody can tell, what
+    there is of knowledge above the usual class."""
+    from oc8.data_rights.touched import knowledge_there_is
+
+    wrote = {duty.created_by_run_id}
+    if duty.next_step:
+        wrote.add(duty.next_step_run_id)
+    if follow_up is not None:
+        planned = await db.get(m.Trigger, follow_up)
+        wrote.add(planned.written_by_run_id if planned is not None else None)
+    told = Pinned(runs={run_id for run_id in wrote if run_id is not None})
+    if None in wrote:
+        told.entries |= await knowledge_there_is(db)
+    return told
 
 
 async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
@@ -149,7 +146,6 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         PRIVATE_WORDS,
         entries_of,
         flow_mark,
-        knowledge_there_is,
         readers_of,
         runs_behind,
     )
@@ -168,9 +164,10 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     ):
         pinned.entries.add(CONFIDENTIAL_KNOWLEDGE)
     follow_up = context.get("followup")
-    if isinstance(follow_up, Mapping):
-        duty_id = uuid_or_none(follow_up.get("responsibility_id"))
-        pins.setdefault("responsibility", set()).update({duty_id} if duty_id else ())
+    follow_up = follow_up if isinstance(follow_up, Mapping) else {}
+    served = uuid_or_none(follow_up.get("responsibility_id"))
+    if served is not None:
+        pins.setdefault("responsibility", set()).add(served)
     if not pins:
         return pinned
     tenant = run.tenant_id
@@ -239,10 +236,10 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         )
     ):
         owners.add(duty.member_id)
-        wrote = await _wrote_responsibility(db, duty, oscar)
-        pinned.runs |= {run_id for run_id in wrote if run_id is not None}
-        if None in wrote:
-            pinned.entries |= await knowledge_there_is(db)
+        planned = uuid_or_none(follow_up.get("trigger_id")) if duty.id == served else None
+        told = await told_by_responsibility(db, duty, follow_up=planned)
+        pinned.runs |= told.runs
+        pinned.entries |= told.entries
     if sessions := pins.get("chat_session"):
         behind = await runs_behind(
             db, m.ChatMessage.session_id.in_(sessions), m.ChatMessage.tenant_id == tenant

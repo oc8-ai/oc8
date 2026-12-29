@@ -140,9 +140,12 @@ async def test_a_responsibility_brings_what_its_chat_read(world: _Oscar, label: 
     assert len(world.said) == 2 and world.withheld() is (label == "confidential")
 
 
+@pytest.mark.parametrize("pinned", [True, False])
 @pytest.mark.parametrize("reported", [True, False])
-async def test_it_brings_what_a_later_turn_wrote_into_it(world: _Oscar, reported: bool) -> None:
-    """That turn may be of another chat it was pinned to, which nothing on it names."""
+async def test_it_brings_what_a_later_turn_wrote_into_it(
+    world: _Oscar, reported: bool, pinned: bool
+) -> None:
+    """That turn may be of any chat of hers: the tool asks for its id alone."""
 
     async def keeps_track(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
         await world.calls(db, agent, run_id, "responsibility_open", title="Carl", goal="Paid?")
@@ -164,12 +167,15 @@ async def test_it_brings_what_a_later_turn_wrote_into_it(world: _Oscar, reported
     await world.turn(keeps_track)
     assert not world.withheld()
     duty = await world.duty()
-    await world.turn(notes_it, await world.new_chat(duty))
+    await world.turn(notes_it, await world.new_chat(*[duty] if pinned else []))
     await world.turn(run_id=await world.new_chat(duty))
     assert len(world.said) == 3 and world.withheld()
 
 
-async def test_a_follow_up_brings_what_the_chat_that_planned_it_read(world: _Oscar) -> None:
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_a_follow_up_brings_what_the_chat_that_planned_it_read(
+    world: _Oscar, pinned: bool
+) -> None:
     """Its words are the task of a turn in the chat of the responsibility."""
 
     async def keeps_track(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
@@ -206,7 +212,7 @@ async def test_a_follow_up_brings_what_the_chat_that_planned_it_read(world: _Osc
     await world.knows(source="confidential")
     await world.turn(keeps_track)
     duty = await world.duty()
-    await world.turn(plans, await world.new_chat(duty))
+    await world.turn(plans, await world.new_chat(*[duty] if pinned else []))
     async with world.app_session(world.tenant) as db:
         (await db.get_one(m.Responsibility, duty.id)).origin_channel = CHANNEL
         planned = (await db.scalars(select(m.Trigger))).one()
@@ -218,3 +224,75 @@ async def test_a_follow_up_brings_what_the_chat_that_planned_it_read(world: _Osc
     world.session = first
     await world.turn(reports, fired.id)
     assert len(world.said) == 3 and world.withheld()
+
+
+@pytest.mark.parametrize(
+    ("tool", "told"),
+    [
+        ("responsibility_update", {"report": True}),
+        ("responsibility_close", {"state": "done", "reason": "Paid"}),
+    ],
+)
+async def test_a_tool_that_shows_it_brings_its_marks_without_a_pin(
+    world: _Oscar, tool: str, told: dict[str, Any]
+) -> None:
+    async def keeps_track(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        await _searches(db, agent, run_id)
+        await world.calls(db, agent, run_id, "responsibility_open", title="Carl", goal=OWES)
+        await world.calls(
+            db,
+            agent,
+            run_id,
+            "responsibility_update",
+            responsibility_id=str((await db.scalars(select(m.Responsibility.id))).one()),
+            next_step=OWES,
+        )
+
+    async def looks(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        await world.calls(db, agent, run_id, tool, responsibility_id=str(duty.id), **told)
+
+    await world.open()
+    await world.knows(source="confidential")
+    await world.turn(keeps_track)
+    duty = await world.duty()
+    await world.turn(looks, await world.new_chat())
+    assert len(world.said) == 2 and world.withheld()
+
+
+async def test_why_it_was_closed_is_not_told_with_the_pin(world: _Oscar) -> None:
+    async def keeps_track(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        await world.calls(db, agent, run_id, "responsibility_open", title="Carl", goal="Paid?")
+
+    async def closes(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        await _searches(db, agent, run_id)
+        about = {"responsibility_id": str(duty.id), "state": "done", "reason": OWES}
+        await world.calls(db, agent, run_id, "responsibility_close", **about)
+
+    await world.open()
+    await world.knows(source="confidential")
+    await world.turn(keeps_track)
+    duty = await world.duty()
+    await world.turn(closes, await world.new_chat())
+    assert (await world.duty()).close_reason == OWES
+    last = await world.new_chat(duty)
+    async with world.app_session(world.tenant) as db:
+        assert OWES not in str((await db.get_one(m.AgentRun, last)).context)
+    await world.turn(run_id=last)
+    assert not world.withheld()
+
+
+@pytest.mark.parametrize("label", ["internal", "confidential"])
+async def test_one_from_before_counts_as_holding_what_there_is(world: _Oscar, label: str) -> None:
+    """Who wrote its next step nobody can tell."""
+
+    async def keeps_track(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        await world.calls(db, agent, run_id, "responsibility_open", title="Carl", goal="Paid?")
+
+    await world.open()
+    await world.knows(source=label)
+    await world.turn(keeps_track)
+    duty = await world.duty()
+    async with world.app_session(world.tenant) as db:
+        (await db.get_one(m.Responsibility, duty.id)).next_step = OWES
+    await world.turn(run_id=await world.new_chat(duty))
+    assert len(world.said) == 2 and world.withheld() is (label == "confidential")

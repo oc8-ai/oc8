@@ -72,6 +72,7 @@ async def schedule_followup(
     spec: FollowupSpec,
     prompt: str,
     member_subject: str,
+    run_id: uuid.UUID | None = None,
 ) -> m.Trigger:
     r = await get_owned(
         db, tenant_id=tenant_id, member_id=member_id, responsibility_id=responsibility_id
@@ -104,6 +105,7 @@ async def schedule_followup(
         else next_fire(spec.cron_expression or "", timezone=spec.timezone, after=now),
         chat_session_id=r.chat_session_id,
         responsibility_id=r.id,
+        written_by_run_id=run_id,
         timezone=spec.timezone,
         ends_at=spec.ends_at,
     )

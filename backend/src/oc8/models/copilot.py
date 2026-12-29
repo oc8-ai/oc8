@@ -66,6 +66,9 @@ class Responsibility(Base, PkMixin, TenantMixin, TimestampMixin):
     #: that ends without being this id stays silent (§7a.3).
     last_report_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: The run that wrote `next_step`, of whichever chat of the member's; None where
+    #: nobody can tell (from before migration 0202).
+    next_step_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     close_reason: Mapped[str | None] = mapped_column(Text)
 
