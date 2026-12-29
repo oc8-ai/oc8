@@ -3116,6 +3116,9 @@ class CopilotNoteDTO(CamelModel):
     expires_at: datetime | None = None
     #: Written or reworded by the member: Oscar replaces it only when they agree.
     written_by_me: bool = False
+    #: From protected knowledge: no conversation starts with it, whatever `kind` says;
+    #: Oscar reads it when a question fits it.
+    only_when_needed: bool = False
 
 
 class RunInputDTO(CamelModel):

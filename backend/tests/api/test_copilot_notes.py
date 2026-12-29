@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.data_rights.touched import AREAS_KEY, CONFIDENTIAL_KNOWLEDGE
 from oc8.main import create_app
 from tests.api.test_copilot_member import _client, _headers
 from tests.backup.test_oscar_chats_stay_out import _export
@@ -221,3 +222,29 @@ async def test_an_administrator_reads_no_note(page: Page) -> None:
     async with page.sessions(page.tenant) as db:
         trail = " ".join(str(e.resource) for e in await db.scalars(select(m.AuditEvent)))
     assert words not in trail and "Job" not in trail
+
+
+async def test_the_page_says_which_notes_oscar_reads_only_when_needed(page: Page) -> None:
+    """Only that, not what they come from, and only of those he still uses."""
+    held = {}
+    for name in ("Heron", "Osprey", "Kite", "Crane"):
+        held[name] = await page.save(f"{name} budget", kind="always")
+        assert held[name]["onlyWhenNeeded"] is False
+    async with page.sessions(page.tenant) as db:
+        for name, entry in (
+            ("Heron", CONFIDENTIAL_KNOWLEDGE),
+            ("Osprey", "odoo:sales"),
+            ("Kite", CONFIDENTIAL_KNOWLEDGE),
+        ):
+            note = await db.get_one(m.MemoryRecord, uuid.UUID(held[name]["id"]))
+            note.record_metadata = {**note.record_metadata, AREAS_KEY: [entry]}
+            if name == "Kite":
+                note.expires_at = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
+    listed = await page.call("GET")
+    assert {n["title"] for n in listed.json() if n["onlyWhenNeeded"]} == {
+        "Heron budget",
+        "Osprey budget",
+    }
+    assert "odoo" not in listed.text and "confidential" not in listed.text
+    changed = await page.call("PATCH", f"/{held['Heron']['id']}", {"title": "Bird"})
+    assert changed.json()["onlyWhenNeeded"] is True

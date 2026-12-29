@@ -812,6 +812,7 @@ async def build_run_preamble(
         (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
     )
     asker = await resolve_asker(db, run) if run is not None else UNIDENTIFIED
+    held_before = dict(run.context or {}) if run is not None else {}
     lessons = (
         await learned_lessons_for(
             db,
@@ -831,18 +832,20 @@ async def build_run_preamble(
         _per_turn(learned_section(lessons))
     shown_ids = [r.id for r in lessons]
     if copilot_member is not None and authorize_memory_read(frame, memory_narrowing, "agent"):
-        notes_text, always_ids = await own_notes(
+        notes_text, whole_ids = await own_notes(
             db,
             agent=agent,
             member_id=copilot_member,
             model_locality=model_locality,
             exclude_ids=shown_ids,
+            query_embedding=query_embedding,
             asker=asker,
             run=run,
+            held=held_before,
         )
         if notes_text:
             _per_turn(notes_text)
-        shown_ids += always_ids
+        shown_ids += whole_ids
     memory_ctx = await retrieve_context(
         db,
         agent=agent,

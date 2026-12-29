@@ -366,6 +366,12 @@ you see it, no administrator does. You can write, change and delete notes there.
   together; one more is refused, and none is dropped for it.
 - **All others:** Oscar sees their titles (the 50 last used) and looks up the rest
   when he needs it. Without a title of its own, a note goes by its first line.
+- **From protected knowledge:** what he noted after reading confidential or restricted
+  knowledge, or data of a connected system that not everybody may see, is in no
+  conversation by itself, not even its title or when it is set to always present. Oscar
+  only knows how many such notes there are, and reads one when a question fits it. The
+  page says so at the note. The same goes for an old note where nobody can tell any more
+  what it came from. When Oscar misses one, ask him to look in his notes.
 - **Valid until:** after that day Oscar is no longer given the note. You still see it,
   marked as expired, and can set a new day.
 - **Similar notes** are shown before anything is saved, to you and to Oscar. A note
@@ -377,9 +383,9 @@ you see it, no administrator does. You can write, change and delete notes there.
   him to. That is an instruction to him, not a filter.
 
 He writes none in a [temporary chat](#temporary-chat) or when he follows something up
-on his own. What he writes after reading confidential or restricted knowledge counts as
-that too, title included: a messenger that is not cleared for it gets a hint
-instead of the answer.
+on his own. An answer for which he read a note from protected knowledge counts as
+protected too: a messenger that is not cleared for it gets a hint instead of the
+answer.
 
 ## Your customers, orders and tickets
 

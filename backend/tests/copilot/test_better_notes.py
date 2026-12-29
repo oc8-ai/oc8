@@ -342,16 +342,6 @@ async def test_a_note_for_a_local_model_is_not_even_a_title_elsewhere(desk: Desk
     assert "Heron" in told and "Osprey" in told
 
 
-async def test_a_title_is_content_of_the_note(desk: Desk) -> None:
-    """Whatever the run makes of it is as sensitive as the note."""
-    marked: dict[str, Any] = {"metadata": {AREAS_KEY: [CONFIDENTIAL_KNOWLEDGE]}}
-    await desk.told()
-    assert not entries_of(desk.run.context) & KNOWLEDGE_MARKS
-    await desk.note("Heron budget is tight", **marked)
-    await desk.told()
-    assert CONFIDENTIAL_KNOWLEDGE in entries_of(desk.run.context)
-
-
 # ------------------------------------------------------------------ the cap
 
 

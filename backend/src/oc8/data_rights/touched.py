@@ -278,6 +278,27 @@ async def note_areas(
     await take_over(db, run, entries, readers=readers, unasked=unasked)
 
 
+def _said_of(entries: Collection[str], readers: Collection[str]) -> frozenset[str]:
+    """What `readers` say of `entries`, as `readers_of`."""
+    known = [said for said in readers if reader_and_entry(said)[1] in entries]
+    return readers_of({AREAS_KEY: list(entries), READ_BY_KEY: known})
+
+
+def adds_to(
+    held: Mapping[str, Any] | None,
+    entries: Collection[str],
+    *,
+    readers: Collection[str] = (),
+    unasked: bool = False,
+) -> bool:
+    """Whether a run whose context is `held` would be marked with more by taking this over."""
+    return bool(entries) and (
+        not set(entries) <= entries_of(held)
+        or not _said_of(entries, readers) <= readers_of(held)
+        or (unasked and not is_unasked(held))
+    )
+
+
 async def take_over(
     db: AsyncSession,
     run: m.AgentRun,
@@ -292,15 +313,10 @@ async def take_over(
     from oc8.runtime.run_context import append_data_areas
 
     entries = await less_oscars_own(db, run, entries)
-    known = {said for said in readers if reader_and_entry(said)[1] in entries}
-    said = readers_of({AREAS_KEY: list(entries), READ_BY_KEY: list(known)})
-    held = readers_of(run.context)
-    if (
-        set(entries) <= entries_of(run.context)
-        and said <= held
-        and (not unasked or is_unasked(run.context))
-    ):
+    if not adds_to(run.context, entries, readers=readers, unasked=unasked):
         return
+    said = _said_of(entries, readers)
+    held = readers_of(run.context)
     await db.flush()
     # On the connection: rolling back one of the session's would expire every
     # object the caller holds.
@@ -328,15 +344,22 @@ async def knowledge_not_said(
 ) -> frozenset[str]:
     """What these runs may hold of such knowledge without saying so: they are older than
     its entries, or gone."""
-    ids = {run_id for run_id in run_ids if run_id is not None}
+    return await knowledge_there_is(db) if await silent_runs(db, run_ids) else frozenset()
+
+
+async def silent_runs(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None]
+) -> frozenset[uuid.UUID]:
+    """Those of these runs that do not say what they hold of labelled knowledge."""
+    ids = frozenset(run_id for run_id in run_ids if run_id is not None)
     if not ids:
-        return frozenset()
+        return ids
     says = await db.scalars(
         select(m.AgentRun.id).where(
             one_of(m.AgentRun.id, ids), m.AgentRun.context[SAYS_KNOWLEDGE_KEY].astext == "true"
         )
     )
-    return await knowledge_there_is(db) if ids - set(says) else frozenset()
+    return ids - set(says)
 
 
 async def knowledge_there_is(db: AsyncSession) -> frozenset[str]:

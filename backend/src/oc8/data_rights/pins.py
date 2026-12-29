@@ -67,6 +67,11 @@ def _of_members(owners: Iterable[uuid.UUID | None]) -> set[str]:
     return {f"{OSCAR_SYSTEM}:member:{owner or _NOBODY}" for owner in owners}
 
 
+def less_own_of(member_id: uuid.UUID, entries: Collection[str]) -> frozenset[str]:
+    """`entries` without what is of the member's own chats with Oscar."""
+    return frozenset(entries) - _of_members([member_id])
+
+
 async def told_by_files(
     db: AsyncSession, run: m.AgentRun, files: Iterable[m.FileAttachment]
 ) -> set[str]:

@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.copilot.wording import says_something, stands_in
 from oc8.data_rights.asker import resolve_asker
+from oc8.data_rights.pins import less_own_of
 from oc8.data_rights.touched import ASKED_BY_RUN
 from oc8.ids import uuid_or_none
 from oc8.knowledge.embedding_policy import model_receives_local_content
@@ -43,6 +44,7 @@ from oc8.memory.router import (
     embed_query,
     embedded_text,
     has_expired,
+    marks_of_notes,
     pass_on_areas,
     refuse_secrets,
     title_of,
@@ -170,6 +172,20 @@ async def list_notes(
         stmt = stmt.where(m.MemoryRecord.status != "rejected")
     rows = await db.execute(stmt)
     return list(rows.scalars())
+
+
+async def only_when_needed(
+    db: AsyncSession, notes: Collection[m.MemoryRecord], *, member_id: uuid.UUID
+) -> set[uuid.UUID]:
+    """Those of the member's notes that Oscar's turns do not start with, always present or
+    not, as they would mark a turn that holds nothing yet (`memory.router.own_notes`)."""
+    in_use = [
+        note
+        for note in notes
+        if note.status == "approved" and note.archived_at is None and not has_expired(note)
+    ]
+    marks = await marks_of_notes(db, in_use)
+    return {note_id for note_id, held in marks.items() if less_own_of(member_id, held)}
 
 
 async def member_note(
