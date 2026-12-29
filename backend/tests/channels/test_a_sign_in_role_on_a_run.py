@@ -120,7 +120,8 @@ async def _world(
     async with app_session(tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
         run.state = state
-        run.created_at = now - dt.timedelta(days=days)
+        # By the clock that dates the runs after it: the database's.
+        run.created_at -= dt.timedelta(days=days)
     return _World(tenant, ids[0], ids[1], ids[2], run_id, ids[3])
 
 
