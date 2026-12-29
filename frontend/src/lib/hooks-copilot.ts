@@ -69,6 +69,8 @@ export interface CopilotNoteDTO {
   expiresAt?: string | null;
   /** Written or reworded by the caller: Oscar replaces it only when they agree. */
   writtenByMe?: boolean;
+  /** From protected knowledge: Oscar reads it only when a question fits it, whatever `kind` says. */
+  onlyWhenNeeded?: boolean;
 }
 
 /** What the caller sets on a note of theirs. Null takes the title or the end off. */

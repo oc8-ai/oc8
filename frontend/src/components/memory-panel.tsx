@@ -33,6 +33,7 @@ export interface MemoryItem {
   title?: string;
   kind?: "always" | "lookup";
   expiresAt?: string | null;
+  onlyWhenNeeded?: boolean;
 }
 
 export interface MemoryPanelProps {
@@ -406,9 +407,18 @@ function MemoryRow({
         </p>
       )}
 
+      {r.onlyWhenNeeded && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t(
+            "Oscar reads this only when it is needed, because it comes from protected knowledge.",
+            "Oscar liest das nur, wenn es gebraucht wird, weil es aus geschütztem Wissen stammt.",
+          )}
+        </p>
+      )}
+
       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <OriginBadge origin={r.origin} />
-        {r.kind === "always" && (
+        {r.kind === "always" && !r.onlyWhenNeeded && (
           <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
             {t("Always present", "Immer dabei")}
           </span>

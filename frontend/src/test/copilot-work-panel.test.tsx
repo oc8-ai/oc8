@@ -126,6 +126,14 @@ vi.mock("@/lib/hooks-copilot", () => ({
         title: "On holiday",
         expiresAt: "2020-07-02T00:00:00",
       },
+      {
+        id: "n7",
+        content: "Heron budget",
+        createdAt: "2026-10-01T00:00:00Z",
+        kind: "always",
+        title: "Heron budget",
+        onlyWhenNeeded: true,
+      },
     ],
     isLoading: false,
   }),
@@ -334,6 +342,14 @@ describe("CopilotWorkPanel", () => {
     const ended = screen.getByText("On holiday").closest("li") as HTMLElement;
     expect(within(ended).getByText(/Expired/)).toBeInTheDocument();
     expect(within(ended).queryByText("Always present")).toBeNull();
+  });
+
+  it("notes tab says which note Oscar reads only when it is needed", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const kept = screen.getByText("Heron budget").closest("li") as HTMLElement;
+    expect(within(kept).getByText(/only when it is needed/)).toBeInTheDocument();
+    expect(within(kept).queryByText("Always present")).toBeNull();
+    expect(screen.getAllByText(/only when it is needed/)).toHaveLength(1);
   });
 
   it("notes tab prolongs an expired note and sends nothing else", async () => {
