@@ -54,10 +54,18 @@ def _named(settings: Any) -> frozenset[str]:
 async def is_blocked(db: AsyncSession, conn: m.McpConnection) -> bool:
     """Whether the connection leads to a blocked system: by its own name, or by the one its
     capa gave it, as a connection may have been renamed."""
+    return not (await _goes_by(db, conn)).isdisjoint(await blocked_systems(db, conn.tenant_id))
+
+
+def _made_by(conn: m.McpConnection) -> tuple[str, str]:
+    """The capa and its connection key; both empty for a server added by hand."""
     config = conn.config if isinstance(conn.config, dict) else {}
-    capa, key = str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
-    names = {conn.name, *(await _names_by_capa(db, {capa: {key}} if capa else {})).values()}
-    return not names.isdisjoint(await blocked_systems(db, conn.tenant_id))
+    return str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
+
+
+async def _goes_by(db: AsyncSession, conn: m.McpConnection) -> set[str]:
+    capa, key = _made_by(conn)
+    return {conn.name, *(await _names_by_capa(db, {capa: {key}} if capa else {})).values()}
 
 
 async def blocked_among(
@@ -189,8 +197,7 @@ async def blockable_systems(db: AsyncSession, tenant_id: uuid.UUID) -> list[Bloc
         # A capa that is switched off is not among the installed ones.
         if (integration := integration_of_row(conn)) is not None:
             labels.setdefault(integration.tool_key, integration.label)
-        config = conn.config if isinstance(conn.config, dict) else {}
-        place = str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
+        place = _made_by(conn)
         found.append((conn.name, place))
         if place[0]:
             of_capas.setdefault(place[0], set()).add(place[1])
@@ -250,23 +257,39 @@ async def change_blocked_systems(
 async def carry_block(
     db: AsyncSession, conn: m.McpConnection, *, old_name: str, principal: Principal
 ) -> None:
-    """After `conn` got another name: a block that named it by the old one names it by the
-    new one. The old name stays blocked as well while another system goes by it. A deleted
-    connection's name stays blocked, as rules that name it stay."""
+    """After `conn` got another name: blocked before, it is blocked now. A block that named it
+    by the old one names it by the new one. The old name stays blocked as well while another
+    system goes by it. A deleted connection's name stays blocked, as rules that name it stay."""
     # Also when it is not blocked: whoever blocks it now must find the new name.
     await locked_organization(db, conn.tenant_id)
     before = await blocked_systems(db, conn.tenant_id)
     if old_name not in before:
+        # Blocked by what its capa calls it, it still is.
         return
-    row = m.McpConnection
-    others = await db.scalar(
-        select(row.id).where(row.tenant_id == conn.tenant_id, row.name == old_name).limit(1)
-    )
-    after = before if await is_blocked(db, conn) else before | {conn.name}
-    if others is None and old_name not in await _of_installed_capas(db, conn.tenant_id):
-        after = after - {old_name}
+    after = before if await _another_goes_by(db, conn, old_name) else before - {old_name}
+    # Last, and against what is going to be stored.
+    if (await _goes_by(db, conn)).isdisjoint(after):
+        after = after | {conn.name}
     if after != before:
         await change_blocked_systems(db, principal=principal, before=before, after=after)
+
+
+async def _another_goes_by(db: AsyncSession, conn: m.McpConnection, name: str) -> bool:
+    """Whether another connection has `name` or a block of it closes one, or a capa of the
+    organisation declares it: on the disk or as installed, as either may make a connection
+    of it."""
+    if name in await _of_installed_capas(db, conn.tenant_id):
+        return True
+    keys: dict[str, set[str]] = {}
+    for row in await db.scalars(
+        select(m.McpConnection).where(m.McpConnection.tenant_id == conn.tenant_id)
+    ):
+        if row.id != conn.id and row.name == name:
+            return True
+        capa, key = _made_by(row)
+        if capa:
+            keys.setdefault(capa, set()).add(key)
+    return name in (await _names_by_capa(db, keys)).values()
 
 
 __all__ = [

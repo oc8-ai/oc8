@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import shutil
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -655,3 +656,57 @@ async def test_every_connection_of_a_capa_goes_by_the_capas_name(
             ("zz_two", "Zz Pair (zz_two)"),
             (KEY, "Zz Unknown"),
         ]
+
+
+@pytest.mark.parametrize(
+    ("on_disk", "installed"),
+    [(KEY, "zz_installed"), ("zz_disk", KEY), (None, KEY), (None, "zz_installed")],
+)
+async def test_a_blocked_connection_is_blocked_after_a_rename_whatever_its_capa_declares(
+    app_session: AppSessionFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    on_disk: str | None,
+    installed: str,
+) -> None:
+    """An update on disk is not installed yet, or the capa is gone from the disk."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await own_office(db, tenant)
+        version = (await db.scalars(select(m.CapaVersion))).one()
+        manifest = copy.deepcopy(version.manifest)
+        manifest["tool_pack"]["connections"][0]["name"] = installed
+        version.manifest = manifest
+        await block(db, tenant, KEY)
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant,
+                name=KEY,
+                server_url="",
+                transport="stdio",
+                config={"_plugin_name": KEY, "_connection_key": "primary"},
+            )
+        )
+    pack = tmp_path / "made" / KEY / "tool_pack.toml"
+    if on_disk is None:
+        shutil.rmtree(pack.parent)
+    else:
+        pack.write_text(pack.read_text().replace(f'name = "{KEY}"', f'name = "{on_disk}"'))
+    invalidate_discovery_cache()
+    token = get_identity_provider().mint(tenant_id=tenant, subject="op", role="org_admin")
+    app = create_app()
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        async with app_session(tenant) as db:
+            conn = (await db.scalars(select(m.McpConnection))).one()
+            assert await is_blocked(db, conn)
+        done = await c.patch(
+            f"/api/v1/mcp/connections/{conn.id}",
+            json={"name": "Renamed"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert done.status_code == 200, done.text
+    async with app_session(tenant) as db:
+        assert await is_blocked(db, (await db.scalars(select(m.McpConnection))).one())

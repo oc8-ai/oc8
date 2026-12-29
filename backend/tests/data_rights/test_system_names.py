@@ -13,6 +13,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy import delete, select, text
 
 from oc8 import models as m
+from oc8.connections.blocked import BLOCKED_SYSTEMS_SETTING, blocked_systems, is_blocked
 from oc8.connections.tool_connection import RETIRED_KEY
 from oc8.copilot.capabilities import InvalidOperation, apply_operation
 from oc8.data_rights.releases import lock_systems, set_department_areas
@@ -473,6 +474,40 @@ async def test_a_name_kept_for_one_capa_is_not_anothers(world: World, client: As
     async with world.app_session(world.tenant) as db:
         await db.execute(delete(m.McpConnection))
     _taken(await _post(client, world, str(second.json()["pluginId"]), "enable"))
+
+
+async def test_a_block_goes_with_the_name_a_setup_gives_back(
+    world: World, client: AsyncClient
+) -> None:
+    capa_id = await _added(client, world, _manifest("ledger"))
+    by_hand = await _patch(client, world, await _row(world, BILLING), name="by hand")
+    assert by_hand.status_code == 200, by_hand.text
+    async with world.app_session(world.tenant) as db:
+        db.add(
+            m.Organization(
+                id=world.tenant,
+                slug=world.tenant.hex,
+                name="Acme",
+                settings={BLOCKED_SYSTEMS_SETTING: ["by hand"]},
+            )
+        )
+    r = await _post(client, world, capa_id, "setup")
+    assert r.status_code == 200, r.text
+    conn = await _row(world, BILLING)
+    async with world.app_session(world.tenant) as db:
+        assert await is_blocked(db, conn)
+        assert await blocked_systems(db, world.tenant) == {BILLING}
+        said = await db.scalar(
+            select(m.AuditEvent.resource).where(
+                m.AuditEvent.action == "organization.settings.updated"
+            )
+        )
+    assert said is not None
+    assert (said["before"], said["after"], said["by"]) == (
+        {BLOCKED_SYSTEMS_SETTING: ["by hand"]},
+        {BLOCKED_SYSTEMS_SETTING: [BILLING]},
+        "boss",
+    )
 
 
 async def test_a_setup_gives_a_renamed_row_no_released_name(

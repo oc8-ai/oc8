@@ -280,6 +280,12 @@ async def create_member(
     )
     already_member = known_as is not None
     invited = inviter is not None and not already_member
+    if invited and body.invite is False:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Nobody can be added here without an invitation: this deployment's sign-in "
+            "service invites everybody who is new.",
+        )
     if inviter is not None and not already_member:
         # The deployment invites people itself (e.g. through its identity
         # service); `subject` is then the email, and the inviter answers with

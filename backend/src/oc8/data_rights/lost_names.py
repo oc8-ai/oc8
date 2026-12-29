@@ -193,6 +193,25 @@ async def lost_now(
     return frozenset([name for name in kept.all() if await _users(db, tenant_id, name)])
 
 
+async def after_rename(
+    db: AsyncSession,
+    conn: m.McpConnection,
+    *,
+    old_name: str,
+    was: System,
+    principal: Principal,
+) -> None:
+    """All that follows when `conn` got another name than `old_name`, by whichever way:
+    releases under the old one, who may have it next, and a block. `was`: `system_named`
+    before the change. The caller holds the old name (`lock_systems`) and has flushed."""
+    from oc8.connections.blocked import carry_block
+    from oc8.data_rights.systems import withdraw_unless_kept
+
+    await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
+    await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
+    await carry_block(db, conn, old_name=old_name, principal=principal)
+
+
 async def remember(
     db: AsyncSession, *, tenant_id: uuid.UUID, conn_id: uuid.UUID, name: str, system: System
 ) -> None:
