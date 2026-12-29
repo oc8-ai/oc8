@@ -21,7 +21,14 @@ from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.auth.principal import Principal
 from oc8.authz.off_request import SIGN_IN_ROLE_MAX_AGE, OffRequestRights, off_request_rights
-from oc8.authz.permissions import AUDITOR, COPILOT_USE, MEMBER_ROLE, ORG_ADMIN, SEAT_APPROVER
+from oc8.authz.permissions import (
+    AUDITOR,
+    COPILOT_USE,
+    DEPT_MANAGER,
+    MEMBER_ROLE,
+    ORG_ADMIN,
+    SEAT_APPROVER,
+)
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
 from oc8.db.engine import get_engine
 from tests.conftest import AppSessionFactory
@@ -274,6 +281,70 @@ async def test_a_refused_visit_brings_its_role_too(
             got = await http.get(path, headers=headers)
     assert got.status_code in (403, 404), got.text
     assert (await _pat(app_session, tenant)).last_token_role == (role or None)
+
+
+async def test_a_refused_visit_brings_its_role_when_its_caller_is_told_twice(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _member(
+            db,
+            tenant,
+            last_token_role=ORG_ADMIN,
+            last_token_role_at=_ago(days=9),
+            last_seen_at=_ago(hours=1),
+        )
+        department = m.Department(tenant_id=tenant, name="Entwicklung", frame={})
+        db.add(department)
+        await db.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=department.id, name="Ada")
+        db.add(agent)
+        await db.flush()
+        path = f"/api/v1/agents/{agent.id}/triggers"
+    async with _http() as http:
+        got = await http.post(
+            path,
+            json={"kind": "cron", "cronExpression": "nonsense", "taskText": "x"},
+            headers=_headers(tenant, role=DEPT_MANAGER),
+        )
+    assert got.status_code == 422, got.text
+    assert (await _pat(app_session, tenant)).last_token_role == DEPT_MANAGER
+
+
+async def test_what_was_stored_before_a_visit_is_told_per_member_and_transaction(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.authz import last_seen
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _member(db, tenant, last_token_role=ORG_ADMIN, last_seen_at=_ago(hours=1))
+        db.add(
+            m.OrgMember(
+                tenant_id=tenant,
+                subject="ben",
+                subject_uuid=subject_uuid_for("ben"),
+                last_token_role=MEMBER_ROLE,
+                last_seen_at=_ago(hours=1),
+            )
+        )
+
+    async def due(db: Any, subject: str) -> bool:
+        name = Principal(subject=subject, tenant_id=tenant, role=MEMBER_ROLE)
+        await scope_for_principal(db, name, upsert=True)
+        return last_seen._due(db.info) is not None
+
+    async with app_session(tenant) as db:
+        last_seen.expect_visit(db)
+        assert await due(db, "pat")
+        assert not await due(db, "ben")
+        assert await due(db, "pat")
+        await db.commit()
+        await db.execute(
+            text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant)}
+        )
+        assert not await due(db, "pat")
 
 
 async def test_an_older_request_does_not_bring_a_role_back(app_session: AppSessionFactory) -> None:

@@ -34,10 +34,11 @@ NOTED_EVERY: Final = dt.timedelta(hours=24)
 #: sender was last here (`runtime.person.claimed_role`), and would end with them at the desk.
 NOTED_WHEN_MOVING_A_RUN: Final = dt.timedelta(hours=1)
 
-#: `Session.info` keys: a visit is expected here; the one there is; it is written, but not
-#: committed yet; and the request moves a run on.
+#: `Session.info` keys: a visit is expected here; the one there is; what was stored before it;
+#: it is written, but not committed yet; and the request moves a run on.
 _EXPECTED: Final = "member_visit_expected"
 _VISIT: Final = "member_visit"
+_BEFORE: Final = "member_visit_before"
 _WRITTEN: Final = "member_visit_written"
 _MOVES_A_RUN: Final = "member_visit_moves_a_run"
 
@@ -60,15 +61,26 @@ def expect_visit(db: AsyncSession) -> None:
 
 def note_visit(db: AsyncSession, member: OrgMember, role: str | None) -> None:
     """`role`: the claim the visit is made with. To be called before it is taken over."""
-    if db.info.get(_EXPECTED):
-        db.info[_VISIT] = _Visit(
-            tenant_id=member.tenant_id,
-            member_id=member.id,
-            role=role or None,
-            at=dt.datetime.now(dt.UTC),
-            seen_before=member.last_seen_at,
-            role_before=member.last_token_role,
-        )
+    if not db.info.get(_EXPECTED):
+        return
+    # A request may resolve its caller again, and by then the role is taken over in this
+    # transaction, which may still be undone: what the first time found is what is stored.
+    transaction = db.sync_session.get_transaction()
+    found_in, before = db.info.get(_BEFORE, (None, {}))
+    if found_in is not transaction:
+        before = {}
+        db.info[_BEFORE] = (transaction, before)
+    seen_before, role_before = before.setdefault(
+        member.id, (member.last_seen_at, member.last_token_role)
+    )
+    db.info[_VISIT] = _Visit(
+        tenant_id=member.tenant_id,
+        member_id=member.id,
+        role=role or None,
+        at=dt.datetime.now(dt.UTC),
+        seen_before=seen_before,
+        role_before=role_before,
+    )
 
 
 def moves_a_run(db: AsyncSession) -> None:
