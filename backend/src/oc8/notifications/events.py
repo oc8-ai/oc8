@@ -812,7 +812,10 @@ async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -
     """Tell the member whose messenger account somebody else linked: not who, as an
     account passed on is no reason to name either to the other. Not contained: the link
     does not move without it."""
+    from oc8.channels.registry import label_of
+
     assert link.member_id is not None
+    messenger = label_of(link.channel)
     await notify(
         db,
         tenant_id=link.tenant_id,
@@ -824,11 +827,11 @@ async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -
             "Dein Messenger ist nicht mehr verknüpft",
         ),
         body=(
-            f"The account you had linked ({link.channel}) was linked by somebody else in your "
+            f"The account you had linked ({messenger}) was linked by somebody else in your "
             "organisation. Nothing of yours is sent there any more. To link one again, request "
             "a new code in your profile. If you still use this account yourself, tell your "
             "administrator.",
-            f"Das Konto, das du verknüpft hattest ({link.channel}), hat jemand anderes in "
+            f"Das Konto, das du verknüpft hattest ({messenger}), hat jemand anderes in "
             "deiner Organisation verknüpft. Von dir geht nichts mehr dorthin. Um wieder eines "
             "zu verknüpfen, fordere in deinem Profil einen neuen Code an. Wenn du dieses Konto "
             "noch selbst nutzt, sag deiner Administration Bescheid.",

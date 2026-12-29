@@ -3,6 +3,7 @@ theirs alone. The channels are invented ones: core knows no messenger by name.""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -247,3 +248,30 @@ async def test_an_unknown_channel_shows_its_manifest_label(
         assert [x["label"] for x in await _mine(http, tenant, "anna")] == ["Zett Messenger"]
         r = await http.get(f"{API}/bindings", headers=_as(tenant, "boss", "org_admin"))
         assert [x["label"] for x in r.json()] == ["Zett Messenger"]
+
+
+async def _told_of_the_takeover(app_session: AppSessionFactory) -> str:
+    """Anna links the account Ben had; the notice Ben gets."""
+    tenant = uuid.uuid4()
+    async with _http() as http:
+        await _links(app_session, http, tenant, "ben", "shared-phone")
+        await _links(app_session, http, tenant, "anna", "shared-phone")
+    async with app_session(tenant) as db:
+        (notice,) = await db.scalars(
+            select(m.MemberNotification).where(m.MemberNotification.kind == "messenger.link_ended")
+        )
+    return json.dumps(notice.body)
+
+
+async def test_the_notice_of_a_takeover_calls_the_messenger_by_its_label(
+    app_session: AppSessionFactory, _a_capa: None
+) -> None:
+    body = await _told_of_the_takeover(app_session)
+    assert "(Zett Messenger)" in body
+    assert CHANNEL not in body
+
+
+async def test_the_notice_of_a_takeover_names_the_id_where_there_is_no_label(
+    app_session: AppSessionFactory,
+) -> None:
+    assert f"({CHANNEL})" in await _told_of_the_takeover(app_session)
