@@ -342,6 +342,25 @@ async def test_a_goal_a_person_edits_keeps_the_marks(words: Words, edits: list[s
     assert entries_of(run.context) == {"odoo:sales"}
 
 
+@pytest.mark.parametrize(
+    ("his", "edited", "kept"),
+    [
+        ("Look after IBM first", "Better figures, mostly with IBM", True),
+        ("Grow by 12 % with all of them", "We want 12 %", True),
+        ("Look after Müller first", "Better figures with Mu\u0308ller", True),
+        ("Good IT for everybody", "Write with more wit", False),
+    ],
+    ids=["a short name", "a short number", "an umlaut as two characters", "part of a word"],
+)
+async def test_little_of_it_is_left(words: Words, his: str, edited: str, kept: bool) -> None:
+    change = {"type": "department.update", "departmentId": str(words.department.id), "goal": his}
+    await words.change(change, await words.turn(words.office.admin, **{AREAS_KEY: ["odoo:sales"]}))
+    words.department.goal = edited
+    await words.db.flush()
+    held = entries_of((await words.read("goal", says=edited[-6:])).context)
+    assert held == ({"odoo:sales"} if kept else set())
+
+
 async def test_after_an_emptied_goal_a_new_one_is_the_persons(words: Words) -> None:
     await words.proposed("goal", "odoo:sales")
     for goal, says in (("", "(none)"), (OWN, "customer")):
@@ -360,7 +379,7 @@ async def test_an_edit_goes_back_to_an_earlier_goal_of_oscars(words: Words) -> N
     assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
 
 
-async def test_another_departments_goal_only_brings_what_was_taken_over_whole(
+async def test_another_departments_goal_only_brings_what_was_taken_over(
     words: Words,
 ) -> None:
     """Two departments of a company have words in common."""
@@ -370,9 +389,14 @@ async def test_another_departments_goal_only_brings_what_was_taken_over_whole(
     await words.db.flush()
     words.department = other
     assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
-    other.goal = "Win the Heron tender"
-    await words.db.flush()
-    assert not entries_of((await words.read("goal")).context)
+    for goal in (GOAL + ".", "Our first duty is to answer quickly. " + GOAL):
+        other.goal = goal
+        await words.db.flush()
+        assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
+    for goal in ("Win the Heron tender", "Heron"):
+        other.goal = goal
+        await words.db.flush()
+        assert not entries_of((await words.read("goal")).context)
 
 
 async def test_a_department_older_than_the_proposal_was_not_made_by_it(words: Words) -> None:

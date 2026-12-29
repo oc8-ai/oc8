@@ -11,6 +11,7 @@ known or gone, they count as a note of unknown origin does (`memory.router.marks
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from collections.abc import Collection, Mapping
 from dataclasses import replace
@@ -49,13 +50,15 @@ _WORDS: Final = re.compile(r"\d+(?:[.,:/-]\d+)*|[^\W\d_]+")
 _WORDS_SHARED: Final = 0.4
 _RUN: Final = 5
 _RUNS_SHARED: Final = 0.25
+#: Of Oscar's text this much is in the goal of another department: it was carried over.
+_CARRIED_OVER: Final = 0.8
 
 
 async def mark_of_goals(
     db: AsyncSession, tenant_id: uuid.UUID, department_ids: Collection[uuid.UUID]
 ) -> Mark:
     """What the goals of these departments bring: of Oscar's for the same department what is
-    left in them, and of his for any other one what was taken over as it is."""
+    left in them, and of his for any other one what was taken over nearly as it is."""
     departments = [
         (str(row.id), row.goal, row.created_at)
         for row in await db.execute(
@@ -85,7 +88,8 @@ async def mark_of_goals(
         for (said, run_id, of, proposed_at), wording in applied:
             # Which one a proposal made is not recorded. None that was there before it.
             its_own = of == own_id if of is not None else made_at >= proposed_at
-            if said == goal or (its_own and _is_left_in(wording, now)):
+            left = _is_left_in if its_own else _is_carried_over
+            if said == goal or left(wording, now):
                 runs.add(run_id)
     return await _mark(db, runs)
 
@@ -116,23 +120,29 @@ class _Wording:
 
     def __init__(self, text: str) -> None:
         self.too_long = len(text) > _MOST_COMPARED
-        found = _WORDS.findall(text[:_MOST_COMPARED])
+        # Some programs write an umlaut as two characters.
+        found = _WORDS.findall(unicodedata.normalize("NFKC", text[:_MOST_COMPARED]))
         words = [re.sub(r"\D", "", word) or word.casefold() for word in found]
         self.words = frozenset(words)
         self.letters = "".join(words)
         ends = max(1, len(self.letters) - _RUN + 1)
         self.runs = frozenset(self.letters[i : i + _RUN] for i in range(ends))
-        #: Names, for what can be told of them, and numbers.
-        self.telling = frozenset(
-            word
-            for word, written in zip(words, found, strict=True)
-            if (len(word) > 2 if word[0].isdigit() else len(word) > 3 and not written[0].islower())
-        )
+        #: Names, for what can be told of them, and numbers. The short ones only count as
+        #: a word of their own: "IT" is in every other word.
+        self.telling: set[str] = set()
+        self.telling_short: set[str] = set()
+        for word, written in zip(words, found, strict=True):
+            number = word[0].isdigit()
+            if len(word) > (2 if number else 3) and not written[0].islower():
+                self.telling.add(word)
+            elif len(word) > 1 and (number or written.isupper()):
+                self.telling_short.add(word)
 
 
 def _is_left_in(said: _Wording, now: _Wording) -> bool:
     """Whether something of what Oscar `said` is left in the text as it is `now`. Rather once
-    too often: a wrong yes keeps an answer from a messenger, a wrong no sends it there."""
+    too often: a wrong yes keeps an answer from a messenger, a wrong no sends it there.
+    Accepted: a translation with no name or number in common is not recognised."""
     if not said.words:
         return False
     if now.too_long:
@@ -141,8 +151,18 @@ def _is_left_in(said: _Wording, now: _Wording) -> bool:
         return False
     return (
         any(word in now.letters for word in said.telling)
+        or not said.telling_short.isdisjoint(now.words)
         or _shared(said.words, now.words) >= _WORDS_SHARED
         or _shared(said.runs, now.runs) >= _RUNS_SHARED
+    )
+
+
+def _is_carried_over(said: _Wording, now: _Wording) -> bool:
+    """Whether nearly all of what Oscar `said` is in the text of another department. A name
+    alone does not tell: two departments of a company have those in common."""
+    return bool(said.words) and (
+        len(said.words & now.words) >= _CARRIED_OVER * len(said.words)
+        or len(said.runs & now.runs) >= _CARRIED_OVER * len(said.runs)
     )
 
 
