@@ -6,8 +6,9 @@
 
 What quotes them is as sensitive as what that run had read (`oc8.data_rights.pins`), and
 any chat of the member may write them. NULL where nobody can tell: what is there already
-stays so, and counts as holding whatever knowledge above the usual class the organisation
-has. No foreign key, like `created_by_run_id`: a run that is gone counts alike.
+stays so, and counts as confidential at least and as holding what the member's runs with
+Oscar read until it was last changed. No foreign key, like `created_by_run_id`: a run that
+is gone counts alike.
 
 Both columns are nullable and without a default, so neither table is rewritten. A process
 of the version before goes on writing NULL. It also leaves a writer standing whose next

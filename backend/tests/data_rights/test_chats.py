@@ -490,6 +490,7 @@ class OscarChat:
                 chat_session_id=session.id,
                 title="Acme",
                 goal=SECRET,
+                created_by_run_id=run.id,
             )
             db.add_all([card, duty])
             await db.flush()
