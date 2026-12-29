@@ -6,8 +6,11 @@ and test_session_db.py stays green -- which is exactly why it exists.
 
 from __future__ import annotations
 
+import asyncio
+import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -42,13 +45,16 @@ _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 from runtime.session import (  # noqa: E402
+    agent_image,
     provision_session,
     provisioner_image,
+    runner_src,
     write_routing,
 )
 from runtime.session_db import ack_status, read_messages_out, write_message_in  # noqa: E402
 
 from oc8.sandbox import get_sandbox_driver  # noqa: E402
+from oc8.sandbox.types import BindMount, SandboxSpec  # noqa: E402
 
 # Symmetric with the insert above -- see `_evict`'s docstring for why the
 # trailing half is the load-bearing one.
@@ -127,3 +133,54 @@ async def test_the_pinned_schema_is_one_oc8_works_with(tmp_path: Path) -> None:
     with sqlite3.connect(f"{session}/inbound.db") as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("SELECT seq, status FROM messages_in").fetchall() == [(2, "pending")]
+
+
+def _is_here(image: str, source: str) -> bool:
+    known = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
+    return known.returncode == 0 and os.path.isdir(source)
+
+
+async def test_a_session_the_agent_has_opened_is_one_oc8_works_with(tmp_path: Path) -> None:
+    """The agent-runner brings the schema up to date by itself when it opens the session, and
+    from then on oc8 reads what it made."""
+    image, source = agent_image(), runner_src()
+    if not _is_here(image, source):
+        pytest.skip("needs the agent image and the agent-runner's source")
+    driver, run, tenant = get_sandbox_driver(), uuid.uuid4(), uuid.uuid4()
+    session = await provision_session(
+        str(tmp_path),
+        tenant_id=tenant,
+        agent_id=uuid.uuid4(),
+        run_id=run,
+        image=provisioner_image(),
+        driver=driver,
+    )
+    # As if made by an earlier pin, so that the agent-runner has something to add.
+    with sqlite3.connect(f"{session}/outbound.db") as conn:
+        conn.executescript("DROP TABLE container_state; DROP TABLE session_state;")
+    handle = await driver.provision(
+        SandboxSpec(
+            image=image,
+            command=["bash", "-c", "exec bun run /app/src/index.ts"],
+            mounts=[
+                BindMount(session, "/workspace", readonly=False),
+                BindMount(source, "/app/src", readonly=True),
+            ],
+            network_disabled=True,
+        )
+    )
+    try:
+        for _ in range(120):
+            if _columns(f"{session}/outbound.db", "container_state"):
+                break
+            await asyncio.sleep(0.5)
+        else:
+            pytest.fail(f"the agent-runner did not open the session: {await driver.logs(handle)}")
+    finally:
+        await driver.teardown(handle)
+    assert _columns(f"{session}/outbound.db", "session_state")
+
+    write_routing(session, run_id=run)
+    message = write_message_in(session, text="Hallo", platform_id=str(run))
+    assert read_messages_out(session, after_seq=0) == []
+    assert ack_status(session, message) is None
