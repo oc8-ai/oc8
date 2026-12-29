@@ -2445,7 +2445,7 @@ def offered_tools(
         if copilot_door in ("web", "followup"):
             # §7a.6: the messenger reason above still holds; a web or follow-up
             # turn's question lands in "Waiting on me" and can be answered.
-            # None (door unknown) and "telegram" both keep it withheld.
+            # None (door unknown) and "messenger" both keep it withheld.
             offered.append(ASK_USER)
         # The read-mostly status tools: gated a second time, per-permission,
         # on top of the is_tenant_assistant gate above -- a member whose
@@ -5738,7 +5738,7 @@ async def execute_control_tool(
             from oc8.copilot.door import door_of
 
             asking_run = await db.get(m.AgentRun, run_id)
-            if asking_run is not None and door_of(asking_run.context) == "telegram":
+            if asking_run is not None and door_of(asking_run.context) == "messenger":
                 # offered_tools withholds it here, but a model can still name a
                 # tool it was never offered; a messenger sender cannot answer a
                 # parked run, so refuse instead of suspending. The question is

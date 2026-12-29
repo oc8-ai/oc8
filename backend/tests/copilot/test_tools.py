@@ -42,7 +42,7 @@ def test_ask_user_offered_per_door() -> None:
     common: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
     assert ASK_USER.name in _names(offered_tools(a, copilot_door="web", **common))
     assert ASK_USER.name in _names(offered_tools(a, copilot_door="followup", **common))
-    assert ASK_USER.name not in _names(offered_tools(a, copilot_door="telegram", **common))
+    assert ASK_USER.name not in _names(offered_tools(a, copilot_door="messenger", **common))
     assert ASK_USER.name not in _names(offered_tools(a, copilot_door=None, **common))
 
 
@@ -217,7 +217,7 @@ async def test_messenger_turn_records_origin_channel(app_session: AppSessionFact
             tenant,
             cop,
             lisa,
-            door="telegram",
+            door="messenger",
             chat_channel="telegram",
             chat_channel_external_id="4711",
         )
@@ -407,7 +407,7 @@ async def test_ask_user_refused_on_a_messenger_door(app_session: AppSessionFacto
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         cop, _seat, task, run = await _setup(
-            db, tenant, door="telegram", chat_channel="telegram", chat_channel_external_id="1"
+            db, tenant, door="messenger", chat_channel="telegram", chat_channel_external_id="1"
         )
         web = await _chat_run(db, tenant, cop, _seat, door="web")
         for r, suspended in ((run, False), (web, True)):
@@ -492,7 +492,7 @@ async def test_stamped_telegram_door_without_a_channel_does_not_raise(
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        cop, _seat, task, run = await _setup(db, tenant, door="telegram")
+        cop, _seat, task, run = await _setup(db, tenant, door="messenger")
         out = await _call(db, tenant, cop, task, run, "responsibility_open", title="t", goal="g")
         assert out is not None and not out.output.startswith("ERROR")
         r = (await db.execute(select(m.Responsibility))).scalar_one()

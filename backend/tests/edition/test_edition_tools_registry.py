@@ -116,7 +116,7 @@ async def test_entitled_tenant_gets_it_on_allowed_doors_only() -> None:
     with use_edition_tools([SEARCH], _granting(ENTERPRISE_WEB_SEARCH)):  # type: ignore[arg-type]
         offered = await offered_edition_tools(uuid.uuid4(), door="web")
         assert [t.tool.name for t in offered] == ["news_search"]
-        assert await offered_edition_tools(uuid.uuid4(), door="telegram") == []
+        assert await offered_edition_tools(uuid.uuid4(), door="messenger") == []
         assert await offered_edition_tools(uuid.uuid4(), door=None) == []
         assert await edition_tool_entitled(uuid.uuid4(), SEARCH) is True
         assert edition_tool_writes("news_search") is False

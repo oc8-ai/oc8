@@ -52,7 +52,7 @@ def _names(tools: list[NeutralTool]) -> set[str]:
 def test_offered_only_on_the_web_door_to_a_present_member() -> None:
     web = offered_tools(_copilot(), copilot_door="web", offer_direct_access=True, **COMMON)
     assert "offer_direct_access" in _names(web)
-    for door in ("followup", "telegram", None):
+    for door in ("followup", "messenger", None):
         assert "offer_direct_access" not in _names(
             offered_tools(_copilot(), copilot_door=door, offer_direct_access=True, **COMMON)
         )

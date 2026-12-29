@@ -581,7 +581,7 @@ def _build_turn_context(
     elif role == "followup":
         context["door"] = "followup"
     elif chat_channel is not None and chat_channel_external_id is not None:
-        context["door"] = "telegram"
+        context["door"] = "messenger"
     else:
         context["door"] = "web"
     if session.model_override_id is not None:

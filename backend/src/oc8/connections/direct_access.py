@@ -86,12 +86,11 @@ def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun
     follows_up = isinstance(ctx.get("followup"), dict)
     if came_by is None or follows_up != (came_by == "followup"):
         return None
-    door: Door = came_by if came_by in ("web", "followup") else "messenger"
-    member_id = uuid_or_none(ctx.get("on_behalf_of" if door == "web" else FOR_MEMBER))
+    member_id = uuid_or_none(ctx.get("on_behalf_of" if came_by == "web" else FOR_MEMBER))
     session_id = uuid_or_none(ctx.get("chat_session_id"))
     if member_id is None or session_id is None:
         return None
-    return DirectAccessRun(member_id=member_id, session_id=session_id, door=door)
+    return DirectAccessRun(member_id=member_id, session_id=session_id, door=came_by)
 
 
 async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAccessRun | None:

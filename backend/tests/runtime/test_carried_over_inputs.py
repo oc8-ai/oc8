@@ -222,7 +222,7 @@ async def test_a_messenger_runs_unread_input_becomes_a_messenger_turn(
     assert messages[-1].content == "Nur die aus Berlin, bitte."
     assert follow.context["chat_channel"] == "telegram"
     assert follow.context["chat_channel_external_id"] == "777", "from the live binding"
-    assert follow.context["door"] == "telegram"
+    assert follow.context["door"] == "messenger"
     assert follow.context["for_person"] == "pat"
     assert "originating_operator" not in follow.context
     assert fake.said == [("777", "Es sind 3 offen.")], "the finished run's own answer"

@@ -123,7 +123,7 @@ async def test_only_a_live_web_turn_of_the_member_is_a_direct_access_run(
 
 
 @pytest.mark.parametrize(
-    ("door", "extra"), [("followup", {"followup": {"trigger_id": "x"}}), ("telegram", {})]
+    ("door", "extra"), [("followup", {"followup": {"trigger_id": "x"}}), ("messenger", {})]
 )
 async def test_what_a_department_lends_is_for_the_web_chat_alone(
     app_session: AppSessionFactory, door: str, extra: dict[str, Any]

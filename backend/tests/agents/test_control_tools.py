@@ -1181,7 +1181,7 @@ async def test_a_telegram_turn_cannot_delegate_to_an_agent_the_person_may_not_ru
             tenant,
             lead,
             task,
-            {"door": "telegram", "chat_channel": "telegram", "chat_channel_external_id": "42"},
+            {"door": "messenger", "chat_channel": "telegram", "chat_channel_external_id": "42"},
         )
         outcome = await _try_delegate(db, tenant, lead, task, stranger, run_id=run.id)
         assert outcome.pending_run is None
@@ -1316,7 +1316,7 @@ async def test_a_wake_up_records_the_sub_run_that_woke_it(app_session: Any) -> N
     "door",
     [
         {"door": "followup", "followup": {"id": "f1"}},
-        {"door": "telegram", "chat_channel": "telegram", "chat_channel_external_id": "42"},
+        {"door": "messenger", "chat_channel": "telegram", "chat_channel_external_id": "42"},
     ],
     ids=["followup", "telegram"],
 )

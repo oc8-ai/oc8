@@ -1568,7 +1568,7 @@ async def test_a_full_release_answers_with_the_fixed_login(gate: Gate) -> None:
 
 async def test_a_member_on_a_messenger_is_held_like_on_the_web(gate: Gate) -> None:
     await gate.office()
-    gate.run_id = await gate.asked_by(gate.anna, door="telegram")
+    gate.run_id = await gate.asked_by(gate.anna, door="messenger")
     result = await gate.call("search_records", READ_INVOICES)
     assert gate.bridge.calls == []
     assert REFUSAL in result.text

@@ -245,7 +245,7 @@ async def test_a_turn_confirms_only_the_oscar_it_runs(
         assert await _reads(db, await _fired(db, office, agent, anew), agent)
 
 
-@pytest.mark.parametrize("door", ["web", "telegram"])
+@pytest.mark.parametrize("door", ["web", "messenger"])
 async def test_a_new_turn_of_the_person_confirms_again(
     app_session: AppSessionFactory, door: str
 ) -> None:
