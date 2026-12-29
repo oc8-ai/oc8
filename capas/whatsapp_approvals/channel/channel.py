@@ -14,8 +14,8 @@ form when it cannot know the window is open. That is not a workaround: an
 approval raised at 3 a.m. genuinely cannot carry its content here.
 
 **Three buttons, twenty characters.** Interactive replies are capped at three
-buttons of twenty characters. Options beyond that would silently vanish, so they
-are dropped deliberately and the plain approve/reject pair always survives.
+buttons of twenty characters. An option beyond that is not offered, and the
+message says that there are more in oc8; rejecting is always possible.
 
 **Signed webhooks.** Meta signs the raw body with the app secret
 (`X-Hub-Signature-256`). It is checked against the bytes as received — parsing
@@ -40,6 +40,7 @@ import hmac
 import logging
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -65,7 +66,10 @@ API = "https://graph.facebook.com/v21.0"
 #: for the whole message, extra buttons simply do not appear.
 _MAX_BUTTONS = 3
 _MAX_BUTTON_TEXT = 20
-_MAX_BODY = 1024
+_MAX_BUTTON_ID = 256
+MAX_TEXT = 1024
+#: What a mark may look like when it comes back (`ApprovalNotice.mark`).
+_MARK = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 #: WhatsApp's own limit for an audio message.
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
@@ -79,63 +83,145 @@ _MEDIA_HOST_SUFFIXES = ("fbsbx.com", "fbcdn.net", "whatsapp.net")
 _MEDIA_ID = re.compile(r"[0-9A-Za-z_-]{1,128}")
 
 
+#: What WhatsApp reads as formatting or makes a link of on its own.
+_FORMATTING = re.compile(r"[*_~`]")
+_LIVE = re.compile(r"@(?=\w)|:(?=//)|\.(?=[^\W\d])")
+
+
+def _plain(text: str) -> str:
+    """A text from outside as it reads: no formatting, nothing to tap on. WhatsApp has no
+    escaping, so a word joiner, which nobody sees, takes the signs their meaning."""
+    text = _FORMATTING.sub(lambda found: f"\u2060{found.group(0)}\u2060", text)
+    return _LIVE.sub(lambda found: found.group(0) + "\u2060", text)
+
+
 def render(notice: ApprovalNotice) -> str:
-    """The message body, plain text — WhatsApp has no HTML, and its markdown is
-    a formatting convention rather than a parser, so nothing needs escaping."""
-    lines = [notice.title]
+    """The message body, plain text."""
+    lines = [_plain(notice.title)]
     if notice.content_withheld:
         lines += [
             "",
             "The content of this request may not go through WhatsApp.",
             "Please open it in oc8 and decide there.",
         ]
-        return "\n".join(lines)[:_MAX_BODY]
+        if notice.open_url:
+            lines.append(notice.open_url)
+        return "\n".join(lines)
     if notice.amount_text:
-        lines.append(notice.amount_text)
+        lines.append(_plain(notice.amount_text))
     if notice.detail:
-        lines += ["", notice.detail]
+        lines += ["", _plain(notice.detail)]
+    for field in notice.fields:
+        # The bar at every line of a value: no line of it looks like another field.
+        value = _plain(field.value).splitlines() or [""]
+        lines += ["", f"{_plain(field.label)}:", *(f"│ {line}" for line in value)]
     if notice.record_url:
         # Bare URL, same reasoning as the Telegram renderer: WhatsApp has no
         # markup and auto-links a plain URL.
         lines += ["", notice.record_url]
-    return "\n".join(lines)[:_MAX_BODY]
+    if where := _where_to_decide(notice):
+        lines += ["", where]
+    return "\n".join(lines)
+
+
+def _size(notice: ApprovalNotice) -> int:
+    return len(render(notice))
+
+
+def _fitting(notice: ApprovalNotice) -> ApprovalNotice:
+    """`notice`, or one that says it is too long and can only be rejected. Core makes a message
+    fit (`text_size`); this is for one it did not, as nothing is ever cut in silence."""
+    if _size(notice) <= MAX_TEXT:
+        return notice
+    short = replace(
+        notice,
+        detail="It is too long to be shown here.",
+        amount_text="",
+        options=(),
+        fields=(),
+        record_url="",
+        hint="",
+        hint_url="",
+        may_approve=False,
+    )
+    if _size(short) <= MAX_TEXT:
+        return short
+    return replace(short, title="A request waits for your decision.")
+
+
+def _where_to_decide(notice: ApprovalNotice) -> str:
+    """What cannot be answered here, and where it can. Empty when every answer has a button."""
+    if not notice.may_approve:
+        said = "This can only be approved in oc8"
+    elif len(_offered(notice)) < len(notice.options):
+        said = "More answers are in oc8"
+    else:
+        return ""
+    return f"{said}: {notice.open_url}" if notice.open_url else f"{said}."
+
+
+def _button(notice: ApprovalNotice, title: str, verdict: str, option: str = "") -> dict[str, Any]:
+    parts = [str(notice.approval_id), verdict, option, notice.mark]
+    while not parts[-1]:
+        parts.pop()
+    return {"type": "reply", "reply": {"id": ":".join(parts), "title": title}}
+
+
+def _offered(notice: ApprovalNotice) -> list[dict[str, Any]]:
+    """A button for the options that fit one, with room kept for "Reject". Meta refuses the
+    whole message for a title that is empty, too long or there twice; one cut short would
+    stand for something nobody read."""
+    out: list[dict[str, Any]] = []
+    taken = {"reject"}
+    for option in notice.options:
+        button = _button(notice, option.label, "approve", option.key)
+        title = option.label.strip().lower()
+        if (
+            len(out) < _MAX_BUTTONS - 1
+            and option.key
+            and ":" not in option.key
+            and len(button["reply"]["id"]) <= _MAX_BUTTON_ID
+            and title
+            and title not in taken
+            and len(option.label) <= _MAX_BUTTON_TEXT
+        ):
+            taken.add(title)
+            out.append(button)
+        else:
+            logger.info("option %r does not fit WhatsApp's three buttons", option.key)
+    return out
 
 
 def buttons(notice: ApprovalNotice) -> list[dict[str, Any]]:
     """Reply buttons, at most three, or none for a withheld notice.
 
     A withheld notice gets no buttons for the same reason it gets no detail: a
-    button reading "Voll erstatten" describes the request perfectly well.
+    button reading "Voll erstatten" describes the request perfectly well. A
+    plain "Approve" stands only where the request has no options: with some, it
+    would leave open which one was meant.
     """
     if notice.content_withheld:
         return []
-    out: list[dict[str, Any]] = []
-    for option in notice.options:
-        if len(out) >= _MAX_BUTTONS - 1:
-            # Room is kept for "Reject": saying no must never require leaving
-            # the chat, whatever else had to be dropped.
-            logger.info("option %r does not fit WhatsApp's three buttons", option.key)
-            continue
-        out.append(
-            {
-                "type": "reply",
-                "reply": {
-                    "id": f"{notice.approval_id}:approve:{option.key}",
-                    "title": option.label[:_MAX_BUTTON_TEXT],
-                },
-            }
-        )
-    if not out:
-        out.append(
-            {
-                "type": "reply",
-                "reply": {"id": f"{notice.approval_id}:approve", "title": "Approve"},
-            }
-        )
-    out.append(
-        {"type": "reply", "reply": {"id": f"{notice.approval_id}:reject", "title": "Reject"}}
-    )
-    return out
+    reject = _button(notice, "Reject", "reject")
+    if not notice.may_approve:
+        return [reject]
+    if not notice.options:
+        return [_button(notice, "Approve", "approve"), reject]
+    return [*_offered(notice), reject]
+
+
+def _parse_id(data: str) -> tuple[str, str, str | None, str] | None:
+    """`<approval-id>:<verdict>[:<option>[:<mark>]]` -> its parts, or None if it is not ours.
+    A button from before there were marks has none."""
+    if len(data) > _MAX_BUTTON_ID:
+        return None
+    parts = data.split(":")
+    if len(parts) not in (2, 3, 4) or parts[1] not in ("approve", "reject"):
+        return None
+    option, mark = [*parts[2:], "", ""][:2]
+    if mark and not _MARK.fullmatch(mark):
+        return None
+    return parts[0], parts[1], option or None, mark
 
 
 def _for_number(value: Mapping[str, Any], phone_number_id: str) -> bool:
@@ -198,20 +284,22 @@ def parse_reply(
         if isinstance(interactive, dict):
             reply = interactive.get("button_reply") or {}
             raw = str(reply.get("id") or "") if isinstance(reply, dict) else ""
-            parts = raw.split(":")
-            if len(parts) >= 2 and parts[1] in ("approve", "reject"):
+            parsed = _parse_id(raw)
+            if parsed is not None:
+                ident, verdict, option, mark = parsed
                 import uuid as _uuid
 
                 try:
-                    approval_id = _uuid.UUID(parts[0])
+                    approval_id = _uuid.UUID(ident)
                 except ValueError:
                     continue
                 return ChannelDecision(
                     approval_id=approval_id,
-                    verdict=parts[1],
-                    option_key=parts[2] if len(parts) > 2 and parts[2] else None,
+                    verdict=verdict,
+                    option_key=option,
                     external_id=str(sender),
                     direct=_is_direct(message),
+                    mark=mark,
                 )
         text = message.get("text")
         # A forwarded word is somebody else's: who passes it on has not asked to be linked.
@@ -361,7 +449,12 @@ class WhatsAppChannel:
             max_classification=self._max_classification,
             unsolicited=False,
             supports_options=True,
+            max_text=MAX_TEXT,
+            returns_mark=True,
         )
+
+    def text_size(self, notice: ApprovalNotice) -> int:
+        return _size(notice)
 
     async def verify_inbound(self, *, headers: Mapping[str, str], body: bytes) -> bool:
         return verify_signature(headers=headers, body=body, app_secret=self._app_secret)
@@ -435,6 +528,7 @@ class WhatsAppChannel:
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
         if not self.is_direct(external_id):
             return None
+        notice = _fitting(notice)
         rows = buttons(notice)
         if not rows:
             # No buttons means nothing to interact with, so a plain text message
@@ -443,7 +537,7 @@ class WhatsAppChannel:
                 "messaging_product": "whatsapp",
                 "to": external_id,
                 "type": "text",
-                "text": {"body": render(notice)},
+                "text": {"body": render(notice), "preview_url": False},
             }
         else:
             payload = {
@@ -507,7 +601,7 @@ class WhatsAppChannel:
                     "messaging_product": "whatsapp",
                     "to": external_id,
                     "type": "text",
-                    "text": {"body": f"{notice.title}\n\nDecided: {said}."},
+                    "text": {"body": f"{_plain(notice.title)}\n\nDecided: {said}."},
                 }
             )
         except Exception:

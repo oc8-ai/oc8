@@ -70,11 +70,11 @@ const PLUGIN = {
   },
 } as unknown as DiscoveredCapa;
 
-function renderDialog() {
+function renderDialog(plugin = PLUGIN) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <LanguageProvider>
-        <CapaSetupDialog plugin={PLUGIN} onClose={vi.fn()} />
+        <CapaSetupDialog plugin={plugin} onClose={vi.fn()} />
       </LanguageProvider>
     </QueryClientProvider>,
   );
@@ -120,6 +120,39 @@ describe("CapaSetupDialog", () => {
       "Der gewählte Zugang ist unvollständig. Vervollständige ihn zuerst.",
     );
     expect(testMock).not.toHaveBeenCalled();
+  });
+
+  it("asks for a required choice whose first option is no answer", async () => {
+    configureMock.mockResolvedValue({ connectionId: null });
+    renderDialog({
+      ...PLUGIN,
+      setup: {
+        title: "Set up",
+        submit_label: "Save & test",
+        fields: [
+          {
+            key: "ceiling",
+            label: "Ceiling",
+            kind: "select",
+            required: true,
+            default: "",
+            options: ["", "public", "internal"],
+            option_labels: { "": "Please choose" },
+          },
+        ],
+        translations: {
+          fields: { ceiling: { option_labels: { "": { de: "Bitte wählen" } } } },
+        },
+      },
+    } as unknown as DiscoveredCapa);
+    const choice = screen.getByRole("combobox", { name: /ceiling/i });
+    expect(choice).toHaveDisplayValue("Bitte wählen");
+    fireEvent.click(screen.getByRole("button", { name: "Save & test" }));
+    expect(toastError).toHaveBeenCalledWith("Ceiling ist ein Pflichtfeld.");
+    expect(configureMock).not.toHaveBeenCalled();
+    fireEvent.change(choice, { target: { value: "internal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save & test" }));
+    expect(configureMock).toHaveBeenCalledWith({ ceiling: "internal" });
   });
 
   it("keeps Save & test reachable: the dialog is bounded and its body scrolls", () => {

@@ -439,7 +439,9 @@ messenger in between.
 - Linking, ending and taking over a link are in the [audit log](ui/audit.md#messenger-links).
 
 **What may be shown there** is set by *Highest allowed confidentiality* in the capa's
-setup. Oscar's own words count as sensitive as what he read for them:
+setup, on Telegram, WhatsApp and Teams alike. Whoever sets up a channel has to answer it.
+A channel set up before keeps its answer, and its setup asks for it again only when you
+save it anew. Oscar's own words count as sensitive as what he read for them:
 
 | What Oscar read | Shown on a channel set to |
 |-----------------|---------------------------|
@@ -448,7 +450,9 @@ setup. Oscar's own words count as sensitive as what he read for them:
 | Restricted or local-only content | never, except on an approval card |
 
 Approval cards follow the channel's setting alone: on a channel set to restricted they
-show everything.
+show everything. If a request is too long for the messenger, or an answer does not fit on
+a button, the message says so, and you find it in oc8. Rejecting is always possible there,
+except on a hint.
 
 Messages from your agents and the reason why a flow failed count the same way. That a
 dashboard is new or was shared with you is told without its title.

@@ -40,3 +40,16 @@ kind = "password"
 required = false
 secret_ref = "whatsapp/verify_token"
 help = "Make up a long random string (a password generator works) and enter the same value as the verify token in Meta, App > WhatsApp > Configuration, with the callback URL https://<your oc8 address>/api/v1/channels/whatsapp/webhook/<your organisation id>."
+
+# Read by channels/registry.py's _resolved_config -> ChannelCapabilities. Whoever
+# sets the channel up has to answer: there is no answer given beforehand, only the
+# empty first option. A channel set up before keeps what it has; without a value
+# `[plugin.config]` says "public", which shows nothing but a hint.
+[[fields]]
+key = "max_classification"
+label = "Highest allowed confidentiality"
+kind = "select"
+options = ["", "public", "internal", "confidential", "restricted"]
+option_labels = { "" = "Please choose" }
+required = true
+help = "How sensitive may the messages be that this channel shows (approvals, Oscar's replies)? With \"public\" only a hint arrives that something is waiting: the content stays in oc8, and nothing can be approved there. Approvals of a department need \"internal\", those of your own assistant \"confidential\"."
