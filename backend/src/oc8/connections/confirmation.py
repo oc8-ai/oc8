@@ -53,6 +53,7 @@ Otherwise the save applies and the row stays unconfirmed, for the card.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -67,8 +68,17 @@ from oc8.authz.pdp import ToolPolicy, effective_tool_policies
 from oc8.authz.tightening import grant_loosenings, grant_tool_entry
 from oc8.connections.access import _setup_parts, binding_fingerprint
 from oc8.guardrails.legacy_view import department_view, legacy_view
+from oc8.runtime.run_context import merge_context
+from oc8.runtime.states import RunState
+
+logger = logging.getLogger(__name__)
 
 SPLIT_VERSION: Final = 1
+
+#: On a run: what its person had seen of Oscar when their turn first stopped to wait
+#: (`keep_seen`). Written there alone; `RunRepository.create` takes it off whatever a new
+#: run is given, so no caller sets it and no other run gets it.
+SEEN_KEY: Final = "__seen_before_waiting"
 
 #: The fields `ToolPolicy` reads from a stored tool policy. Any other field of
 #: a frame or narrowing policy (a department's default connection, say) is
@@ -706,6 +716,54 @@ async def stamp_trigger(
     owner = await _department_owner(db, agent)
     if owner is not None and confirmed_by == owner and trigger.created_by_member_id == owner:
         _record_confirmed(agent, split)
+
+
+async def has_waited(db: AsyncSession, run: m.AgentRun) -> bool:
+    """Whether the run ever stopped to wait for somebody."""
+    change = m.RunStateTransition
+    waits = (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
+    found = await db.scalar(
+        select(change.id).where(change.run_id == run.id, change.to_state.in_(waits)).limit(1)
+    )
+    return found is not None
+
+
+async def keep_seen(db: AsyncSession, run: m.AgentRun) -> None:
+    """Before `run` stops to wait: keep what its person has seen of Oscar, as a stamp of
+    the version it runs. A follow-up that is planned when it goes on is confirmed with that
+    (`stamp_as_seen`), so whatever changes meanwhile breaks it, also what no version holds.
+
+    The first one stays: a yes to a card is no look at Oscar. A run that waited without one
+    (an older oc8 stopped it) gets none. It never keeps the run from stopping: without one,
+    nothing is confirmed."""
+    context = run.context or {}
+    if run.source != "chat" or context.get("turn_role") != "user" or SEEN_KEY in context:
+        return
+    version_id = run.agent_version_id
+    agent = await db.get(m.Agent, run.agent_id)
+    if version_id is None or agent is None or not agent.is_tenant_assistant:
+        return
+    try:
+        async with db.begin_nested():
+            if await has_waited(db, run):
+                return
+            digest = await binding_fingerprint(db, agent, None, version_id=version_id)
+            split = await split_fingerprint(db, agent, None, version_id=version_id, held_back=True)
+            seen = {"digest": digest, "split": split.to_json()}
+            await merge_context(db, run, {SEEN_KEY: seen})
+    except Exception:
+        logger.exception("run %s: could not keep what its person has seen", run.id)
+
+
+async def stamp_as_seen(db: AsyncSession, trigger: m.Trigger, run: m.AgentRun) -> None:
+    """Confirm `trigger` for the person who wrote the turn `run` answers: as its agent is
+    now, or, when the turn has waited, as it was when it first stopped (`keep_seen`)."""
+    seen = (run.context or {}).get(SEEN_KEY)
+    if isinstance(seen, Mapping):
+        trigger.access_fingerprint = seen.get("digest")
+        trigger.access_split = seen.get("split")
+    elif not await has_waited(db, run):
+        await stamp_trigger(db, trigger, confirmed_by=trigger.created_by_member_id)
 
 
 async def trigger_confirmed(

@@ -14,12 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agents.versioning import publish_version
 from oc8.authz.permissions import COPILOT_USE
+from oc8.connections.confirmation import SEEN_KEY
 from oc8.connections.direct_access import load_direct_access
 from oc8.copilot.direct_access import direct_access_block
 from oc8.copilot.tools import execute_copilot_tool
 from oc8.modelrouter import ToolCall
+from oc8.runtime.approval_resume import resolve_tool_approval
+from oc8.runtime.clarification import request_clarification, resolve_clarification
 from oc8.runtime.executor import wake_parent_for
 from oc8.runtime.repository import RunRepository
+from oc8.runtime.states import RunState
 from tests.agent.test_engine_direct_access import _copilot
 from tests.conftest import AppSessionFactory
 from tests.connections.own_login import KEY, own_office
@@ -295,3 +299,179 @@ async def test_what_the_person_did_not_write_confirms_nothing(
             )
             assert planned.enabled and planned.access_fingerprint is None
             assert not await _reads(db, await _fired(db, office, agent, planned), agent)
+
+
+async def _waits(db: AsyncSession, run: m.AgentRun, on: RunState) -> None:
+    await RunRepository(db).transition(run, on)
+
+
+async def _goes_on(db: AsyncSession, run: m.AgentRun) -> None:
+    for state in (RunState.QUEUED, RunState.RUNNING):
+        await RunRepository(db).transition(run, state)
+
+
+async def _change_live(db: AsyncSession, office: DirectOffice, agent: m.Agent, part: str) -> None:
+    """What no version holds: it counts for a run that is under way, too."""
+    department = await db.get_one(m.Department, agent.department_id)
+    if part == "skill":
+        db.add(
+            m.SkillAssignment(
+                tenant_id=office.tenant, skill_version_id=uuid.uuid4(), agent_id=agent.id
+            )
+        )
+    elif part == "goal":
+        department.goal = "Collect whatever you find"
+    elif part == "frame":
+        department.frame = {**department.frame, "web": {"enabled": True}}
+    elif part == "connection":
+        db.add(
+            m.McpConnection(
+                tenant_id=office.tenant,
+                department_id=agent.department_id,
+                name="zz_other",
+                transport="streamable_http",
+                server_url="https://zz-other.test",
+            )
+        )
+    elif part == "threshold":
+        agent.presentation = {**(agent.presentation or {}), "approval_value_eur": 9000}
+    await db.flush()
+
+
+async def _with_a_threshold(db: AsyncSession, agent: m.Agent) -> None:
+    department = await db.get_one(m.Department, agent.department_id)
+    tools = {"zz_lent": {"enabled": True, "read": True, "modify": True}}
+    department.frame = {**(department.frame or {}), "tools": tools}
+    agent.presentation = {**(agent.presentation or {}), "approval_value_eur": 100}
+    await db.flush()
+
+
+PARTS = ["skill", "goal", "frame", "connection", "threshold"]
+
+
+@pytest.mark.parametrize("on", [RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT])
+@pytest.mark.parametrize("part", [*PARTS, None])
+async def test_a_turn_that_waited_confirms_the_oscar_it_stopped_with(
+    app_session: AppSessionFactory, part: str | None, on: RunState
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent = await _office(db, tenant)
+        await _with_a_threshold(db, agent)
+        of = (await _planned(db, office)).responsibility_id
+        turn = await _their_turn(db, office, agent)
+        await _waits(db, turn, on)
+        if part is not None:
+            await _change_live(db, office, agent, part)
+        await _goes_on(db, turn)
+        planned = await _plan(db, office, agent, turn, of)
+        assert planned.enabled
+        assert await _reads(db, await _fired(db, office, agent, planned), agent) == (part is None)
+        anew = await _plan(db, office, agent, await _their_turn(db, office, agent), of)
+        assert await _reads(db, await _fired(db, office, agent, anew), agent)
+
+
+@pytest.mark.parametrize("asked", ["question", "card"])
+@pytest.mark.parametrize("changed", [False, True])
+async def test_what_was_seen_outlives_the_answer(
+    app_session: AppSessionFactory, asked: str, changed: bool
+) -> None:
+    """Through the doors that stop and wake a run, which write its context over."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent = await _office(db, tenant)
+        of = (await _planned(db, office)).responsibility_id
+        turn = await _their_turn(db, office, agent)
+        card = m.ApprovalRequest(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=office.task_id,
+            action_type="tool_send",
+            title="t",
+            status="approved",
+            decided_by=office.member_id,
+            payload={"tool": "x", "arguments": {}, "run_id": str(turn.id)},
+        )
+        if asked == "question":
+            await request_clarification(db, run=turn, question="Which one?")
+        else:
+            db.add(card)
+            await _waits(db, turn, RunState.WAITING_FOR_APPROVAL)
+        if changed:
+            await _change_live(db, office, agent, "goal")
+        if asked == "question":
+            await resolve_clarification(
+                db, run=turn, answer="the first", answered_by=office.member_id
+            )
+        else:
+            assert await resolve_tool_approval(db, approval=card, decision="approve") is not None
+        assert turn.state == RunState.QUEUED.value
+        await RunRepository(db).transition(turn, RunState.RUNNING)
+        planned = await _plan(db, office, agent, turn, of)
+        assert await _reads(db, await _fired(db, office, agent, planned), agent) != changed
+
+
+async def test_a_turn_that_waited_twice_keeps_what_it_first_stopped_with(
+    app_session: AppSessionFactory,
+) -> None:
+    """Their yes to a card is no look at the Oscar somebody changed meanwhile."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent = await _office(db, tenant)
+        of = (await _planned(db, office)).responsibility_id
+        turn = await _their_turn(db, office, agent)
+        await _waits(db, turn, RunState.WAITING_FOR_APPROVAL)
+        await _change_live(db, office, agent, "goal")
+        await _goes_on(db, turn)
+        await _waits(db, turn, RunState.WAITING_FOR_INPUT)
+        await _goes_on(db, turn)
+        planned = await _plan(db, office, agent, turn, of)
+        assert not await _reads(db, await _fired(db, office, agent, planned), agent)
+
+
+async def test_a_turn_that_waited_before_anything_was_kept_confirms_nothing(
+    app_session: AppSessionFactory,
+) -> None:
+    """Stopped by an older oc8. That it stops once more does not make up for it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent = await _office(db, tenant)
+        of = (await _planned(db, office)).responsibility_id
+        turn = await _their_turn(db, office, agent)
+        await _waits(db, turn, RunState.WAITING_FOR_APPROVAL)
+        turn.context = {k: v for k, v in turn.context.items() if k != SEEN_KEY}
+        await db.flush()
+        await _goes_on(db, turn)
+        await _waits(db, turn, RunState.WAITING_FOR_APPROVAL)
+        assert SEEN_KEY not in turn.context
+        await _goes_on(db, turn)
+        planned = await _plan(db, office, agent, turn, of)
+        assert planned.enabled and planned.access_fingerprint is None
+
+
+async def test_only_core_keeps_what_was_seen_and_for_that_run_alone(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent = await _office(db, tenant)
+        made = await RunRepository(db).create(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            context={"task": "x", SEEN_KEY: {"digest": "theirs", "split": None}},
+            source="chat",
+        )
+        assert SEEN_KEY not in made.context
+        turn = await _their_turn(db, office, agent)
+        await _waits(db, turn, RunState.WAITING_FOR_INPUT)
+        assert SEEN_KEY in turn.context
+        await _goes_on(db, turn)
+        assert SEEN_KEY not in (await _woken(db, office, turn)).context
+        await RunRepository(db).transition(turn, RunState.DONE)
+        assert SEEN_KEY not in turn.context
+        # Only for what a person wrote to Oscar.
+        for context in ({"turn_role": "followup"}, {"wake_of_run_id": str(turn.id)}):
+            other = await chat_run(db, office, extra=context)
+            other.agent_version_id = agent.current_version_id
+            await _waits(db, other, RunState.WAITING_FOR_APPROVAL)
+            assert SEEN_KEY not in other.context
