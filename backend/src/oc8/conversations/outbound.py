@@ -18,7 +18,9 @@ tool's connection
 (`connections.access.resolve_tool_access`, the resolution the bridge's
 environment is built from) -- never the login of the conversation that
 started the run: a reply sent through another login belongs to that login's
-conversation. No login resolves: nothing is logged.
+conversation. No login resolves, or the one it went out on was removed since: nothing is
+logged here, as this log goes with its login. The run's own record of its calls says what
+was sent.
 
 Never raises into the tool path: a failure is logged and swallowed, inside a
 savepoint, so the caller's transaction stays usable.
@@ -40,7 +42,9 @@ from oc8.capas.manifest import ConversationToolSpec
 from oc8.connections.access import ConnectionRequired, resolve_tool_access
 from oc8.connections.tool_connection import tool_connection
 from oc8.conversations.log import ConversationRef, record
-from oc8.data_rights.decide import SessionLogin
+from oc8.data_rights.areas import is_data_system
+from oc8.data_rights.decide import LoginGone, SessionLogin, login_key
+from oc8.data_rights.touched import entries_in, system_key, take_over
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +133,14 @@ async def _login(
         access = await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool=tool)
     except ConnectionRequired:
         return None
+    except LoginGone:
+        # It may have been a member's own, and nobody can say whose: an id no member has
+        # (`data_rights.conversation.origin_mark`), so that nobody is shown what the run sent
+        # as the organisation's.
+        if is_data_system(conn):
+            nobodys = entries_in(system_key(conn), (), login_key(conn, None))
+            await take_over(db, run, nobodys)
+        return None
     if access.kind != "credential" or access.credential is None:
         return None
     return access.credential.id
@@ -176,7 +188,12 @@ async def _record_outbound(
         login_id = await _login(db, run, agent, conn, tool)
     else:
         # A sign-in is no saved login: it keeps no log, as in `_login`.
-        saved = await db.get(m.Credential, sent_on.login) if sent_on.login else None
+        # Read anew: it may have been removed while the message went out.
+        saved = (
+            await db.get(m.Credential, sent_on.stored, populate_existing=True)
+            if sent_on.stored
+            else None
+        )
         login_id = saved.id if saved is not None else None
     if login_id is None:
         logger.debug(

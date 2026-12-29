@@ -206,10 +206,12 @@ from oc8.data_rights.decide import (
     DATA_RIGHTS,
     DataCheck,
     Reader,
+    SessionLogin,
     apply_check,
     check_data,
     login_key,
     no_access_text,
+    open_login,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files, store_notes
@@ -5390,6 +5392,9 @@ async def _dispatch_one_tool(
     precomputed_duration_ms: int | None = None
     #: The files this call's result kept (oc8.agent.run_files), bytes included.
     kept_files: list[KeptFile] = []
+    #: The login the call went out on and whose it was, kept from before: it may be removed
+    #: meanwhile.
+    sent_on: SessionLogin | None = None
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
     # Without a login nothing was judged: the call goes on to fail for want of
@@ -5729,6 +5734,7 @@ async def _dispatch_one_tool(
                     if not data_check.covers(launch.identity.login):
                         raise PermissionError(no_access_text(conn, data_check.asker))
                     ran_on = login_key(conn, launch.identity.login)
+                    sent_on = await open_login(db, conn, launch.identity.login)
                     clock.mark("access")
                     in_pool = True
                     pool = pool_launch(conn, launch)
@@ -6087,7 +6093,7 @@ async def _dispatch_one_tool(
         live_call.update(clock.pool_facts())
         live_call["durationMs"] = clock.total_ms()
     await append_tool_call(db, run, live_call)
-    await record_outbound_call(db, run, live_call)
+    await record_outbound_call(db, run, live_call, sent_on=sent_on)
     await db.commit()
     if dispatched:
         # The metric's `after` runs on through the commit.

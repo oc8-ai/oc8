@@ -466,3 +466,76 @@ async def test_a_message_that_came_in_on_a_removed_login_is_not_the_organisation
         [nobody] = await _whose(mine.id)
         assert nobody is not None and await db.get(m.OrgMember, nobody) is None
         assert await _whose(shared.id) == {None}
+
+
+@pytest.mark.parametrize("told_before", [False, True])
+@pytest.mark.parametrize("who", ["an agent", "oscar"])
+async def test_a_login_removed_and_connected_again_works_from_the_next_message_on(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, who: str, told_before: bool
+) -> None:
+    """The open session is of the old one, so the call is refused. Nobody is asked to connect
+    what they have just connected, also when they were asked before they did."""
+    again = [ToolCall(id=f"n{n}", name="search_records", arguments={"q": str(n)}) for n in (1, 2)]
+    recorder = _RecordingServer(delay_s=0)
+    turns = [_turn("", _READ), _turn("", again[0]), _turn("", again[1]), _turn("done")]
+    _opened, _bus, stream = bridges(monkeypatch, recorder, turns)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        await login(db, tenant, None)
+        agent, run = await _nora(db, office)
+        if who == "oscar":
+            agent, run = await _copilot(db, office), await _turn_of(db, office)
+        mine = await _own(db, office)
+        said, legs = stream.__class__.__call__, 0
+
+        def _changes(self: Any, *args: Any, **kw: Any) -> Any:
+            async def _gen() -> Any:
+                nonlocal legs
+                legs += 1
+                if legs == 2:
+                    await db.execute(delete(m.Credential).where(m.Credential.id == mine.id))
+                if legs == (3 if told_before else 2):
+                    await login(db, tenant, office.member_id)
+                async for chunk in said(self, *args, **kw):
+                    yield chunk
+
+            return _gen()
+
+        monkeypatch.setattr(stream.__class__, "__call__", _changes)
+        result = await _go(db, office, agent, run)
+        await db.refresh(run)
+        assert _made(recorder) == ["search_records"]
+        first, second = (_told(result, call.id) for call in again)
+        assert ("connection_required" in first) == told_before
+        for text in [second] if told_before else [first, second]:
+            assert "next message" in text and "connection_required" not in text
+        assert run.context.get("connection_required") is None
+
+
+async def test_a_login_removed_before_a_resource_is_read_ends_only_that_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The login goes after the call was checked, and the connection names it still."""
+    asked = ToolCall(
+        id="n1", name="read_resource", arguments={"connection": KEY, "uri": "record/42"}
+    )
+    recorder = _RecordingServer(delay_s=0)
+    bridges(monkeypatch, recorder, [_turn("", asked), _turn("done")])
+    launched: list[str] = []
+
+    async def _gone(*_args: Any, conn: m.McpConnection, **_kw: Any) -> Any:
+        launched.append(conn.name)
+        raise LoginGone("no access")
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant, own=False)
+        await login(db, tenant, None)
+        agent, run = await _nora(db, office)
+        (await db.scalars(select(m.McpConnection))).one().connected = True
+        await db.flush()
+        monkeypatch.setattr("oc8.connections.runtime_env.run_mcp_env", _gone)
+        result = await _go(db, office, agent, run)
+        assert result.status == "done" and launched == [KEY]
+        assert "ERROR" in _told(result, "n1")

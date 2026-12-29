@@ -207,9 +207,15 @@ from oc8.chat.replay import chat_replay_of, prompt_cache_key
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, in_temporary_chat
 from oc8.coding.tools import CODING_FRAME_KEY, CODING_TOOL_RIGHTS, Toolset
 from oc8.config import get_settings
-from oc8.connections.access import ConnectionRequired, blocked_login, own_login_gone
+from oc8.connections.access import (
+    ConnectionRequired,
+    LoginChanged,
+    blocked_login,
+    own_login_gone,
+)
 from oc8.connections.read_only import ReadOnlyBridge
 from oc8.connections.runtime_env import (
+    clear_connection_required,
     integration_connections,
     login_now,
     require_enabled,
@@ -1066,6 +1072,16 @@ async def run_agent(
 
         begun_on_own = initial_direct.own.keys() | await _begun_on_own()
 
+        async def _told_why(why: Exception) -> str:
+            """What the person's own login refuses a call with. The run asks them to connect it
+            only if that is what is missing, and not any more once they have."""
+            if run_row is not None and isinstance(why, LoginChanged):
+                await clear_connection_required(db, run_row, why.integration.name, None, own=True)
+            elif run_row is not None and isinstance(why, ConnectionRequired):
+                if not is_rehearsal(run_row):
+                    await merge_context(db, run_row, {"connection_required": why.as_context()})
+            return str(why)
+
         async def _not_on_this_login(
             conn: m.McpConnection, session: SessionLogin
         ) -> DataCheck | None:
@@ -1088,9 +1104,7 @@ async def run_agent(
                     why = await own_login_gone(db, member_id=owner, conn=conn)
             if why is None:
                 return DataCheck(refusal=no_access_text(), unjudged=True)
-            if isinstance(why, ConnectionRequired) and not is_rehearsal(run_row):
-                await merge_context(db, run_row, {"connection_required": why.as_context()})
-            return DataCheck(refusal=str(why), unjudged=True)
+            return DataCheck(refusal=await _told_why(why), unjudged=True)
 
         # Writes a person approved that had PASSED the read-before-write gate
         # before they were parked (the raiser marks the approval, see
@@ -1304,10 +1318,10 @@ async def run_agent(
             )
             if why is None:
                 return decision
-            await merge_context(db, run_row, {"connection_required": why.as_context()})
+            told = await _told_why(why)
             if decision.reason == SYSTEM_CHANGED_TEXT:
                 return decision
-            return Decision(Effect.DENY, str(why), reason_code=NOT_THIS_CONNECTION)
+            return Decision(Effect.DENY, told, reason_code=NOT_THIS_CONNECTION)
 
         if toolset is not None:
             connection_config: dict[str, Any] = {}
@@ -2068,7 +2082,17 @@ async def run_agent(
                     except (ConnectionRequired, PermissionError):
                         return DataCheck(refusal=no_access_text(), unjudged=True)
                     if login != session.login:
-                        return DataCheck(refusal=no_access_text(), unjudged=True)
+                        why = (
+                            await own_login_gone(db, member_id=direct_run.member_id, conn=conn)
+                            if direct_run is not None and session.owner == direct_run.member_id
+                            else None
+                        )
+                        text = (
+                            await _told_why(why)
+                            if isinstance(why, LoginChanged)
+                            else no_access_text()
+                        )
+                        return DataCheck(refusal=text, unjudged=True)
                 with as_asked(run_row, asked), _direct.on_a_yes(run_row, carried):
                     return await check_data(
                         db,

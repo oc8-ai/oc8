@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.capas.discovery import find_plugin
@@ -256,4 +256,35 @@ async def test_effective_login_reports_an_incomplete_department_copy(
         "source": "legacy",
         "reason": "incomplete",
         "missing": ["url"],
+    }
+
+
+async def test_effective_login_of_a_connection_whose_login_was_removed(
+    app_session: AppSessionFactory,
+) -> None:
+    """The row the agent is set to still names the login: there is none, and the page says so."""
+    agent, _anna, _conn, _run = await _world(app_session)
+    root = await member(app_session, agent.tenant_id, "root@acme.test")
+    pinned = await _login(app_session, agent.tenant_id, name="Pinned", owner=root)
+    async with app_session(agent.tenant_id) as db:
+        row = m.McpConnection(
+            tenant_id=agent.tenant_id,
+            name=KEY,
+            server_url="",
+            transport="stdio",
+            connected=True,
+            config=dict(CFG),
+            credential_id=pinned,
+        )
+        db.add(row)
+        await db.flush()
+        live = await db.get_one(m.Agent, agent.id)
+        live.narrowing = {"tools": {KEY: {"enabled": True, "connection_id": str(row.id)}}}
+        await db.execute(delete(m.Credential).where(m.Credential.id == pinned))
+    assert await _effective(agent) == {
+        "credentialId": None,
+        "credentialName": None,
+        "source": None,
+        "reason": "not_configured",
+        "missing": [],
     }

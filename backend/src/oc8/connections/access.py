@@ -177,6 +177,19 @@ class ConnectionRequired(Exception):
         return out
 
 
+class LoginChanged(PermissionError):
+    """The person's own login is there, but it is not the one their turn began on: that turn
+    does not go on with it. No `ConnectionRequired`: there is nothing they have to connect."""
+
+    def __init__(self, integration: Integration) -> None:
+        self.integration = integration
+        super().__init__(
+            f"the person's own {integration.label} login changed while this turn was running. "
+            "The new one works from their next message on. Tell them so, and do not ask them to "
+            "connect it."
+        )
+
+
 @dataclass(frozen=True)
 class ToolAccess:
     kind: str  # "legacy" | "oauth" | "credential"
@@ -314,9 +327,9 @@ async def own_access(
 
 async def own_login_gone(
     db: AsyncSession, *, member_id: uuid.UUID, conn: m.McpConnection
-) -> ConnectionRequired | None:
-    """Why the person's own login through `conn` can be used no more: what they are told of a
-    call that was to run on it. None: not of a system one can connect."""
+) -> ConnectionRequired | LoginChanged | None:
+    """Why the person's own login a turn began on can be used through `conn` no more: what they
+    are told of a call that was to run on it. None: not of a system one can connect."""
     integration = integration_for_connection(conn)
     if integration is None:
         return None
@@ -328,7 +341,7 @@ async def own_login_gone(
         await _user(db, integration, ActingPerson(member_id))
     except ConnectionRequired as exc:
         return exc
-    return ConnectionRequired(integration, "needs_reauth")
+    return LoginChanged(integration)
 
 
 async def blocked_login(

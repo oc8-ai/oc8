@@ -328,7 +328,7 @@ async def _clear_tool_notice(
         ctx[TOOL_NOTICES] = [n for n in _notices(ctx) if n.get("tool") != tool]
 
 
-async def _clear_connection_required(
+async def clear_connection_required(
     db: AsyncSession, run: m.AgentRun, integration: str, ctx: dict[str, Any] | None, *, own: bool
 ) -> None:
     """This integration works now (the person reconnected): its call to
@@ -487,7 +487,7 @@ async def run_mcp_env(
                 ctx.update(patch)
         raise required from None
     if clear and not listing and access.integration is not None:
-        await _clear_connection_required(
+        await clear_connection_required(
             db, run, access.integration.name, ctx, own=account_of(access) == "own"
         )
     if clear and access.integration is not None:
@@ -600,6 +600,9 @@ async def listing_notice(
         if exc.is_notice:
             await record_tool_notice(db, run, exc, tool=conn.name)
             return exc
+    except PermissionError:
+        # The connection still names a login that was removed (`LoginGone`): no login at all.
+        return None
     return None
 
 
