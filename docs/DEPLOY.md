@@ -1197,8 +1197,9 @@ connections themselves.
     older responsibility or follow-up of Oscar's counts as resting on such knowledge too,
     and on all that he had read for that person until its last change. It counts as
     confidential where that cannot be told: a run of his from before 0.88.0 may have
-    written it, or the run that opened it is gone. The way out is to close it and open it
-    again in a new chat. See
+    written it, or the run that opened it is gone. The way out is to close it on
+    Oscar's page first (**Activity**, **Done** or **Cancel**), and then to have it opened again in a new chat. If Oscar closes
+    it, the chat it is closed in counts as confidential too. See
     [Approval channels](user/governance-and-approvals.md#approval-channels).
   - **A channel capa of your own or of a third party** needs the method `is_direct`, or
     nothing is sent on it any more. The log names it: "has no `is_direct`". The shipped

@@ -437,7 +437,9 @@ your mails or business data therefore arrive as a hint only.
 
 What an agent read for him counts too, and so do the earlier answers in the chat. A
 responsibility or a follow-up counts like the turn in which he wrote it down; for one from
-before 0.91.1, all that he had read for you until its last change counts. If
+before 0.91.1, all that he had read for you until its last change counts, and an older
+one may count as confidential whatever it says. If that is in your way, close it on
+Oscar's page first (**Activity**, **Done** or **Cancel**), then ask him in a new chat to open it again. If
 something is too sensitive for the channel, the answers after it arrive as a hint as
 well. If you start a new chat in oc8, the messenger goes on in that one.
 
