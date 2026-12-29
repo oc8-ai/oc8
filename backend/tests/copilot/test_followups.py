@@ -924,14 +924,40 @@ async def test_a_followup_remembers_the_copilot_its_member_scheduled_it_for(
     is unchanged (connections.access.schedule_confirmed)."""
     from oc8.connections.access import schedule_confirmed, trigger_fingerprint
 
-    tenant, _member_id, _session_id, _r_id, t_id = await _world(app_session)
+    tenant, member_id, session_id, r_id, _t_id = await _world(app_session)
     async with app_session(tenant) as db:
-        trigger = await db.get(m.Trigger, t_id)
-        assert trigger is not None
+        assistant = await get_or_create_assistant(db, tenant_id=tenant)
+        asked = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=assistant.id,
+            source="chat",
+            state="done",
+            context={
+                "chat_session_id": str(session_id),
+                "turn_role": "user",
+                "for_member": str(member_id),
+            },
+        )
+        db.add(asked)
+        await db.flush()
+        trigger = await schedule_followup(
+            db,
+            tenant_id=tenant,
+            member_id=member_id,
+            responsibility_id=r_id,
+            assistant_id=assistant.id,
+            spec=SPEC,
+            prompt="Check the venue replies",
+            member_subject="lisa@example.com",
+            run_id=asked.id,
+        )
+        t_id = trigger.id
         assert trigger.access_fingerprint is not None
         assert trigger.access_fingerprint == await trigger_fingerprint(db, trigger)
         assert await fire_followup(db, trigger, tenant_id=tenant) == "fired"
     async with app_session(tenant) as db:
-        run = (await db.execute(select(m.AgentRun).where(m.AgentRun.source == "chat"))).scalar_one()
+        run = (
+            await db.execute(select(m.AgentRun).where(m.AgentRun.context.has_key("followup")))
+        ).scalar_one()
         assert run.context["followup"]["trigger_id"] == str(t_id)
         assert await schedule_confirmed(db, run)

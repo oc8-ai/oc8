@@ -458,8 +458,9 @@ async def direct_access_block(
         if not await own_login_keys(db, member_id=direct.member_id):
             return None
         return (
-            "You were changed since the person planned this follow-up, so it may not use "
-            "their own logins. If you need one for it, say that they have to plan it anew."
+            "The person has not confirmed you as you are now for this follow-up, so it may "
+            "not use their own logins. If you need one for it, say that they have to plan it "
+            "anew in a message of their own."
         )
     view = await load_direct_access(db, run=run, agent=agent)
     own = [

@@ -87,7 +87,7 @@ async def _planned(db: AsyncSession, office: DirectOffice) -> m.Trigger:
         agent_id=office.copilot_id,
         kind="once",
         task_text="look again",
-        next_run_at=dt.datetime.now(dt.UTC),
+        next_run_at=dt.datetime.now(dt.UTC) + dt.timedelta(days=1),
         chat_session_id=office.session_id,
         responsibility_id=of.id,
         timezone="UTC",
