@@ -185,6 +185,10 @@ function controlToolLabel(tool: string, running: boolean, t: Translate): string 
             "Looked in your appointments, mails and chats",
             "In deinen Terminen, Mails und Chats nachgesehen",
           );
+    case "own_chats":
+      return running
+        ? t("Looking in your earlier conversations", "Sieht in euren früheren Gesprächen nach")
+        : t("Looked in your earlier conversations", "In euren früheren Gesprächen nachgesehen");
     case "colleague_find":
       return running
         ? t("Looking up a colleague", "Sucht einen Kollegen")
