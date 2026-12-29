@@ -20,7 +20,15 @@ from oc8.agents.retire import delete_or_archive_agent
 from oc8.backup.archive import export_archive
 from oc8.chat.modes import MODES, mode_refusal
 from oc8.data_rights.asker import AUTOMATIC, OUTSIDE
-from oc8.data_rights.touched import AREAS_KEY, COLLEAGUES, OUTSIDE_WORDS, inherit_areas
+from oc8.data_rights.touched import (
+    AREAS_KEY,
+    COLLEAGUES,
+    OUTSIDE_WORDS,
+    RESTRICTED_KNOWLEDGE,
+    SAYS_KNOWLEDGE_KEY,
+    entries_of,
+    inherit_areas,
+)
 from oc8.guardrails import setup_audit
 from oc8.world import notes, read
 from oc8.world.retention import KEPT_FOR, prune
@@ -407,6 +415,34 @@ async def test_the_note_of_an_agent_needs_what_its_run_had_read(chart: Chart) ->
     marks = set((row.data_rights or {})[AREAS_KEY])
     # With what it looked at to write it.
     assert marks == {chart.entry("accounting"), chart.entry("contacts")}
+
+
+@pytest.mark.parametrize("older", [False, True])
+async def test_what_quotes_an_agents_note_is_as_sensitive_as_its_run(
+    chart: Chart, older: bool
+) -> None:
+    """Also when the note is from before runs said that they had read such knowledge."""
+    firm = await chart.ref("Solar21")
+    await chart.person("anna", "contacts")
+    read = [] if older else [RESTRICTED_KNOWLEDGE]
+    _, _, wrote = await _noted(chart, firm, "They owe us 4,200 EUR", read=read)
+    if older:
+        async with chart.acme.app_session(chart.acme.tenant) as db:
+            assert SAYS_KNOWLEDGE_KEY not in (await db.get_one(m.AgentRun, wrote)).context
+            db.add(
+                m.KnowledgeBase(
+                    tenant_id=chart.acme.tenant,
+                    name="Prices",
+                    embedding_model="x",
+                    classification="restricted",
+                )
+            )
+    agent = await _agent(chart, *ALL_ODOO)
+    run_id = await _run_of(chart, agent, **_of(AUTOMATIC))
+    said = await _in_process(chart, run_id, agent, "world_look", {"ref": str(firm)})
+    assert "4,200" in said
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        assert RESTRICTED_KNOWLEDGE in entries_of((await db.get_one(m.AgentRun, run_id)).context)
 
 
 async def test_the_name_of_an_agent_is_for_those_who_may_know_it(chart: Chart) -> None:
