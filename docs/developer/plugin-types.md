@@ -113,6 +113,28 @@ turned to the bot itself (oc8 has each answered at most once an hour, and
 none without this method). An account that was linked earlier and is a group is
 shown on the profile page as one that has to be linked again.
 
+### An approval channel shows what is approved
+
+Somebody approves on a messenger exactly what the message shows. Since 0.92.0 a channel
+offers the approve button only when its capa does all of this
+(`backend/src/oc8/channels/notice.py` and `base.py`):
+
+- **Return the mark.** Put `notice.mark` into every button, hand it back in
+  `ChannelDecision(mark=...)`, and set `returns_mark=True` in `capabilities()`. The mark stands
+  for the content shown; oc8 compares it before it carries anything out. What comes back is data
+  from outside: a button that makes no sense is `None`, never an error.
+- **State the limit.** `max_text` is the longest message the platform takes, and
+  `text_size(notice)` says how long the message for a notice is as you send it, in the same unit
+  (characters, UTF-16 units, bytes). Never shorten a message yourself: oc8 does, and then sends
+  `may_approve=False`.
+- **Show all of it.** `notice.fields` are label and value of everything the call would do. Escape
+  both: a text from a record must not become markup, a link or a mention.
+- **Obey `may_approve`.** When it is `False`, show the button to reject and `notice.open_url`,
+  and nothing that approves, options included.
+
+A capa without these keeps working: its messages arrive, people can reject there and approve in
+oc8.
+
 ### A feed of a member's own appointments, mails or chats
 
 `contrib.add_own_feed(key, feed, provider=... or credential_type=...)` lets oc8
