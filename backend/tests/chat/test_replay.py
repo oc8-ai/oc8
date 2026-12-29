@@ -19,9 +19,14 @@ from oc8.chat.replay import (
     chat_replay_of,
     replay_messages,
 )
-from oc8.chat.service import regenerate_reply
-from oc8.chat.turn_context import NOTICE_PREFIX, flattened_task_text
+from oc8.chat.service import _title_seed, record_answer_turn, regenerate_reply
+from oc8.chat.turn_context import (
+    NOTICE_PREFIX,
+    flattened_task_text,
+    flattened_task_text_for_model,
+)
 from oc8.modelrouter import CompletionResult, Usage, chunk_from_result
+from oc8.runtime.run_context import merge_context
 from tests.chat.test_message_tree import _commit, _reply, _send, _session
 from tests.conftest import AppSessionFactory
 
@@ -223,6 +228,129 @@ async def test_a_restricted_turn_is_withheld_after_switching_to_a_cloud_model(
         local = await replay_messages(db, replay=replay, model_locality="local")
     assert cloud[-1].content == RESTRICTED_PLACEHOLDER
     assert local[-1].content == "Anna earns 5000.\n\n[Work done in this turn]\nhr_lookup → ok"
+
+
+async def _answered(
+    db: Any, session: m.ChatSession, *, asks: str, restricted: bool
+) -> tuple[m.ChatMessage, m.AgentRun, m.ChatMessage]:
+    """A question of a run's and the person's answer, which quotes it."""
+    message, run = await _send(db, session, "How is Anna?")
+    await merge_context(db, run, {"contains_restricted": True} if restricted else {})
+    answer = await record_answer_turn(
+        db,
+        run=run,
+        question=asks,
+        pending=None,
+        structured=None,
+        text="yes",
+        author_member_id=session.member_id,
+    )
+    assert answer is not None
+    return message, run, answer
+
+
+@pytest.mark.parametrize("stored", ["now", "before"])
+async def test_the_answer_to_a_restricted_question_is_withheld_too(
+    app_session: AppSessionFactory, redis_url: str, stored: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, _run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=True)
+        assert answer.restricted
+        if stored == "before":
+            # By a version that did not take the run's flag over.
+            answer.restricted = False
+            await db.flush()
+        replay = ChatReplay(session.id, answer.id)
+        agent = await db.get_one(m.Agent, session.agent_id)
+        text = {}
+        for locality in ("cloud", "local"):
+            preamble = await build_run_preamble(
+                db,
+                agent=agent,
+                tenant_id=tenant,
+                task_text="User: and now?",
+                frame={},
+                model_locality=locality,
+                caps=ModelCaps(),
+                max_steps=40,
+                replay=replay,
+            )
+            text[locality] = "\n".join(str(one.content) for one in preamble.messages)
+            assert preamble.contains_restricted is (locality == "local")
+    assert "Is Anna ill?" in text["local"] and "Is Anna ill?" not in text["cloud"]
+    assert "How is Anna?" in text["cloud"]
+
+
+async def test_the_answer_to_an_ordinary_question_is_replayed_unmarked(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, _run, answer = await _answered(db, session, asks="Is Anna in?", restricted=False)
+        assert not answer.restricted
+        turns = await replay_messages(
+            db, replay=ChatReplay(session.id, answer.id), model_locality="cloud"
+        )
+    assert "Is Anna in?" in str(turns[-1].content)
+
+
+async def test_the_flattened_fallback_withholds_the_answer_to_a_restricted_question(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, _run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=True)
+        answer.restricted = False
+        await db.flush()
+        await _commit(db, tenant)
+        _u, run = await _send(db, session, "and now?")
+        cloud = await flattened_task_text_for_model(db, run, model_locality="cloud")
+        local = await flattened_task_text_for_model(db, run, model_locality="local")
+    assert "Is Anna ill?" not in cloud[0] and cloud[1] is False
+    assert "Is Anna ill?" in local[0] and local[1] is True
+
+
+async def test_no_chat_is_named_after_the_answer_to_a_restricted_question(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Whatever model names it, that may be one elsewhere."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        user, _run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=True)
+        user.content = ""  # a picture alone
+        session.title, session.title_source = "", None
+        assert _title_seed(session, [user, answer], "and now?") == "and now?"
+        answer.restricted = False
+        assert _title_seed(session, [user, answer], "and now?") == answer.content
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_another_reply_to_a_restricted_question_stays_restricted(
+    app_session: AppSessionFactory, redis_url: str, restricted: bool
+) -> None:
+    """There the answer is told as the newest turn, which no replay withholds."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        user, run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=restricted)
+        answer.restricted = False
+        await db.flush()
+        await _reply(db, run, "She is.")
+        again = await regenerate_reply(
+            db,
+            session=session,
+            tenant_id=tenant,
+            user_message=user,
+            originating_operator="op",
+            operator_role=None,
+        )
+    assert "Is Anna ill?" in again.context["task"]
+    assert bool(again.context.get("contains_restricted")) is restricted
 
 
 async def test_regenerate_replays_the_path_to_its_parent_not_the_leaf(

@@ -643,7 +643,9 @@ def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str)
         or session.title_source is not None
     ):
         return None
-    for text_ in [msg.content for msg in history if msg.role == "user"] + [body]:
+    # Whatever model names chats is not asked about an answer to a restricted question.
+    said = [msg.content for msg in history if msg.role == "user" and not msg.restricted]
+    for text_ in [*said, body]:
         if text_ and text_.strip():
             return text_
     return None
@@ -1500,6 +1502,9 @@ async def regenerate_reply(
     if first_variant_parent is not None:
         # Set here, not through `extra_context`: its allow-list stays closed.
         context["regenerate_of"] = str(first_variant_parent)
+    if last.id in told.restricted:
+        # Told as the turn itself, which no replay withholds from a model elsewhere.
+        context["contains_restricted"] = True
     if web_search:
         context[WEB_SEARCH_CONTEXT_KEY] = True
     _apply_acting_person(context, acting)
@@ -1866,6 +1871,8 @@ async def record_answer_turn(
         session_id=session.id,
         role="user",
         content=render_answers_text(questions_from_json(questions_json), answer_map),
+        # It quotes the question.
+        restricted=bool((run.context or {}).get("contains_restricted")),
         author_member_id=author_member_id,
         parts=[
             {
