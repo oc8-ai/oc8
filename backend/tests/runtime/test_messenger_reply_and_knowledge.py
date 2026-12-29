@@ -22,6 +22,7 @@ from oc8.agent.engine import RunResult
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.preamble import build_run_preamble
 from oc8.authz.pdp import Decision, Effect
+from oc8.channels.replies import classification_of, classification_of_flow
 from oc8.chat.context.base import viewer_for_member
 from oc8.chat.context.manifest import build_manifest
 from oc8.collab.flow_context import TRIGGER_ID_KEY
@@ -661,3 +662,24 @@ async def test_an_edition_tool_says_the_class_of_what_it_returns(
         await world.open()
         await world.turn(calls)
     assert world.withheld() is withheld
+
+
+@pytest.mark.parametrize("of", ["run", "flow"])
+async def test_what_cannot_be_found_out_never_leaves(
+    world: _Known, monkeypatch: pytest.MonkeyPatch, of: str
+) -> None:
+    async def fails(db: Any, *_a: Any) -> None:
+        await db.execute(text("SELECT 1 / 0"))
+
+    await world.open()
+    async with world.app_session(world.tenant) as db:
+        run = await db.get_one(m.AgentRun, world.run)
+        flow_run = m.FlowRun(id=uuid.uuid4(), tenant_id=world.tenant, context={})
+        assert await classification_of(db, run) == "internal"
+        assert await classification_of_flow(db, flow_run) == "internal"
+        monkeypatch.setattr("oc8.channels.replies.run_entries", fails)
+        monkeypatch.setattr("oc8.channels.replies.flow_mark", fails)
+        found = classification_of(db, run) if of == "run" else classification_of_flow(db, flow_run)
+        assert await found == "restricted"
+        # The transaction goes on: there is still a hint to send.
+        assert await db.scalar(text("SELECT 1")) == 1

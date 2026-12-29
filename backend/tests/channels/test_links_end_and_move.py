@@ -16,7 +16,9 @@ from oc8.auth.provider import get_identity_provider
 from oc8.channels.binding import issue_code, resolve
 from oc8.channels.dispatch import process_inbound
 from oc8.channels.notice import ChannelLink
+from oc8.copilot.profile import offboard_member
 from oc8.notifications import service
+from oc8.workspace.members import delete_member
 from tests.channels.test_webhook import CHANNEL, FakeChannel, _http
 from tests.conftest import AppSessionFactory
 
@@ -235,3 +237,20 @@ async def test_ending_a_link_is_audited_once(
     [ended] = [e for e in await _audited(app_session, tenant) if e.action == "channel.link_ended"]
     assert ended.resource["member_id"] == str(anna.id) and ended.responsible_id == "boss"
     assert PHONE not in json.dumps(ended.resource)
+
+
+async def test_a_code_sent_while_its_member_is_being_removed_links_nothing(
+    app_session: AppSessionFactory,
+) -> None:
+    """The removal is not committed yet: linking waits for it."""
+    tenant = uuid.uuid4()
+    anna = await _member(app_session, tenant, "Anna")
+    code = await _code(app_session, anna)
+    async with app_session(tenant) as db:
+        await delete_member(db, tenant_id=tenant, member_id=anna.id)
+        await offboard_member(db, tenant_id=tenant, member_id=anna.id)
+        answer = asyncio.create_task(_sends(app_session, tenant, code))
+        await asyncio.sleep(0.4)
+        assert not answer.done()
+    assert await asyncio.wait_for(answer, 20) == ["This code is not valid."]
+    assert await _holder(app_session, tenant) is None
