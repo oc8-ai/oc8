@@ -176,7 +176,7 @@ async def _used(app_session: AppSessionFactory, o: _Office, channel: str) -> dt.
 
 async def _goes_to(app_session: AppSessionFactory, o: _Office) -> str | None:
     async with app_session(o.tenant) as db:
-        link = await channel_for(db, tenant_id=o.tenant, member_id=o.member)
+        link = await channel_for(db, tenant_id=o.tenant, member_id=o.member, reaches=None)
         return link.channel if link is not None else None
 
 
@@ -256,10 +256,14 @@ async def test_a_removed_member_and_another_organisation_have_no_channel(
     app_session: AppSessionFactory, office: _Office
 ) -> None:
     async with app_session(office.tenant) as db:
-        assert await channel_for(db, tenant_id=uuid.uuid4(), member_id=office.member) is None
+        nobody = await channel_for(
+            db, tenant_id=uuid.uuid4(), member_id=office.member, reaches=None
+        )
+        assert nobody is None
         (await db.get_one(m.OrgMember, office.member)).deleted_at = dt.datetime.now(dt.UTC)
         await db.flush()
-        assert await channel_for(db, tenant_id=office.tenant, member_id=office.member) is None
+        gone = await channel_for(db, tenant_id=office.tenant, member_id=office.member, reaches=None)
+        assert gone is None
 
 
 # ---- Closing a card ----
@@ -399,24 +403,42 @@ async def test_a_message_is_answered_before_its_use_is_noted_and_whatever_become
         assert await db.scalar(select(m.AgentRun.id).where(m.AgentRun.source == "chat"))
 
 
+async def _links_anew(app_session: AppSessionFactory, o: _Office) -> str:
+    """Anna links another account on the first channel; what the bot says."""
+    async with app_session(o.tenant) as db:
+        row = await issue_code(
+            db,
+            tenant_id=o.tenant,
+            user_id=subject_uuid_for("anna"),
+            channel=ONE,
+            member_id=o.member,
+        )
+        code = str(row.code)
+    link = ChannelLink(code=code, external_id="anna-new", direct=True)
+    (said,) = await _writes(app_session, o, ONE, link)
+    return said
+
+
+async def test_a_new_link_is_told_where_the_cards_really_go(
+    app_session: AppSessionFactory, office: _Office
+) -> None:
+    """The messenger she chose is switched off, so they come here."""
+    await _choose(app_session, office, TWO)
+    del office.channels[TWO]
+    assert "will arrive here" in await _links_anew(app_session, office)
+    await _card(app_session, office)
+    assert office.channels[ONE].delivered == ["anna-new"]
+
+
 @pytest.mark.parametrize("chosen", [None, TWO])
 async def test_a_new_link_is_the_last_used_and_changes_no_choice(
     app_session: AppSessionFactory, office: _Office, chosen: str | None
 ) -> None:
     await _choose(app_session, office, chosen)
-    async with app_session(office.tenant) as db:
-        row = await issue_code(
-            db,
-            tenant_id=office.tenant,
-            user_id=subject_uuid_for("anna"),
-            channel=ONE,
-            member_id=office.member,
-        )
-        code = str(row.code)
-    link = ChannelLink(code=code, external_id="anna-new", direct=True)
-    (said,) = await _writes(app_session, office, ONE, link)
+    said = await _links_anew(app_session, office)
     assert await _goes_to(app_session, office) == (chosen or ONE)
     assert ("will arrive here" in said) == (chosen is None)
+    assert (TWO in said) == (chosen is not None), "and which one they go to instead"
     # An answer goes back to where the question came from, whatever was chosen.
     async with app_session(office.tenant) as db:
         asked = {"tenant_id": office.tenant, "member_id": office.member}

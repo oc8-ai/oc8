@@ -582,11 +582,12 @@ async def chosen_links(
     *,
     tenant_id: uuid.UUID,
     member_ids: Collection[uuid.UUID],
-    reaches: Callable[[m.ApprovalChannelBinding], bool] | None = None,
+    reaches: Callable[[m.ApprovalChannelBinding], bool] | None,
 ) -> dict[uuid.UUID, m.ApprovalChannelBinding]:
     """`channel_for`, for several members in one statement. `reaches`: whether anything can
     be sent to a link at all (`dispatch.reaches`); one that nothing can be sent to is passed
-    over like one that has ended."""
+    over like one that has ended. None asks for the link whatever its channel can do, and has
+    to be said: forgotten, it names a place where nothing arrives."""
     rows = await db.scalars(
         _links_of_members(tenant_id)
         .outerjoin(
@@ -613,7 +614,7 @@ async def channel_for(
     *,
     tenant_id: uuid.UUID,
     member_id: uuid.UUID,
-    reaches: Callable[[m.ApprovalChannelBinding], bool] | None = None,
+    reaches: Callable[[m.ApprovalChannelBinding], bool] | None,
 ) -> m.ApprovalChannelBinding | None:
     """The one link a member's notices and approvals go to: on the messenger they chose, if
     they have a live link there, else the one last used. A reply does not ask this: it goes

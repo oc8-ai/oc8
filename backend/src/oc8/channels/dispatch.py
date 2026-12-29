@@ -717,8 +717,8 @@ async def tell_sender_gated(
 
 
 _CONNECTED: Final = "Connected. Approvals will arrive here from now on."
-_CONNECTED_NOT_CHOSEN: Final = (
-    "Connected. You can write to Oscar here. For approvals you have chosen another messenger; "
+_CONNECTED_ELSEWHERE: Final = (
+    "Connected. You can write to Oscar here. Approvals go on arriving on {channel}; "
     "you can change that in your profile."
 )
 
@@ -739,15 +739,20 @@ async def bind_from_link(
             code=link.code,
             external_id=link.external_id,
         )
-        elsewhere = None
+        connected = _CONNECTED
         if row.member_id is not None:
-            elsewhere = await binding.channel_for(db, tenant_id=tenant_id, member_id=row.member_id)
+            from oc8.channels.registry import channels_for_tenant, label_of
+
+            receiving = await binding.channel_for(
+                db,
+                tenant_id=tenant_id,
+                member_id=row.member_id,
+                reaches=reaches(await channels_for_tenant(db, tenant_id=tenant_id)),
+            )
+            if receiving is not None and receiving.id != row.id:
+                connected = _CONNECTED_ELSEWHERE.format(channel=label_of(receiving.channel))
         await db.commit()
-        await tell_sender(
-            impl,
-            link.external_id,
-            _CONNECTED if elsewhere is None or elsewhere.id == row.id else _CONNECTED_NOT_CHOSEN,
-        )
+        await tell_sender(impl, link.external_id, connected)
         return False
     except BindingError:
         await db.rollback()
