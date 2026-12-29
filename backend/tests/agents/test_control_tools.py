@@ -961,6 +961,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
     from oc8.authz.permissions import OPERATOR, ORG_ADMIN
 
     tenant = uuid.uuid4()
+    now = dt.datetime.now(dt.UTC)
     async with app_session(tenant) as db:
         lead, task, stranger = await _lead_and_stranger(db, tenant, is_tenant_assistant=True)
         member = await _human_behind(db, tenant, task)
@@ -971,7 +972,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
             source="chat",
             state="running",
             context={"operator_role": OPERATOR, "for_member": str(member.id)},
-            created_at=dt.datetime(2026, 1, 1, 10, 0, tzinfo=dt.UTC),
+            created_at=now - dt.timedelta(minutes=5),
         )
         newer = m.AgentRun(
             tenant_id=tenant,
@@ -980,7 +981,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
             source="chat",
             state="queued",
             context={"operator_role": ORG_ADMIN, "for_member": str(member.id)},
-            created_at=dt.datetime(2026, 1, 1, 10, 5, tzinfo=dt.UTC),
+            created_at=now,
         )
         db.add_all([in_flight, newer])
         await db.flush()

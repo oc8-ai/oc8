@@ -161,6 +161,7 @@ async def test_carried_over_turn_sets_transcript_until(
             ),
             text="and also this",
             anchor_id=u1.id,
+            from_messenger=False,
         )
         await _commit(db, tenant)
         run = await db.get(m.AgentRun, run_id)
