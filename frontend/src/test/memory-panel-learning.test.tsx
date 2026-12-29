@@ -286,3 +286,48 @@ describe("LearningSetting (organisation)", () => {
     expect(toggle).toBeDisabled();
   });
 });
+
+describe("a note from a blocked system", () => {
+  it("says why its text is hidden, and leaves only throwing it away", () => {
+    const kept = {
+      title: "",
+      content: "",
+      createdAt: "2026-12-10T10:00:00Z",
+      hidden: "blocked",
+      kind: "always" as const,
+      onlyWhenNeeded: true,
+    };
+    const spies = { edit: vi.fn(), del: vi.fn(), reject: vi.fn() };
+    render(
+      <MemoryPanel
+        bare
+        records={[
+          { ...kept, id: "live" },
+          { ...kept, id: "present", onlyWhenNeeded: false },
+          { ...kept, id: "proposed", status: "pending" },
+          { ...kept, id: "old", archived: true },
+        ]}
+        isLoading={false}
+        mayManage
+        onDelete={spies.del}
+        renderEditor={spies.edit}
+        onRestore={vi.fn()}
+        onAccept={vi.fn()}
+        onReject={spies.reject}
+        busyId={null}
+        emptyLabel=""
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Archiviert/ }));
+    expect(screen.getAllByText(/^Ausgeblendet: .* gesperrt/)).toHaveLength(4);
+    // Oscar reads it neither always nor when it is needed.
+    expect(screen.queryByText(/Immer dabei|gebraucht wird/)).toBeNull();
+    for (const name of ["Bearbeiten", "Übernehmen", "Wiederherstellen"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    screen.getAllByRole("button", { name: "Löschen" }).forEach((b) => fireEvent.click(b));
+    expect(spies.del.mock.calls).toEqual([["live"], ["present"], ["old"]]);
+    fireEvent.click(screen.getByRole("button", { name: "Verwerfen" }));
+    expect(spies.reject).toHaveBeenCalledWith("proposed");
+  });
+});

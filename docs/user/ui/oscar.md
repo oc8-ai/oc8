@@ -107,6 +107,20 @@ searches subjects, people and times, never the text, only when you ask, and only
 for you. See
 [Your own appointments and mails](../company-overview.md#your-own-appointments-and-mails).
 
+## Your earlier conversations
+
+Ask Oscar what the two of you talked about before: "What did we agree on for the
+trade fair?", "What did I ask you last week?" He searches your own
+conversations with him, on the web and from messengers, and names the date and a
+link. "Last week" is meant in your time zone.
+
+- Only you can have your conversations searched, and only while you are talking to
+  Oscar. Nobody else can, administrators included.
+- Temporary and deleted chats, versions you switched away from and chats with other
+  agents are not searched.
+- What you may no longer see is left out. Restricted content stays restricted when
+  Oscar reads it again, and is only given to local models.
+
 ## Long chats
 
 A long conversation does not run out of room. When a chat grows past what the
@@ -354,6 +368,51 @@ your chats only.
   on by an administrator and stays on. A skill that uses a system works where
   you may use that system; it gives you no access you do not have. A skill you
   chose follows its latest published version.
+
+## What Oscar remembers about you
+
+The **Notes** tab in Oscar's side panel holds what he keeps about you: what you
+told him to remember, what he noted, and what he learned from your feedback. Only
+you see it, no administrator does. You can write, change and delete notes there.
+
+- **Always present:** Oscar has the note in full in every conversation. That is for
+  your role, preferences and standing rules. At most 20 notes and 2,000 characters
+  together; one more is refused, and none is dropped for it.
+- **All others:** Oscar sees their titles (the 50 last used) and looks up the rest
+  when he needs it. Without a title of its own, a note goes by its first line.
+- **From protected knowledge:** what he noted after reading confidential or restricted
+  knowledge, or data of a connected system that not everybody may see, is in no
+  conversation by itself, not even its title or when it is set to always present. Oscar
+  only knows how many such notes there are, and reads one when a question fits it. The
+  page says so at the note. The same goes for an old note where nobody can tell any more
+  what it came from. When Oscar misses one, ask him to look in his notes.
+- **From a blocked system:** while your administrators block a system for personal
+  logins, a note Oscar made from your own login there is hidden. Neither you nor Oscar
+  sees its title or text, and it takes no room among the notes that are always present.
+  You can delete it. It is back when the block ends.
+- **Valid until:** after that day, in your organisation's timezone, Oscar is no longer
+  given the note. You still see it, marked as expired, and can set a new day.
+- **Similar notes** are shown before anything is saved, to you and to Oscar. A note
+  that is replaced goes to **Archived**, where you can restore it. When you press
+  **Replace**, the new note has the title, the last day and the setting the form shows,
+  not those of the old one.
+- **What you wrote or changed yourself** Oscar replaces only with wording he showed
+  you before, after you answered. He quotes the old note and the new one whole; if he
+  did not, he has to show them once more.
+- **While Oscar is changing a note** you cannot change it. The page says so; try again
+  when he has answered.
+- **Passwords and keys** are refused in every note.
+- Health, religion, politics and private finances he is told to note only when you ask
+  him to. That is an instruction to him, not a filter.
+
+He writes none in a [temporary chat](#temporary-chat) or when he follows something up
+on his own. An answer for which he read a note from protected knowledge counts as
+protected too: a messenger that is not cleared for it gets a hint instead of the
+answer. The same goes for an answer for which he read a department's goal, a dashboard's
+title or an agent's rule that he once proposed in a chat with protected knowledge. If you
+edit such a goal, that stays so until nothing of his wording is left. For
+those from before version 0.92.0 nobody can tell, so they count as protected if your
+organisation has knowledge that is marked confidential or restricted.
 
 ## Your customers, orders and tickets
 

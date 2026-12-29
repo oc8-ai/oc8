@@ -19,6 +19,7 @@ from oc8.connections.access import (
     trigger_fingerprint,
 )
 from oc8.connections.revoke import purge_member_connections
+from oc8.data_rights.decide import LoginGone
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row, enable_plugin_row, member, oauth_row
 from tests.data_rights.rights import release_agent
@@ -195,6 +196,13 @@ async def test_a_departments_app_only_setup_keeps_working(app_session: AppSessio
     agent, _anna, conn, run = await _setup(
         app_session, cfg={**MS_CFG, "oauth_connection_id": str(uuid.uuid4())}, department=True
     )
+    # A login that is gone may have been anybody's: it is not taken for the organisation's.
+    with pytest.raises(LoginGone):
+        await _access(app_session, agent, conn, run)
+    its = await oauth_row(app_session, agent.tenant_id, owner=None, grant_type="client_credentials")
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get_one(m.McpConnection, conn)
+        row.config = {**row.config, "oauth_connection_id": str(its)}
     access = await _access(app_session, agent, conn, run)
     assert access.kind == "legacy"
 

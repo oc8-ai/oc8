@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
@@ -25,6 +25,12 @@ from oc8.auth.two_factor_policy import (
     requires_member,
 )
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
+from oc8.connections.blocked import (
+    BLOCKED_SYSTEMS_SETTING,
+    blocked_systems,
+    set_blocked_systems,
+    unknown_systems,
+)
 from oc8.copilot.followups import max_active_followups
 from oc8.copilot.member_skills import (
     personal_choice,
@@ -44,6 +50,7 @@ from oc8.mail.send import active_smtp_credential
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import CopilotPersonalSkillOwnerDTO
 from oc8.secrets.keyprovider import SecretStoreUnavailable
+from oc8.tenants.settings import change_settings, locked_organization
 from oc8.triggers.zones import valid_timezone
 
 router = APIRouter()
@@ -66,6 +73,11 @@ class CopilotSettings(CamelModel):
     #: Copilot: the ones released one by one ("released"), or every one
     #: ("all"). Omitted on a write, it stays as it is.
     personal_skill_choice: Literal["released", "all"] | None = None
+    #: The systems, by tool key, that nobody may use through a login of their own, and Oscar
+    #: not at all (`connections.blocked`). Omitted on a write, they stay as they are.
+    blocked_systems: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=200
+    )
 
 
 class CopilotSkillDTO(CamelModel):
@@ -213,10 +225,11 @@ async def put_organization_settings(
             )
             if not any(str(c.id) == body.active_smtp_credential_id for c in smtp_credentials):
                 raise HTTPException(status_code=404, detail="smtp_server credential not found")
-        organization.settings = {
-            **organization.settings,
-            "active_smtp_credential_id": body.active_smtp_credential_id,
-        }
+        await change_settings(
+            db,
+            principal.tenant_id,
+            {"active_smtp_credential_id": body.active_smtp_credential_id},
+        )
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -276,14 +289,11 @@ async def get_learning_setting(db: DbSession, principal: CurrentPrincipal) -> Le
 async def put_learning_setting(
     body: LearningSetting, db: DbSession, principal: CurrentPrincipal
 ) -> LearningSetting:
-    organization = await db.get(m.Organization, principal.tenant_id)
+    organization = await locked_organization(db, principal.tenant_id)
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
     before = (organization.settings or {}).get(LEARNING_TENANT_SETTING, True) is not False
-    organization.settings = {
-        **(organization.settings or {}),
-        LEARNING_TENANT_SETTING: body.enabled,
-    }
+    await change_settings(db, principal.tenant_id, {LEARNING_TENANT_SETTING: body.enabled})
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -312,6 +322,7 @@ async def get_copilot_settings(db: DbSession, principal: CurrentPrincipal) -> Co
     return CopilotSettings(
         max_active_followups=await max_active_followups(db, tenant_id=principal.tenant_id),
         personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
+        blocked_systems=sorted(await blocked_systems(db, principal.tenant_id)),
     )
 
 
@@ -323,17 +334,31 @@ async def get_copilot_settings(db: DbSession, principal: CurrentPrincipal) -> Co
 async def put_copilot_settings(
     body: CopilotSettings, db: DbSession, principal: CurrentPrincipal
 ) -> CopilotSettings:
-    organization = await db.get(m.Organization, principal.tenant_id)
+    # Before the block list is read: it is compared, and goes on record.
+    organization = await locked_organization(db, principal.tenant_id)
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
-    organization.settings = {
-        **organization.settings,
-        "copilot_max_active_followups": body.max_active_followups,
-    }
+    if unknown := await unknown_systems(db, principal.tenant_id, body.blocked_systems or []):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"no such system: {', '.join(unknown)}"
+        )
+    await change_settings(
+        db, principal.tenant_id, {"copilot_max_active_followups": body.max_active_followups}
+    )
     if body.personal_skill_choice is not None:
         await set_personal_choice(
             db, tenant_id=principal.tenant_id, choice=body.personal_skill_choice
         )
+    changed: dict[str, Any] = {}
+    if body.blocked_systems is not None:
+        before = sorted(await blocked_systems(db, principal.tenant_id))
+        await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=body.blocked_systems)
+        after = sorted(await blocked_systems(db, principal.tenant_id))
+        if after != before:
+            changed = {
+                "before": {BLOCKED_SYSTEMS_SETTING: before},
+                "after": {BLOCKED_SYSTEMS_SETTING: after},
+            }
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -341,13 +366,14 @@ async def put_copilot_settings(
         actor_id=None,
         category="admin",
         action="organization.settings.updated",
-        resource={"organization_id": str(organization.id), "by": principal.subject},
+        resource={"organization_id": str(organization.id), "by": principal.subject, **changed},
         principal=principal,
     )
     await db.commit()
     return CopilotSettings(
         max_active_followups=body.max_active_followups,
         personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
+        blocked_systems=sorted(await blocked_systems(db, principal.tenant_id)),
     )
 
 
@@ -573,8 +599,9 @@ async def put_two_factor_settings(
                 "Set up one of the allowed methods first.",
             )
 
+    await locked_organization(db, principal.tenant_id)
     old = policy_for(organization)
-    organization.settings = {**organization.settings, SETTINGS_KEY: new.as_settings()}
+    await change_settings(db, principal.tenant_id, {SETTINGS_KEY: new.as_settings()})
     await append_event(
         db,
         tenant_id=principal.tenant_id,

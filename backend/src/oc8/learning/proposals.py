@@ -12,7 +12,9 @@ that member only); the callers decide who may, this module what happens.
   (`EDITED_BY_KEY`/`EDITED_AT_KEY`), and no later lesson supersedes it
   (`reconcile.person_edited`). An agent's own note becomes `manual`. The new
   text is re-embedded; a local-only note only on a local model, and without
-  an embedder there is no embedding (never the old text's).
+  an embedder there is no embedding (never the old text's). One a person wrote
+  by hand is not marked edited: nothing in it was ever an agent's. A note of
+  Oscar's takes no credential, and may have a title.
 * **Restore** (`restore_record`) -- only an archived record. Lessons change
   copy-on-write (`metadata.previous_record_id` links new -> old), so the
   record belongs to a chain: walked back to its root and forward through
@@ -35,9 +37,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.learning.reconcile import EDITED_BY_KEY
+from oc8.learning.reconcile import EDITED_BY_KEY, person_edited
 from oc8.learning.reflect import LESSON_MAX_CHARS
-from oc8.memory.router import LOCAL_ONLY_KEY, embed_query
+from oc8.memory.router import (
+    LOCAL_ONLY_KEY,
+    checked_title,
+    embed_query,
+    embedded_text,
+    refuse_secrets,
+)
 
 #: When a person last edited a record (beside `EDITED_BY_KEY`).
 EDITED_AT_KEY: Final = "edited_at"
@@ -66,26 +74,37 @@ async def edit_record(
     record: m.MemoryRecord,
     content: str,
     member_id: uuid.UUID,
+    title: str | None = None,
 ) -> m.MemoryRecord:
-    """A person rewords `record` (see the module docstring)."""
+    """A person rewords `record` (see the module docstring). `title`: a member's note with
+    Oscar has it from now on, None for its first line."""
     if record.status == "rejected":
         raise ProposalConflict("a rejected record is kept for the audit and not edited")
     if record.origin == "learned" and len(_one_line(content)) > LESSON_MAX_CHARS:
         raise LessonTooLong(f"a lesson is at most {LESSON_MAX_CHARS} characters")
+    if agent.is_tenant_assistant:
+        title = checked_title(title, content)
+        refuse_secrets(content, title)
+        record.title = title
     local_only = bool((record.record_metadata or {}).get(LOCAL_ONLY_KEY))
     record.embedding = await embed_query(
         db,
         agent=agent,
         tenant_id=agent.tenant_id,
-        text=content,
+        text=embedded_text(content, record.title),
         model_locality="local" if local_only else None,
     )
+    by_hand = record.origin == "manual" and record.source_run_id is None
+    if not by_hand or person_edited(record):
+        record.record_metadata = {
+            **(record.record_metadata or {}),
+            EDITED_BY_KEY: str(member_id),
+        }
     record.content = content
     if record.origin == "agent":
         record.origin = "manual"
     record.record_metadata = {
         **(record.record_metadata or {}),
-        EDITED_BY_KEY: str(member_id),
         EDITED_AT_KEY: dt.datetime.now(dt.UTC).isoformat(),
     }
     await db.flush()

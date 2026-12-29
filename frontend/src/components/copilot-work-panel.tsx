@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { CopilotNoteForm } from "@/components/copilot-note-form";
 import { CopilotSkillsTab } from "@/components/copilot-skills-tab";
 import type { WorkPanelTab } from "@/components/copilot-work-rail";
 import { MemoryPanel } from "@/components/memory-panel";
@@ -29,7 +30,6 @@ import {
   useCopilotProfile,
   useCopilotNoteAction,
   useDeleteCopilotNote,
-  useUpdateCopilotNote,
   useEndFollowup,
   useFollowups,
   useResponsibilities,
@@ -38,6 +38,7 @@ import {
   type ResponsibilityDTO,
 } from "@/lib/hooks-copilot";
 import { useLang, useT } from "@/lib/i18n";
+import { noteErrorText } from "@/lib/note-error";
 
 const ACTIVE_RUN_STATES = new Set([
   "queued",
@@ -320,19 +321,26 @@ function NotesTab() {
   const t = useT();
   const { data: notes, isLoading } = useCopilotNotes();
   const del = useDeleteCopilotNote();
-  const update = useUpdateCopilotNote();
   const restore = useCopilotNoteAction("restore");
   const accept = useCopilotNoteAction("accept");
   const reject = useCopilotNoteAction("reject");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   /** One note's action; its buttons wait until it is done. */
   function run(
-    action: { mutate: (id: string, options: { onSettled: () => void }) => void },
+    action: {
+      mutate: (
+        id: string,
+        options: { onSettled: () => void; onError: (error: Error) => void },
+      ) => void;
+    },
     id: string,
   ) {
     setBusyId(id);
-    action.mutate(id, { onSettled: () => setBusyId(null) });
+    setError(null);
+    action.mutate(id, { onSettled: () => setBusyId(null), onError: setError });
   }
 
   return (
@@ -343,13 +351,30 @@ function NotesTab() {
           "Notizen, die Oscar über dich führt, und was er aus deinem Feedback gelernt hat. Nur du siehst sie.",
         )}
       </p>
+      {writing ? (
+        <div className="rounded-md border border-border/60 p-3">
+          <CopilotNoteForm onDone={() => setWriting(false)} />
+        </div>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setWriting(true)}>
+          {t("Write a note", "Notiz schreiben")}
+        </Button>
+      )}
+      {error != null && (
+        <p role="alert" className="text-xs text-[color:var(--status-error)]">
+          {noteErrorText(t, error)}
+        </p>
+      )}
       <MemoryPanel
         bare
         records={notes}
         isLoading={isLoading}
         mayManage
         onDelete={(id) => run(del, id)}
-        onEdit={(id, content) => update.mutateAsync({ id, content })}
+        renderEditor={(id, close) => {
+          const note = notes?.find((one) => one.id === id);
+          return note && <CopilotNoteForm note={note} onDone={close} />;
+        }}
         onRestore={(id) => run(restore, id)}
         onAccept={(id) => run(accept, id)}
         onReject={(id) => run(reject, id)}

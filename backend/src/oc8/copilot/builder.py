@@ -877,6 +877,7 @@ async def create_builder_proposal(
         created_by=member.subject,
         kind=BUILDER_KIND,
         session_id=session_id,
+        run_id=run_id,
         expires_at=now + PROPOSAL_LIFETIME,
         status="draft",
         # Each rule's ⏳ / ✅ / ⚠️ and its "Verstanden als …", and each own

@@ -1,0 +1,158 @@
+"""The systems an administrator blocked for people's own logins.
+
+A blocked system is used through no person's own login: not by Oscar, not by an agent, and
+nothing of theirs is read from it. Oscar gets no login of the organisation for it either. An
+agent goes on with a login of the organisation. What was read before stays stored and is not
+shown while the block lasts.
+
+A system is named by its tool key, as everywhere in `connections`. Read as stored now, before
+every use: a block bites on the next call."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Collection, Mapping
+from typing import Any, Final
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from oc8 import models as m
+from oc8.db.lists import one_of
+from oc8.tenants.settings import change_settings
+
+#: In `organization.settings`: a list of tool keys.
+BLOCKED_SYSTEMS_SETTING: Final = "blocked_systems"
+
+
+async def blocked_systems(db: AsyncSession, tenant_id: uuid.UUID) -> frozenset[str]:
+    """The tool keys of the blocked systems."""
+    settings = await db.scalar(
+        select(m.Organization.settings).where(m.Organization.id == tenant_id)
+    )
+    return _named(settings)
+
+
+async def blocked_for_member(db: AsyncSession, member_id: uuid.UUID) -> frozenset[str]:
+    """`blocked_systems` of the member's organisation."""
+    settings = await db.scalar(
+        select(m.Organization.settings)
+        .join(m.OrgMember, m.OrgMember.tenant_id == m.Organization.id)
+        .where(m.OrgMember.id == member_id)
+    )
+    return _named(settings)
+
+
+def _named(settings: Any) -> frozenset[str]:
+    listed = settings.get(BLOCKED_SYSTEMS_SETTING) if isinstance(settings, dict) else None
+    return frozenset(filter(None, map(str, listed))) if isinstance(listed, list) else frozenset()
+
+
+async def is_blocked(db: AsyncSession, conn: m.McpConnection) -> bool:
+    """Whether the connection leads to a blocked system: by its own name, or by the one its
+    capa gave it, as a connection may have been renamed."""
+    config = conn.config if isinstance(conn.config, dict) else {}
+    capa, key = str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
+    names = {conn.name, *(await _names_by_capa(db, {capa: {key}} if capa else {})).values()}
+    return not names.isdisjoint(await blocked_systems(db, conn.tenant_id))
+
+
+async def blocked_among(
+    db: AsyncSession, tenant_id: uuid.UUID, systems: Collection[str]
+) -> frozenset[str]:
+    """Those of `systems`, by the key that marks what was read there
+    (`data_rights.touched.system_key`), that are blocked. The one place that says which tool
+    key such a key belongs to. Also of a system whose connection or capa is gone by now."""
+    from oc8.data_rights.releases import system_of
+
+    # Without the part that changes with the address of a server added by hand.
+    places = {
+        system: system.partition("#")[0] for system in systems if not system.startswith("oc8/")
+    }
+    if not places or not (blocked := await blocked_systems(db, tenant_id)):
+        return frozenset()
+    row = m.McpConnection
+    named = await db.scalars(
+        select(row).where(row.tenant_id == tenant_id, one_of(row.name, blocked))
+    )
+    closed = {"/".join(system_of(conn)) for conn in named}
+    keys: dict[str, set[str]] = {}
+    for place in {*places.values()} - closed:
+        capa, _, key = place.partition("/")
+        if capa:
+            keys.setdefault(capa, set()).add(key)
+    for (capa, key), name in (await _names_by_capa(db, keys)).items():
+        if name in blocked:
+            closed.add(f"{capa}/{key}")
+    return frozenset(system for system, place in places.items() if place in closed)
+
+
+async def _names_by_capa(
+    db: AsyncSession, keys: Mapping[str, Collection[str]]
+) -> dict[tuple[str, str], str]:
+    """By capa and connection key the tool key the capa declares: from the disk, else from
+    what the organisation installed."""
+    from oc8.capas.discovery import find_plugin
+
+    manifests: dict[str, Any] = {}
+    for capa in keys:
+        found = find_plugin(capa)
+        if found is not None and found.manifest is not None:
+            manifests[capa] = found.manifest
+    if lost := keys.keys() - manifests.keys():
+        installed = await db.execute(
+            select(m.Capa.name, m.CapaVersion.manifest)
+            .join(m.CapaVersion, m.Capa.current_version_id == m.CapaVersion.id)
+            .where(one_of(m.Capa.name, lost))
+        )
+        manifests |= dict(installed.tuples().all())
+    return {
+        (capa, key): name
+        for capa, manifest in manifests.items()
+        for key in keys[capa]
+        if (name := _declared(manifest, key)) is not None
+    }
+
+
+def _declared(manifest: Any, key: str) -> str | None:
+    from oc8.capas.manifest import ManifestError, parse_manifest
+
+    try:
+        pack = parse_manifest(manifest).tool_pack
+    except ManifestError:
+        return None
+    return next((conn.name for conn in pack.connections if conn.key == key), None) if pack else None
+
+
+async def unknown_systems(
+    db: AsyncSession, tenant_id: uuid.UUID, tool_keys: Collection[str]
+) -> list[str]:
+    """Those that name no system of the organisation and are not blocked already: nothing
+    would be blocked by them, and whoever wrote one would think it was."""
+    from oc8.connections.integrations import installed_integrations
+
+    row = m.McpConnection
+    known = {one.integration.tool_key for one in await installed_integrations(db)}
+    known |= set(await db.scalars(select(row.name).where(row.tenant_id == tenant_id)))
+    known |= await blocked_systems(db, tenant_id)
+    return sorted({key.strip() for key in tool_keys} - known - {""})
+
+
+async def set_blocked_systems(
+    db: AsyncSession, *, tenant_id: uuid.UUID, tool_keys: Collection[str]
+) -> None:
+    """These and no others. The caller records who did it."""
+    kept = sorted({key.strip() for key in tool_keys} - {""})
+    if await change_settings(db, tenant_id, {BLOCKED_SYSTEMS_SETTING: kept}) is None:
+        raise LookupError("organization not found")
+
+
+__all__ = [
+    "BLOCKED_SYSTEMS_SETTING",
+    "blocked_among",
+    "blocked_for_member",
+    "blocked_systems",
+    "is_blocked",
+    "set_blocked_systems",
+    "unknown_systems",
+]

@@ -3123,6 +3123,23 @@ class CopilotNoteDTO(CamelModel):
     origin: str = "agent"
     #: Retired: recalled by no run, restorable (`POST .../restore`).
     archived: bool = False
+    #: "always": Oscar has it in full in every conversation; "lookup": its title.
+    kind: str = "lookup"
+    #: The first line of a note without a title of its own.
+    title: str = ""
+    #: From then on Oscar is no longer given it, and the last day before it where the
+    #: organisation is.
+    expires_at: datetime | None = None
+    last_day: str | None = None
+    #: Written or reworded by the member: Oscar replaces it only when they agree.
+    written_by_me: bool = False
+    #: From protected knowledge: no conversation starts with it, whatever `kind` says;
+    #: Oscar reads it when a question fits it.
+    only_when_needed: bool = False
+    #: Why its text is kept back (`title` and `content` are empty then). "blocked": it is
+    #: from a system an administrator has blocked for people's own logins since. It can
+    #: still be deleted.
+    hidden: str | None = None
 
 
 class RunInputDTO(CamelModel):

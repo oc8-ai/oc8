@@ -1496,6 +1496,7 @@ async def create_solution_proposal(
             created_by=member.subject,
             kind=SOLUTION_KIND,
             session_id=session_id,
+            run_id=run_id,
             expires_at=now + PROPOSAL_LIFETIME,
             status="draft",
             result=result,

@@ -19,7 +19,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, exists, func, not_, select
+from sqlalchemy import ColumnElement, Select, exists, func, literal, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -62,7 +62,10 @@ async def documents_without_complete_access(
 def passage_labelled(classification: str) -> ColumnElement[bool]:
     """Whether the organisation has, or had, a passage with this label of its own: a
     condition that tells nothing else of any passage."""
-    return exists().where(m.KbChunk.classification == classification)
+    # Written into the statement: planned for any label, it could not use the partial index
+    # (`ix_kb_chunk_tenant_labelled`).
+    label = literal(classification, literal_execute=True)
+    return exists().where(m.KbChunk.classification == label)
 
 
 async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]]:

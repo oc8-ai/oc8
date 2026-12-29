@@ -733,15 +733,18 @@ async def _automatic_mode(
     chat_channel: str | None,
     acting: tuple[str | None, bool],
 ) -> ChatMode | None:
-    """ACT while this Copilot web chat holds a direct-access grant (§6).
+    """ACT while this Copilot web chat holds a direct-access grant (§6), of a system no
+    administrator blocked. The person's own logins do not switch it on.
     Only ever applied when no mode was chosen: a chosen one narrows."""
+    from oc8.connections.blocked import blocked_systems
     from oc8.connections.direct_access import active_grants
 
     if acting[0] is None:  # nobody to act for (someone else's words): no ACT
         return None
     if role != "user" or chat_channel is not None or not await _is_assistant(db, session):
         return None
-    return ACT if await active_grants(db, session_id=session.id) else None
+    allowed = {row.tool_key for row in await active_grants(db, session_id=session.id)}
+    return ACT if allowed - await blocked_systems(db, session.tenant_id) else None
 
 
 async def _acting_person(

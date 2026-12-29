@@ -643,7 +643,7 @@ RULES: Final[Mapping[str, Rule]] = {
         extra=_watch,
         within=("written_by_run_id",),
     ),
-    "copilot_proposal": Rule(extra=_all_rows, within=("session_id",)),
+    "copilot_proposal": Rule(extra=_all_rows, within=("session_id", "run_id")),
     "copilot_operation": Rule(omit={"proposal_id": "copilot_proposal"}, extra=_all_rows),
     # A test case made from a chat message quotes it.
     "agent_test_case": Rule(omit={"agent_id": OSCAR, "source_message_id": "chat_message"}),

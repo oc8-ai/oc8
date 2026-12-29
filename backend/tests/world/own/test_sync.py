@@ -9,6 +9,7 @@ import logging
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from oc8.capas import contributions
 from oc8.capas.contributions import PluginContributions
 from oc8.capas.discovery import find_plugin
 from oc8.capas.loader import load_plugin
+from oc8.config import get_settings
 from oc8.connections.revoke import revoke_oauth_connection
 from oc8.credentials.service import create_credential, update_credential
 from oc8.db.session import bind_member
@@ -42,6 +44,7 @@ from oc8.world.own.gone import login_edited
 from oc8.world.sync import run_world_sync
 from tests.capas.registry import as_it_was
 from tests.connections.helpers import enable_plugin_row
+from tests.world.chart import ship
 from tests.world.own.feed import MAX, Feed, mail
 from tests.world.own.rows import NOW, login, source
 from tests.world.source import MARKER, Bridge, Company, records
@@ -859,6 +862,51 @@ async def test_a_capa_switched_off_is_not_asked(own: Own) -> None:
         installed.one().status = "installed"
     assert (await own.once()).problem == "not_enabled"
     assert own.feed.began == [] and not await own.notices()
+
+
+async def test_a_blocked_system_is_not_asked_and_goes_on_once_it_is_open(
+    own: Own, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another capa that is open has a feed of the same name: that shows nothing of this one."""
+    from oc8.capas.discovery import find_plugin
+    from oc8.connections.blocked import set_blocked_systems
+
+    ship(tmp_path, "desk")
+    paths = [*get_settings().capas_path_list, str(tmp_path)]
+    monkeypatch.setenv("OC8_CAPAS_PATH", ",".join(paths))
+    get_settings.cache_clear()
+    made = find_plugin("desk_mcp")
+    assert made is not None and load_plugin(made)
+    another = PluginContributions("desk_mcp")
+    another.add_own_feed("mail", own.feed, credential_type="desk_login")
+    contributions.record(another)
+    await enable_plugin_row(own.acme.app_session, own.acme.tenant, "desk_mcp")
+    found = find_plugin(CAPA)
+    integration = sources._integration(found.manifest) if found is not None else None
+    assert integration is not None
+    system = integration.tool_key
+    async with own.acme.app_session(own.acme.tenant) as db:
+        slug = f"t{own.acme.tenant.hex[:8]}"
+        db.add(
+            m.Organization(id=own.acme.tenant, slug=slug, name="A", tier="standard", region="eu")
+        )
+
+    async def blocked(*keys: str) -> bool:
+        async with own.acme.app_session(own.acme.tenant) as db:
+            await set_blocked_systems(db, tenant_id=own.acme.tenant, tool_keys=keys)
+            return await sources.has_any(db, tenant_id=own.acme.tenant, member_id=own.anna)
+
+    own.feed.put(mail("m1"))
+    await own.once()
+    assert await blocked("desk")
+    assert not await blocked(system)
+    own.feed.put(mail("m2"))
+    assert (await own.once()).problem == "not_enabled"
+    assert len(own.feed.began) == 1 and set(await own.entries()) == {"m1"}
+    assert not await own.notices()
+    assert await blocked()
+    await own.quiet()
+    assert set(await own.entries()) == {"m1", "m2"}
 
 
 async def test_a_capa_switched_off_for_days_pauses_nothing(own: Own) -> None:

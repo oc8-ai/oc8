@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.approvals import raise_approval
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.tenants.settings import change_settings
 
 #: What a new agent starts as -- hired, installed from a template or created
 #: by the Copilot: ready for work. Not "stopped", which reads as paused, and
@@ -49,13 +50,8 @@ async def hire_is_gated(
 async def set_require_hire_approval(
     db: AsyncSession, *, tenant_id: uuid.UUID, enabled: bool
 ) -> None:
-    """Flip the tenant flag. Reassigns settings (never in-place) so SQLAlchemy
-    tracks the JSONB change. No-op if the org row is missing."""
-    org = await db.get(m.Organization, tenant_id)
-    if org is None:
-        return
-    org.settings = {**org.settings, "require_hire_approval": enabled}
-    await db.flush()
+    """Flip the tenant flag. No-op if the org row is missing."""
+    await change_settings(db, tenant_id, {"require_hire_approval": enabled})
 
 
 async def create_hire_request(db: AsyncSession, *, agent: m.Agent) -> m.ApprovalRequest:

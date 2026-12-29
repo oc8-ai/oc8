@@ -76,6 +76,7 @@ from oc8.memory.router import (
     embed_query,
     learned_lessons_for,
     learned_section,
+    own_notes,
     retrieve_context,
 )
 from oc8.metering.usage import usage_member_id
@@ -811,6 +812,7 @@ async def build_run_preamble(
         (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
     )
     asker = await resolve_asker(db, run) if run is not None else UNIDENTIFIED
+    held_before = dict(run.context or {}) if run is not None else {}
     lessons = (
         await learned_lessons_for(
             db,
@@ -828,6 +830,22 @@ async def build_run_preamble(
     )
     if lessons:
         _per_turn(learned_section(lessons))
+    shown_ids = [r.id for r in lessons]
+    if copilot_member is not None and authorize_memory_read(frame, memory_narrowing, "agent"):
+        notes_text, whole_ids = await own_notes(
+            db,
+            agent=agent,
+            member_id=copilot_member,
+            model_locality=model_locality,
+            exclude_ids=shown_ids,
+            query_embedding=query_embedding,
+            asker=asker,
+            run=run,
+            held=held_before,
+        )
+        if notes_text:
+            _per_turn(notes_text)
+        shown_ids += whole_ids
     memory_ctx = await retrieve_context(
         db,
         agent=agent,
@@ -838,9 +856,10 @@ async def build_run_preamble(
         narrowing=(pinned["narrowing"] or {}) if pinned is not None else None,
         member_id=copilot_member,
         query_embedding=query_embedding,
-        exclude_ids=[r.id for r in lessons],
+        exclude_ids=shown_ids,
         asker=asker,
         run=run,
+        own_notes_shown=True,
     )
     if memory_ctx:
         _per_turn(memory_ctx)

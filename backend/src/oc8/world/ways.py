@@ -808,6 +808,8 @@ class _Caller:
     rules: GuardrailContext | None = None
     #: Of a person, also through Oscar: their departments that may use the system.
     departments: Sequence[tuple[uuid.UUID, ToolPolicy]] = ()
+    #: What the person's own login may be used for, if they have one.
+    own: ToolPolicy | None = None
     member_id: uuid.UUID | None = None
     narrowing: Mapping[str, Any] = field(default_factory=dict)
     threshold: float | None = None
@@ -942,11 +944,17 @@ async def _asking(
         return None
     if caller.agent is not None and caller.agent.is_tenant_assistant:
         # Of this conversation: that the person may use the system is not enough.
-        if grant is None or grant.member_id != sight.member_id or conn.name not in grant.granted:
+        if grant is None or grant.member_id != sight.member_id or not grant.reaches(conn.name):
             return None
     login = await _login(db, sight, asker, own_login, caller, integration, source)
     if login is None:
         return None
+    if login.owner_member_id is None and caller.own is not None:
+        # The organisation's: what the person may do with their own says nothing of it. For
+        # Oscar it takes an access the person allowed.
+        if caller.agent is not None and (grant is None or conn.name not in grant.granted):
+            return None
+        caller = replace(caller, own=None)
     asking = _Asking(db, asker, source, declared, world, caller, login)
     open_to_it = sight.kinds.get(source.id, frozenset())
     if login.owner_member_id is not None:
@@ -977,11 +985,15 @@ async def _callers(
     """Who would make a call through each system, or that of `name`. A system is missing
     where a call through it would not get as far as its rules."""
     from oc8.agents.versioning import resolve_version
+    from oc8.authz.pdp import ToolPolicy
+    from oc8.connections.blocked import blocked_systems
     from oc8.connections.usable import (
         agent_connections,
         direct_connection,
         member_departments_for,
         member_usable_tool_keys,
+        own_connection,
+        own_login_keys,
     )
     from oc8.guardrails.runtime import load_guardrail_context, threshold_of
 
@@ -995,19 +1007,33 @@ async def _callers(
             return []
         payload = await resolve_version(db, run, agent)
     if agent is None or agent.is_tenant_assistant:
-        # What Oscar may do for a person who is there is what they may do themselves.
+        # What Oscar may do for a person who is there is what they may do themselves, and
+        # what their own login to a system opens to him without a department.
         if sight.member_id is None or not own_login:
             return []
         callers = []
-        for key in [name] if name else await member_usable_tool_keys(db, member_id=sight.member_id):
+        of_their_own: list[str] = []
+        blocked: frozenset[str] = frozenset()
+        if agent is not None:
+            of_their_own = await own_login_keys(db, member_id=sight.member_id)
+            blocked = await blocked_systems(db, sight.tenant_id)
+        keys = [name] if name else await member_usable_tool_keys(db, member_id=sight.member_id)
+        for key in keys if name else [*keys, *(one for one in of_their_own if one not in keys)]:
+            if key in blocked:
+                continue
+            is_own = key in of_their_own
             departments = await member_departments_for(db, member_id=sight.member_id, tool_key=key)
-            conn = await direct_connection(
-                db,
-                tenant_id=sight.tenant_id,
-                tool_key=key,
-                departments=departments,
-                right="read",
-                store=False,
+            conn = (
+                await own_connection(db, tenant_id=sight.tenant_id, tool_key=key, store=False)
+                if is_own
+                else await direct_connection(
+                    db,
+                    tenant_id=sight.tenant_id,
+                    tool_key=key,
+                    departments=departments,
+                    right="read",
+                    store=False,
+                )
             )
             if conn is not None:
                 caller = _Caller(
@@ -1015,6 +1041,7 @@ async def _callers(
                     agent,
                     departments=departments,
                     member_id=sight.member_id,
+                    own=ToolPolicy(enabled=True, read=True) if is_own else None,
                     narrowing=payload.get("narrowing") or {},
                     threshold=threshold_of(payload.get("presentation")),
                 )
@@ -1097,7 +1124,10 @@ async def _login(
 def _view(caller: _Caller) -> Any:
     from oc8.agent.harness.stages.b_direct_access import DirectAccessView
 
-    return DirectAccessView(caller.member_id, {caller.conn.name: tuple(caller.departments)})
+    name, lent = caller.conn.name, tuple(caller.departments)
+    if caller.own is None:
+        return DirectAccessView(caller.member_id, {name: lent})
+    return DirectAccessView(caller.member_id, own={name: caller.own}, lending={name: lent})
 
 
 def _decided(caller: _Caller, tool: str, arguments: Mapping[str, Any]) -> bool:

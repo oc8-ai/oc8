@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.knowledge.embedding_policy import model_receives_local_content
 from oc8.learning.calls import ask_learning_model
-from oc8.memory.router import LOCAL_ONLY_KEY, embed_query, write_memory
+from oc8.memory.router import LOCAL_ONLY_KEY, embed_query, unexpired, write_memory
 from oc8.modelrouter.types import NeutralMessage
 from oc8.runtime.fencing import fence, one_line
 
@@ -98,7 +98,7 @@ async def similar_records(
     include_pending: bool = False,
     allowed: ColumnElement[bool] | None = None,
 ) -> list[m.MemoryRecord]:
-    """The notes of `store` most similar to `text`: approved, not archived,
+    """The notes of `store` most similar to `text`: approved, not archived or expired,
     the member's own for the Copilot (none without a member), local-only
     notes only when the agent's model may read them. Without an embedding
     the newest ones.
@@ -125,6 +125,7 @@ async def similar_records(
         m.MemoryRecord.store_id == store.id,
         m.MemoryRecord.status.in_(_statuses(include_pending)),
         m.MemoryRecord.archived_at.is_(None),
+        unexpired(),
     )
     if allowed is not None:
         stmt = stmt.where(allowed)
@@ -160,6 +161,7 @@ async def held_unseen(
         m.MemoryRecord.store_id == store.id,
         m.MemoryRecord.status.in_(_statuses(include_pending)),
         m.MemoryRecord.archived_at.is_(None),
+        unexpired(),
         allowed.isnot(True),
     )
     if _member_scoped(agent):

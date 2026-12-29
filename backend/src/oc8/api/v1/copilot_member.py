@@ -7,7 +7,10 @@ proposal API lives next door in `copilot.py`.)"""
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select, text
@@ -17,7 +20,6 @@ from oc8.agent.assistant import OSCAR_NAME, get_or_create_assistant
 from oc8.agents.versioning import pinned_version_no
 from oc8.api.deps import DbSession, require_departmental, require_permission
 from oc8.api.v1._chat_common import actor_viewer, session_detail
-from oc8.api.v1.agent_memory import domain_errors
 from oc8.api.v1.run import reader_doors_of, run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
@@ -31,6 +33,7 @@ from oc8.copilot import responsibilities as rs
 from oc8.data_rights.results import hidden_runs
 from oc8.db.once import each_query_once
 from oc8.learning import proposals as lp
+from oc8.memory.router import MemoryWriteError, title_of
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
     ChatSessionDTO,
@@ -44,13 +47,15 @@ from oc8.schemas.dto import (
     RunDTO,
 )
 from oc8.schemas.requests import (
+    CopilotNoteCreateRequest,
+    CopilotNoteUpdateRequest,
     CopilotSkillChoiceRequest,
     CreateCopilotOwnSkillRequest,
-    MemoryRecordUpdateRequest,
     UpdateCopilotOwnSkillRequest,
     UpdateCopilotProfileRequest,
     UpdateResponsibilityRequest,
 )
+from oc8.triggers.zones import organisation_timezone
 
 router = APIRouter(dependencies=[Depends(require_permission(COPILOT_USE))])
 Actor = Annotated[
@@ -311,25 +316,102 @@ async def list_notes(db: DbSession, actor: Actor) -> list[CopilotNoteDTO]:
     rows = await nt.list_notes(
         db, tenant_id=tenant, member_id=actor.member.id, assistant_id=assistant.id
     )
-    return [_note_dto(n) for n in rows]
+    return await _note_dtos(db, actor, rows)
 
 
-def _note_dto(note: m.MemoryRecord) -> CopilotNoteDTO:
-    return CopilotNoteDTO(
-        id=str(note.id),
-        content=note.content,
-        created_at=note.created_at,
-        status=note.status,
-        origin=note.origin,
-        archived=note.archived_at is not None,
-    )
+async def _zone(db: DbSession, actor: HumanActor) -> ZoneInfo:
+    """Where a note's last day ends, for the page as for Oscar."""
+    return ZoneInfo(await organisation_timezone(db, actor.principal.tenant_id))
+
+
+async def _note_dtos(
+    db: DbSession, actor: HumanActor, notes: Collection[m.MemoryRecord]
+) -> list[CopilotNoteDTO]:
+    """The caller's own notes, as the page shows them."""
+    hidden = await nt.hidden_notes(db, actor.principal.tenant_id, notes)
+    only_when_needed = await nt.only_when_needed(db, notes, member_id=actor.member.id)
+    zone = await _zone(db, actor)
+    return [
+        CopilotNoteDTO(
+            id=str(note.id),
+            # The title may be the first line.
+            content="" if note.id in hidden else note.content,
+            title="" if note.id in hidden else title_of(note),
+            hidden="blocked" if note.id in hidden else None,
+            created_at=note.created_at,
+            status=note.status,
+            origin=note.origin,
+            archived=note.archived_at is not None,
+            kind=note.kind,
+            expires_at=note.expires_at,
+            last_day=nt.last_day(note.expires_at, zone) if note.expires_at else None,
+            written_by_me=nt.written_by_member(note),
+            only_when_needed=note.id in only_when_needed,
+        )
+        for note in notes
+    ]
+
+
+@asynccontextmanager
+async def _note_errors(db: DbSession, actor: HumanActor) -> AsyncIterator[None]:
+    """`copilot.notes`' refusals as HTTP, each with a `code` for the page to say it by.
+    What was not saved because of notes of the caller's names them, for the page to let
+    them decide."""
+
+    def refused(
+        code: int, name: str, exc: Exception, notes: Sequence[object] = ()
+    ) -> HTTPException:
+        return HTTPException(code, {"code": name, "message": str(exc), "notes": list(notes)})
+
+    try:
+        yield
+    except nt.UnknownNote as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found") from exc
+    except nt.NotSaved as exc:
+        notes = [
+            note.model_dump(mode="json", by_alias=True)
+            for note in await _note_dtos(db, actor, exc.notes)
+        ]
+        raise refused(status.HTTP_409_CONFLICT, exc.code, exc, notes) from exc
+    except (nt.NoteBusy, nt.NoteBlocked) as exc:
+        raise refused(status.HTTP_409_CONFLICT, exc.code, exc) from exc
+    except lp.ProposalConflict as exc:
+        raise refused(status.HTTP_409_CONFLICT, "note_changed", exc) from exc
+    except lp.LessonTooLong as exc:
+        raise refused(status.HTTP_422_UNPROCESSABLE_ENTITY, "lesson_too_long", exc) from exc
+    except MemoryWriteError as exc:
+        raise refused(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.code, exc) from exc
+
+
+@router.post("/copilot/notes", response_model=CopilotNoteDTO, status_code=status.HTTP_201_CREATED)
+async def create_note(
+    body: CopilotNoteCreateRequest, db: DbSession, actor: Actor
+) -> CopilotNoteDTO:
+    """The caller writes a note in Oscar's memory of them (`copilot.notes.save_note`)."""
+    assistant = await get_or_create_assistant(db, tenant_id=actor.principal.tenant_id)
+    async with _note_errors(db, actor):
+        note = await nt.save_note(
+            db,
+            agent=assistant,
+            member_id=actor.member.id,
+            content=body.content,
+            kind=body.kind,
+            title=body.title,
+            expires_at=nt.end_of(body.last_day, await _zone(db, actor)) if body.last_day else None,
+            replaces=body.replaces,
+            keep_both=body.keep_both,
+        )
+    [dto] = await _note_dtos(db, actor, [note])
+    await db.commit()
+    return dto
 
 
 async def _my_note(
-    db: DbSession, actor: HumanActor, note_id: uuid.UUID
+    db: DbSession, actor: HumanActor, note_id: uuid.UUID, *, unread: bool = False
 ) -> tuple[m.Agent, m.MemoryRecord]:
     """Oscar and the caller's own note `note_id`; another member's note
-    is 404, like a missing one."""
+    is 404, like a missing one. One whose text is hidden from them is 409,
+    unless what they do needs no reading (`unread`)."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
     note = await nt.member_note(
@@ -341,20 +423,32 @@ async def _my_note(
     )
     if note is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    if not unread:
+        async with _note_errors(db, actor):
+            await nt.refuse_hidden(db, tenant, [note])
     return assistant, note
 
 
 @router.patch("/copilot/notes/{note_id}", response_model=CopilotNoteDTO)
 async def update_note(
-    note_id: uuid.UUID, body: MemoryRecordUpdateRequest, db: DbSession, actor: Actor
+    note_id: uuid.UUID, body: CopilotNoteUpdateRequest, db: DbSession, actor: Actor
 ) -> CopilotNoteDTO:
-    """Reword one of the caller's own notes (`learning.proposals.edit_record`)."""
+    """Change one of the caller's own notes (`copilot.notes.edit_note`)."""
     assistant, note = await _my_note(db, actor, note_id)
-    with domain_errors():
-        await lp.edit_record(
-            db, agent=assistant, record=note, content=body.content, member_id=actor.member.id
+    sent = body.model_fields_set
+    async with _note_errors(db, actor):
+        end = nt.end_of(body.last_day, await _zone(db, actor)) if body.last_day else None
+        await nt.edit_note(
+            db,
+            agent=assistant,
+            note=note,
+            member_id=actor.member.id,
+            content=body.content,
+            kind=body.kind,
+            title=body.title if "title" in sent else nt.UNSET,
+            expires_at=end if "last_day" in sent else nt.UNSET,
         )
-    dto = _note_dto(note)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -364,9 +458,9 @@ async def restore_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copil
     """Bring back one of the caller's archived notes; any other live version
     of it is archived (`learning.proposals.restore_record`)."""
     _assistant, note = await _my_note(db, actor, note_id)
-    with domain_errors():
-        await lp.restore_record(db, note)
-    dto = _note_dto(note)
+    async with _note_errors(db, actor):
+        await nt.restore_note(db, note=note, member_id=actor.member.id)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -375,9 +469,9 @@ async def restore_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copil
 async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
     """Accept a lesson Oscar proposed to the caller: it takes effect."""
     _assistant, note = await _my_note(db, actor, note_id)
-    with domain_errors():
-        await lp.accept_proposal(db, note, member_id=actor.member.id)
-    dto = _note_dto(note)
+    async with _note_errors(db, actor):
+        await nt.accept_note(db, note=note, member_id=actor.member.id)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -385,10 +479,10 @@ async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
 @router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
 async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
     """Reject a lesson Oscar proposed to the caller: kept, never used."""
-    _assistant, note = await _my_note(db, actor, note_id)
-    with domain_errors():
-        await lp.reject_proposal(db, note)
-    dto = _note_dto(note)
+    _assistant, note = await _my_note(db, actor, note_id, unread=True)
+    async with _note_errors(db, actor):
+        await nt.reject_note(db, note=note)
+    [dto] = await _note_dtos(db, actor, [note])
     await db.commit()
     return dto
 
@@ -397,14 +491,15 @@ async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
 async def delete_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Response:
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
-    if not await nt.delete_note(
-        db,
-        tenant_id=tenant,
-        member_id=actor.member.id,
-        assistant_id=assistant.id,
-        note_id=note_id,
-    ):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    async with _note_errors(db, actor):
+        if not await nt.delete_note(
+            db,
+            tenant_id=tenant,
+            member_id=actor.member.id,
+            assistant_id=assistant.id,
+            note_id=note_id,
+        ):
+            raise nt.UnknownNote
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

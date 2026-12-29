@@ -110,6 +110,7 @@ from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, DEPARTMENT_KIND_STANDARD
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.step_record import CHANGED_NOTHING_KEY
+from oc8.tenants.settings import change_settings
 from oc8.world.retention import KEPT_FOR
 from oc8.world.sources import mapped, place_of
 
@@ -1692,13 +1693,12 @@ async def _backfill(tenant_id: uuid.UUID, left: int, until: float) -> int:
                     break
             left -= looked_at
             done = looked_at == len(runs) < at_once
-            # In one statement: others write to the settings too.
+            # Last in the transaction: others who write settings wait for its end.
             if done:
                 mark = {BACKFILLED_KEY: dt.datetime.now(dt.UTC).isoformat()}
-                merged = settings.op("-")(_BACKFILL_AFTER_KEY).op("||")(literal(mark, JSONB))
+                await change_settings(db, tenant_id, mark, without=[_BACKFILL_AFTER_KEY])
             else:
-                merged = settings.op("||")(literal({_BACKFILL_AFTER_KEY: str(after)}, JSONB))
-            await db.execute(update(m.Organization).where(of_tenant).values(settings=merged))
+                await change_settings(db, tenant_id, {_BACKFILL_AFTER_KEY: str(after)})
         if done or left <= 0 or time.monotonic() >= until:
             return left
 
@@ -1706,14 +1706,7 @@ async def _backfill(tenant_id: uuid.UUID, left: int, until: float) -> int:
 async def forget_backfill(db: AsyncSession, tenant_id: uuid.UUID) -> None:
     """The touches are gone, as after a restore: `backfill_touches` begins anew. What the
     runs of the last `BACKFILL` have a touch of is not added twice."""
-    settings = m.Organization.settings
-    without = settings.op("-")(BACKFILLED_KEY).op("-")(_BACKFILL_AFTER_KEY)
-    await db.execute(
-        update(m.Organization)
-        .where(m.Organization.id == tenant_id)
-        .values(settings=without)
-        .execution_options(synchronize_session=False)
-    )
+    await change_settings(db, tenant_id, {}, without=[BACKFILLED_KEY, _BACKFILL_AFTER_KEY])
 
 
 async def _runs_before(

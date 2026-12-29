@@ -50,6 +50,7 @@ from oc8.world.telling import NOTHING, as_json, clean, filled, shared_out_of
 from oc8.world.tool_schemas import (
     COLLEAGUE_FIND,
     NO_NOTES,
+    OWN_CHATS,
     OWN_FIND,
     OWN_TOOL_NAMES,
     WORLD_ASK,
@@ -98,6 +99,7 @@ async def world_tools_for(
     return (
         await _of_the_map(db, run, agent, asker)
         | await _of_ones_own(db, run, agent, asker)
+        | await _of_old_chats(db, run, agent, asker)
         | await _of_watches(db, run, agent, asker)
         | await _of_colleagues(db, run)
     )
@@ -118,6 +120,19 @@ async def _of_ones_own(
         return frozenset()
     has_any = await own_sources.has_any(db, tenant_id=run.tenant_id, member_id=member_id)
     return OWN_TOOL_NAMES if has_any else frozenset()
+
+
+async def _of_old_chats(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
+) -> frozenset[str]:
+    """That for the asker's own conversations with Oscar: nothing to do with the map."""
+    from oc8.copilot import old_chats  # it reaches modules that import the map
+
+    member_id = await whose.whose_own(db, run, agent, asker)
+    if member_id is None:
+        return frozenset()
+    asking = await old_chats.asking_for(db, run, agent, member_id)
+    return frozenset({OWN_CHATS.name}) if await old_chats.has_chats(db, asking) else frozenset()
 
 
 async def _of_watches(
@@ -222,6 +237,8 @@ async def _may_call(db: AsyncSession, run: m.AgentRun, agent: m.Agent, name: str
     asker = await _asker_of(db, run)
     if name in OWN_TOOL_NAMES:
         return name in await _of_ones_own(db, run, agent, asker)
+    if name == OWN_CHATS.name:
+        return name in await _of_old_chats(db, run, agent, asker)
     if name == WORLD_WATCH.name:
         return name in await _of_watches(db, run, agent, asker)
     return name in await _open_to(db, run, asker)
@@ -358,7 +375,7 @@ async def _look(
         said = _unread(found)
         if found.notes:
             said.append("Notes are the words of people and agents, no facts of a system.")
-        if agent.is_tenant_assistant and not grant.granted:
+        if agent.is_tenant_assistant and not grant.reached:
             said.append("No queries: the person has let you use no system in this conversation.")
         return Told(
             made_from,
@@ -478,7 +495,7 @@ async def _ask(
     if not key:
         raise Refused("world_ask needs the `query` that world_look names")
     grant = await _grant(db, run, agent)
-    if agent.is_tenant_assistant and not grant.granted:
+    if agent.is_tenant_assistant and not grant.reached:
         # Before anything is counted or looked up, so that it says nothing of the record.
         raise Refused(
             "no query can be sent, as the person has let you use no system in this "
@@ -562,6 +579,14 @@ async def _find_own(
     return await own_tools.find(db, run, agent, arguments, with_map=with_map)
 
 
+async def _old_chats(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[Told | None]:
+    from oc8.copilot import old_chats
+
+    return await old_chats.answer(db, run, agent, arguments)
+
+
 _Call = Callable[
     [AsyncSession, m.AgentRun, m.Agent, Mapping[str, Any]], Awaitable[Asked[Told | None]]
 ]
@@ -572,12 +597,14 @@ _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_ASK.name: _ask,
     WORLD_NOTE.name: _write_note,
     OWN_FIND.name: _find_own,
+    OWN_CHATS.name: _old_chats,
     WORLD_WATCH.name: watch_tools.answer,
     COLLEAGUE_FIND.name: colleagues.find,
 }
 #: What could not be read, or is busy. Else the company overview.
 _ABOUT: Final[Mapping[str, str]] = {
     OWN_FIND.name: "what is the person's own",
+    OWN_CHATS.name: "the list of earlier conversations",
     COLLEAGUE_FIND.name: "the directory of colleagues",
 }
 

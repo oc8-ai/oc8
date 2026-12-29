@@ -24,6 +24,7 @@ from oc8.directory.contract import RegisteredDirectory
 from oc8.directory.hiding import hidden_keys, one_at_a_time
 from oc8.directory.read import DIRECTORY_SETTING, switched_on
 from oc8.directory.store import HAND, replace_fetched
+from oc8.tenants.settings import change_settings, locked_organization
 
 #: How an organisation's app signs in, with no person behind it.
 _APP_GRANTS: Final = ("client_credentials", "client_certificate")
@@ -170,15 +171,17 @@ def is_claimed(row: m.DirectorySource, now: dt.datetime) -> bool:
 
 async def switch(db: AsyncSession, principal: Principal, *, on: bool) -> bool:
     """False: there is no such organisation. Off, nothing that was fetched is kept."""
-    organization = await db.get(m.Organization, principal.tenant_id, with_for_update=True)
+    if not on:
+        # Before the organisation, as a restore takes them (`backup.service`).
+        await one_at_a_time(db, principal.tenant_id)
+    organization = await locked_organization(db, principal.tenant_id)
     if organization is None:
         return False
     before = organization.settings.get(DIRECTORY_SETTING) is True
     if before is on:
         return True
-    organization.settings = {**organization.settings, DIRECTORY_SETTING: on}
+    await change_settings(db, principal.tenant_id, {DIRECTORY_SETTING: on})
     if not on:
-        await one_at_a_time(db, principal.tenant_id)
         await forget(db, principal.tenant_id)
     await append_event(
         db,

@@ -13,6 +13,7 @@ import {
 import { Panel } from "@/components/app-shell";
 import { ApiError } from "@/lib/api";
 import { useT } from "@/lib/i18n";
+import { givenTitle } from "@/lib/note-title";
 import { cn } from "@/lib/utils";
 
 /** What the panel needs of a note: an agent's `MemoryRecord` and a member's
@@ -28,6 +29,14 @@ export interface MemoryItem {
   sourceRunId?: string | null;
   archived?: boolean;
   edited?: boolean;
+  /** Of a member's note with Oscar only. */
+  title?: string;
+  kind?: "always" | "lookup";
+  expiresAt?: string | null;
+  lastDay?: string | null;
+  onlyWhenNeeded?: boolean;
+  /** Its text is kept back while an administrator blocks the system it is from. */
+  hidden?: string | null;
 }
 
 export interface MemoryPanelProps {
@@ -38,6 +47,8 @@ export interface MemoryPanelProps {
   onDelete: (recordId: string) => void;
   /** Rewords a note; a rejection is shown under the editor. */
   onEdit?: (recordId: string, content: string) => Promise<unknown>;
+  /** An editor of its own in place of the plain rewording. */
+  renderEditor?: (recordId: string, close: () => void) => ReactNode;
   onRestore?: (recordId: string) => void;
   onAccept?: (recordId: string) => void;
   onReject?: (recordId: string) => void;
@@ -175,6 +186,18 @@ function OriginBadge({ origin }: { origin: string | undefined }) {
   return <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium", tone)}>{label}</span>;
 }
 
+/** Until when a note holds, by its last day. */
+function Expiry({ at, lastDay }: { at: string; lastDay: string }) {
+  const t = useT();
+  const day = new Date(`${lastDay}T00:00`).toLocaleDateString();
+  if (new Date(at).getTime() > Date.now()) return <span>{t(`Until ${day}`, `Bis ${day}`)}</span>;
+  return (
+    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+      {t(`Expired ${day}, no longer used`, `Abgelaufen ${day}, wird nicht mehr genutzt`)}
+    </span>
+  );
+}
+
 /** A rejected rewording, in words: a lesson worded too long names its limit. */
 function editError(t: ReturnType<typeof useT>, error: unknown): string {
   if (error instanceof ApiError && error.status === 422) {
@@ -202,6 +225,7 @@ function MemoryRow({
   mayManage,
   onDelete,
   onEdit,
+  renderEditor,
   onRestore,
   onAccept,
   onReject,
@@ -217,6 +241,7 @@ function MemoryRow({
   const [error, setError] = useState<string | null>(null);
   const busy = busyId === r.id || saving;
   const editing = draft !== null;
+  const title = givenTitle(r);
 
   async function save() {
     if (!onEdit || draft === null) return;
@@ -248,7 +273,9 @@ function MemoryRow({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          {editing ? (
+          {editing && renderEditor ? (
+            renderEditor(r.id, () => setDraft(null))
+          ) : editing ? (
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -256,13 +283,23 @@ function MemoryRow({
               aria-label={t("Memory", "Erinnerung")}
               className="w-full rounded-md border border-border bg-background/30 p-2 text-sm text-foreground"
             />
+          ) : r.hidden ? (
+            <p className="italic text-muted-foreground">
+              {t(
+                "Hidden: this note is from a system your administrators have blocked for personal logins. It comes back when the block ends.",
+                "Ausgeblendet: Diese Notiz stammt aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Sie ist wieder da, wenn die Sperre endet.",
+              )}
+            </p>
           ) : (
-            <p className="whitespace-pre-wrap text-foreground/90">{r.content}</p>
+            <>
+              {title && <p className="font-medium">{title}</p>}
+              <p className="whitespace-pre-wrap text-foreground/90">{r.content}</p>
+            </>
           )}
         </div>
         {mayManage && !editing && (
           <div className="flex shrink-0 items-center gap-0.5">
-            {kind === "proposal" && onAccept && (
+            {kind === "proposal" && onAccept && !r.hidden && (
               <button
                 type="button"
                 onClick={() => onAccept(r.id)}
@@ -284,7 +321,7 @@ function MemoryRow({
                 {t("Discard", "Verwerfen")}
               </button>
             )}
-            {kind === "archived" && onRestore && (
+            {kind === "archived" && onRestore && !r.hidden && (
               <button
                 type="button"
                 onClick={() => onRestore(r.id)}
@@ -295,7 +332,7 @@ function MemoryRow({
                 {t("Restore", "Wiederherstellen")}
               </button>
             )}
-            {onEdit && kind !== "archived" && (
+            {(onEdit || renderEditor) && kind !== "archived" && !r.hidden && (
               <button
                 type="button"
                 onClick={() => {
@@ -329,7 +366,7 @@ function MemoryRow({
         )}
       </div>
 
-      {editing && (
+      {editing && !renderEditor && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -379,8 +416,23 @@ function MemoryRow({
         </p>
       )}
 
+      {r.onlyWhenNeeded && !r.hidden && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t(
+            "Oscar reads this only when it is needed, because it comes from protected knowledge.",
+            "Oscar liest das nur, wenn es gebraucht wird, weil es aus geschütztem Wissen stammt.",
+          )}
+        </p>
+      )}
+
       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <OriginBadge origin={r.origin} />
+        {r.kind === "always" && !r.onlyWhenNeeded && !r.hidden && (
+          <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+            {t("Always present", "Immer dabei")}
+          </span>
+        )}
+        {r.expiresAt && r.lastDay && <Expiry at={r.expiresAt} lastDay={r.lastDay} />}
         <span>{new Date(r.createdAt).toLocaleString()}</span>
         {r.edited && <span>· {t("edited", "bearbeitet")}</span>}
       </div>

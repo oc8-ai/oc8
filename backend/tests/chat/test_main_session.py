@@ -513,7 +513,7 @@ async def test_an_agent_is_suggested_at_most_once_in_30_days_in_it(
         run = await chat_run(db, office, extra={"chat_session_id": str(session_id)})
         said = [
             await note_direct_action(
-                db, run=run, tool_key="things", tool="search_records", succeeded=True
+                db, run=run, tool_key="things", tool="search_records", succeeded=True, own=False
             )
             for _ in range(3)
         ]

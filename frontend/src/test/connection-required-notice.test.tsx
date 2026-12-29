@@ -209,6 +209,19 @@ describe("ConnectionRequiredNotice", () => {
     );
   });
 
+  it("offers no way round a system the administrators blocked", () => {
+    renderNotice({
+      integration: "zz_unknown",
+      provider: null,
+      label: "Zz Unknown",
+      reason: "blocked",
+    });
+    expect(
+      screen.getByText("Your administrators do not allow personal logins to Zz Unknown here."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
   it("asks for the capa's update, without offering to connect again", () => {
     renderNotice({
       integration: "erp_pack",

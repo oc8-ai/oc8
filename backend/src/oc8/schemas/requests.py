@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter
+from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -260,6 +261,37 @@ class MemoryRecordUpdateRequest(CamelModel):
     @classmethod
     def _not_blank(cls, value: str) -> str:
         value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
+class _CopilotNoteFields(CamelModel):
+    kind: Literal["always", "lookup"] | None = None
+    #: None or blank: the first line of the content.
+    title: str | None = Field(default=None, max_length=80)
+    #: The last day it holds, where the organisation is. None: no end.
+    last_day: date | None = None
+
+
+class CopilotNoteCreateRequest(_CopilotNoteFields, MemoryRecordUpdateRequest):
+    """A note the member writes in Oscar's memory of them."""
+
+    #: Notes of theirs it takes the place of.
+    replaces: list[uuid.UUID] = Field(default=[], max_length=50)
+    #: Save it although there are similar ones.
+    keep_both: bool = False
+
+
+class CopilotNoteUpdateRequest(_CopilotNoteFields):
+    """What the member changes about a note of theirs; a field not sent stays."""
+
+    content: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
         if not value:
             raise ValueError("must not be blank")
         return value

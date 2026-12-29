@@ -117,6 +117,14 @@ export function ConnectDialog({
                 </label>
               </fieldset>
             )}
+            {owner === "me" && (
+              <p className="text-sm text-muted-foreground">
+                {t(
+                  "From now on Oscar may read through this access for you, and he changes nothing without your yes.",
+                  "Oscar darf ab jetzt über diesen Zugang für dich lesen und ändert nichts ohne dein Ja.",
+                )}
+              </p>
+            )}
             {integration.kind === "oauth" ? (
               <OAuthAssistant
                 integration={integration}

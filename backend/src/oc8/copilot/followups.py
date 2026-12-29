@@ -23,10 +23,12 @@ from oc8.authz.permissions import COPILOT_USE
 from oc8.copilot.profile import get_or_create_profile
 from oc8.copilot.responsibilities import get_owned
 from oc8.copilot.schedule import MAX_ACTIVE_FOLLOWUPS, FollowupRejected, FollowupSpec, next_fire
+from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_manual_only_compatible,
 )
+from oc8.runtime.person import wrote_the_turn
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TENANT_INACTIVE_KIND, TenantInactive, tenant_may_run
 
@@ -60,6 +62,45 @@ async def _active_count(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uu
         )
         or 0
     )
+
+
+async def _confirm(
+    db: AsyncSession, trigger: m.Trigger, *, run_id: uuid.UUID | None, member_id: uuid.UUID
+) -> None:
+    """What the member saw of Oscar when they planned `trigger`: their own account
+    serves it only while he stays so (`connections.access.schedule_confirmed`).
+
+    Only a turn they wrote themselves, in the web chat or from their messenger, confirms
+    him as he is now, and only while it runs that very version: it may have waited for
+    days on a yes, and somebody published another one meanwhile. If it has waited, what
+    counts is Oscar as he was when it stopped. A follow-up, and what it wakes, hands on
+    what was confirmed for the trigger that fired it, while that holds: nobody was there to
+    see him anew. Any other run confirms nothing. The follow-up is saved all the same,
+    without their logins."""
+    from oc8.connections.access import schedule_confirmed
+    from oc8.connections.confirmation import stamp_as_seen
+
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    if run is None or run.tenant_id != trigger.tenant_id:
+        return
+    context = run.context or {}
+    if isinstance(fired := context.get("followup"), dict):
+        firing_id = uuid_or_none(fired.get("trigger_id"))
+        firing = await db.get(m.Trigger, firing_id) if firing_id is not None else None
+        if firing is not None and await schedule_confirmed(db, run):
+            trigger.access_fingerprint = firing.access_fingerprint
+            trigger.access_split = firing.access_split
+            await db.flush()
+    elif context.get("turn_role") == "user" and wrote_the_turn(context, member_id):
+        # A run keeps the version it was made with, also when it is resumed. The one that is
+        # stamped is the loaded agent's, which may be older than what is published by now.
+        agent = await db.get(m.Agent, trigger.agent_id)
+        published = await db.scalar(
+            select(m.Agent.current_version_id).where(m.Agent.id == trigger.agent_id)
+        )
+        runs = run.agent_version_id
+        if agent is not None and runs is not None and runs == agent.current_version_id == published:
+            await stamp_as_seen(db, trigger, run)
 
 
 async def schedule_followup(
@@ -111,11 +152,7 @@ async def schedule_followup(
     )
     db.add(trigger)
     await db.flush()
-    from oc8.connections.confirmation import stamp_trigger
-
-    # The member scheduled it: their own account may serve it while the
-    # Copilot stays as it is now (connections.access.schedule_confirmed).
-    await stamp_trigger(db, trigger, confirmed_by=member_id)
+    await _confirm(db, trigger, run_id=run_id, member_id=member_id)
     # Same guard and order as triggers.service.create_trigger: checked after
     # the flush, so this follow-up itself counts as the enabled trigger. A tool
     # call turns the rejection into an ERROR and the run carries on, so the

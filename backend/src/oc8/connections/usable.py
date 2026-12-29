@@ -35,6 +35,7 @@ from oc8.authz.pdp import ToolPolicy, frame_allows_key
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.capas.materialise import tool_pack_row
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.blocked import blocked_for_member
 from oc8.connections.integrations import (
     Integration,
     enabled_tool_pack_connection,
@@ -42,7 +43,7 @@ from oc8.connections.integrations import (
     integration_enabled,
     integration_for_connection,
 )
-from oc8.connections.login import offer_problem
+from oc8.connections.login import offer_problem, own_login
 from oc8.connections.tool_connection import not_retired, tool_connection, tool_connections
 from oc8.data_rights.lost_names import may_be_made
 from oc8.data_rights.systems import add_made_by_a_call
@@ -462,6 +463,13 @@ async def direct_connection(
     conn = await tool_connection(db, name=tool_key, department_id=granting)
     if conn is not None:
         return conn
+    return await _shared_row(db, tenant_id=tenant_id, tool_key=tool_key, store=store)
+
+
+async def _shared_row(
+    db: AsyncSession, *, tenant_id: uuid.UUID, tool_key: str, store: bool
+) -> m.McpConnection | None:
+    """The enabled integration's own row, in no department, or one made now."""
     template = await enabled_tool_pack_connection(db, tool_key)
     if template is None:
         return None
@@ -475,6 +483,58 @@ async def direct_connection(
     if store:
         await add_made_by_a_call(db, created)
     return created
+
+
+async def own_login_keys(db: AsyncSession, *, member_id: uuid.UUID) -> list[str]:
+    """The systems the member has a login of their own to that may be used, sorted: of the
+    integrations that are switched on, whatever any department says about them. None that an
+    administrator blocked, and none whose name a server added by hand has taken: that one
+    leads elsewhere."""
+    member = await db.get(m.OrgMember, member_id, populate_existing=True)
+    if member is None or member.deleted_at is not None or not await _has_logins(db, member_id):
+        return []
+    blocked = await blocked_for_member(db, member_id)
+    keys = {
+        installed.integration.tool_key
+        for installed in await installed_integrations(db)
+        if installed.available
+        and installed.integration.tool_key not in blocked
+        and await own_login(db, installed.integration, member_id) is not None
+    }
+    rows = await tool_connections(db, names=sorted(keys), department_id=None, connected_only=False)
+    return sorted(keys - {row.name for row in rows if integration_for_connection(row) is None})
+
+
+async def _has_logins(db: AsyncSession, member_id: uuid.UUID) -> bool:
+    found = await db.scalar(
+        select(m.Credential.id)
+        .where(m.Credential.owner_member_id == member_id)
+        .union_all(
+            select(m.OAuthConnection.id).where(m.OAuthConnection.owner_member_id == member_id)
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def own_connection(
+    db: AsyncSession, *, tenant_id: uuid.UUID, tool_key: str, store: bool = True
+) -> m.McpConnection | None:
+    """The row a call on the person's own login goes through: the system's shared one, never a
+    department's, whose settings are that department's. `store`: as `direct_connection`."""
+    conn = await _shared_row(db, tenant_id=tenant_id, tool_key=tool_key, store=store)
+    return conn if conn is not None and serves_own_login(conn, tool_key) else None
+
+
+def serves_own_login(conn: m.McpConnection, tool_key: str) -> bool:
+    """Whether `conn` is the shared row of the integration `tool_key`."""
+    integration = integration_for_connection(conn)
+    return (
+        conn.department_id is None
+        and conn.credential_id is None
+        and integration is not None
+        and integration.tool_key == tool_key
+    )
 
 
 async def tool_key_label(db: AsyncSession, tool_key: str) -> str:

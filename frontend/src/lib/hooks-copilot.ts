@@ -67,6 +67,29 @@ export interface CopilotNoteDTO {
   origin?: string;
   /** Retired: recalled by no run, restorable. */
   archived?: boolean;
+  /** "always": Oscar has it in full in every conversation; "lookup": its title. */
+  kind?: "always" | "lookup";
+  /** The first line for a note without a title of its own. */
+  title?: string;
+  /** From then on Oscar is no longer given it. */
+  expiresAt?: string | null;
+  /** The last day before that where the organisation is (2026-12-31). */
+  lastDay?: string | null;
+  /** Written or reworded by the caller: Oscar replaces it only when they agree. */
+  writtenByMe?: boolean;
+  /** From protected knowledge: Oscar reads it only when a question fits it, whatever `kind` says. */
+  onlyWhenNeeded?: boolean;
+  /** Why its text is kept back (`title` and `content` are empty then): "blocked", it is
+   *  from a system the administrators have blocked for personal logins. */
+  hidden?: string | null;
+}
+
+/** What the caller sets on a note of theirs. Null takes the title or the end off. */
+export interface CopilotNoteFields {
+  content?: string;
+  kind?: "always" | "lookup";
+  title?: string | null;
+  lastDay?: string | null;
 }
 
 export const copilotKeys = {
@@ -206,16 +229,32 @@ export function useDeleteCopilotNote(): UseMutationResult<void, Error, string> {
   });
 }
 
-/** Reword one of the caller's own notes (`PATCH /copilot/notes/{id}`). */
-export function useUpdateCopilotNote(): UseMutationResult<
+/** Write a note in Oscar's memory of the caller. Refused with 409 and the notes in
+ *  question (`detail.code`) when there are similar ones, or too many always present. */
+export function useCreateCopilotNote(): UseMutationResult<
   CopilotNoteDTO,
   Error,
-  { id: string; content: string }
+  CopilotNoteFields & { content: string; replaces?: string[]; keepBoth?: boolean }
 > {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, content }) =>
-      api.patch<CopilotNoteDTO>(`/copilot/notes/${encodeURIComponent(id)}`, { content }),
+    mutationFn: (note) => api.post<CopilotNoteDTO>("/copilot/notes", note),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: copilotKeys.notes });
+    },
+  });
+}
+
+/** Change one of the caller's own notes (`PATCH /copilot/notes/{id}`): what is given. */
+export function useUpdateCopilotNote(): UseMutationResult<
+  CopilotNoteDTO,
+  Error,
+  { id: string } & CopilotNoteFields
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...fields }) =>
+      api.patch<CopilotNoteDTO>(`/copilot/notes/${encodeURIComponent(id)}`, fields),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: copilotKeys.notes });
     },
