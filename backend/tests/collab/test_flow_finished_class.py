@@ -11,6 +11,7 @@ import pytest
 
 from oc8 import models as m
 from oc8.agent.engine import RunResult
+from oc8.channels.replies import classification_of_flow
 from oc8.collab import flow_agent_stage
 from oc8.config import get_settings
 from oc8.data_rights.touched import note_knowledge
@@ -114,3 +115,15 @@ async def test_the_notice_is_as_sensitive_as_what_the_stage_read(
     [payload] = [one for one in pushed if "Flow" in one["title"]]
     assert "Deals" in payload["title"]
     assert (OWES in payload["body"]) is (reads is _nothing)
+
+
+async def test_a_stage_told_of_restricted_content_makes_the_flow_restricted(
+    app_session: AppSessionFactory,
+) -> None:
+    _agent, _starter, flow_run = await _start_one(app_session)
+    async with app_session(flow_run.tenant_id) as db:
+        assert await classification_of_flow(db, flow_run) == "internal"
+        run = await db.get_one(m.AgentRun, (await _stage_run(app_session, flow_run, "rate")).id)
+        run.context = {**run.context, "contains_restricted": True}
+        await db.flush()
+        assert await classification_of_flow(db, flow_run) == "restricted"
