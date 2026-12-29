@@ -324,6 +324,14 @@ class KbChunk(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
             "reduced_at IS NULL OR (deleted_at IS NOT NULL AND content = '' AND embedding IS NULL)",
             name="ck_kb_chunk_reduced_is_empty",
         ),
+        # Whether there is any passage with such a label (`chunks.passage_labelled`):
+        # tombstones count, so nothing is said of them here (migration 0205).
+        Index(
+            "ix_kb_chunk_tenant_labelled",
+            "tenant_id",
+            "classification",
+            postgresql_where=text("classification IN ('confidential', 'restricted')"),
+        ),
     )
 
 
@@ -400,8 +408,21 @@ class MemoryRecord(Base, PkMixin, TenantMixin, TimestampMixin):
     use_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     #: Set when the record is retired: kept and shown, never recalled.
     archived_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Of a member's note with Oscar: "always" stands whole in all their turns, "lookup" by
+    #: its title only. Everybody else's records are "lookup", which changes nothing for them.
+    kind: Mapped[str] = mapped_column(
+        Text, nullable=False, default="lookup", server_default="lookup"
+    )
+    #: NULL: its first line (`memory.router.title_of`).
+    title: Mapped[str | None] = mapped_column(Text)
+    #: From then on no model is given it (`memory.router.unexpired`); the person still sees it.
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
+        CheckConstraint(
+            "kind = 'lookup' OR (kind = 'always' AND (metadata ->> 'member_id') IS NOT NULL)",
+            name="ck_memory_record_kind",
+        ),
         CheckConstraint(
             "status IN ('approved','pending','rejected')", name="ck_memory_record_status"
         ),

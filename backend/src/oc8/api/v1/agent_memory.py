@@ -50,6 +50,7 @@ from oc8.learning.proposals import (
     restore_record,
 )
 from oc8.learning.reconcile import person_edited
+from oc8.memory.router import MemoryWriteError
 from oc8.schemas.dto import MemoryListDTO, MemoryRecordDTO
 from oc8.schemas.requests import MemoryRecordUpdateRequest
 
@@ -61,12 +62,12 @@ Writer = Annotated[HumanActor, Depends(require_agent_write())]
 @contextmanager
 def domain_errors() -> Iterator[None]:
     """`learning.proposals`' refusals as HTTP: a record in no state for it is
-    409, a lesson worded too long 422."""
+    409, a lesson worded too long or a credential in a note of Oscar's 422."""
     try:
         yield
     except ProposalConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except LessonTooLong as exc:
+    except (LessonTooLong, MemoryWriteError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 

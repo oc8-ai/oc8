@@ -128,7 +128,7 @@ _MARKED: dict[str, tuple[str, ...]] = {
     "kb_chunk": ("content", "source_uri", "metadata"),
     "kb_document_access": ("source_uri",),
     "knowledge_base": ("name", "description"),
-    "memory_record": ("content", "reason"),
+    "memory_record": ("content", "reason", "title"),
     "record_claim": ("entity", "record_ref"),
     "record_link": ("url",),
     "responsibility": ("title", "goal", "next_step", "close_reason"),

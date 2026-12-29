@@ -297,3 +297,89 @@ async def test_retrieve_context_respects_token_budget(
         # Budget-limited: not all 5 records fit.
         included = sum(ctx.count(("word " * 32) + str(i)) for i in range(5))
         assert 0 < included < 5
+
+
+async def test_other_agents_recall_is_unchanged(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whole notes in what a run starts with, and what only Oscar's notes have counts for
+    nothing."""
+    from oc8.agent.control_tools import execute_control_tool
+    from oc8.agent.harness.caps import ModelCaps
+    from oc8.agent.preamble import build_run_preamble
+    from oc8.authz.pdp import Decision, Effect
+    from oc8.modelrouter import ToolCall
+
+    monkeypatch.setattr("oc8.memory.router.get_model_router", lambda: _FakeEmbedRouter())
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        dept = m.Department(tenant_id=tenant, name="Service", frame={})
+        db.add(dept)
+        await db.flush()
+        model = m.ModelConfig(tenant_id=tenant, provider="anthropic", model="x", locality="cloud")
+        db.add(model)
+        await db.flush()
+        agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="A", model_config_id=model.id)
+        db.add(agent)
+        await db.flush()
+        task = m.Task(
+            tenant_id=tenant, department_id=dept.id, title="t", assigned_agent_id=agent.id
+        )
+        db.add(task)
+        await db.flush()
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=agent.id,
+            task_id=task.id,
+            state="running",
+            source="cron",
+            context={"task": "t"},
+        )
+        db.add(run)
+        await db.flush()
+
+        async def write(content: str) -> str:
+            out = await execute_control_tool(
+                db,
+                tenant_id=tenant,
+                agent=agent,
+                task=task,
+                tc=ToolCall(
+                    id="1",
+                    name="memory_write",
+                    arguments={
+                        "tier": "agent",
+                        "content": content,
+                        "kind": "always",
+                        "title": "T",
+                        "expires_at": "2020-01-01",
+                        "replaces": str(uuid.uuid4()),
+                    },
+                ),
+                decision=Decision(Effect.ALLOW),
+                assigned_skills=[],
+                active_skills=[],
+                mcp_conn=None,
+                originating_operator=None,
+                run_id=run.id,
+            )
+            assert out is not None
+            return out.output
+
+        for content in ("the sky is blue", "the sky is blue", "password: Xk9#mQ2vLp8w"):
+            assert (await write(content)).startswith("memory recorded (")
+        made = await build_run_preamble(
+            db,
+            agent=agent,
+            tenant_id=tenant,
+            task_text="what color is the sky?",
+            frame={},
+            model_locality="eu",
+            caps=ModelCaps(),
+            max_steps=10,
+            task=task,
+            run_id=run.id,
+        )
+        told = "\n".join(str(message.content) for message in made.messages)
+        assert "[Memory — Agent]\n- " in told
+        assert told.count("- the sky is blue") == 2 and "Xk9#mQ2vLp8w" in told

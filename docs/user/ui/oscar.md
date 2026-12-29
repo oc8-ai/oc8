@@ -355,6 +355,32 @@ your chats only.
   you may use that system; it gives you no access you do not have. A skill you
   chose follows its latest published version.
 
+## What Oscar remembers about you
+
+The **Notes** tab in Oscar's side panel holds what he keeps about you: what you
+told him to remember, what he noted, and what he learned from your feedback. Only
+you see it, no administrator does. You can write, change and delete notes there.
+
+- **Always present:** Oscar has the note in full in every conversation. That is for
+  your role, preferences and standing rules. At most 20 notes and 2,000 characters
+  together; one more is refused, and none is dropped for it.
+- **All others:** Oscar sees their titles (the 50 last used) and looks up the rest
+  when he needs it. Without a title of its own, a note goes by its first line.
+- **Valid until:** after that day Oscar is no longer given the note. You still see it,
+  marked as expired, and can set a new day.
+- **Similar notes** are shown before anything is saved, to you and to Oscar. A note
+  that is replaced goes to **Archived**, where you can restore it.
+- **What you wrote or changed yourself** Oscar replaces only with wording he showed
+  you before, after you answered.
+- **Passwords and keys** are refused in every note.
+- Health, religion, politics and private finances he is told to note only when you ask
+  him to. That is an instruction to him, not a filter.
+
+He writes none in a [temporary chat](#temporary-chat) or when he follows something up
+on his own. What he writes after reading confidential or restricted knowledge counts as
+that too, title included: a messenger that is not cleared for it gets a hint
+instead of the answer.
+
 ## Your customers, orders and tickets
 
 If your organisation uses the [company overview](../company-overview.md), Oscar

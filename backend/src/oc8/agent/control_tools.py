@@ -36,6 +36,7 @@ from oc8.agent.components import (
     left_out_note,
     validate_props,
 )
+from oc8.agent.harness.prompts import resolve_timezone
 from oc8.agent.harness.retrieval import ToolCard, rank_tools
 from oc8.agent.harness.stages.b_direct_access import OFFER_DIRECT_ACCESS_TOOL
 from oc8.agent.harness.state import HarnessState, ProcedureMark
@@ -67,7 +68,18 @@ from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.causal import causal_ancestors
-from oc8.copilot.notes import member_behind_run_task
+from oc8.copilot.notes import (
+    ALWAYS_CHARACTERS,
+    ALWAYS_NOTES,
+    UNSET,
+    AlwaysFull,
+    NotSaved,
+    Turn,
+    last_day,
+    member_behind_run_task,
+    parse_end,
+    save_note,
+)
 from oc8.copilot.privacy import readable_by_run, run_member
 from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
 from oc8.data_rights.results import usable_files
@@ -87,10 +99,18 @@ from oc8.edition.tools import (
     edition_tool_writes,
     registered_edition_tool,
 )
+from oc8.ids import uuid_or_none
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import OwnerClaim, retrieve_kb_context
 from oc8.kpis.aggregate import compute_kpis
-from oc8.memory.router import MemoryWriteError, retrieve_context, write_memory
+from oc8.memory.router import (
+    NOTE_KINDS,
+    NOTE_TITLE_LENGTH,
+    MemoryWriteError,
+    in_full,
+    retrieve_context,
+    write_memory,
+)
 from oc8.metering.budget import current_month_tokens, get_budget
 from oc8.modelrouter import NeutralTool, ToolCall, locality_for_provider
 from oc8.realtime.emit import record_activity
@@ -137,6 +157,66 @@ MEMORY_WRITE = NeutralTool(
         "properties": {
             "tier": {"type": "string", "enum": ["agent", "department", "company"]},
             "content": {"type": "string", "description": "The fact or note to remember."},
+        },
+        "required": ["tier", "content"],
+    },
+)
+
+#: The same tool as Oscar has it: his notes are each about the person he works for
+#: (`copilot.notes`).
+OWN_NOTE_WRITE = NeutralTool(
+    name=MEMORY_WRITE.name,
+    description=(
+        "Keep a note about the person you work for (tier='agent'); only they see it. One "
+        "fact per note, in their language. Note what they prefer, decided or asked you to "
+        "remember, not what a system can tell you again. Never note a password, a key or "
+        "another credential: that is refused. What touches their health, religion, politics "
+        "or private finances you note only when they ask you to. If a similar note is there "
+        "you are shown it and nothing is saved: then merge the two into one text and name "
+        "the old one in replaces, or set keep_both. What the person wrote themselves you "
+        "replace only with the wording you proposed and they agreed to."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "tier": {"type": "string", "enum": ["agent"]},
+            "content": {"type": "string", "description": "The fact or note to remember."},
+            "kind": {
+                "type": "string",
+                "enum": list(NOTE_KINDS),
+                "description": (
+                    "'always': you have it in full in every conversation -- for their role, "
+                    "preferences and standing rules; at most "
+                    f"{ALWAYS_NOTES} notes of {ALWAYS_CHARACTERS} characters together. "
+                    "'lookup' (default): you see its title and read it with search_memory."
+                ),
+            },
+            "title": {
+                "type": "string",
+                "maxLength": NOTE_TITLE_LENGTH,
+                "description": (
+                    "What you will find it by. Without one, the first line of the content."
+                ),
+            },
+            "expires_at": {
+                "type": "string",
+                "description": (
+                    "For what holds only for a while: the last day (2026-12-31) or a moment "
+                    "in ISO 8601. After it you are no longer given the note. 'never' takes "
+                    "the end off a note you replace."
+                ),
+            },
+            "replaces": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "The ids of the notes this one takes the place of, as search_memory gives them."
+                ),
+            },
+            "keep_both": {
+                "type": "boolean",
+                "description": "Save it beside the similar notes you were shown.",
+            },
         },
         "required": ["tier", "content"],
     },
@@ -2083,6 +2163,67 @@ async def _in_temporary_chat(db: AsyncSession, run_id: uuid.UUID) -> bool:
     return run is not None and await in_temporary_chat(db, run.context)
 
 
+async def _write_own_note(
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    task: m.Task,
+    tc: ToolCall,
+    run: m.AgentRun,
+    pinned: Mapping[str, Any] | None,
+) -> str:
+    """Oscar's `memory_write` (`copilot.notes.save_note`), and what he is answered."""
+    member_id = await member_behind_run_task(
+        db, tenant_id=agent.tenant_id, task=task, run_id=run.id
+    )
+    if member_id is None:
+        return "ERROR: no member behind this Oscar turn -- nothing to note for"
+    org = await db.get(m.Organization, agent.tenant_id)
+    timezone = resolve_timezone(org.timezone if org is not None else "UTC")[1]
+    said = {key: value for key, value in tc.arguments.items() if value is not None}
+    named = said.get("replaces", [])
+    named = [named] if isinstance(named, str) else named
+    if not isinstance(named, list):
+        return "ERROR: replaces is a list of note ids"
+    try:
+        note = await save_note(
+            db,
+            agent=agent,
+            member_id=member_id,
+            content=str(said.get("content", "")),
+            kind=str(said["kind"]) if "kind" in said else None,
+            title=str(said["title"]) if "title" in said else None,
+            expires_at=parse_end(said["expires_at"], timezone) if "expires_at" in said else UNSET,
+            # One that is no id is as unknown as any other.
+            replaces=[uuid_or_none(raw) or uuid.UUID(int=0) for raw in named],
+            keep_both=said.get("keep_both") is True,
+            turn=Turn(
+                run=run,
+                task_id=task.id,
+                model_locality=await pinned_model_locality(db, agent, pinned),
+                timezone=timezone,
+            ),
+        )
+    except NotSaved as refusal:
+        full = isinstance(refusal, AlwaysFull)
+        there = "\n".join(f"- {in_full(kept)} (note {kept.id})" for kept in refusal.notes)
+        what_now = (
+            "Merge some into one text and name them in replaces, or leave out kind."
+            if full
+            else "Merge into one text and name the old note in replaces, or set keep_both."
+        )
+        return f"{'ERROR: ' if full else ''}{refusal}.\n{there}\n{what_now}"
+    except MemoryWriteError as exc:
+        return f"ERROR: {exc}"
+    shown = "in full in every conversation" if note.kind == "always" else "by its title"
+    until = (
+        f", until the end of {last_day(note.expires_at, timezone)}"
+        if note.expires_at is not None
+        else ""
+    )
+    return f"memory recorded ({note.id}): you have it {shown}{until}"
+
+
 def offered_tools(
     agent: m.Agent,
     *,
@@ -2199,7 +2340,7 @@ def offered_tools(
     # strand a model that re-checks its own tool list mid-task with an unknown
     # tool name instead of a harmless "already active" response.
     offered = [
-        MEMORY_WRITE,
+        OWN_NOTE_WRITE if agent.is_tenant_assistant else MEMORY_WRITE,
         RENDER_COMPONENT,
         FETCH_URL,
         TODO_WRITE,
@@ -2213,7 +2354,7 @@ def offered_tools(
     if temporary_chat or (
         agent.is_tenant_assistant and (not copilot_has_member or copilot_door == "followup")
     ):
-        offered.remove(MEMORY_WRITE)
+        offered = [tool for tool in offered if tool.name != MEMORY_WRITE.name]
     if not offer_fetch_url:
         offered.remove(FETCH_URL)
     if offer_write_output_file:
@@ -5730,6 +5871,17 @@ async def execute_control_tool(
                     "Recorded, but NOT approved yet: company knowledge has to be "
                     "confirmed by a person. Do not act on it for now, and do not "
                     "present it to any customer as settled."
+                )
+            )
+        own_run = (
+            await db.get(m.AgentRun, run_id)
+            if agent.is_tenant_assistant and run_id is not None
+            else None
+        )
+        if own_run is not None and tc.arguments.get("tier") == "agent":
+            return ControlOutcome(
+                output=await _write_own_note(
+                    db, agent=agent, task=task, tc=tc, run=own_run, pinned=pinned
                 )
             )
         try:

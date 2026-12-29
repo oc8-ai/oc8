@@ -264,6 +264,37 @@ class MemoryRecordUpdateRequest(CamelModel):
         return value
 
 
+class _CopilotNoteFields(CamelModel):
+    kind: Literal["always", "lookup"] | None = None
+    #: None or blank: the first line of the content.
+    title: str | None = Field(default=None, max_length=80)
+    #: None: no end.
+    expires_at: AwareDatetime | None = None
+
+
+class CopilotNoteCreateRequest(_CopilotNoteFields, MemoryRecordUpdateRequest):
+    """A note the member writes in Oscar's memory of them."""
+
+    #: Notes of theirs it takes the place of.
+    replaces: list[uuid.UUID] = Field(default=[], max_length=50)
+    #: Save it although there are similar ones.
+    keep_both: bool = False
+
+
+class CopilotNoteUpdateRequest(_CopilotNoteFields):
+    """What the member changes about a note of theirs; a field not sent stays."""
+
+    content: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
 class InstructionsRequest(CamelModel):
     instructions: str = ""
 

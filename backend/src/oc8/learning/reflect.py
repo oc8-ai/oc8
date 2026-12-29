@@ -112,7 +112,7 @@ from oc8.learning.reconcile import (
     similar_records,
     supersede_lesson,
 )
-from oc8.memory.router import LOCAL_ONLY_KEY, usable_notes
+from oc8.memory.router import LOCAL_ONLY_KEY, has_expired, usable_notes
 from oc8.modelrouter.types import NeutralMessage
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.states import TERMINAL
@@ -866,6 +866,7 @@ async def _refine(db: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
         or record.origin != "learned"
         or record.status != "approved"
         or record.archived_at is not None
+        or has_expired(record)
         or "refined_by_run_id" in (record.record_metadata or {})
         # A learned safeguard is never superseded, and the refinement may
         # not add: it stays as it is.
