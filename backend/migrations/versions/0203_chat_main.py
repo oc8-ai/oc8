@@ -10,8 +10,8 @@ them count for as long as the conversation is there. A main conversation stays, 
 ordinary chat. The tables' owner runs this, whom their row-level security does not hold, so it
 is every organisation's.
 
-Revision ID: 0202
-Revises: 0201
+Revision ID: 0203
+Revises: 0202
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0202"
-down_revision: str | None = "0201"
+revision: str = "0203"
+down_revision: str | None = "0202"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
