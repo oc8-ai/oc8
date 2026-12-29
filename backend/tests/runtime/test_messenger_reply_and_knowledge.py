@@ -12,11 +12,18 @@ import pytest
 from sqlalchemy import select, text, update
 
 from oc8 import models as m
-from oc8.agent.control_tools import SEARCH_KNOWLEDGE, ControlOutcome, execute_control_tool
+from oc8.agent.control_tools import (
+    READ_CONTEXT,
+    SEARCH_KNOWLEDGE,
+    ControlOutcome,
+    execute_control_tool,
+)
 from oc8.agent.engine import RunResult
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.preamble import build_run_preamble
 from oc8.authz.pdp import Decision, Effect
+from oc8.chat.context.base import viewer_for_member
+from oc8.chat.context.manifest import build_manifest
 from oc8.collab.flow_context import TRIGGER_ID_KEY
 from oc8.data_rights.asker import resolve_asker
 from oc8.data_rights.touched import (
@@ -30,7 +37,7 @@ from oc8.data_rights.touched import (
     with_colleagues_words,
     with_private_words,
 )
-from oc8.knowledge.connectors.base import RawDocument
+from oc8.knowledge.connectors.base import FetchedFile, RawDocument
 from oc8.knowledge.ingest import ingest_raw_document
 from oc8.knowledge.vector_indexes.base import VectorHit
 from oc8.learning.proposals import edit_record
@@ -218,6 +225,78 @@ async def test_the_name_of_a_confidential_pin_is_in_the_task(world: _Known, labe
     await world.open(context_manifest=[pin])
     await world.turn()
     assert world.withheld() is (label == "confidential")
+
+
+async def _reads_the_pinned_file(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+    run = await db.get_one(m.AgentRun, run_id)
+    [pin] = run.context["context_manifest"]
+    got = await execute_control_tool(
+        db,
+        tenant_id=agent.tenant_id,
+        agent=agent,
+        task=m.Task(id=uuid.uuid4(), tenant_id=agent.tenant_id),
+        tc=ToolCall(id="1", name=READ_CONTEXT.name, arguments={"ref_id": pin["ref_id"]}),
+        decision=Decision(Effect.ALLOW),
+        assigned_skills=[],
+        active_skills=[],
+        mcp_conn=None,
+        originating_operator="anna",
+        run_id=run_id,
+    )
+    assert got is not None and "4,200" in got.output
+
+
+@pytest.mark.parametrize(
+    ("labels", "withheld"),
+    [
+        pytest.param({}, False, id="internal"),
+        pytest.param({"source": "confidential"}, True, id="source"),
+        pytest.param({"base": "confidential"}, True, id="base"),
+        pytest.param({"chunk": "confidential"}, True, id="chunk"),
+    ],
+)
+async def test_a_pinned_file_is_as_sensitive_as_what_its_source_feeds(
+    world: _Known, monkeypatch: pytest.MonkeyPatch, labels: dict[str, str], withheld: bool
+) -> None:
+    """Only the connector is made up: which bases the source feeds, the sync says."""
+
+    async def in_scope(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fetched(*_a: Any, **_kw: Any) -> FetchedFile:
+        said = "Carl owes 4,200 EUR."
+        return FetchedFile(
+            name="prices.txt", content_type="text/plain", data=said.encode(), text=said
+        )
+
+    monkeypatch.setattr("oc8.knowledge.browse.source_file_in_scope", in_scope)
+    monkeypatch.setattr("oc8.knowledge.browse.fetch_source_file", fetched)
+    await world.open()
+    await world.knows(**labels)
+    async with world.app_session(world.tenant) as db:
+        source = (await db.scalars(select(m.DataSource))).one()
+        anna = await db.get_one(m.OrgMember, world.member)
+        role = m.Role(tenant_id=world.tenant, name="knows", kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(
+            m.RolePermission(tenant_id=world.tenant, role_id=role.id, permission="knowledge:view")
+        )
+        anna.role_id = role.id
+        session = await db.get_one(m.ChatSession, world.session)
+        session.pinned_refs = [{"kind": "source_file", "id": f"{source.id}:prices.txt"}]
+        await db.flush()
+        viewer = await viewer_for_member(db, anna, token_role="member")
+        manifest = await build_manifest(db, viewer=viewer, message_refs=[], session=session)
+        run = await db.get_one(m.AgentRun, world.run)
+        run.context = {
+            **run.context,
+            "originating_operator": "anna",
+            "for_member": str(anna.id),
+            "context_manifest": manifest.entries,
+        }
+    await world.turn(_reads_the_pinned_file)
+    assert world.withheld() is withheld
 
 
 async def test_a_confidential_base_that_was_not_read_withholds_nothing(world: _Known) -> None:

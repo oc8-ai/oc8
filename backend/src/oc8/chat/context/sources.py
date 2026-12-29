@@ -31,6 +31,7 @@ from oc8.authz.permissions import KNOWLEDGE, VIEW, perm
 from oc8.chat.context.base import ContextPage, Viewer, paginate
 from oc8.chat.context.registry import register
 from oc8.knowledge import browse
+from oc8.knowledge.chunks import bases_fed_by, labels_of_source
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.knowledge.embedding_policy import strictest
 from oc8.models.knowledge import CHAT_UPLOAD_CONNECTOR, KB_KIND_SHARED
@@ -60,23 +61,30 @@ async def _live_source(db: AsyncSession, tenant_id: Any, ref_id: str) -> m.DataS
 
 
 async def _source_classification(db: AsyncSession, source: m.DataSource) -> str:
-    """The strictest of the source's own label and that of every live base it
-    feeds, with a local-only base counting as `restricted` -- the label its
-    content carries once ingested (`knowledge/ingest.py`), so reading the raw
-    file is held to the same line as reading its chunks."""
+    """The strictest of the source's own label, that of every live base it feeds
+    and those of its passages there, with a local-only base counting as
+    `restricted` -- the label its content carries once ingested
+    (`knowledge/ingest.py`), so reading the raw file is held to the same line as
+    reading its chunks. Which bases those are, the chunks say: no sync writes
+    `KnowledgeBase.source_ids`."""
+    of_source = {"tenant_id": source.tenant_id, "data_source_id": source.id}
+    fed = await bases_fed_by(db, **of_source)
     bases = (
         await db.execute(
-            select(m.KnowledgeBase.classification, m.KnowledgeBase.local_only).where(
+            select(
+                m.KnowledgeBase.id, m.KnowledgeBase.classification, m.KnowledgeBase.local_only
+            ).where(
                 m.KnowledgeBase.tenant_id == source.tenant_id,
                 m.KnowledgeBase.deleted_at.is_(None),
-                m.KnowledgeBase.source_ids.contains([str(source.id)]),
+                m.KnowledgeBase.id.in_(fed),
             )
         )
     ).all()
     return strictest(
         source.classification,
-        *[label for label, _local in bases],
-        "restricted" if any(local for _label, local in bases) else None,
+        *[label for _id, label, _local in bases],
+        *await labels_of_source(db, **of_source, kb_ids=[kb_id for kb_id, _, _ in bases]),
+        "restricted" if any(local for _id, _label, local in bases) else None,
     )
 
 
