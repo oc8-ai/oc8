@@ -1282,6 +1282,8 @@ async def test_the_card_that_lifts_a_budget_pause_stays(
     data = await _export(app_session, world.tenant)
     _, tables = _read(data)
     kept = _by_id(tables, "approval_request")[str(card_id)]
+    # Which messengers were told: none, and every card says so.
+    assert kept["payload"].pop("channel_handles") == {}
     assert set(kept["payload"]) == {"scope", "department_id", "usage_tokens", "hard_limit_tokens"}
     assert kept["task_id"] is None and kept["reason_context"] is None
     assert kept["related_links"] == [] and kept["record_url"] is None
