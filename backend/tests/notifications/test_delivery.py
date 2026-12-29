@@ -356,7 +356,7 @@ async def test_messenger_still_delivers_after_a_dead_push_subscription_is_pruned
         db.add(
             m.ApprovalChannelBinding(
                 tenant_id=tenant,
-                channel="telegram",
+                channel="zz_unknown",
                 user_id=uuid.uuid4(),
                 member_id=a,
                 external_id="ext-a",
@@ -364,7 +364,7 @@ async def test_messenger_still_delivers_after_a_dead_push_subscription_is_pruned
         )
 
     async def _channels_for_tenant(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
-        return {"telegram": chan}
+        return {"zz_unknown": chan}
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
     await _deliver(tenant, [a])
