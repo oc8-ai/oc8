@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import os
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
 from oc8.config import get_settings
 from oc8.runtime_provisioner.app import _default_policy
 from oc8.runtime_provisioner.policy import ProvisionerPolicy
+from oc8.sandbox.reaper import RUN_LABEL
 from oc8.sandbox.types import BindMount, SandboxError, SandboxSpec
 
 
@@ -41,7 +46,31 @@ def test_policy_rejects_a_mount_outside_allowed_roots() -> None:
         )
 
 
-def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_root() -> None:
+RUN = "0198c0de-0000-7000-8000-000000000001"
+OTHER = "0198c0de-0000-7000-8000-000000000002"
+
+
+def _asks(tmp_path: Path, source: str, *, run: str | None = RUN) -> SandboxSpec:
+    policy = replace(_policy(), session_root=str(tmp_path))
+    return policy.validate(
+        SandboxSpec(
+            image="oc8-runtime:1",
+            labels={} if run is None else {RUN_LABEL: run},
+            mounts=[BindMount(f"{tmp_path}/{source}", "/workspace", readonly=False)],
+        )
+    )
+
+
+def _folder_of_a_run(tmp_path: Path, run: str = RUN) -> Path:
+    session = tmp_path / "sessions" / "an-agent" / run
+    (session / "agent").mkdir(parents=True)
+    (session / "agent" / "CLAUDE.md").write_text("x")
+    return session
+
+
+def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_root(
+    tmp_path: Path,
+) -> None:
     """The session root's boundary is the per-run path, not the mount's mode.
 
     The headless-CLI runtimes generate a config file per run (a run-scoped
@@ -49,20 +78,57 @@ def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_roo
     agent's own file tools cannot rewrite how it is governed. Such a file cannot
     be registered in `platform_mounts`, which is fixed at startup.
     """
-    normalized = _policy().validate(
+    session = _folder_of_a_run(tmp_path)
+    (tmp_path / RUN).mkdir()
+    normalized = replace(_policy(), session_root=str(tmp_path)).validate(
         SandboxSpec(
             image="oc8-runtime:1",
+            labels={RUN_LABEL: RUN},
             mounts=[
-                BindMount("/var/lib/oc8/sessions/run-1/workspace", "/workspace", readonly=False),
-                BindMount(
-                    "/var/lib/oc8/sessions/run-1/config.toml",
-                    "/etc/agent/config.toml",
-                    readonly=True,
-                ),
+                BindMount(str(session), "/workspace", readonly=False),
+                BindMount(str(session / "agent"), "/workspace/agent", readonly=False),
+                BindMount(str(session / "agent/CLAUDE.md"), "/etc/agent/x.md", readonly=True),
+                BindMount(f"{tmp_path}/{RUN}", "/data", readonly=False),
             ],
         )
     )
-    assert [m.readonly for m in normalized.mounts] == [False, True]
+    assert [m.readonly for m in normalized.mounts] == [False, False, True, False]
+
+
+def test_a_mount_belongs_to_the_run_the_sandbox_is_for(tmp_path: Path) -> None:
+    _folder_of_a_run(tmp_path)
+    _folder_of_a_run(tmp_path, OTHER)
+    for source, run in (
+        (f"sessions/an-agent/{OTHER}", RUN),
+        (f"sessions/an-agent/{RUN}/../{OTHER}", RUN),
+        ("sessions/an-agent", RUN),
+        ("", RUN),
+        (f"sessions/an-agent/{RUN}", None),
+        (f"sessions/an-agent/{RUN}", ""),
+    ):
+        with pytest.raises(SandboxError, match="mount"):
+            _asks(tmp_path, source, run=run)
+
+
+@pytest.mark.parametrize("swapped", ["", "agent", "agent/CLAUDE.md"])
+def test_a_mount_leads_through_no_link(tmp_path: Path, swapped: str) -> None:
+    """A container of an earlier leg that still runs can put one there, and Docker would
+    follow it on the host. Not even to a folder below the session root."""
+    session = _folder_of_a_run(tmp_path)
+    theirs = _folder_of_a_run(tmp_path, OTHER)
+    ours = session / swapped
+    ours.rename(tmp_path / "away")
+    ours.symlink_to(theirs / swapped)
+    with pytest.raises(SandboxError, match="link"):
+        _asks(tmp_path, f"sessions/an-agent/{RUN}/agent/CLAUDE.md")
+
+
+def test_a_mount_that_is_not_there_or_is_a_pipe_is_refused(tmp_path: Path) -> None:
+    session = _folder_of_a_run(tmp_path)
+    os.mkfifo(session / "pipe")
+    for name in ("claude-home", "pipe"):
+        with pytest.raises(SandboxError, match="mount"):
+            _asks(tmp_path, f"sessions/an-agent/{RUN}/{name}")
 
 
 def test_default_policy_allows_the_three_cli_runtime_images_on_the_agent_network() -> None:
