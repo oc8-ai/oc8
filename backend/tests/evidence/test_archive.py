@@ -15,8 +15,12 @@ import lzma
 import os
 import tarfile
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from oc8.evidence.archive import ARCHIVE_SUFFIX, archive_dir
+from oc8.sandbox.types import SandboxError
 
 
 def _tree(root: str, files: dict[str, bytes]) -> str:
@@ -134,6 +138,30 @@ def test_a_symlink_out_of_the_tree_captures_nothing(tmp_path: Path) -> None:
     assert result.skipped_files == 2
     with open(dest, "rb") as fh:
         assert b"root:x:0:0" not in lzma.decompress(fh.read())
+
+
+@pytest.mark.parametrize("swapped", ["agent", "agent/notes.md"])
+def test_what_became_a_link_after_the_look_is_not_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swapped: str
+) -> None:
+    """A container that outlived its worker is still writing when the sweep comes."""
+    import oc8.evidence.archive as mod
+
+    _tree(str(tmp_path / "other"), {"agent/notes.md": b"theirs"})
+    src = _tree(str(tmp_path / "run"), {"agent/notes.md": b"mine!!"})
+    dest = str(tmp_path / "run.tar.xz")
+    looked = mod._collect
+
+    def then_swapped(*args: Any) -> Any:
+        found = looked(*args)
+        os.rename(os.path.join(src, swapped), str(tmp_path / "away"))
+        os.symlink(str(tmp_path / "other" / swapped), os.path.join(src, swapped))
+        return found
+
+    monkeypatch.setattr(mod, "_collect", then_swapped)
+    with pytest.raises(SandboxError):
+        archive_dir(src, dest, excludes=())
+    assert not os.path.exists(dest)
 
 
 def test_an_empty_tree_still_produces_a_readable_archive(tmp_path: Path) -> None:

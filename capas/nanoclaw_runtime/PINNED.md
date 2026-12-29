@@ -11,6 +11,11 @@ bumping this pin.
 - Agent image built from this checkout via `bash container/build.sh` (unmodified):
   `nanoclaw-agent-v2-e8d09c34:latest` (image id `b0574cc0bf0d`, ~2.23GB)
 
+At a new pin, check the session schema too: `session_db.py` refuses triggers, views, defaults
+and columns that calculate, and partial indexes. The statements the agent-runner runs at its
+start (`container/agent-runner/src/db/connection.ts`) belong to it, and
+`test_schema_contract.py` only sees the provisioner's.
+
 ## Provisioner image (`capas/nanoclaw_runtime/provisioner`)
 
 nanoclaw's session schema lives in `src/db/schema.ts` -- TypeScript, not

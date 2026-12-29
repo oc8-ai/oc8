@@ -64,6 +64,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import BinaryIO
 
+from oc8.sandbox.shared_files import open_file
+
 logger = logging.getLogger(__name__)
 
 #: What an evidence archive is called. The sweep finds archives by this suffix,
@@ -114,8 +116,9 @@ def _is_excluded(rel: str, excludes: Sequence[str]) -> bool:
     return False
 
 
-def _add_member(tar: tarfile.TarFile, rel: str, path: str, size: int) -> None:
-    """One regular file, stored without any trace of this host.
+def _add_member(tar: tarfile.TarFile, rel: str, src: str, size: int) -> None:
+    """The regular file `rel` below `src`, stored without any trace of this host. Opened
+    without following a link: it may have become one since `_collect` saw it.
 
     Extracted so the tests can make a member fail mid-archive and prove nothing
     is left behind.
@@ -126,7 +129,7 @@ def _add_member(tar: tarfile.TarFile, rel: str, path: str, size: int) -> None:
     info.mode = 0o644
     info.uid = info.gid = 0
     info.uname = info.gname = ""
-    with open(path, "rb") as fh:
+    with os.fdopen(open_file(src, rel), "rb") as fh:
         tar.addfile(info, fh)
 
 
@@ -197,8 +200,8 @@ def archive_dir(src: str, dest: str, *, excludes: Sequence[str]) -> ArchiveResul
             # A stream ("w|") rather than a seekable archive: nothing here needs
             # to rewrite a header, and it keeps memory flat over a big member.
             with tarfile.open(fileobj=comp, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-                for rel, path, size in members:
-                    _add_member(tar, rel, path, size)
+                for rel, _path, size in members:
+                    _add_member(tar, rel, src, size)
                     raw_bytes += size
         digest = _sha256(part)
         stored = os.path.getsize(part)
