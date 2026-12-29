@@ -2,8 +2,9 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useId } from "react";
 import { Panel } from "@/components/app-shell";
 import { CopilotPersonaHeader } from "@/components/copilot-persona";
-import { hintOnlyText, MessengerChoice } from "@/components/oscar/channel-choice";
+import { MessengerChoice } from "@/components/oscar/channel-choice";
 import { buttonVariants } from "@/components/ui/button";
+import { hintOnlyText } from "@/lib/channel-text";
 import { connectionStateOf, useIntegrations, useMyConnections } from "@/lib/connections";
 import { useGovernance, useMay } from "@/lib/governance-hooks";
 import { useAvailableChannels, useOwnChannelLinks } from "@/lib/hooks";
@@ -23,7 +24,10 @@ function whatHeMayDo(t: ReturnType<typeof useT>): string[] {
       "Oscar reads and prepares on his own. He sends and changes something only with your yes.",
       "Oscar liest und bereitet von sich aus vor. Senden und ändern tut er nur mit deinem Ja.",
     ),
-    t("In a follow-up he only reads.", "In einer Wiedervorlage liest er nur."),
+    t(
+      "In a follow-up he only reads in your systems.",
+      "In einer Wiedervorlage liest er in deinen Systemen nur.",
+    ),
   ];
 }
 
@@ -124,18 +128,17 @@ function ReportBy() {
   const links = useOwnChannelLinks();
   const { data: channels } = useAvailableChannels();
   const { data: profile } = useCopilotProfile();
-  const title = t("Report by", "Melden über");
   const to = links.data?.find((link) => link.receives);
   const hintOnly = channels?.find((one) => one.id === to?.channel)?.carriesContent === false;
   return (
-    <Section title={title}>
+    <Section title={t("Report by", "Melden über")}>
       {links.isError ? (
         <NotLoaded />
       ) : !links.data ? (
         <Loading />
       ) : (
         <>
-          <MessengerChoice label={title} always />
+          <MessengerChoice always />
           {links.data.length === 0 && (
             <p className={SMALL}>
               {t(

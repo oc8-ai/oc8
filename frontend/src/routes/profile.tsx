@@ -15,7 +15,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { NotificationSettings } from "@/components/notification-settings";
 import { ApiKeysPanel } from "@/components/api-keys-panel";
-import { hintOnlyText } from "@/components/oscar/channel-choice";
 import { PersonalAssistantsPanel } from "@/components/personal-assistants-panel";
 import {
   AccountManagementLink,
@@ -25,6 +24,7 @@ import {
 import { BackupCodesReveal } from "@/components/totp-backup-codes";
 import { EmailEnroll, PasskeyEnroll } from "@/components/second-factor";
 import { TotpEnroll } from "@/components/totp-enroll";
+import { hintOnlyText } from "@/lib/channel-text";
 import { allowRuleLabel } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
 import { signOutLocally } from "@/lib/sign-out";

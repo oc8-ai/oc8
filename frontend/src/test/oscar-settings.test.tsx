@@ -112,7 +112,7 @@ function shown() {
   );
 }
 const part = (name: string) => screen.findByRole("region", { name });
-const choice = () => screen.findByRole("combobox", { name: "Report by" });
+const choice = () => screen.findByRole("combobox", { name: "Messenger for notices and approvals" });
 
 describe("Oscar's page", () => {
   it("names the person's own systems and says what is wrong with one", async () => {

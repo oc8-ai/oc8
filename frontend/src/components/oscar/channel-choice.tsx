@@ -4,17 +4,9 @@ import { useOwnChannelLinks } from "@/lib/hooks";
 import { useCopilotProfile, useUpdateCopilotProfile } from "@/lib/hooks-copilot";
 import { useT } from "@/lib/i18n";
 
-/** Of a messenger that is not cleared for content (`carriesContent`). */
-export function hintOnlyText(t: ReturnType<typeof useT>): string {
-  return t(
-    "Only a hint is sent there that something waits; the content stays in oc8.",
-    "Dorthin geht nur der Hinweis, dass etwas wartet; der Inhalt bleibt in oc8.",
-  );
-}
-
 /** Which of several linked messengers gets a person's notices and approvals. Not there while
  *  there is nothing to choose, unless `always`. */
-export function MessengerChoice({ label, always = false }: { label?: string; always?: boolean }) {
+export function MessengerChoice({ always = false }: { always?: boolean }) {
   const t = useT();
   const mayLink = useCan()("copilot:use");
   const { data: links } = useOwnChannelLinks(mayLink);
@@ -27,8 +19,7 @@ export function MessengerChoice({ label, always = false }: { label?: string; alw
   const gone = profile.channelLabel || chosen;
   return (
     <label className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-foreground">
-      {label ??
-        t("Messenger for notices and approvals", "Messenger für Benachrichtigungen und Freigaben")}
+      {t("Messenger for notices and approvals", "Messenger für Benachrichtigungen und Freigaben")}
       <select
         value={chosen}
         disabled={save.isPending}

@@ -89,7 +89,7 @@ function BlockedSystems() {
           {t("No system is connected yet.", "Noch ist kein System verbunden.")}
         </p>
       ) : (
-        <ul className="mt-2 max-h-72 divide-y divide-border overflow-y-auto pr-1">
+        <ul className="mt-2 divide-y divide-border">
           {systems?.map((one) => (
             <li key={one.toolKey} className="flex items-center justify-between gap-3 py-2">
               <span className="min-w-0 break-words text-sm">{one.label}</span>
