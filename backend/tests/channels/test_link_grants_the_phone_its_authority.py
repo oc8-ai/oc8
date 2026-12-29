@@ -41,6 +41,9 @@ CHANNEL = "fake"
 class _FakeChannel:
     channel_id = CHANNEL
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> Any:
         from oc8.channels import ChannelCapabilities
 

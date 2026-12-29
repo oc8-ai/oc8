@@ -174,6 +174,7 @@ async def test_settings_defaults_and_round_trip(client: AsyncClient) -> None:
         "world.own_stopped": (True, True),
         "directory.changed_over": (True, True),
         "world.watch": (True, True),
+        "messenger.link_ended": (True, True),
     }
     put = [{"kind": "run.failed", "pushEnabled": False, "messengerEnabled": True}]
     assert (await client.put(f"{BASE}/settings", json=put, headers=h)).status_code == 200
@@ -229,6 +230,7 @@ async def test_settings_put_rejects_more_than_every_kind_or_duplicate_kinds(
         "world.own_stopped",
         "directory.changed_over",
         "world.watch",
+        "messenger.link_ended",
     )
     every = [{**one, "kind": k} for k in kinds]
     assert (await client.put(f"{BASE}/settings", json=every, headers=h)).status_code == 200

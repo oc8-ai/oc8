@@ -405,6 +405,44 @@ linked a group earlier, nothing is sent there any more. Your profile then says
 that you have to link again: request a new code under **Approval channels** and
 send it to the bot in a direct chat.
 
+**Who gets what is sent there:**
+
+- Oscar's answers, questions and notices go to the account you have linked **at that
+  moment**. If you unlink it while Oscar works, nothing is sent and the answer waits in
+  your chat in oc8. If you link another account, it goes there.
+- **An account belongs to whoever linked it last.** If a colleague links the account you
+  had linked, for example on a phone that was passed on, your link ends and oc8 tells
+  you, without saying who it was. If you still use that account, tell your
+  administrator.
+- When a member is removed, their links and unused codes end.
+- Linking, ending and taking over a link are in the [audit log](ui/audit.md#messenger-links).
+
+**What may be shown there** is set by *Highest allowed confidentiality* in the capa's
+setup. Oscar's own words count as sensitive as what he read for them:
+
+| What Oscar read | Shown on a channel set to |
+|-----------------|---------------------------|
+| Nothing of the kinds below | internal or higher |
+| Data that needs a release, or that was read with your own login; confidential knowledge | confidential or higher |
+| Restricted or local-only content | never, except on an approval card |
+
+Approval cards follow the channel's setting alone: on a channel set to restricted they
+show everything.
+
+Messages from your agents and the reason why a flow failed count the same way. That a
+dashboard is new or was shared with you is told without its title.
+
+Otherwise you get a hint with a link to the chat. With "internal", many answers about
+your mails or business data therefore arrive as a hint only.
+
+What an agent read for him counts too, and so do the earlier answers in the chat. A
+responsibility or a follow-up counts like the turn in which he wrote it down; for one from
+before 0.91.1, all that he had read for you until its last change counts, and an older
+one may count as confidential whatever it says. If that is in your way, close it on
+Oscar's page first (**Activity**, **Done** or **Cancel**), then ask him in a new chat to open it again. If
+something is too sensitive for the channel, the answers after it arrive as a hint as
+well. If you start a new chat in oc8, the messenger goes on in that one.
+
 A linked member can also write or send a voice message to the Assistant
 there; see [Voice messages on Telegram and WhatsApp](ui/oscar.md#voice-messages-on-telegram-and-whatsapp).
 

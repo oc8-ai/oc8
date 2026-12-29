@@ -41,6 +41,7 @@ async def deliver(
     classification: str,
     messenger_text: str | None = None,
     neutral_text: str | None = None,
+    neutral_link: str | None = None,
     push_body: str | None = None,
     messenger: bool = True,
     quiet_push: bool = False,
@@ -98,6 +99,7 @@ async def deliver(
                         link,
                         classification,
                         neutral_text,
+                        neutral_link=neutral_link,
                         quiet=quiet_push,
                     ),
                 )
@@ -125,13 +127,14 @@ def _push_payload(
     classification: str,
     neutral_text: str | None,
     *,
+    neutral_link: str | None = None,
     quiet: bool = False,
 ) -> dict[str, str]:
     from oc8.channels.notice import outranks
 
     if quiet or outranks(classification, PUSH_CEILING):
         neutral = (neutral_text or _NEUTRAL_PUSH).split("\n", 1)[0]
-        return {"title": neutral, "body": "", "url": link}
+        return {"title": neutral, "body": "", "url": neutral_link or link}
     return {"title": title, "body": body, "url": link}
 
 
@@ -146,11 +149,11 @@ async def _send_messenger(
 ) -> None:
     if not member_ids:
         return
-    # Imported here: the channel registry and the copilot module pull in a
+    # Imported here: the channel registry pulls in a
     # large part of the app, which itself reaches the notification service.
     from oc8.channels import registry
+    from oc8.channels.binding import account_of
     from oc8.channels.dispatch import tell_sender_gated
-    from oc8.copilot import followups
 
     try:
         channels = await registry.channels_for_tenant(db, tenant_id=tenant_id)
@@ -160,7 +163,7 @@ async def _send_messenger(
     for channel, impl in channels.items():
         for member_id in member_ids:
             try:
-                external_id = await followups.live_binding_external_id(
+                external_id = await account_of(
                     db, tenant_id=tenant_id, member_id=member_id, channel=channel
                 )
                 if external_id:

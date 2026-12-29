@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -56,6 +57,12 @@ async def documents_without_complete_access(
         .group_by(chunk.data_source_id)
     )
     return {sid: int(count) for sid, count in rows.tuples().all()}
+
+
+def passage_labelled(classification: str) -> ColumnElement[bool]:
+    """Whether the organisation has, or had, a passage with this label of its own: a
+    condition that tells nothing else of any passage."""
+    return exists().where(m.KbChunk.classification == classification)
 
 
 async def linked_source_ids(db: AsyncSession) -> dict[uuid.UUID, list[uuid.UUID]]:
@@ -123,6 +130,28 @@ async def bases_fed_by(
         .where(
             m.KbChunk.tenant_id == tenant_id,
             m.KbChunk.data_source_id == data_source_id,
+            m.KbChunk.deleted_at.is_(None),
+        )
+        .distinct()
+    )
+    return set(rows.scalars().all())
+
+
+async def labels_of_source(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    data_source_id: uuid.UUID,
+    kb_ids: Collection[uuid.UUID],
+) -> set[str]:
+    """The labels the source's live chunks in these bases have of their own: they keep
+    them when their base or the source gets a lower one."""
+    rows = await db.execute(
+        select(m.KbChunk.classification)
+        .where(
+            m.KbChunk.tenant_id == tenant_id,
+            m.KbChunk.data_source_id == data_source_id,
+            m.KbChunk.kb_id.in_(kb_ids),
             m.KbChunk.deleted_at.is_(None),
         )
         .distinct()

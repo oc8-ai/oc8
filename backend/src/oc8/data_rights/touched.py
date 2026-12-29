@@ -21,6 +21,11 @@ the same key, and a file in `data_rights` those its run had when it was kept:
   somebody said no to a call or how they answered a question. That
   limits nobody inside; whoever may be outside never gets it.
 
+* `oc8/knowledge:confidential`, `oc8/knowledge:restricted` (`KNOWLEDGE_MARKS`): it
+  holds knowledge of that class, by the strictest label of what was read. That limits
+  nobody who may see the work; only a messenger must be cleared for it
+  (`channels.replies`).
+
 `<system>` is the system itself (`system_key`), never its name, which another
 one may have later. Entries are only ever added: a database trigger (migration
 0186) keeps them through every write of a run's whole context. Who may see what
@@ -55,6 +60,7 @@ from sqlalchemy import (
     and_,
     case,
     cast,
+    exists,
     func,
     literal,
     literal_column,
@@ -108,7 +114,18 @@ PRIVATE_WORDS: Final = "oc8/private:words"
 #: what the map told of them. Of no system: who may not look there still sees the
 #: work of who may.
 COLLEAGUES: Final = "oc8/directory:people"
-_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES})
+#: The entries of what holds knowledge above the usual class. Of no system, and they
+#: withhold nothing from who sees the work.
+CONFIDENTIAL_KNOWLEDGE: Final = "oc8/knowledge:confidential"
+RESTRICTED_KNOWLEDGE: Final = "oc8/knowledge:restricted"
+KNOWLEDGE_MARKS: Final = frozenset({CONFIDENTIAL_KNOWLEDGE, RESTRICTED_KNOWLEDGE})
+#: In a run's context: its entries would say if it held such knowledge
+#: (`RunRepository.create`), and so in what `FLOW_AREAS_KEY` holds. One without it is
+#: older than these entries.
+SAYS_KNOWLEDGE_KEY: Final = "says_knowledge"
+_OF_NO_SYSTEM: Final = frozenset({OUTSIDE_WORDS, PRIVATE_WORDS, COLLEAGUES}) | KNOWLEDGE_MARKS
+#: Those that limit nobody, not even who is outside: `recallable` asks for no more.
+_LIMIT_NOBODY: Final = frozenset({PRIVATE_WORDS}) | KNOWLEDGE_MARKS
 #: In the context a run is made with: its task quotes what a colleague wrote.
 COLLEAGUES_KEY: Final = "colleagues_words"
 #: In what `FLOW_AREAS_KEY` holds: it would say if it had `PRIVATE_WORDS`.
@@ -293,6 +310,65 @@ async def take_over(
         await append_data_areas(db, run, sorted(entries), readers=sorted(said), unasked=unasked)
 
 
+async def note_knowledge(db: AsyncSession, run: m.AgentRun, *labels: str | None) -> None:
+    """Record the class of knowledge `run` is told, the strictest of `labels`: before
+    the model gets a word of it."""
+    # Deferred: the knowledge package imports this one.
+    from oc8.knowledge.embedding_policy import strictest
+
+    found = strictest(*labels)
+    if found == "confidential":
+        await take_over(db, run, {CONFIDENTIAL_KNOWLEDGE}, readers=())
+    elif found == "restricted":
+        await take_over(db, run, {RESTRICTED_KNOWLEDGE}, readers=())
+
+
+async def knowledge_not_said(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None]
+) -> frozenset[str]:
+    """What these runs may hold of such knowledge without saying so: they are older than
+    its entries, or gone."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return frozenset()
+    says = await db.scalars(
+        select(m.AgentRun.id).where(
+            one_of(m.AgentRun.id, ids), m.AgentRun.context[SAYS_KNOWLEDGE_KEY].astext == "true"
+        )
+    )
+    return await knowledge_there_is(db) if ids - set(says) else frozenset()
+
+
+async def knowledge_there_is(db: AsyncSession) -> frozenset[str]:
+    """The entries of what the organisation has of such knowledge: what older work may
+    hold, as nobody can tell what it read. What is deleted counts too, and a remote index,
+    as it may label its hits itself."""
+    # Deferred: the knowledge package imports this one.
+    from oc8.knowledge.chunks import passage_labelled
+
+    base, source = m.KnowledgeBase, m.DataSource
+    there = select(
+        or_(
+            exists().where(
+                or_(base.classification == "confidential", base.index_type != "internal")
+            ),
+            exists().where(source.classification == "confidential"),
+            # By itself: it keeps its label when its base or source gets a lower one.
+            passage_labelled("confidential"),
+        ),
+        or_(
+            exists().where(or_(base.classification == "restricted", base.local_only)),
+            exists().where(source.classification == "restricted"),
+            passage_labelled("restricted"),
+        ),
+    )
+    confidential, restricted = (await db.execute(there)).one()
+    return frozenset(
+        ({CONFIDENTIAL_KNOWLEDGE} if confidential else set())
+        | ({RESTRICTED_KNOWLEDGE} if restricted else set())
+    )
+
+
 async def take_over_private_words(db: AsyncSession, run: m.AgentRun) -> None:
     """`run` is told words out of a private conversation."""
     await take_over(db, run, TOLD_IN_PRIVATE.entries, readers=())
@@ -306,15 +382,20 @@ def without_private_words(stored: dict[str, Any] | None) -> dict[str, Any] | Non
 
 def with_private_words(stored: object) -> dict[str, Any]:
     """The mark of a flow run (`FLOW_AREAS_KEY`) that was told such words."""
-    return (mark_of(stored) | TOLD_IN_PRIVATE).stored()
+    return _said_as_before(stored, mark_of(stored) | TOLD_IN_PRIVATE, SAYS_KNOWLEDGE_KEY)
 
 
 def with_colleagues_words(stored: object) -> dict[str, Any]:
     """The mark of a flow run (`FLOW_AREAS_KEY`) that was told what a colleague wrote. One
     that did not say whether it has `PRIVATE_WORDS` still does not."""
-    said = isinstance(stored, Mapping) and stored.get(_SAYS_PRIVATE_KEY)
-    kept = (mark_of(stored) | Mark(frozenset({COLLEAGUES}))).stored()
-    return {key: value for key, value in kept.items() if said or key != _SAYS_PRIVATE_KEY}
+    mark = mark_of(stored) | Mark(frozenset({COLLEAGUES}))
+    return _said_as_before(stored, mark, _SAYS_PRIVATE_KEY, SAYS_KNOWLEDGE_KEY)
+
+
+def _said_as_before(stored: object, mark: Mark, *keys: str) -> dict[str, Any]:
+    """`mark` as a flow run keeps it, claiming by `keys` only what `stored` did."""
+    said = stored if isinstance(stored, Mapping) else {}
+    return {key: value for key, value in mark.stored().items() if key not in keys or said.get(key)}
 
 
 async def store_notes(db: AsyncSession, run: m.AgentRun) -> None:
@@ -398,8 +479,9 @@ def started_inside(*where: ColumnElement[bool]) -> Select[Any]:
 
 async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> frozenset[str]:
     """The entries of these runs together, as stored now. One that is older than
-    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`), and
-    one older than `PRIVATE_WORDS`, or gone, as holding them."""
+    `OUTSIDE_WORDS`, or gone, counts by who started it (`started_inside`), one
+    older than `PRIVATE_WORDS`, or gone, as holding them, and one older than
+    `KNOWLEDGE_MARKS`, or gone, as holding what there is (`knowledge_not_said`)."""
     ids = {run_id for run_id in run_ids if run_id is not None}
     if not ids:
         return frozenset()
@@ -411,6 +493,8 @@ async def run_entries(db: AsyncSession, run_ids: Iterable[uuid.UUID | None]) -> 
         say = select(m.AgentRun.id).where(these, m.AgentRun.says_private_words.is_(True))
         if ids - set(await db.scalars(say)):
             entries |= {PRIVATE_WORDS}
+    if not entries >= KNOWLEDGE_MARKS:
+        entries |= await knowledge_not_said(db, ids)
     return entries
 
 
@@ -430,7 +514,7 @@ async def distinct_entries(
 
 def holds_only(stored: ColumnElement[Any], allowed: Collection[str]) -> ColumnElement[bool]:
     """The queried row has no entry beside `allowed` that limits anybody."""
-    return _is_within(stored, {*allowed, PRIVATE_WORDS})
+    return _is_within(stored, {*allowed, *_LIMIT_NOBODY})
 
 
 def _is_within(stored: ColumnElement[Any], entries: Collection[str]) -> ColumnElement[bool]:
@@ -498,6 +582,7 @@ class Mark:
             AREAS_KEY: sorted(self.entries),
             _AGENTS_KEY: sorted(map(str, self.agents)),
             _SAYS_PRIVATE_KEY: True,
+            SAYS_KNOWLEDGE_KEY: True,
             **({READ_BY_KEY: sorted(self.readers)} if self.readers else {}),
             **({UNASKED_KEY: True} if self.unasked else {}),
         }
@@ -570,6 +655,8 @@ async def flow_mark(db: AsyncSession, flow_run: m.FlowRun) -> Mark:
         mark |= Mark(frozenset({OUTSIDE_WORDS}))
     if by_event and not (ctx.get(FLOW_AREAS_KEY) or {}).get(_SAYS_PRIVATE_KEY):
         mark |= TOLD_IN_PRIVATE
+    if by_event and not (ctx.get(FLOW_AREAS_KEY) or {}).get(SAYS_KNOWLEDGE_KEY):
+        mark |= Mark(await knowledge_there_is(db), readers=frozenset())
     # The named ones too: `flow_agent_runs` leaves out one that is gone.
     return mark | await runs_mark(db, await flow_agent_runs(db, flow_run) | named_runs(ctx))
 

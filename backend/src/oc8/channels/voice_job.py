@@ -366,15 +366,16 @@ async def _transcribe_and_continue(
     if carries_secret_value(transcript):
         await tell_sender(impl, external_id, SECRET_REFUSAL)
         return
-    await tell_sender(impl, external_id, ECHO_PREFIX + _cut(transcript))
     async with tenant_session(tenant_id) as db:
-        # Asked again, quietly: the binding or the permission may have gone
-        # while the audio was transcribed, and the echo was already sent.
+        # Asked again, quietly, and before the echo: the binding or the permission
+        # may have gone while the audio was transcribed, and the account may be
+        # somebody else's by now.
         member = await authorized_member(
             db, impl, tenant_id=tenant_id, channel=channel, external_id=external_id, quiet=True
         )
         if member is None or member.id != member_id:
             return
+        await tell_sender(impl, external_id, ECHO_PREFIX + _cut(transcript))
         await continue_free_text(
             db,
             impl,

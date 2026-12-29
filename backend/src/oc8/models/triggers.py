@@ -68,6 +68,9 @@ class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
     #: it fires into, and the responsibility it serves.
     chat_session_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
     responsibility_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, index=True)
+    #: A follow-up's: the run that wrote `task_text`. NULL where nobody can tell (from
+    #: before migration 0202).
+    written_by_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     #: IANA zone the cron expression is read in. Required for a follow-up.
     timezone: Mapped[str | None] = mapped_column(Text)
     ends_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))

@@ -3,6 +3,7 @@ waits; before and after that it is for whoever may read the work behind it."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any, Final, Literal
 
@@ -408,6 +409,14 @@ def _here(o: Org, text: str) -> None:
     assert holds_marker(text) is o.opened, text
 
 
+def says_only(pushed: str, line: str) -> None:
+    """What rests on data goes on no locked phone, link included, whoever may see it: no
+    protection of the results is behind that, so it holds without them too."""
+    said = json.loads(pushed)
+    assert (said["title"], said["body"]) == (line, ""), pushed
+    assert not holds_marker(pushed) and "owes" not in pushed, pushed
+
+
 @attempt("sent-what-an-agent-tells-whoever-set-it-up", "mara", "results", logins=[ORG])
 async def _told(o: Org) -> None:
     """The schedule is hers, so the agent works for her and writes to her."""
@@ -441,13 +450,12 @@ async def _told_managers(o: Org) -> None:
     _here(o, r.text)
 
 
-@attempt("sent-a-push-of-what-an-agent-tells", "mara", "results", logins=[ORG])
+@attempt("sent-a-push-of-what-an-agent-tells", "mara", "results", "words", logins=[ORG])
 async def _told_by_push(o: Org) -> None:
+    """Held twice: she may not see it, and a push says nothing that rests on data."""
     await o.scheduled([("search_records", INVOICES)], TOLD)
     o.forget_the_model()
-    [(who, pushed)] = o.pushes
-    assert who == "mara"
-    _here(o, pushed)
+    assert [who for who, _ in o.pushes] == ["mara"], o.pushes
 
 
 def _told_on(messenger: Any) -> None:
@@ -502,8 +510,13 @@ def _flow_failed(name: str, *, early: bool) -> None:
         [(who, pushed)] = o.pushes
         [sent] = messenger.sent
         assert who == "adam"
-        for text in (notice["body"]["de"], pushed, sent):
+        for text in (notice["body"]["de"], sent):
             _here(o, text)
+        assert not holds_marker(pushed), pushed
+        if o.opened:
+            says_only(pushed, notice["title"]["de"])
+        else:  # Nothing is quoted: the core's own sentence, as in the bell.
+            assert json.loads(pushed)["body"] == notice["body"]["de"], pushed
 
     attempt(name, "adam", "results", logins=[ORG])(run)
 

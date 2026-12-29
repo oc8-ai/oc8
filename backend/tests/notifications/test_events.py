@@ -26,6 +26,7 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import SEAT_APPROVER, SEAT_VIEWER
 from oc8.authz.scope import HumanActor, scope_for_principal, subject_uuid_for
 from oc8.copilot.capabilities import BoardCreate, _apply_board_create
+from oc8.data_rights.touched import SAYS_KNOWLEDGE_KEY, note_knowledge
 from oc8.notifications import delivery, events, service
 from oc8.runtime import repository as run_repository
 from oc8.runtime.repository import RunRepository
@@ -640,6 +641,25 @@ async def test_whoever_asked_is_told_without_words_when_the_check_fails(
     assert row.title == {"en": "Approved: a request", "de": "Genehmigt: eine Anfrage"}
     (call,) = delivered
     assert call["quiet_push"] is True
+
+
+@pytest.mark.parametrize("label", ["internal", "confidential", "restricted"])
+async def test_the_locked_phone_shows_no_card_of_a_run_that_read_marked_knowledge(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]], label: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, approval, _person = await _held_call(db, tenant)
+        run = (await db.scalars(select(m.AgentRun))).one()
+        run.context = {**run.context, SAYS_KNOWLEDGE_KEY: True}
+        await note_knowledge(db, run, label)
+        decider = await _member(db, tenant, seat_in=agent.department_id, seat_role=SEAT_APPROVER)
+        await events.on_approval_created(db, approval)
+        approval.status, approval.decided_by = "approved", decider.id
+        await events.on_approval_decided(db, approval)
+    await _drain()
+    assert [one["kind"] for one in delivered] == ["approval.created", "approval.decided"]
+    assert {one["quiet_push"] for one in delivered} == {label != "internal"}
 
 
 async def test_a_business_flush_error_is_not_swallowed_by_the_guard(

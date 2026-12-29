@@ -190,4 +190,12 @@ async def offboard_member(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: 
 
     # Every row of a batch acts as its creator: none runs once they are gone.
     await cancel_member_batches(db, tenant_id=tenant_id, member_id=member_id)
+    from oc8.channels.binding import end_links_of
+
+    await end_links_of(db, tenant_id=tenant_id, member_id=member_id)
+    await db.execute(
+        delete(m.PushSubscription).where(
+            m.PushSubscription.tenant_id == tenant_id, m.PushSubscription.member_id == member_id
+        )
+    )
     await db.flush()

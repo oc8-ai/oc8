@@ -59,6 +59,9 @@ class _FakeChannel:
     notices: list[ApprovalNotice] = field(default_factory=list)
     withdrawn: list[tuple[str, str | None]] = field(default_factory=list)
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return ChannelCapabilities(max_classification="internal")
 

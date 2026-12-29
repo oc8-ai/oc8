@@ -319,6 +319,48 @@ async def test_a_question_goes_to_the_person_it_is_addressed_to_with_a_link_that
     assert [(r.member_id, r.subject_id) for r in rows] == [(w.approver, clar_id)]
 
 
+@pytest.mark.parametrize("restricted", [False, True])
+async def test_a_question_over_restricted_material_is_never_quoted_on_a_messenger(
+    app_session: AppSessionFactory,
+    pushes: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    restricted: bool,
+) -> None:
+    w = await _world(app_session)
+    said: list[str] = []
+
+    class _Cleared(_Messenger):
+        def capabilities(self) -> Any:
+            from oc8.channels.notice import ChannelCapabilities
+
+            return ChannelCapabilities(max_classification="restricted")
+
+        async def say(self, external_id: str, text: str) -> None:
+            said.append(text)
+
+    async def _channels(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
+        return {"telegram": _Cleared()}
+
+    monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels)
+    async with app_session(w.tenant) as db:
+        subject = (await db.get(m.OrgMember, w.approver)).subject  # type: ignore[union-attr]
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=w.tenant,
+                channel="telegram",
+                user_id=uuid.uuid4(),
+                member_id=w.approver,
+                external_id="ext-approver",
+            )
+        )
+    context: dict[str, Any] = {"originating_operator": subject}
+    if restricted:
+        context["contains_restricted"] = True
+    await _park(app_session, w, context)
+    [text] = said
+    assert ("Preisliste" in text) is not restricted
+
+
 async def test_a_question_addressed_to_someone_who_may_not_answer_falls_back_to_who_may(
     app_session: AppSessionFactory, pushes: list[Any]
 ) -> None:
@@ -472,6 +514,9 @@ class _Messenger:
 
     def __init__(self) -> None:
         self.told: list[str] = []
+
+    def is_direct(self, external_id: str) -> bool:
+        return True
 
     def capabilities(self) -> Any:
         from oc8.channels.notice import ChannelCapabilities

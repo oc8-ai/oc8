@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
@@ -243,15 +244,24 @@ async def test_cancel_escapes_to_a_normal_turn(
         assert len(runs) == 2, "the escape word starts an ordinary turn"
 
 
+@pytest.mark.parametrize(
+    ("ceiling", "restricted"), [("public", False), ("internal", True), ("restricted", True)]
+)
 async def test_a_channel_the_questions_were_withheld_on_is_not_intercepted(
-    app_session: AppSessionFactory, redis_url: str
+    app_session: AppSessionFactory, redis_url: str, ceiling: str, restricted: bool
 ) -> None:
     tenant = uuid.uuid4()
     run_id, _sid = await _bound_member_with_parked_run(app_session, tenant, structured=True)
-    impl = FakeChannel(max_classification="public")
+    if restricted:
+        async with app_session(tenant) as db:
+            run = await db.get(m.AgentRun, run_id)
+            assert run is not None
+            run.context = {**run.context, "contains_restricted": True}
+    impl = FakeChannel(max_classification=ceiling)
 
     with patch("oc8.runtime.intake.publish_run"):
-        await _say(app_session, tenant, impl, "1,3")
+        await _say(app_session, tenant, impl, "9,9" if restricted else "1,3")
+    assert not any("1)" in str(call.args[1]) for call in impl.say.await_args_list)
 
     async with app_session(tenant) as db:
         run = await db.get(m.AgentRun, run_id)

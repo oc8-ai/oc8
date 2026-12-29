@@ -5,9 +5,13 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from oc8 import models as m
+from oc8.config import get_settings
+from oc8.copilot.profile import offboard_member
 from oc8.notifications import push
+from oc8.workspace.members import delete_member
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -187,3 +191,41 @@ async def test_send_push_for_tenant_keeps_subscription_on_other_errors(
         )
         assert await db.get(m.PushSubscription, sub_id) is not None
     get_settings.cache_clear()
+
+
+async def test_a_removed_member_gets_no_push(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Theirs end with them; one from before that did is not sent to either."""
+    sent: list[uuid.UUID] = []
+
+    async def send_one(sub: m.PushSubscription, _payload: Any) -> None:
+        sent.append(sub.member_id)
+
+    monkeypatch.setattr(push, "_send_one", send_one)
+    for key in ("vapid_public_key", "vapid_private_key"):
+        monkeypatch.setattr(get_settings(), key, "x")
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ids = []
+        for name in ("anna", "ben"):
+            member = m.OrgMember(tenant_id=tenant, subject=name, subject_uuid=uuid.uuid4())
+            db.add(member)
+            await db.flush()
+            ids.append(member.id)
+            db.add(
+                m.PushSubscription(
+                    tenant_id=tenant,
+                    member_id=member.id,
+                    endpoint=f"https://push.example.com/{name}",
+                    p256dh="p",
+                    auth="a",
+                )
+            )
+        await db.flush()
+        await delete_member(db, tenant_id=tenant, member_id=ids[0])
+        await push.send_push_to_members(db, tenant_id=tenant, member_ids=ids, payload={})
+        await push.send_push_for_tenant(db, tenant_id=tenant, payload={})
+        assert sent == [ids[1], ids[1]]
+        await offboard_member(db, tenant_id=tenant, member_id=ids[0])
+        assert list(await db.scalars(select(m.PushSubscription.member_id))) == [ids[1]]

@@ -123,7 +123,11 @@ async def test_a_cancelled_paused_run_keeps_no_viewed_images(
         stored = await s.get(AgentRun, run_id)
         assert stored is not None
         # Its agent does not exist, so nobody knows whose words it was told.
-        assert stored.context == {"task": "x", "data_areas": [PRIVATE_WORDS]}
+        assert stored.context == {
+            "task": "x",
+            "data_areas": [PRIVATE_WORDS],
+            "says_knowledge": True,
+        }
 
 
 async def test_a_failed_runs_state_goes_only_once_its_end_is_committed(

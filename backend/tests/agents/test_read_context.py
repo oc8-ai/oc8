@@ -246,6 +246,26 @@ async def test_restricted_content_reaches_a_local_model_marked(
     assert out.contains_restricted is True
 
 
+@pytest.mark.parametrize(
+    ("classification", "marks"),
+    [
+        ("internal", set()),
+        ("confidential", {"oc8/knowledge:confidential"}),
+        ("restricted", {"oc8/knowledge:restricted"}),
+    ],
+)
+async def test_the_run_keeps_the_class_of_what_it_read(
+    app_session: AppSessionFactory, classification: str, marks: set[str]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, task, run, att, _member = await _setup(
+            db, tenant, classification=classification, locality="local"
+        )
+        await _read(db, tenant, agent, task, run, f"file:{att.id}")
+        assert set(run.context.get("data_areas", [])) == marks
+
+
 async def test_the_chats_model_override_decides_not_the_agents_model(
     app_session: AppSessionFactory,
 ) -> None:

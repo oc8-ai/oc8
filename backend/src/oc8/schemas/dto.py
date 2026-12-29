@@ -3263,6 +3263,7 @@ class NotificationSettingDTO(CamelModel):
         "world.own_stopped",
         "directory.changed_over",
         "world.watch",
+        "messenger.link_ended",
     ]
     push_enabled: bool = True
     messenger_enabled: bool = True

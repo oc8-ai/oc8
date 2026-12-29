@@ -20,7 +20,8 @@ export type NotificationKind =
   | "world.source_stopped"
   | "world.own_stopped"
   | "directory.changed_over"
-  | "world.watch";
+  | "world.watch"
+  | "messenger.link_ended";
 
 export const NOTIFICATION_KINDS: NotificationKind[] = [
   "approval.created",
@@ -40,6 +41,7 @@ export const NOTIFICATION_KINDS: NotificationKind[] = [
   "world.own_stopped",
   "directory.changed_over",
   "world.watch",
+  "messenger.link_ended",
 ];
 
 interface LocalizedText {

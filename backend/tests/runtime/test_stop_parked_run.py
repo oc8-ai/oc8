@@ -290,11 +290,11 @@ async def test_a_stop_just_before_the_run_parks_still_ends_it(
 
     told: list[str] = []
 
-    async def _sender(db: Any, run: Any) -> tuple[str, str]:
-        return ("telegram", "chat-1")
+    async def _sender(db: Any, run: Any) -> tuple[str, uuid.UUID]:
+        return ("telegram", uuid.uuid4())
 
-    async def _tell(*, tenant_id: Any, channel: str, external_id: str, text: str) -> None:
-        told.append(text)
+    async def _tell(reply: Any) -> None:
+        told.append(reply.text)
 
     monkeypatch.setattr("oc8.runtime.executor._current_chat_sender", _sender)
     monkeypatch.setattr("oc8.runtime.executor._tell_channel", _tell)

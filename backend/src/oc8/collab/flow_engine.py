@@ -322,6 +322,7 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
     ends on its own (never on a cancel: whoever cancelled knows already).
     Its subject is the flow run; the title names the flow and the status,
     the body the reason."""
+    from oc8.channels.replies import USUAL, classification_of_flow
     from oc8.data_rights.results import flow_hidden
     from oc8.notifications.service import notify
 
@@ -344,19 +345,23 @@ async def _notify_finished(db: AsyncSession, run: m.FlowRun, spec: FlowSpec | No
         await _starter_sees_stage_work(db, run, spec, ending)
         and (_never_ran(run, ending) or not await flow_hidden(db, run, member_id=run.started_by))
     )
-    reason = _finished_reason(run, spec, show_error=show_error) or (
-        "Every stage has finished.",
-        "Alle Stufen sind fertig.",
-    )
+    done = ("Every stage has finished.", "Alle Stufen sind fertig.")
+    reason = _finished_reason(run, spec, show_error=show_error) or done
+    # Without the error: names that people gave, and oc8's own words.
+    neutral = _finished_reason(run, spec, show_error=False) or done
+    quotes = reason != neutral and ending is not None and not _never_ran(run, ending)
+    title = (f"Flow '{name}' {verb[0]}", f"Flow '{name}' {verb[1]}")
     await notify(
         db,
         tenant_id=run.tenant_id,
         member_ids=[run.started_by],
         kind="flow.finished",
         subject_id=run.id,
-        title=(f"Flow '{name}' {verb[0]}", f"Flow '{name}' {verb[1]}"),
+        title=title,
         body=reason,
         link=f"/flows?runId={run.id}",
+        classification=await classification_of_flow(db, run) if quotes else USUAL,
+        neutral_text=f"{title[1]}\n{neutral[1]}",
     )
 
 

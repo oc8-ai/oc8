@@ -215,8 +215,8 @@ async def _refusal(
     member id and the door the turn goes through."""
     from oc8.authz.authority import authority_for_member, member_holds_assigned_permission
     from oc8.authz.permissions import COPILOT, MANAGE, RUN_START, perm
+    from oc8.channels.binding import account_of
     from oc8.chat.reach import member_can_reach_agent
-    from oc8.copilot.followups import live_binding_external_id
     from oc8.copilot.redaction import carries_secret_value
     from oc8.tenants.activity import tenant_may_run
 
@@ -246,7 +246,7 @@ async def _refusal(
         # The messenger door (`bind_from_free_text`): a live binding of THIS
         # member on that channel -- whose current external id is where the
         # turn goes, never the one stored on the run -- and copilot:manage.
-        external_id = await live_binding_external_id(
+        external_id = await account_of(
             db, tenant_id=run.tenant_id, member_id=member.id, channel=str(channel)
         )
         if not external_id:

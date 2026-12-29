@@ -45,7 +45,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from oc8 import models as m
-from oc8.data_rights.touched import COLLEAGUES, entries_of, holds_only
+from oc8.data_rights.touched import (
+    COLLEAGUES,
+    entries_of,
+    holds_only,
+    knowledge_not_said,
+    knowledge_there_is,
+)
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.world import joins, notes
@@ -814,8 +820,12 @@ async def _told_notes(
     ]
     if not told:
         return told, frozenset()
+    # An agent's note may be older than what says that its run had read such knowledge.
+    wrote = {row.run_id for row in rows if row.by_agent}
+    unsaid = await (knowledge_there_is(db) if None in wrote else knowledge_not_said(db, wrote))
     # What was written here stays in the house, also in what a run makes of it.
-    return told, frozenset({COLLEAGUES}).union(*(entries_of(row.data_rights) for row in rows))
+    marks = (entries_of(row.data_rights) for row in rows)
+    return told, frozenset({COLLEAGUES}).union(unsaid, *marks)
 
 
 async def links(

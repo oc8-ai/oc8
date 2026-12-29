@@ -167,6 +167,7 @@ async def share_board(
         return row
     after = await board_audience(db, board)
     agent = await db.get(m.Agent, board.agent_id) if board.agent_id else None
+    title = ("Dashboard shared with you", "Dashboard mit dir geteilt")
     body = f"{board.title} · {agent.name}" if agent is not None else board.title
     await append_event(
         db,
@@ -186,10 +187,15 @@ async def share_board(
         subject_id=board.id,
         # The reason ("shared", not "created") is the title; the body is
         # "<board> · <agent>", as for a created board (`notifications/events.py`).
-        title=("Dashboard shared with you", "Dashboard mit dir geteilt"),
+        title=title,
         body=(body, body),
         link="/workspace",
         classification="internal",
+        # An agent chose the wording of the title, out of a chat that may have read
+        # anything, and no board says which: it stays in oc8.
+        messenger_text=title[1],
+        neutral_text=title[1],
+        quiet_push=True,
     )
     return row
 

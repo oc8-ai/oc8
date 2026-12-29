@@ -494,8 +494,8 @@ async def test_a_run_and_a_messenger_get_the_link_behind_the_statement(
     """A messenger only where nobody but the person reads it."""
     sent: list[str] = []
 
-    async def tell(*, text: str, **_: Any) -> None:
-        sent.append(text)
+    async def tell(reply: Any) -> None:
+        sent.append(reply.text)
 
     async def channels(*_: Any, **__: Any) -> dict[str, Any]:
         there = SimpleNamespace(one_to_one=one_to_one)

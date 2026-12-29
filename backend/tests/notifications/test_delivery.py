@@ -67,6 +67,9 @@ class _FakeChannel:
         self.fail = fail
         self.said: list[tuple[str, str]] = []
 
+    def is_direct(self, external_id: str) -> bool:
+        return True
+
     def capabilities(self) -> ChannelCapabilities:
         return self._caps
 
@@ -88,7 +91,7 @@ def _channels(
         return bindings.get(member_id)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
+    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
 
 
 @pytest.fixture
@@ -237,6 +240,9 @@ async def test_failures_never_raise_and_realtime_still_publishes(
     monkeypatch.setattr(push, "_send_one", _boom)
 
     class _BrokenChannel(_FakeChannel):
+        def is_direct(self, external_id: str) -> bool:
+            return True
+
         def capabilities(self) -> ChannelCapabilities:
             raise RuntimeError("plugin broken")
 
@@ -353,7 +359,7 @@ async def test_messenger_still_delivers_after_a_dead_push_subscription_is_pruned
         return "ext-a" if found else None
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.copilot.followups.live_binding_external_id", _binding)
+    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
     await _deliver(tenant, [a])
     async with app_session(tenant) as db:
         assert (await db.execute(select(m.PushSubscription))).scalars().all() == []

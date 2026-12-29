@@ -527,7 +527,7 @@ async def test_a_late_answer_after_somebody_else_failed_the_run_is_not_recorded(
     assert "Es sind 3 offen." not in [msg.content for msg in messages]
     assert [i.consumed_step for i in inputs] == [CARRIED_OVER_STEP]
     # The sender still hears that it failed, once, on the run's channel.
-    assert fake.said == [("stale", _CHAT_RUN_FAILED)]
+    assert fake.said == [("777", _CHAT_RUN_FAILED)]
 
 
 def _no_connection(monkeypatch: pytest.MonkeyPatch) -> None:

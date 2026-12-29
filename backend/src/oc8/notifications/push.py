@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from pywebpush import WebPushException, webpush_async
-from sqlalchemy import Select, select
+from sqlalchemy import Select, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -71,7 +71,11 @@ async def _send_and_prune(
     settings = get_settings()
     if not settings.vapid_public_key or not settings.vapid_private_key:
         return
-    result = await db.execute(query)
+    # Whoever was removed is told nothing more, also on a browser subscribed before that.
+    here = exists().where(
+        m.OrgMember.id == m.PushSubscription.member_id, m.OrgMember.deleted_at.is_(None)
+    )
+    result = await db.execute(query.where(here))
     subs = list(result.scalars().all())
     if not subs:
         return
