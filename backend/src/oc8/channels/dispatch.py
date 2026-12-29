@@ -400,7 +400,7 @@ async def announce(
     """Tell everyone bound to an enabled channel, each on one (`binding.channel_for`).
 
     Returns channel -> {account: message handle}, the handle empty where the
-    channel gave none. Keyed by ACCOUNT, not by
+    channel gave none or failed, as the card may have arrived. Keyed by ACCOUNT, not by
     position: `close_out` runs after a human has had time to act, and by then
     somebody may have bound or revoked an account -- pairing two lists by index
     would then withdraw the wrong message from the wrong chat.
@@ -499,7 +499,9 @@ async def _announce_to(
                         channel_id,
                         exc_info=True,
                     )
-                    continue
+                    # Nor does an error say that nothing arrived: noted as sent without a
+                    # handle, so that it is closed there as well as the channel can.
+                    handle = None
                 handles.setdefault(channel_id, {})[person.external_id] = handle or ""
         except Exception:
             logger.warning(

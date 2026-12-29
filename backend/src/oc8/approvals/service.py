@@ -747,12 +747,11 @@ async def _announce(db: AsyncSession, approval: m.ApprovalRequest) -> None:
         from oc8.channels.registry import channels_for_tenant
 
         channels = await channels_for_tenant(db, tenant_id=approval.tenant_id)
-        if not channels:
-            return
-        handles = await announce(db, approval, channels=channels)
+        handles = await announce(db, approval, channels=channels) if channels else {}
         # Kept on the approval so `close_out` can withdraw the exact messages it
         # sent, rather than guessing which chat holds which. Kept when nobody was
-        # told, too: without a record it tells everybody who may have been.
+        # told, too, or there was no channel yet: without a record it tells everybody
+        # who may have been.
         approval.payload = {**(approval.payload or {}), "channel_handles": handles}
         await db.flush()
     except Exception:

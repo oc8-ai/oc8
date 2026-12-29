@@ -291,11 +291,25 @@ async def test_a_card_on_a_channel_that_gives_no_handle_is_closed_there_too(
     assert office.channels[ONE].withdrawn == []
 
 
-async def test_a_card_nobody_was_sent_is_closed_nowhere(
+async def test_a_card_that_may_have_arrived_is_closed_there(
     app_session: AppSessionFactory, office: _Office
 ) -> None:
+    """An error on delivery does not say that nothing arrived. No other channel is told."""
     office.channels[TWO].down = True
     card = await _card(app_session, office)
+    await _close(app_session, office, card)
+    assert office.channels[TWO].withdrawn == [(f"anna-{TWO}", None)]
+    assert office.channels[ONE].withdrawn == []
+
+
+async def test_a_card_raised_without_any_channel_is_closed_nowhere(
+    app_session: AppSessionFactory, office: _Office
+) -> None:
+    """Also when a messenger is switched on before it is decided."""
+    later = dict(office.channels)
+    office.channels.clear()
+    card = await _card(app_session, office)
+    office.channels.update(later)
     await _close(app_session, office, card)
     assert [c.withdrawn for c in office.channels.values()] == [[], []]
 

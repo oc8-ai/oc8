@@ -156,7 +156,8 @@ async def test_one_unreachable_approver_does_not_silence_the_others(
         handles = await announce(db, ar, channels={CHANNEL: channel})
 
     assert [w for w, _ in channel.delivered] == ["chat-2"]
-    assert handles[CHANNEL] == {"chat-2": "msg-chat-2"}
+    # An error does not say that nothing arrived, so the first is on record as well.
+    assert handles[CHANNEL] == {"chat-1": "", "chat-2": "msg-chat-2"}
 
 
 async def test_a_messenger_that_is_down_never_stops_the_approval(
