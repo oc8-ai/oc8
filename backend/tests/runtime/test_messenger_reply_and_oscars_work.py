@@ -596,7 +596,9 @@ async def test_a_run_of_a_chat_she_deleted_may_have_written_it(world: _Oscar) ->
     assert world.withheld() and LEDGER in held
 
 
-@pytest.mark.parametrize("what", ["opener gone", "older than the marks", "nobody's by now"])
+@pytest.mark.parametrize(
+    "what", ["opener gone", "older than the marks", "nobody's by now", "no run"]
+)
 async def test_one_from_before_is_confidential_where_a_writer_cannot_tell(
     world: _Oscar, what: str
 ) -> None:
@@ -606,6 +608,11 @@ async def test_one_from_before_is_confidential_where_a_writer_cannot_tell(
         other = (await db.scalars(select(m.AgentRun).where(m.AgentRun.id != opener.id))).one()
         if what == "opener gone":
             await db.delete(opener)
+        elif what == "no run":
+            row = await db.get_one(m.Responsibility, duty.id)
+            row.created_by_run_id = None
+            await db.delete(opener)
+            await db.delete(other)
         elif what == "older than the marks":
             other.says_private_words = None
         else:
