@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any, get_args
 
@@ -275,7 +276,9 @@ async def test_a_watch_that_starts_an_agent(watching: Watching, chart: Chart) ->
     ]
     await watching.on("ticket", MADE, by_agent=True, enabled=False)
     await watching.on("ticket", MADE, by_agent=True, ends_at=ago(hours=1))
-    on.append(await watching.on("ticket", MADE, by_agent=True, ends_at=ago(hours=-1)))
+    # By the clock of the database, which `ago` is behind when many tests ran before.
+    later = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
+    on.append(await watching.on("ticket", MADE, by_agent=True, ends_at=later))
     await watching.on("ticket", MOVED, by_agent=True)
     await watching.on(company, MADE, by_agent=True, link_kind="task", link_open=True)
     made = await watching.happens(ticket, "created")

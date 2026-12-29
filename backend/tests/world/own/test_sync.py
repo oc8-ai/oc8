@@ -533,16 +533,19 @@ async def test_a_feed_that_only_wants_to_begin_anew_is_left_alone(own: Own) -> N
 
 
 async def test_every_night_the_whole_is_read_again(own: Own) -> None:
+    # At noon: the nights begin between two and six, and one that began between the first
+    # two passes would be the one that is meant below.
+    noon = own.clock = NOW.replace(hour=12, minute=0, second=0)
     own.feed.put(*(mail(f"m{n}") for n in range(4)))
     await own.once()
     # Gone without a word.
     own.feed.drop("m2", quietly=True)
     await own.once()
     assert len(await own.entries()) == 4
-    own.clock = NOW + DAY
+    own.clock = noon + DAY
     await own.once()
     assert own.feed.began == [None, {"log": 4}, None]
-    assert own.feed.windows[-1].until == NOW + 181 * DAY
+    assert own.feed.windows[-1].until == noon + 181 * DAY
     assert set(await own.entries()) == {"m0", "m1", "m3"}
     await own.once()
     assert own.feed.began[-1] == {"log": 4}
