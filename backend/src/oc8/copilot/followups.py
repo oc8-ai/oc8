@@ -71,9 +71,11 @@ async def _confirm(
     serves it only while he stays so (`connections.access.schedule_confirmed`).
 
     Only a turn they wrote themselves, in the web chat or from their messenger, confirms
-    him as he is now. A follow-up, and what it wakes, hands on what was confirmed for the
-    trigger that fired it, while that holds: nobody was there to see him anew. Any other
-    run confirms nothing. The follow-up is saved all the same, without their logins."""
+    him as he is now, and only while it runs that very version: it may have waited for
+    days on a yes, and somebody published another one meanwhile. A follow-up, and what it
+    wakes, hands on what was confirmed for the trigger that fired it, while that holds:
+    nobody was there to see him anew. Any other run confirms nothing. The follow-up is
+    saved all the same, without their logins."""
     from oc8.connections.access import schedule_confirmed
     from oc8.connections.confirmation import stamp_trigger
 
@@ -89,7 +91,15 @@ async def _confirm(
             trigger.access_split = firing.access_split
             await db.flush()
     elif context.get("turn_role") == "user" and wrote_the_turn(context, member_id):
-        await stamp_trigger(db, trigger, confirmed_by=member_id)
+        # A run keeps the version it was made with, also when it is resumed. The one that is
+        # stamped is the loaded agent's, which may be older than what is published by now.
+        agent = await db.get(m.Agent, trigger.agent_id)
+        published = await db.scalar(
+            select(m.Agent.current_version_id).where(m.Agent.id == trigger.agent_id)
+        )
+        runs = run.agent_version_id
+        if agent is not None and runs is not None and runs == agent.current_version_id == published:
+            await stamp_trigger(db, trigger, confirmed_by=member_id)
 
 
 async def schedule_followup(

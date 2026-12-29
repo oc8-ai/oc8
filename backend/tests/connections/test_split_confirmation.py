@@ -26,7 +26,7 @@ from oc8.connections.consolidate import _Stamps
 from oc8.triggers.service import create_trigger
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, credential_row, headers, member
-from tests.copilot.test_followups import _world as _followup_world
+from tests.copilot.test_followups import planned_in_a_turn
 from tests.factories import _make_agent
 
 pytestmark = pytest.mark.asyncio
@@ -523,7 +523,7 @@ async def test_every_stamp_site_writes_the_split(app_session: AppSessionFactory)
         trigger = await db.get(m.Trigger, trigger_id)
         assert trigger is not None and _is_split(trigger.access_split)
 
-    tenant, _member, _session, _r, followup_id = await _followup_world(app_session)
+    tenant, followup_id = await planned_in_a_turn(app_session)
     async with app_session(tenant) as db:
         followup = await db.get(m.Trigger, followup_id)
         assert followup is not None and _is_split(followup.access_split)  # Copilot follow-up

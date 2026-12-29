@@ -55,6 +55,39 @@ async def _world(app_session: AppSessionFactory, *, with_role: bool = True):  # 
         return tenant, seat.member_id, seat.session_id, r.id, t.id
 
 
+async def planned_in_a_turn(app_session: AppSessionFactory) -> tuple[uuid.UUID, uuid.UUID]:
+    """A follow-up that Oscar planned while he answered what the member wrote."""
+    tenant, member_id, session_id, r_id, _t_id = await _world(app_session)
+    async with app_session(tenant) as db:
+        assistant = await get_or_create_assistant(db, tenant_id=tenant)
+        turn = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=assistant.id,
+            agent_version_id=assistant.current_version_id,
+            source="chat",
+            state="done",
+            context={
+                "chat_session_id": str(session_id),
+                "turn_role": "user",
+                "for_member": str(member_id),
+            },
+        )
+        db.add(turn)
+        await db.flush()
+        trigger = await schedule_followup(
+            db,
+            tenant_id=tenant,
+            member_id=member_id,
+            responsibility_id=r_id,
+            assistant_id=assistant.id,
+            spec=SPEC,
+            prompt="Check the venue replies",
+            member_subject="lisa@example.com",
+            run_id=turn.id,
+        )
+        return tenant, trigger.id
+
+
 async def test_fire_posts_followup_turn_and_enqueues_chat_run(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
@@ -924,34 +957,9 @@ async def test_a_followup_remembers_the_copilot_its_member_scheduled_it_for(
     is unchanged (connections.access.schedule_confirmed)."""
     from oc8.connections.access import schedule_confirmed, trigger_fingerprint
 
-    tenant, member_id, session_id, r_id, _t_id = await _world(app_session)
+    tenant, t_id = await planned_in_a_turn(app_session)
     async with app_session(tenant) as db:
-        assistant = await get_or_create_assistant(db, tenant_id=tenant)
-        asked = m.AgentRun(
-            tenant_id=tenant,
-            agent_id=assistant.id,
-            source="chat",
-            state="done",
-            context={
-                "chat_session_id": str(session_id),
-                "turn_role": "user",
-                "for_member": str(member_id),
-            },
-        )
-        db.add(asked)
-        await db.flush()
-        trigger = await schedule_followup(
-            db,
-            tenant_id=tenant,
-            member_id=member_id,
-            responsibility_id=r_id,
-            assistant_id=assistant.id,
-            spec=SPEC,
-            prompt="Check the venue replies",
-            member_subject="lisa@example.com",
-            run_id=asked.id,
-        )
-        t_id = trigger.id
+        trigger = await db.get_one(m.Trigger, t_id)
         assert trigger.access_fingerprint is not None
         assert trigger.access_fingerprint == await trigger_fingerprint(db, trigger)
         assert await fire_followup(db, trigger, tenant_id=tenant) == "fired"

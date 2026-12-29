@@ -203,6 +203,44 @@ async def test_a_chain_of_an_unchanged_oscar_keeps_the_login(
         assert not await _reads(db, await _fired(db, office, agent, trigger), agent)
 
 
+async def _their_turn(
+    db: AsyncSession, office: DirectOffice, agent: m.Agent, door: str = "web"
+) -> m.AgentRun:
+    """As the intake makes it: it runs the version published when they wrote."""
+    extra: dict[str, Any] = {"turn_role": "user"}
+    if door != "web":
+        extra |= {"chat_channel": "zz", "chat_channel_external_id": "1"}
+    run = await chat_run(db, office, door=door, on_behalf=door == "web", extra=extra)
+    run.agent_version_id = agent.current_version_id
+    await db.flush()
+    return run
+
+
+@pytest.mark.parametrize("change", ["published", "no_version", None])
+async def test_a_turn_confirms_only_the_oscar_it_runs(
+    app_session: AppSessionFactory, change: str | None
+) -> None:
+    """It may have waited for days on a yes, and somebody changed him meanwhile."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent = await _office(db, tenant)
+        of = (await _planned(db, office)).responsibility_id
+        turn = await _their_turn(db, office, agent)
+        if change == "published":
+            await _change(db, agent)
+        elif change == "no_version":
+            turn.agent_version_id = None
+            await db.flush()
+        planned = await _plan(db, office, agent, turn, of)
+        assert planned.enabled
+        assert (planned.access_fingerprint is None) == (change is not None)
+        fired = await _fired(db, office, agent, planned)
+        assert await _reads(db, fired, agent) == (change is None)
+        # What they write now is to him as he is now.
+        anew = await _plan(db, office, agent, await _their_turn(db, office, agent), of)
+        assert await _reads(db, await _fired(db, office, agent, anew), agent)
+
+
 @pytest.mark.parametrize("door", ["web", "telegram"])
 async def test_a_new_turn_of_the_person_confirms_again(
     app_session: AppSessionFactory, door: str
@@ -213,10 +251,7 @@ async def test_a_new_turn_of_the_person_confirms_again(
         first = await _planned(db, office)
         await _change(db, agent)
         assert not await _reads(db, await _fired(db, office, agent, first), agent)
-        extra: dict[str, Any] = {"turn_role": "user"}
-        if door != "web":
-            extra |= {"chat_channel": "zz", "chat_channel_external_id": "1"}
-        theirs = await chat_run(db, office, door=door, on_behalf=door == "web", extra=extra)
+        theirs = await _their_turn(db, office, agent, door)
         second = await _plan(db, office, agent, theirs, first.responsibility_id)
         assert await _reads(db, await _fired(db, office, agent, second), agent)
 
@@ -245,6 +280,7 @@ async def test_what_the_person_did_not_write_confirms_nothing(
         first = await _planned(db, office)
         assert first.responsibility_id is not None
         run = await chat_run(db, office, extra=context)
+        run.agent_version_id = agent.current_version_id
         for run_id in (run.id, None):
             planned = await schedule_followup(
                 db,
