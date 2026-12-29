@@ -706,6 +706,7 @@ def member_to_dto(row: MemberRow) -> MemberDTO:
         role_id=None if row.role_id is None else str(row.role_id),
         role_name=row.role_name,
         email=row.email,
+        all_departments_by_linking=row.all_departments_by_linking,
     )
 
 
