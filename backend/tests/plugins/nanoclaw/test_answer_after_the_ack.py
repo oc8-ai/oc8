@@ -627,6 +627,11 @@ async def test_the_clis_own_words_are_never_an_answer(play: Run) -> None:
     got = await play(lambda w: (w.writes(prompt("x"), FILLER), w.acks()))
     assert (got.status, got.output) == ("failed", "the harness produced no message")
 
+    # Nor is the report of a failed call, after a later turn that said nothing.
+    lines = [prompt("x"), api_error(ERROR), prompt("Und?"), turn(text("<internal>-</internal>"))]
+    got = await play(lambda w: (w.writes(*lines), w.acks()))
+    assert (got.status, got.output) == ("failed", "the harness produced no message")
+
 
 async def test_internal_that_is_not_closed_is_asked_for_again(play: Run) -> None:
     """The harness counts it as text nobody was sent; oc8 shows nothing of it."""
