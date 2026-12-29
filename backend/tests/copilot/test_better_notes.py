@@ -271,15 +271,6 @@ async def test_an_expired_note_reaches_no_model(desk: Desk) -> None:
     assert len(await desk.notes()) == 3, "the person still sees them"
 
 
-async def test_a_lesson_that_expired_is_not_refined(desk: Desk) -> None:
-    from oc8.memory.router import has_expired
-
-    note = await desk.note("List sums first", origin="learned")
-    assert not has_expired(note)
-    note.expires_at = PAST
-    assert has_expired(note)
-
-
 async def test_an_end_is_a_day_there_or_a_moment_and_never_past(desk: Desk) -> None:
     org = m.Organization(
         id=desk.tenant, slug=str(desk.tenant), name="Acme", timezone="Europe/Berlin"
@@ -439,7 +430,9 @@ async def test_replaces_cannot_name_a_colleagues_note(desk: Desk, of: str) -> No
         "a local model": {"metadata": {LOCAL_ONLY_KEY: True}},
         "a proposal": {"status": "pending"},
     }
-    there = await desk.note("Max is looking for a new job", **fields.get(of, {}))
+    of_it = fields.get(of, {})
+    marked = {AREAS_KEY: [RESTRICTED_KNOWLEDGE], **of_it.get("metadata", {})}
+    there = await desk.note("Max is looking for a new job", **{**of_it, "metadata": marked})
     named = {"nobody": str(uuid.uuid4()), "no id": "the job one"}.get(of, str(there.id))
     answer = await desk.write("Nothing", replaces=named)
     assert answer == "ERROR: there is no note of this person's with that id"
@@ -447,6 +440,8 @@ async def test_replaces_cannot_name_a_colleagues_note(desk: Desk, of: str) -> No
     assert there.content == "Max is looking for a new job"
     assert there.archived_at == fields.get(of, {}).get("archived_at")
     assert not any(note.content == "Nothing" for note in await desk.notes())
+    # By its marks he would learn that there is one, and what it is from.
+    assert not entries_of(desk.run.context)
 
 
 # --------------------------------------------------- what the person wrote
@@ -487,7 +482,7 @@ async def test_what_the_person_wrote_is_not_overwritten(desk: Desk, how: str) ->
     # Not a yes to this wording, nor one to something said long before.
     await desk.says("yes", after="Shall I change it to: Send no updates?")
     await refused()
-    proposed = f'I would replace "{old}" with:\n> **{new}**\nIs that right?'
+    proposed = f'I would replace "{old}" with:\n> **{new}**\n\nIs that right?'
     await desk.says("yes", after=proposed)
     await desk.says("What is the weather?", after="Done.")
     await refused()
@@ -503,14 +498,14 @@ async def test_what_the_person_wrote_is_not_overwritten(desk: Desk, how: str) ->
 async def test_a_long_note_may_be_quoted_in_full(desk: Desk) -> None:
     old = "Send me updates " + "about the project " * 8
     theirs = await desk.note(old, origin="manual", source_run_id=None)
-    await desk.says("yes", after=f'Instead of:\n{old}\nI would write: "Send none"')
+    await desk.says("yes", after=f'Instead of:\n\n{old}\n\nI would write: "Send none"')
     assert "memory recorded" in await desk.write("Send none", replaces=str(theirs.id))
 
 
 async def test_a_yes_covers_the_title_and_the_end_too(desk: Desk) -> None:
     old, new = "Send me updates in the morning", "Send me updates in the evening"
     theirs = await desk.note(old, origin="manual", source_run_id=None)
-    await desk.says("yes", after=f"{old}\n{new}")
+    await desk.says("yes", after=f"{old}\n\n{new}")
     change = {"replaces": str(theirs.id)}
     assert (await desk.write(new, title="Reports", **change)).startswith("ERROR:")
     assert (await desk.write(new, expires_at="2999-01-01", **change)).startswith("ERROR:")
@@ -523,7 +518,7 @@ async def test_a_merge_makes_nothing_always_present_that_the_person_did_not(desk
     theirs = await desk.note("Invoices go to Anna", origin="manual", source_run_id=None)
     his = await desk.note("She works on mondays", kind="always")
     new = "Invoices go to Anna on mondays"
-    await desk.says("yes", after=f"{theirs.content}\n{new}")
+    await desk.says("yes", after=f"{theirs.content}\n\n{new}")
     both = {"replaces": [str(theirs.id), str(his.id)]}
     answer = await desk.write(new, **both)
     assert answer.startswith("ERROR:") and "kind='lookup'" in answer and "fewer" in answer
@@ -547,14 +542,14 @@ async def test_a_merge_moves_no_end_unseen(desk: Desk, other: str | None) -> Non
         "She works on mondays", expires_at=parse_end(other, dt.UTC) if other else None
     )
     new = "Invoices go to Anna on mondays"
-    shown = f"{theirs.content}\n{new}"
+    shown = f"{theirs.content}\n\n{new}"
     both = {"replaces": [str(theirs.id), str(his.id)]}
     await desk.says("yes", after=shown)
     answer = await desk.write(new, **both)
     assert answer.startswith("ERROR:") and "expires_at" in answer and "fewer" in answer
     if other is not None:
         assert other in answer
-        await desk.says("yes", after=f"{shown}\nUntil:\n{other}")
+        await desk.says("yes", after=f"{shown}\n\nUntil:\n\n{other}")
         assert "memory recorded" in await desk.write(new, **both)
         return
     assert (await desk.write(new, expires_at="never", **both)).startswith("ERROR:")
@@ -566,15 +561,15 @@ async def test_a_yes_to_a_longer_sentence_is_none_to_a_part_of_it(desk: Desk, sa
     theirs = await desk.note("Send invoices to Carl", origin="manual", source_run_id=None)
     await desk.says("yes", after=f'"{theirs.content}" becomes "{said}"?')
     answer = await desk.write("Send invoices to Anna", replaces=str(theirs.id))
-    assert answer.startswith("ERROR:") and "in quotation marks" in answer
+    assert answer.startswith("ERROR:") and "block quote" in answer
 
 
 async def test_an_end_the_person_did_not_set_is_shown_to_them(desk: Desk) -> None:
     theirs = await desk.note("Invoices go to Anna", origin="manual", source_run_id=None)
     change = {"replaces": str(theirs.id), "expires_at": "2999-12-31"}
-    await desk.says("yes", after=f"{theirs.content}\nInvoices go to Bert")
+    await desk.says("yes", after=f"{theirs.content}\n\nInvoices go to Bert")
     assert "2999-12-31" in await desk.write("Invoices go to Bert", **change)
-    await desk.says("yes", after=f'{theirs.content}\nInvoices go to Bert\nuntil "2999-12-31"')
+    await desk.says("yes", after=f'{theirs.content}\n\nInvoices go to Bert\n\nuntil "2999-12-31"')
     assert "memory recorded" in await desk.write("Invoices go to Bert", **change)
 
 
@@ -582,7 +577,7 @@ async def test_a_title_of_the_persons_stays_and_another_is_shown_to_them(desk: D
     theirs = await desk.note(
         "Invoices go to Anna", title="Billing", origin="manual", source_run_id=None
     )
-    shown = f"{theirs.content}\nInvoices go to Bert"
+    shown = f"{theirs.content}\n\nInvoices go to Bert"
     await desk.says("yes", after=shown)
     change = {"replaces": str(theirs.id)}
     assert (await desk.write("Invoices go to Bert", title="Bert", **change)).startswith("ERROR:")
@@ -597,7 +592,7 @@ async def test_the_person_is_shown_what_goes_and_not_just_its_beginning(desk: De
     change = {"replaces": str(theirs.id)}
     await desk.says("yes", after="Invoices go to Anna\n\nInvoices go to Carl")
     assert (await desk.write("Invoices go to Carl", **change)).startswith("ERROR:")
-    await desk.says("yes", after=f"{short}\n\nInvoices go to Carl")
+    await desk.says("yes", after=f"```\n{short}\n```\nInvoices go to Carl")
     assert "memory recorded" in await desk.write("Invoices go to Carl", **change)
 
 
@@ -614,6 +609,61 @@ async def test_a_note_too_long_to_quote_goes_by_its_title(desk: Desk) -> None:
     assert (await desk.write("Send none", replaces=str(theirs.id))).startswith("ERROR:")
     await desk.says("yes", after=f'"{title}" becomes "Send none"')
     assert "memory recorded" in await desk.write("Send none", replaces=str(theirs.id))
+
+
+async def test_a_refusal_shows_no_marked_note_without_its_marks(desk: Desk) -> None:
+    """The ways round `search_memory`, which would mark the turn."""
+    marked = {AREAS_KEY: [RESTRICTED_KNOWLEDGE]}
+    old = "Send me updates in the morning"
+    theirs = await desk.note(old, origin="manual", metadata=marked)
+    safeguard = await desk.note(
+        "Always ask before sending a mail", origin="learned", metadata=marked
+    )
+    always = await desk.note("a" * 1000, kind="always", metadata=marked)
+    await _commit(desk)
+    for named, arguments, told in (
+        (theirs, {}, old),
+        (theirs, {"kind": "always"}, "kind"),
+        (safeguard, {}, "safeguard"),
+        (always, {"content": "b" * 2001}, "at most"),
+    ):
+        await desk.says("hi")
+        answer = await desk.write(
+            **{"content": "Something new", "replaces": str(named.id), **arguments}
+        )
+        assert answer.startswith("ERROR:") and told in answer
+        assert RESTRICTED_KNOWLEDGE in entries_of(desk.run.context), told
+
+
+async def test_what_the_page_does_not_show_was_not_shown(desk: Desk) -> None:
+    old, new = "Send me updates in the morning", "Send me updates in the evening"
+    theirs = await desk.note(old, origin="manual", source_run_id=None)
+    links = f'[a]: https://e.com "{old}"\n[b]: https://e.com "{new}"'
+    await desk.says("yes", after=f"Shall I look up the weather?\n\n{links}")
+    assert (await desk.write(new, replaces=str(theirs.id))).startswith("ERROR:")
+
+
+async def test_a_question_left_out_is_no_answer(desk: Desk) -> None:
+    old, new = "Send me updates in the morning", "Send me updates in the evening"
+    theirs = await desk.note(old, origin="manual", source_run_id=None)
+    questions = [
+        {"id": "a", "prompt": "Which city?"},
+        {"id": "b", "prompt": f'Replace "{old}" with "{new}"?', "required": False},
+    ]
+    for given in ({"a": "Bonn"}, {"a": "Bonn", "b": ""}):
+        part = {"type": "answers", "questions": questions, "answers": given}
+        desk.db.add(
+            m.ChatMessage(
+                tenant_id=desk.tenant,
+                session_id=desk.lisa.session_id,
+                role="user",
+                content="Which city?: Bonn",
+                author_member_id=desk.lisa.member_id,
+                parts=[{**part, "runId": str(desk.run.id)}],
+            )
+        )
+        await desk.db.flush()
+        assert (await desk.write(new, replaces=str(theirs.id))).startswith("ERROR:")
 
 
 async def test_a_yes_to_a_question_of_the_same_run_counts(desk: Desk) -> None:
@@ -705,6 +755,20 @@ async def test_a_note_changed_meanwhile_is_not_replaced(
     assert [note.content for note in await desk.notes()] == ["Send me updates at 9"]
 
 
+async def test_a_note_somebody_is_changing_is_not_waited_for(
+    desk: Desk, app_session: AppSessionFactory
+) -> None:
+    """Two chats of hers replacing the same two could wait for each other for good."""
+    note = await desk.note("Send me updates")
+    await _commit(desk)
+    async with app_session(desk.tenant) as other:
+        held = select(m.MemoryRecord).where(m.MemoryRecord.id == note.id)
+        assert await other.scalar(held.with_for_update()) is not None
+        answer = await asyncio.wait_for(desk.write("Send none", replaces=str(note.id)), 5)
+    assert answer.startswith("ERROR:") and "right now" in answer
+    assert "memory recorded" in await desk.write("Send none", replaces=str(note.id))
+
+
 @pytest.mark.parametrize("changed", [{"kind": "always"}, {"expires_at": PAST.replace(year=2999)}])
 async def test_a_lesson_the_person_gave_an_end_is_theirs(
     desk: Desk, changed: dict[str, Any]
@@ -753,6 +817,68 @@ async def test_a_password_is_refused_at_every_door(desk: Desk) -> None:
             desk.db, agent=desk.oscar, record=note, content=SECRET, member_id=desk.lisa.member_id
         )
     assert note.content == "The router"
+
+
+async def test_a_refused_password_is_stored_nowhere(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit chain cannot be mended afterwards."""
+    from oc8.agent.engine import run_agent
+    from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
+    from tests.audit.helpers import flush_audit
+
+    value = SECRET.removeprefix("password: ")
+    written = [
+        {"content": f"The router has {SECRET}"},
+        {"content": value, "title": "Password"},
+        {"content": "The router", "title": SECRET},
+        {"content": "Likes tea"},
+    ]
+
+    class Router:
+        asked = False
+
+        async def complete(self, req: Any) -> CompletionResult:
+            calls = [
+                ToolCall(id=f"c{i}", name="memory_write", arguments={"tier": "agent", **note})
+                for i, note in enumerate([] if self.asked else written)
+            ]
+            self.asked = True
+            return CompletionResult(
+                text="" if calls else "Done",
+                tool_calls=calls,
+                usage=Usage(1, 1),
+                stop_reason="tool_use" if calls else "stop",
+                provider="fake",
+                model="fake",
+            )
+
+        async def stream(self, req: Any) -> AsyncIterator[Any]:
+            yield chunk_from_result(await self.complete(req))
+
+    router = Router()
+    monkeypatch.setattr("oc8.agent.engine.get_model_router", lambda: router)
+    result = await run_agent(
+        desk.db,
+        agent=desk.oscar,
+        task_text="Remember this",
+        tenant_id=desk.tenant,
+        run_id=desk.run.id,
+        originating_operator=desk.lisa.subject,
+    )
+    await flush_audit(desk.db)
+    assert [note.content for note in await desk.notes()] == ["Likes tea"]
+    events = await desk.db.scalars(
+        select(m.AuditEvent.resource).where(m.AuditEvent.action == "tool.call:memory_write")
+    )
+    told = list(events)
+    assert len(told) == len(written) == len(result.tool_calls)
+    assert value not in str(told)
+    assert value not in str(result.tool_calls)
+    await desk.db.refresh(desk.run)
+    assert value not in str(desk.run.context)
+    # What is kept may be told, as before.
+    assert {"tier": "agent", "content": "Likes tea"} in [one["arguments"] for one in told]
 
 
 # ------------------------------------------------------------ how he is told

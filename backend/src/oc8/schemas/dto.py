@@ -3112,8 +3112,10 @@ class CopilotNoteDTO(CamelModel):
     kind: str = "lookup"
     #: The first line of a note without a title of its own.
     title: str = ""
-    #: From then on Oscar is no longer given it.
+    #: From then on Oscar is no longer given it, and the last day before it where the
+    #: organisation is.
     expires_at: datetime | None = None
+    last_day: str | None = None
     #: Written or reworded by the member: Oscar replaces it only when they agree.
     written_by_me: bool = False
     #: From protected knowledge: no conversation starts with it, whatever `kind` says;

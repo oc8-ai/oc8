@@ -372,12 +372,17 @@ you see it, no administrator does. You can write, change and delete notes there.
   only knows how many such notes there are, and reads one when a question fits it. The
   page says so at the note. The same goes for an old note where nobody can tell any more
   what it came from. When Oscar misses one, ask him to look in his notes.
-- **Valid until:** after that day Oscar is no longer given the note. You still see it,
-  marked as expired, and can set a new day.
+- **Valid until:** after that day, in your organisation's timezone, Oscar is no longer
+  given the note. You still see it, marked as expired, and can set a new day.
 - **Similar notes** are shown before anything is saved, to you and to Oscar. A note
-  that is replaced goes to **Archived**, where you can restore it.
+  that is replaced goes to **Archived**, where you can restore it. When you press
+  **Replace**, the new note has the title, the last day and the setting the form shows,
+  not those of the old one.
 - **What you wrote or changed yourself** Oscar replaces only with wording he showed
-  you before, after you answered.
+  you before, after you answered. He quotes the old note and the new one whole; if he
+  did not, he has to show them once more.
+- **While Oscar is changing a note** you cannot change it. The page says so; try again
+  when he has answered.
 - **Passwords and keys** are refused in every note.
 - Health, religion, politics and private finances he is told to note only when you ask
   him to. That is an instruction to him, not a filter.

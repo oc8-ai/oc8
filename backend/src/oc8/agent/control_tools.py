@@ -175,7 +175,7 @@ OWN_NOTE_WRITE = NeutralTool(
         "you are shown it and nothing is saved: then merge the two into one text and name "
         "the old one in replaces, or set keep_both. What the person wrote themselves you "
         "replace only once they agreed: show them the old note and the new one word for word, "
-        "each in quotation marks or on lines of its own."
+        "each as a block quote of its own (> , an empty line after it)."
     ),
     parameters={
         "type": "object",

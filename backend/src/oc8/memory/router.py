@@ -89,7 +89,12 @@ UNSET = _Unset()
 
 
 class MemoryWriteError(RuntimeError):
-    pass
+    #: Which one it is, where a page says it in its own words.
+    code: str = ""
+
+    def __init__(self, message: str, *, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code or self.code
 
 
 def one_line_of(text: str) -> str:
@@ -125,7 +130,9 @@ def refuse_secrets(content: str, title: str | None) -> None:
 
     texts = (content, title, f"{title}: {content}") if title else (content,)
     if any(carries_secret_value(text) for text in texts):
-        raise MemoryWriteError("a note never keeps a password, a key or another credential")
+        raise MemoryWriteError(
+            "a note never keeps a password, a key or another credential", code="credential"
+        )
 
 
 def embedded_text(content: str, title: str | None) -> str:

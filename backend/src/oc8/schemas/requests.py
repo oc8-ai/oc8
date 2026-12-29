@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter
+from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -268,8 +269,8 @@ class _CopilotNoteFields(CamelModel):
     kind: Literal["always", "lookup"] | None = None
     #: None or blank: the first line of the content.
     title: str | None = Field(default=None, max_length=80)
-    #: None: no end.
-    expires_at: AwareDatetime | None = None
+    #: The last day it holds, where the organisation is. None: no end.
+    last_day: date | None = None
 
 
 class CopilotNoteCreateRequest(_CopilotNoteFields, MemoryRecordUpdateRequest):

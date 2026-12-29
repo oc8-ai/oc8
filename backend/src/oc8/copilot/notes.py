@@ -13,7 +13,10 @@ One is written by `save_note`, whoever writes it, which overwrites and drops not
   back;
 * it takes over what the replaced ones hold (`memory.router.write_memory`).
 
-He names and is shown only notes he may use in this turn (`Turn`); any other is unknown."""
+He names and is shown only notes he may use in this turn (`Turn`); any other is unknown.
+
+Nobody waits for a note that somebody else is changing (`NoteBusy`): a run's transaction
+stays open for minutes."""
 
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.copilot.wording import says_something, stands_in
+from oc8.copilot.wording import is_among, pieces_of, says_something
 from oc8.data_rights.asker import resolve_asker
 from oc8.data_rights.pins import less_own_of
 from oc8.data_rights.touched import ASKED_BY_RUN
@@ -79,10 +82,17 @@ class UnknownNote(MemoryWriteError):
         super().__init__("there is no note of this person's with that id")
 
 
+class NoteBusy(MemoryWriteError):
+    """The note is being changed at this moment, by a turn of Oscar's or on the page."""
+
+    code = "note_busy"
+
+    def __init__(self) -> None:
+        super().__init__("nothing is saved: the note is being changed right now, try again")
+
+
 class NotSaved(MemoryWriteError):
     """Nothing was saved; `notes` are those the caller has to decide about."""
-
-    code: str
 
     def __init__(self, message: str, notes: Sequence[m.MemoryRecord]) -> None:
         super().__init__(message)
@@ -220,18 +230,28 @@ async def delete_note(
     assistant_id: uuid.UUID,
     note_id: uuid.UUID,
 ) -> bool:
-    for note in await list_notes(
+    note = await member_note(
         db,
         tenant_id=tenant_id,
         member_id=member_id,
         assistant_id=assistant_id,
-        include_rejected=True,
-    ):
-        if note.id == note_id:
-            await db.delete(note)
-            await db.flush()
-            return True
-    return False
+        note_id=note_id,
+    )
+    if note is None:
+        return False
+    await _hold(db, [note.id])
+    await db.delete(note)
+    await db.flush()
+    return True
+
+
+async def _hold(db: AsyncSession, ids: Collection[uuid.UUID]) -> None:
+    """Lock the notes until the end of the transaction, or `NoteBusy` at once."""
+    note = m.MemoryRecord.id
+    free = select(note).where(note.in_(list(ids))).order_by(note)
+    held = set(await db.scalars(free.with_for_update(skip_locked=True)))
+    if held != set(ids):
+        raise NoteBusy
 
 
 async def delete_member_notes(
@@ -344,11 +364,8 @@ async def _named(
     store_id: uuid.UUID,
     member_id: uuid.UUID,
     allowed: ColumnElement[bool],
-    lock: bool = False,
 ) -> list[m.MemoryRecord]:
-    """The notes with these ids as they are now, all of them or `UnknownNote`. `lock` only
-    right before they are replaced: a run's transaction stays open for minutes, and the
-    person may want to change one that is not replaced after all."""
+    """The notes with these ids as they are now, all of them or `UnknownNote`."""
     if not ids:
         return []
     note = m.MemoryRecord
@@ -358,8 +375,6 @@ async def _named(
         .order_by(note.id)
         .execution_options(populate_existing=True)
     )
-    if lock:
-        stmt = stmt.with_for_update()
     found = {named.id: named for named in await db.scalars(stmt)}
     if set(ids) - set(found):
         raise UnknownNote
@@ -403,6 +418,8 @@ async def _answered(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> 
                 str(question.get("prompt"))
                 for question in part.get("questions") or []
                 if part.get(ASKED_BY_RUN) == str(run.id)
+                # One may be left out.
+                and (part.get("answers") or {}).get(question.get("id"))
             )
     return shown
 
@@ -415,7 +432,7 @@ async def _agreed(
     instead: str = "",
 ) -> None:
     """Refuse to replace what the person wrote unless all of `wording` stood in one message
-    they answered, each in one of its forms and as a piece of its own (`wording.stands_in`).
+    they answered, each in one of its forms and as a piece of its own (`copilot.wording`).
     Whether the answer was a yes Oscar reads; what it was about he does not get to say.
     `instead`: what else he can do than ask."""
     if not all(any(says_something(form) for form in forms) for forms in wording):
@@ -424,12 +441,14 @@ async def _agreed(
             "person who wrote what it replaces. They can change that themselves, under Notes"
         )
     for text in await _answered(db, turn.run, member_id):
-        if all(any(stands_in(form, text) for form in forms) for forms in wording):
+        pieces = pieces_of(text)
+        if all(any(is_among(form, pieces) for form in forms) for forms in wording):
             return
     raise MemoryWriteError(
         "nothing is saved: the person wrote or reworded that note themselves. Propose the "
         "change in your answer and ask whether it is right. Show each of these word for word "
-        "and whole, in quotation marks or on lines of its own: "
+        "and whole, as a block quote of its own (> , an empty line after it) or in double "
+        "quotation marks, without a link or html: "
         + "; ".join(json.dumps(forms[0], ensure_ascii=False) for forms in wording)
         + ". When they agree, call this again with the same arguments"
         + instead
@@ -468,7 +487,7 @@ def _keep_their_settings(
 
 def _checked_end(expires_at: dt.datetime | None) -> dt.datetime | None:
     if expires_at is not None and expires_at <= dt.datetime.now(dt.UTC):
-        raise MemoryWriteError("a note cannot end in the past")
+        raise MemoryWriteError("a note cannot end in the past", code="past_end")
     return expires_at
 
 
@@ -494,8 +513,9 @@ async def save_note(
 ) -> m.MemoryRecord:
     """Save a note for the member: written by Oscar in `turn`, or without one by themselves.
 
-    What is not said of kind, title and end is as with the one note it replaces; of several,
-    always present if one was, and until the last of their ends."""
+    What Oscar does not say of kind, title and end is as with the one note it replaces; of
+    several, always present if one was, and until the last of their ends. The person sees in
+    the form what they save."""
     run = turn.run if turn is not None else None
     if not content.strip():
         raise MemoryWriteError("content must not be empty")
@@ -533,16 +553,20 @@ async def save_note(
         replaced = await _named(
             db, replaces, store_id=store_id, member_id=member_id, allowed=allowed
         )
+        if asker is not None:
+            # Before any refusal: some say what stands in them.
+            await pass_on_areas(db, run, replaced, asker=asker)
+    of_old = replaced if turn is not None else []
     if any((note.record_metadata or {}).get(LOCAL_ONLY_KEY) for note in replaced):
         locality = "local"
     if kind is None:
-        kind = "always" if any(note.kind == "always" for note in replaced) else "lookup"
-    if title is None and len(replaced) == 1:
-        title = checked_title(replaced[0].title, content)
+        kind = "always" if any(note.kind == "always" for note in of_old) else "lookup"
+    if title is None and len(of_old) == 1:
+        title = checked_title(of_old[0].title, content)
         refuse_secrets(content, title)
     end_is_derived = isinstance(expires_at, _Unset)
     if isinstance(expires_at, _Unset):
-        expires_at = _end_of(replaced)
+        expires_at = _end_of(of_old)
 
     # Judged by what it comes to, not by what was said: the rest is derived.
     theirs = [note for note in replaced if written_by_member(note)]
@@ -612,11 +636,14 @@ async def save_note(
 
     if replaced and store_id is not None:
         before = [_state(note) for note in replaced]
+        await _hold(db, [note.id for note in replaced])
         replaced = await _named(
-            db, replaces, store_id=store_id, member_id=member_id, allowed=allowed, lock=True
+            db, replaces, store_id=store_id, member_id=member_id, allowed=allowed
         )
         if [_state(note) for note in replaced] != before:
-            raise MemoryWriteError("nothing is saved: the note was changed meanwhile, try again")
+            raise MemoryWriteError(
+                "nothing is saved: the note was changed meanwhile, try again", code="note_changed"
+            )
 
     metadata: dict[str, Any] = {} if turn is None else {"task_id": str(turn.task_id)}
     if len(replaced) == 1:
@@ -658,6 +685,15 @@ def last_day(expires_at: dt.datetime, timezone: dt.tzinfo) -> str:
     return (expires_at - dt.timedelta(microseconds=1)).astimezone(timezone).date().isoformat()
 
 
+def end_of(last: dt.date, timezone: dt.tzinfo) -> dt.datetime:
+    """When a note ends that holds on this day still."""
+    try:
+        after = last + dt.timedelta(days=1)
+        return dt.datetime.combine(after, dt.time(), timezone).astimezone(dt.UTC)
+    except OverflowError:
+        raise MemoryWriteError("that day is too far away", code="far_end") from None
+
+
 def parse_end(raw: object, timezone: dt.tzinfo) -> dt.datetime | None:
     """`expires_at` as Oscar names it: a day, to its end where the organisation is, or a
     moment; "never" for none."""
@@ -666,8 +702,7 @@ def parse_end(raw: object, timezone: dt.tzinfo) -> dt.datetime | None:
         return None
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-            after = dt.date.fromisoformat(text) + dt.timedelta(days=1)
-            return dt.datetime.combine(after, dt.time(), timezone).astimezone(dt.UTC)
+            return end_of(dt.date.fromisoformat(text), timezone)
         moment = dt.datetime.fromisoformat(text)
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone)
@@ -707,8 +742,8 @@ async def edit_note(
     from oc8.learning.reconcile import EDITED_BY_KEY
 
     was_archived = note.archived_at is not None
-    # A turn of Oscar's may be replacing it.
-    await db.refresh(note, with_for_update=True)
+    await _hold(db, [note.id])
+    await db.refresh(note)
     if note.archived_at is not None and not was_archived:
         raise ProposalConflict("the note was replaced meanwhile")
     if note.status == "rejected":
@@ -755,15 +790,18 @@ async def restore_note(
     """Bring back an archived note of the member's (`learning.proposals.restore_record`)."""
     from oc8.learning.proposals import chain_of, restore_record
 
+    # The other versions of it go.
+    chain = [version.id for version in await chain_of(db, note)]
+    await _hold(db, chain)
+    await db.refresh(note)
     if note.archived_at is not None and note.kind == "always" and not has_expired(note):
-        # The other versions of it go.
         await check_room(
             db,
             store_id=note.store_id,
             member_id=member_id,
             content=note.content,
             title=note.title,
-            without=[version.id for version in await chain_of(db, note)],
+            without=chain,
         )
     await restore_record(db, note)
     return note
@@ -775,6 +813,8 @@ async def accept_note(
     """The member accepts a lesson he proposed (`learning.proposals.accept_proposal`)."""
     from oc8.learning.proposals import accept_proposal
 
+    await _hold(db, [note.id])
+    await db.refresh(note)
     if note.kind == "always" and not has_expired(note):
         await check_room(
             db,
@@ -784,3 +824,12 @@ async def accept_note(
             title=note.title,
         )
     return await accept_proposal(db, note, member_id=member_id)
+
+
+async def reject_note(db: AsyncSession, *, note: m.MemoryRecord) -> m.MemoryRecord:
+    """The member rejects a lesson he proposed (`learning.proposals.reject_proposal`)."""
+    from oc8.learning.proposals import reject_proposal
+
+    await _hold(db, [note.id])
+    await db.refresh(note)
+    return await reject_proposal(db, note)

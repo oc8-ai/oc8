@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import gzip
 import uuid
@@ -24,7 +25,7 @@ from tests.copilot.test_better_notes import SECRET, _Words
 
 pytestmark = pytest.mark.asyncio
 
-LATER = "2999-01-01T00:00:00Z"
+LATER = "2999-01-01"
 
 
 class Page:
@@ -65,14 +66,14 @@ async def test_a_person_writes_a_note_of_their_own(page: Page) -> None:
     made = await page.save("Call me Lisa\nnot Elisabeth")
     assert (made["kind"], made["title"], made["expiresAt"]) == ("lookup", "Call me Lisa", None)
     assert made["writtenByMe"] is True
-    always = await page.save("Berlin office", kind="always", title="Where", expiresAt=LATER)
+    always = await page.save("Berlin office", kind="always", title="Where", lastDay=LATER)
     assert (always["kind"], always["title"]) == ("always", "Where")
     assert dt.datetime.fromisoformat(always["expiresAt"]).year == 2999
     assert await page.contents("op2") == []
 
 
 async def test_what_is_set_on_a_note_can_be_changed_and_taken_off(page: Page) -> None:
-    note = await page.save("Berlin office", kind="always", title="Where", expiresAt=LATER)
+    note = await page.save("Berlin office", kind="always", title="Where", lastDay=LATER)
 
     async def change(**fields: Any) -> Any:
         done = await page.call("PATCH", f"/{note['id']}", fields)
@@ -81,7 +82,7 @@ async def test_what_is_set_on_a_note_can_be_changed_and_taken_off(page: Page) ->
 
     assert (await change(content="Bonn office"))["title"] == "Where", "what is not named stays"
     assert (await change(kind="lookup"))["content"] == "Bonn office"
-    assert (await change(expiresAt=None))["expiresAt"] is None
+    assert (await change(lastDay=None))["expiresAt"] is None
     assert (await change(title=None))["title"] == "Bonn office"
     # The first line given as the title is no title of its own.
     assert (await change(title="Bonn office"))["title"] == "Bonn office"
@@ -89,7 +90,7 @@ async def test_what_is_set_on_a_note_can_be_changed_and_taken_off(page: Page) ->
 
 
 async def test_an_expired_note_is_listed_and_can_be_prolonged(page: Page) -> None:
-    note = await page.save("On holiday", expiresAt=LATER)
+    note = await page.save("On holiday", lastDay=LATER)
     past = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
     async with page.sessions(page.tenant) as db:
         (await db.get_one(m.MemoryRecord, uuid.UUID(note["id"]))).expires_at = past
@@ -98,9 +99,9 @@ async def test_an_expired_note_is_listed_and_can_be_prolonged(page: Page) -> Non
     # Its wording may be mended without giving it a new end.
     assert (await page.call("PATCH", f"/{note['id']}", {"content": "Away"})).status_code == 200
     assert (
-        await page.call("PATCH", f"/{note['id']}", {"expiresAt": "2020-02-01T00:00:00Z"})
+        await page.call("PATCH", f"/{note['id']}", {"lastDay": "2020-02-01"})
     ).status_code == 422
-    done = await page.call("PATCH", f"/{note['id']}", {"expiresAt": LATER})
+    done = await page.call("PATCH", f"/{note['id']}", {"lastDay": LATER})
     assert done.status_code == 200 and done.json()["expiresAt"].startswith("2999")
 
 
@@ -118,6 +119,70 @@ async def test_the_page_shows_a_similar_note_first(page: Page) -> None:
     assert await page.contents() == ["Send me updates at noon", "Send me updates in the evening"]
 
 
+async def test_what_is_replaced_leaves_nothing_the_form_did_not_show(page: Page) -> None:
+    old = await page.save("Call me Lisa", kind="always", title="Name", lastDay=LATER)
+    new = await page.save("Call me Liz", replaces=[old["id"]])
+    assert (new["kind"], new["title"], new["lastDay"]) == ("lookup", "Call me Liz", None)
+
+
+async def test_the_last_day_is_that_of_the_organisation(page: Page) -> None:
+    async with page.sessions(page.tenant) as db:
+        zone = "Pacific/Auckland"
+        db.add(m.Organization(id=page.tenant, slug=str(page.tenant), name="A", timezone=zone))
+    note = await page.save("On holiday", lastDay="2999-07-01")
+    end = dt.datetime.fromisoformat(note["expiresAt"])
+    assert end == dt.datetime(2999, 7, 1, 12, tzinfo=dt.UTC)
+    assert note["lastDay"] == "2999-07-01"
+    changed = await page.call("PATCH", f"/{note['id']}", {"lastDay": "2999-07-02"})
+    assert changed.json()["lastDay"] == "2999-07-02"
+
+
+async def test_nobody_waits_for_a_note_oscar_is_changing(page: Page) -> None:
+    """His run may hold it for minutes."""
+    note = await page.save("Send me updates")
+    old = await page.save("Berlin office")
+    lesson = await page.save("List sums first")
+    async with page.sessions(page.tenant) as db:
+        (await db.get_one(m.MemoryRecord, uuid.UUID(old["id"]))).archived_at = dt.datetime.now(
+            dt.UTC
+        )
+        proposal = await db.get_one(m.MemoryRecord, uuid.UUID(lesson["id"]))
+        proposal.origin, proposal.status = "learned", "pending"
+    async with page.sessions(page.tenant) as db:
+        await db.execute(select(m.MemoryRecord).with_for_update())
+        for method, path, body in (
+            ("PATCH", f"/{note['id']}", {"content": "x"}),
+            ("DELETE", f"/{note['id']}", None),
+            ("POST", "", {"content": "x", "replaces": [note["id"]]}),
+            ("POST", f"/{old['id']}/restore", None),
+            ("POST", f"/{lesson['id']}/accept", None),
+            ("POST", f"/{lesson['id']}/reject", None),
+        ):
+            refused = await asyncio.wait_for(page.call(method, path, body), 5)
+            assert refused.status_code == 409, (method, path)
+            assert refused.json()["detail"]["code"] == "note_busy"
+    done = await page.call("PATCH", f"/{note['id']}", {"content": "x"})
+    assert done.status_code == 200
+
+
+async def test_each_refusal_has_a_code_for_the_page(page: Page) -> None:
+    note = await page.save("The router")
+    lesson = await page.save("List sums first")
+    async with page.sessions(page.tenant) as db:
+        (await db.get_one(m.MemoryRecord, uuid.UUID(lesson["id"]))).origin = "learned"
+    for of, body, code in (
+        (note, {"content": SECRET}, "credential"),
+        (note, {"lastDay": "2020-01-01"}, "past_end"),
+        (note, {"lastDay": "9999-12-31"}, "far_end"),
+        (lesson, {"content": "word " * 200}, "lesson_too_long"),
+    ):
+        refused = await page.call("PATCH", f"/{of['id']}", body)
+        assert refused.status_code == 422
+        assert refused.json()["detail"]["code"] == code
+    refused = await page.call("POST", f"/{note['id']}/restore")
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "note_changed")
+
+
 async def test_no_way_past_the_cap(page: Page) -> None:
     async def refused(method: str, path: str, body: Any = None) -> None:
         answer = await page.call(method, path, body)
@@ -129,7 +194,7 @@ async def test_no_way_past_the_cap(page: Page) -> None:
     async with page.sessions(page.tenant) as db:
         note = await db.get_one(m.MemoryRecord, uuid.UUID(aside["id"]))
         note.archived_at = dt.datetime.now(dt.UTC)
-    ended = await page.save("y" * 600, kind="always", expiresAt=LATER)
+    ended = await page.save("y" * 600, kind="always", lastDay=LATER)
     async with page.sessions(page.tenant) as db:
         note = await db.get_one(m.MemoryRecord, uuid.UUID(ended["id"]))
         note.expires_at = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
@@ -139,7 +204,7 @@ async def test_no_way_past_the_cap(page: Page) -> None:
     await refused("POST", "", {"content": "d", "kind": "always"})
     await refused("PATCH", f"/{other['id']}", {"kind": "always"})
     await refused("PATCH", f"/{first['id']}", {"content": "a" * 1001})
-    await refused("PATCH", f"/{ended['id']}", {"expiresAt": LATER})
+    await refused("PATCH", f"/{ended['id']}", {"lastDay": LATER})
     await refused("POST", f"/{aside['id']}/restore")
     held = {n["id"]: n for n in (await page.call("GET")).json()}
     assert held[other["id"]]["kind"] == "lookup"
@@ -153,7 +218,7 @@ async def test_no_way_past_the_cap(page: Page) -> None:
 async def test_a_colleagues_note_can_be_neither_changed_nor_replaced(page: Page) -> None:
     theirs = await page.save("Looking for a new job", "op2")
     unknown = str(uuid.uuid4())
-    for body in ({"content": "x"}, {"kind": "always"}, {"title": "x"}, {"expiresAt": LATER}):
+    for body in ({"content": "x"}, {"kind": "always"}, {"title": "x"}, {"lastDay": LATER}):
         answers = [await page.call("PATCH", f"/{of}", body) for of in (theirs["id"], unknown)]
         assert [a.status_code for a in answers] == [404, 404]
         assert answers[0].json() == answers[1].json()
@@ -189,8 +254,9 @@ async def test_wrong_values_are_refused(page: Page) -> None:
         {"content": " "},
         {"content": "x", "kind": "sometimes"},
         {"content": "x", "title": "x" * 81},
-        {"content": "x", "expiresAt": "2020-01-01T00:00:00Z"},
-        {"content": "x", "expiresAt": "2999-01-01T00:00:00"},
+        {"content": "x", "lastDay": "2020-01-01"},
+        {"content": "x", "lastDay": "friday"},
+        {"content": "x", "lastDay": "9999-12-31"},
         {"content": "x" * 4001},
     ):
         assert (await page.call("POST", "", wrong)).status_code == 422, wrong
