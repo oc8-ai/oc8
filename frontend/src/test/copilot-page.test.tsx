@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   linked: undefined as { id: string; agentId: string } | undefined,
   sent: [] as string[],
   workCount: 0,
+  known: true,
   main: undefined as { id: string; agentId: string; main: boolean } | undefined,
   mainFailed: false,
   loadMain: vi.fn(),
@@ -22,7 +23,7 @@ vi.mock("@/lib/conversation-api", () => ({
 }));
 vi.mock("@/lib/hooks", () => ({
   useAgent: (id: string) => ({ data: { id, name: "Stock agent" } }),
-  useAuth: () => ({ data: { memberId: "me" }, isError: false }),
+  useAuth: () => ({ data: m.known ? { memberId: "me" } : undefined, isError: false }),
 }));
 vi.mock("@/lib/copilot-work-count", () => ({ useCopilotWorkCount: () => m.workCount }));
 vi.mock("@/lib/agent-builder-api", () => ({
@@ -493,6 +494,20 @@ describe("CopilotPage", () => {
       expect(handled).toHaveBeenCalledTimes(1);
       // Opened for this visit only: the member's own choice is not changed.
       expect(window.localStorage.getItem("oc8-copilot-work-rail-me")).toBeNull();
+    });
+
+    it("the link opens it on a fresh page load, too, before the person is known", () => {
+      m.known = false;
+      const ui = (work?: "notes") => (
+        <QueryClientProvider client={new QueryClient()}>
+          <CopilotPage workTab={work} />
+        </QueryClientProvider>
+      );
+      const { rerender } = render(ui("notes"));
+      m.known = true;
+      rerender(ui());
+      expect(screen.getByTestId("work-panel")).toHaveAttribute("data-tab", "notes");
+      expect(toggle()).toHaveAttribute("aria-expanded", "true");
     });
 
     it("on a phone the link opens the work sheet on Notes", () => {
