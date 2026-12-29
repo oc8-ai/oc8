@@ -82,23 +82,32 @@ def _default_policy() -> ProvisionerPolicy:
         networked_images={agent_image, nanoclaw_agent} | cli_images | capa_images,
         agent_network=settings.agent_runtime_network,
         session_root=settings.runtime_session_root,
-        platform_mounts={
-            str(Path(path).resolve()): target
-            for path, target in _platform_mounts_from_environment().items()
-        },
+        platform_mounts=_platform_mounts_from_environment(),
     )
 
 
+#: What may be mounted from outside the session root, and where to. The first name is the
+#: one the runtime itself reads the path from; the second is what this service used to read.
+_PLATFORM_MOUNTS = (
+    ("OC8_NANOCLAW_RUNNER_SRC", "OC8_NANOCLAW_RUNNER_ROOT", "/app/src"),
+    ("OC8_NANOCLAW_SKILLS_SRC", "OC8_NANOCLAW_SKILLS_ROOT", "/app/skills"),
+    ("OC8_NANOCLAW_BRIDGE_SRC", "OC8_NANOCLAW_BRIDGE_PATH", "/app/oc8-mcp-bridge.mjs"),
+)
+
+
 def _platform_mounts_from_environment() -> dict[str, str]:
-    return {
-        path: target
-        for path, target in {
-            os.environ.get("OC8_NANOCLAW_RUNNER_ROOT", ""): "/app/src",
-            os.environ.get("OC8_NANOCLAW_SKILLS_ROOT", ""): "/app/skills",
-            os.environ.get("OC8_NANOCLAW_BRIDGE_PATH", ""): "/app/oc8-mcp-bridge.mjs",
-        }.items()
-        if path
-    }
+    """By resolved path. Raises where the two names of one path say different things: with
+    either of them the runs could be refused, and nobody would see why."""
+    mounts: dict[str, str] = {}
+    for name, old, target in _PLATFORM_MOUNTS:
+        paths = {str(Path(p).resolve()) for p in (os.environ.get(name), os.environ.get(old)) if p}
+        if len(paths) > 1:
+            raise ValueError(
+                f"{name} and {old} are both set and differ. {old} is the former name: "
+                "remove it, or set both to the path the runtime mounts"
+            )
+        mounts.update(dict.fromkeys(paths, target))
+    return mounts
 
 
 def create_provisioner_app(

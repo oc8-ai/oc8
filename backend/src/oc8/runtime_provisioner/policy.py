@@ -6,6 +6,7 @@ only this module decides which image, mount and network reaches Docker.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -27,6 +28,30 @@ def _memory_bytes(value: str) -> int:
     if amount <= 0:
         raise SandboxError("memory limit must be positive")
     return int(amount * suffixes[normalized[-1]])
+
+
+def _is_id(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _in_folder_of(run: str | None, inner: str) -> bool:
+    """Whether a path below the session root lies in the run's folder. There are two places
+    for it: the root itself (`oc8.runtime.workspace.workspace_root`), and a folder for each
+    agent. The id has to be in the run's place; somewhere else in the path it only says that
+    somebody named a folder so."""
+    if not run or not _is_id(run):
+        return False
+    match inner.split("/"):
+        case [first, *rest] if first == run:
+            pass
+        case ["sessions", agent, own, *rest] if own == run and agent != run and _is_id(agent):
+            pass
+        case _:
+            return False
+    return ".." not in rest
 
 
 @dataclass(frozen=True)
@@ -93,7 +118,7 @@ class ProvisionerPolicy:
             # alive from an earlier leg can put a link where one of its folders
             # was. The driver removes such a container first and looks then
             # (`DockerSandboxDriver.provision`).
-            if not run or run not in inner.split("/") or ".." in inner.split("/"):
+            if not _in_folder_of(run, inner):
                 raise SandboxError("mount is not a folder of the run the sandbox is for")
             return
 

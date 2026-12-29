@@ -45,6 +45,7 @@ def test_policy_rejects_a_mount_outside_allowed_roots() -> None:
         )
 
 
+AGENT = "0198c0de-0000-7000-8000-00000000000a"
 RUN = "0198c0de-0000-7000-8000-000000000001"
 OTHER = "0198c0de-0000-7000-8000-000000000002"
 
@@ -60,13 +61,6 @@ def _asks(tmp_path: Path, source: str, *, run: str | None = RUN) -> SandboxSpec:
     )
 
 
-def _folder_of_a_run(tmp_path: Path, run: str = RUN) -> Path:
-    session = tmp_path / "sessions" / "an-agent" / run
-    (session / "agent").mkdir(parents=True)
-    (session / "agent" / "CLAUDE.md").write_text("x")
-    return session
-
-
 def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_root(
     tmp_path: Path,
 ) -> None:
@@ -77,8 +71,7 @@ def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_roo
     agent's own file tools cannot rewrite how it is governed. Such a file cannot
     be registered in `platform_mounts`, which is fixed at startup.
     """
-    session = _folder_of_a_run(tmp_path)
-    (tmp_path / RUN).mkdir()
+    session = tmp_path / "sessions" / AGENT / RUN
     normalized = replace(_policy(), session_root=str(tmp_path)).validate(
         SandboxSpec(
             image="oc8-runtime:1",
@@ -94,19 +87,40 @@ def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_roo
     assert [m.readonly for m in normalized.mounts] == [False, False, True, False]
 
 
-def test_a_mount_belongs_to_the_run_the_sandbox_is_for(tmp_path: Path) -> None:
-    _folder_of_a_run(tmp_path)
-    _folder_of_a_run(tmp_path, OTHER)
-    for source, run in (
-        (f"sessions/an-agent/{OTHER}", RUN),
-        (f"sessions/an-agent/{RUN}/../{OTHER}", RUN),
-        ("sessions/an-agent", RUN),
+@pytest.mark.parametrize("below", ["", "/output", "/a/b/config.toml"])
+@pytest.mark.parametrize("folder", [RUN, f"sessions/{AGENT}/{RUN}"])
+def test_a_run_may_mount_what_lies_in_its_own_folder(
+    tmp_path: Path, folder: str, below: str
+) -> None:
+    """Both places a runtime may keep it: `oc8.runtime.workspace.workspace_root`, and a
+    folder of the agent's."""
+    assert _asks(tmp_path, f"{folder}{below}").mounts
+
+
+@pytest.mark.parametrize(
+    ("source", "run"),
+    [
+        (f"sessions/{AGENT}/{OTHER}", RUN),
+        (f"sessions/{AGENT}/{RUN}/../{OTHER}", RUN),
+        (f"sessions/{AGENT}/{OTHER}/{RUN}", RUN),
+        (f"sessions/{RUN}/{OTHER}", RUN),
+        (f"sessions/{RUN}/{RUN}", RUN),
+        (f"{OTHER}/{RUN}", RUN),
+        (f"archive/{AGENT}/{RUN}", RUN),
+        (f"sessions/{AGENT}", RUN),
+        (f"sessions/{AGENT}", AGENT),
+        ("sessions", "sessions"),
         ("", RUN),
-        (f"sessions/an-agent/{RUN}", None),
-        (f"sessions/an-agent/{RUN}", ""),
-    ):
-        with pytest.raises(SandboxError, match="mount"):
-            _asks(tmp_path, source, run=run)
+        ("", ""),
+        (f"sessions/{AGENT}/{RUN}", None),
+        (f"sessions/{AGENT}/{RUN}", ""),
+    ],
+)
+def test_a_mount_belongs_to_the_run_the_sandbox_is_for(
+    tmp_path: Path, source: str, run: str | None
+) -> None:
+    with pytest.raises(SandboxError, match="mount"):
+        _asks(tmp_path, source, run=run)
 
 
 def test_default_policy_allows_the_three_cli_runtime_images_on_the_agent_network() -> None:
