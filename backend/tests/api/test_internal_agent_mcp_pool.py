@@ -1085,8 +1085,19 @@ async def test_a_refreshed_oauth_token_starts_a_new_session(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:  # type: ignore[operator]
         agent_id, run_id, conn_id = await _seed_mcp_run(db, tenant, oauth=True)
+        # The organisation's sign-in: one that is not stored is refused.
+        signed_in = m.OAuthConnection(
+            tenant_id=tenant,
+            provider="microsoft",
+            account_label="Ours",
+            scopes=[],
+            access_secret_ref="none",
+            client_source="tenant",
+        )
+        db.add(signed_in)
+        await db.flush()
         conn = await db.get(m.McpConnection, conn_id)
-        conn.config = {**conn.config, "oauth_connection_id": str(uuid.uuid4())}
+        conn.config = {**conn.config, "oauth_connection_id": str(signed_in.id)}
 
     await _search(tenant, agent_id, run_id)
     await _search(tenant, agent_id, run_id)
