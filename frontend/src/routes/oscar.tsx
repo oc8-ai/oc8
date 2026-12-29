@@ -1,12 +1,16 @@
 import { createFileRoute, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
-import { PanelRightClose, PanelRightOpen } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { PanelRightClose, PanelRightOpen, X } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChatHeaderActions, SidePanelHost, SidePanelProvider } from "@/edition/slots";
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
 import { CopilotSidebar } from "@/components/conversation/copilot-sidebar";
-import { CopilotPersonaHeader, CopilotPhoneMenu } from "@/components/copilot-persona";
+import {
+  CopilotPersonaHeader,
+  CopilotPhoneMenu,
+  OscarSettingsLink,
+} from "@/components/copilot-persona";
 import { useCopilotPhoneHeader } from "@/components/copilot-phone-header";
 import { CopilotGreeting } from "@/components/copilot-greeting";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
@@ -21,7 +25,7 @@ import { useObjectNavigation } from "@/components/conversation/use-object-naviga
 import { nothingText } from "@/components/world/world-texts";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { ApiError } from "@/lib/api";
 import { mascotState } from "@/lib/copilot-status";
@@ -116,6 +120,30 @@ function CopilotRoute() {
         void navigate({ to: "/oscar", search: keep ? { session: keep } : {}, replace: true });
       }}
     />
+  );
+}
+
+/** The work panel on a phone. Its close button has a row of its own: laid over
+ *  the panel it covered the last tab. */
+function WorkSheetContent({ children }: { children: ReactNode }) {
+  const t = useT();
+  return (
+    <SheetContent
+      side="bottom"
+      hideClose
+      className="flex h-[80dvh] flex-col gap-0 p-0 pb-[env(safe-area-inset-bottom)]"
+    >
+      <div className="flex shrink-0 items-center justify-between pl-4 pr-1 pt-1">
+        <SheetTitle className="text-sm">{t("Work", "Arbeit")}</SheetTitle>
+        <SheetClose
+          aria-label={t("Close", "Schließen")}
+          className="grid h-10 w-10 place-items-center rounded-md text-muted-foreground transition hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+        >
+          <X className="h-4 w-4" aria-hidden />
+        </SheetClose>
+      </div>
+      <div className="min-h-0 flex-1">{children}</div>
+    </SheetContent>
   );
 }
 
@@ -455,6 +483,7 @@ export function CopilotPage({
   const persona = (
     <CopilotPersonaHeader variant="page">
       <ChatHeaderActions sessionId={sessionId} readOnly={!!current?.readOnly} />
+      <OscarSettingsLink />
       {mobile ? (
         <Sheet open={workSheetOpen} onOpenChange={setWorkSheetOpen}>
           <SheetTrigger asChild>
@@ -469,10 +498,7 @@ export function CopilotPage({
               )}
             </Button>
           </SheetTrigger>
-          <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
-            <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
-            {workPanel}
-          </SheetContent>
+          <WorkSheetContent>{workPanel}</WorkSheetContent>
         </Sheet>
       ) : (
         <Button
@@ -520,10 +546,7 @@ export function CopilotPage({
         waiting={profile?.status === "waiting" ? profile.activeCount : 0}
       />
       <Sheet open={workSheetOpen} onOpenChange={setWorkSheetOpen}>
-        <SheetContent side="bottom" className="h-[80dvh] p-0 pb-[env(safe-area-inset-bottom)]">
-          <SheetTitle className="sr-only">{t("Work", "Arbeit")}</SheetTitle>
-          {workPanel}
-        </SheetContent>
+        <WorkSheetContent>{workPanel}</WorkSheetContent>
       </Sheet>
     </>
   );

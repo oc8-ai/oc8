@@ -1,4 +1,5 @@
-import { Briefcase, MoreHorizontal, Pause, Play } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { Briefcase, MoreHorizontal, Pause, Play, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   DropdownMenu,
@@ -116,8 +117,24 @@ export function CopilotPersonaHeader({
   );
 }
 
+/** The way from the chat to Oscar's own page, in the page's header. */
+export function OscarSettingsLink() {
+  const t = useT();
+  const label = t("Oscar's settings", "Oscars Einstellungen");
+  return (
+    <Link
+      to="/oscar/settings"
+      aria-label={label}
+      title={label}
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-md text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Settings className="h-4 w-4" aria-hidden />
+    </Link>
+  );
+}
+
 /** The Copilot page's controls that do not fit a phone's one-line header:
- *  Pause/Resume and the work panel, behind one "..." button. */
+ *  Pause/Resume, the work panel and his own page, behind one "..." button. */
 export function CopilotPhoneMenu({
   onOpenWork,
   waiting,
@@ -164,6 +181,12 @@ export function CopilotPhoneMenu({
             <Pause className="h-4 w-4" aria-hidden />
           )}
           {paused ? t("Resume", "Fortsetzen") : t("Pause", "Pausieren")}
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild className="gap-2">
+          <Link to="/oscar/settings">
+            <Settings className="h-4 w-4" aria-hidden />
+            {t("Oscar's settings", "Oscars Einstellungen")}
+          </Link>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
