@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -314,6 +314,7 @@ async def test_only_who_manages_the_settings_blocks_and_it_is_on_record(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         await own_office(db, tenant)
+        db.add(m.McpConnection(tenant_id=tenant, name="by hand", server_url="https://a.test"))
 
     def headers(role: str) -> dict[str, str]:
         token = get_identity_provider().mint(tenant_id=tenant, subject="op", role=role)
@@ -324,15 +325,24 @@ async def test_only_who_manages_the_settings_blocks_and_it_is_on_record(
         LifespanManager(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
     ):
-        body = {"maxActiveFollowups": 5, "blockedSystems": [KEY, f" {KEY} ", "another"]}
+        body = {"maxActiveFollowups": 5, "blockedSystems": [KEY, f" {KEY} ", "by hand"]}
         assert (await c.put(url, json=body, headers=headers("operator"))).status_code == 403
         assert (await c.get(url, headers=headers("org_admin"))).json()["blockedSystems"] == []
         put = await c.put(url, json=body, headers=headers("org_admin"))
-        assert put.status_code == 200 and put.json()["blockedSystems"] == ["another", KEY]
+        assert put.status_code == 200 and put.json()["blockedSystems"] == ["by hand", KEY]
         # A write that does not name them leaves them.
         await c.put(url, json={"maxActiveFollowups": 6}, headers=headers("org_admin"))
         got = await c.get(url, headers=headers("org_admin"))
-        assert got.json()["blockedSystems"] == ["another", KEY]
+        assert got.json()["blockedSystems"] == ["by hand", KEY]
+        # A key of no system blocks nothing: said, and nothing is changed by it.
+        wrong = {"maxActiveFollowups": 7, "blockedSystems": [KEY, "zz_unknwon"]}
+        refused = await c.put(url, json=wrong, headers=headers("org_admin"))
+        assert refused.status_code == 422 and "zz_unknwon" in refused.text
+        assert (await c.get(url, headers=headers("org_admin"))).json() == got.json()
+        # What is blocked already stays so without its connection.
+        async with app_session(tenant) as db:
+            await db.execute(delete(m.McpConnection).where(m.McpConnection.name == "by hand"))
+        assert (await c.put(url, json=body, headers=headers("org_admin"))).status_code == 200
         opened = {"maxActiveFollowups": 6, "blockedSystems": []}
         await c.put(url, json=opened, headers=headers("org_admin"))
         assert (await c.get(url, headers=headers("org_admin"))).json()["blockedSystems"] == []
@@ -349,6 +359,58 @@ async def test_only_who_manages_the_settings_blocks_and_it_is_on_record(
         changes = [(one["before"], one["after"]) for one in said if "after" in one]
     key = BLOCKED_SYSTEMS_SETTING
     assert changes == [
-        ({key: []}, {key: ["another", KEY]}),
-        ({key: ["another", KEY]}, {key: []}),
+        ({key: []}, {key: ["by hand", KEY]}),
+        ({key: ["by hand", KEY]}, {key: []}),
     ]
+
+
+async def test_the_block_survives_a_write_of_another_setting(
+    app_session: AppSessionFactory,
+) -> None:
+    """And the other way round: the row is read anew under its lock."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await own_office(db, tenant)
+    async with app_session(tenant) as mine:
+        known = await mine.get_one(m.Organization, tenant)
+        async with app_session(tenant) as theirs:
+            organisation = await theirs.get_one(m.Organization, tenant)
+            organisation.settings = {**organisation.settings, "zz_other": 1}
+        await block(mine, tenant, KEY)
+        assert known.settings["zz_other"] == 1
+        async with app_session(tenant) as third:
+            waits = select(m.Organization.id).where(m.Organization.id == tenant)
+            assert (await third.scalars(waits.with_for_update(skip_locked=True))).all() == []
+    async with app_session(tenant) as db:
+        organisation = await db.get_one(m.Organization, tenant)
+        assert organisation.settings == {"zz_other": 1, BLOCKED_SYSTEMS_SETTING: [KEY]}
+
+
+async def test_a_renamed_connection_is_blocked_by_its_system(
+    app_session: AppSessionFactory,
+) -> None:
+    """The conversation may use the organisation's login through it."""
+    from oc8.capas.materialise import tool_pack_row
+    from oc8.connections.integrations import enabled_tool_pack_connection
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant, own=False)
+        team = await seat(db, office, READ_WRITE)
+        team.frame = {"tools": {"renamed": READ_WRITE}}
+        template = await enabled_tool_pack_connection(db, KEY)
+        assert template is not None
+        manifest, pack_conn, _integration = template
+        conn = await tool_pack_row(db, tenant_id=tenant, manifest=manifest, conn=pack_conn)
+        conn.name, conn.connected = "renamed", True
+        db.add(conn)
+        await db.flush()
+        await grant(db, office, tool_key="renamed")
+        agent, run = await _copilot(db, office), await _turn_of(db, office)
+        asked = {"run": run, "agent": agent, "conn": conn, "tool": "search_records"}
+        assert (await resolve_tool_access(db, **asked)).kind == "legacy"
+        await block(db, tenant, KEY)
+        with pytest.raises((ConnectionRequired, PermissionError)):
+            await resolve_tool_access(db, **asked)
+        await block(db, tenant)
+        assert (await resolve_tool_access(db, **asked)).kind == "legacy"

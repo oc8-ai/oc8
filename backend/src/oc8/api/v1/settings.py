@@ -29,6 +29,7 @@ from oc8.connections.blocked import (
     BLOCKED_SYSTEMS_SETTING,
     blocked_systems,
     set_blocked_systems,
+    unknown_systems,
 )
 from oc8.copilot.followups import max_active_followups
 from oc8.copilot.member_skills import (
@@ -334,9 +335,17 @@ async def get_copilot_settings(db: DbSession, principal: CurrentPrincipal) -> Co
 async def put_copilot_settings(
     body: CopilotSettings, db: DbSession, principal: CurrentPrincipal
 ) -> CopilotSettings:
-    organization = await db.get(m.Organization, principal.tenant_id)
+    # All of these settings are one value: read under a lock, or a write at the same time
+    # would take one of them back.
+    organization = await db.get(
+        m.Organization, principal.tenant_id, populate_existing=True, with_for_update=True
+    )
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
+    if unknown := await unknown_systems(db, principal.tenant_id, body.blocked_systems or []):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f"no such system: {', '.join(unknown)}"
+        )
     organization.settings = {
         **organization.settings,
         "copilot_max_active_followups": body.max_active_followups,
