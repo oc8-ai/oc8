@@ -156,6 +156,15 @@ OWN_CHATS = NeutralTool(
                 "type": "string",
                 "description": "A `chat` from an answer: for `read`, or to search only there.",
             },
+            "before": {
+                "type": "string",
+                "description": "For the next page: the time the answer before says.",
+            },
+            "message": {
+                "type": "string",
+                "description": "For `read`: a `message` from an answer, to read all of it.",
+            },
+            "part": {"type": "integer", "description": "Which part of a long `message`, from 1."},
         },
         "required": ["action"],
     },

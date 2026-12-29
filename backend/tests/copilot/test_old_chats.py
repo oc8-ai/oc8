@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Any, Final
@@ -369,6 +370,47 @@ async def test_a_word_may_be_in_the_title(desk: Desk) -> None:
     assert await desk.finds(now, "heron ibis") == []
 
 
+async def test_a_letter_is_found_in_both_ways_to_write_it(desk: Desk) -> None:
+    """With its dots in one character or as two; and as it is, where a small one differs."""
+    anna = await _person(desk, "anna")
+    for form in ("NFC", "NFD"):
+        said = unicodedata.normalize(form, f"{'so ' * 200}Müller in İstanbul{' and so on' * 50}")
+        await desk.chat(anna, said, title=unicodedata.normalize(form, "Über Zoë"))
+    now = await desk.turn(anna)
+    for text in ("müller", "Müller", "İstanbul", "MÜLLER İstanbul", "über zoë"):
+        for form in ("NFC", "NFD"):
+            hits = await desk.finds(now, unicodedata.normalize(form, text))
+            assert len(hits) == 2, (text, form)
+            if "zoë" not in text:
+                shown = [unicodedata.normalize("NFC", hit) for hit in hits]
+                assert all("Müller in İstanbul" in hit for hit in shown), (text, form)
+
+
+async def test_a_chat_found_by_its_title_comes_once(desk: Desk) -> None:
+    anna = await _person(desk, "anna")
+    last = {"content": "text last", "created_at": NOW + dt.timedelta(hours=1)}
+    named = await desk.chat(anna, *(f"text {i}" for i in range(6)), last, title="Herons")
+    said = [f"heron {i}" for i in range(20)]
+    await desk.chat(anna, *said)
+    old = {"content": "text old", "created_at": NOW - dt.timedelta(days=2)}
+    await desk.chat(anna, old, title="Old herons")
+    now = await desk.turn(anna)
+    more: dict[str, Any] = {}
+    seen: list[str] = []
+    for _ in range(5):
+        answer = await desk.says(now, action="search", text="heron", **more)
+        hits = _inside(answer)["hits"]
+        seen += [hit["text"] for hit in hits]
+        if "there_may_be_more" not in answer:
+            break
+        assert f"`before` {hits[-1]['at']}" in answer
+        more = {"before": hits[-1]["at"]}
+    assert seen == ["text last", *said[::-1], "text old"]
+    # Of a time that is asked for it is the last then, whatever came after.
+    asked = await desk.finds(now, "heron", until=NOW.isoformat(), chat=str(named.id))
+    assert asked == ["text 5"]
+
+
 async def test_a_backslash_is_a_plain_character(desk: Desk) -> None:
     anna = await _person(desk, "anna")
     await desk.chat(anna, "On C:\\herons it is", "On C:herons it is not")
@@ -463,9 +505,56 @@ async def test_a_long_chat_is_read_part_by_part(desk: Desk) -> None:
         seen += [one["text"][:3] for one in page]
         if "there_may_be_more" not in answer:
             break
-        assert f"`until` {page[-1]['at']}" in answer
-        more = {"until": page[-1]["at"]}
+        assert f"`before` {page[-1]['at']}" in answer
+        more = {"before": page[-1]["at"]}
     assert seen == [f"{i:03}" for i in range(40)][::-1]
+
+
+async def test_a_long_message_can_be_read_to_its_end(desk: Desk, through: Through) -> None:
+    anna = await _person(desk, "anna")
+    long = " ".join(f"w{i}" for i in range(1500))
+    chat = await desk.chat(anna, "Tell me", long, "Thanks")
+    now = await desk.turn(anna)
+    where = {"action": "read", "chat": str(chat.id)}
+    answer = await desk.says(now, through, **where)
+    shown = _inside(answer)["messages"]
+    assert ["message" in one for one in shown] == [False, True, False]
+    assert (shown[1]["part"], shown[1]["parts"]) == (1, 3)
+    assert "`message`" in answer and "`part`" in answer
+    [hit] = _inside(await desk.says(now, through, action="search", text="w1499"))["hits"]
+    assert hit["message"] == shown[1]["message"]
+    texts = []
+    for part in (1, 2, 3):
+        one = await desk.says(now, through, **where, message=hit["message"], part=part)
+        [message] = _inside(one)["messages"]
+        assert (message["part"], message["parts"]) == (part, 3)
+        texts.append(message["text"])
+    assert "".join(text.strip("…") for text in texts) == long
+    for part in (0, 4, "x"):
+        answer = await desk.says(now, through, **where, message=hit["message"], part=part)
+        assert answer.startswith("ERROR: `part`"), part
+
+
+async def test_a_message_is_read_only_where_it_is_shown(desk: Desk) -> None:
+    anna, ben = await _person(desk, "anna"), await _person(desk, "ben")
+    hidden = {"content": "x" * 9000, "run_id": await desk.run(f"{SYSTEM}/primary:member:{anna}")}
+    chat = await desk.chat(anna, "Tell me", hidden)
+    his = await desk.chat(ben, "y" * 9000)
+    await desk.block(SYSTEM)
+    async with desk.acme.app_session(desk.acme.tenant) as db:
+        in_hers = m.ChatMessage.session_id == chat.id, m.ChatMessage.role == "assistant"
+        ids = [
+            await db.scalar(select(m.ChatMessage.id).where(*in_hers)),
+            await db.scalar(select(m.ChatMessage.id).where(m.ChatMessage.session_id == his.id)),
+            uuid.uuid4(),
+            "the long one",
+        ]
+    now = await desk.turn(anna)
+    said = {
+        _alike(await desk.says(now, action="read", chat=str(chat.id), message=str(one), part=2))
+        for one in ids
+    }
+    assert len(said) == 1 and NOTHING in said.pop()
 
 
 async def test_last_week_follows_the_persons_zone(desk: Desk) -> None:
@@ -657,6 +746,52 @@ async def test_a_model_elsewhere_gets_no_restricted_answer(desk: Desk, through: 
     assert RESTRICTED_KNOWLEDGE not in entries_of(context)
 
 
+async def test_an_answer_to_a_restricted_question_is_restricted_too(
+    desk: Desk, through: Through
+) -> None:
+    """It quotes the question, and is stored as the person's own message."""
+    anna = await _person(desk, "anna")
+    asking = await desk.run(RESTRICTED_KNOWLEDGE, context={"contains_restricted": True})
+    parts = [{"type": "answers", "runId": str(asking)}]
+    quoted = {"content": "Is the heron ill? - yes", "parts": parts}
+    chat = await desk.chat(anna, "How is it?", "Wait", quoted, title="A bird")
+    named = await desk.chat(anna, quoted, "Fine", title="Ill heron", title_source="auto")
+    ways = (
+        {"action": "search", "text": "ill"},
+        {"action": "read", "chat": str(chat.id)},
+        {"action": "list"},
+    )
+    for arguments in ways:
+        await _on_a_local_model(desk)
+        now = await desk.turn(anna)
+        answer = await desk.says(now, through, **arguments)
+        assert ("Is the heron ill?" in answer) is (arguments["action"] != "list")
+        assert (await desk.context(now))["contains_restricted"] is True, arguments
+
+        await _on_a_local_model(desk, "openai")
+        now = await desk.turn(anna)
+        answer = await desk.says(now, through, **arguments)
+        assert "heron" not in answer.lower(), arguments
+        assert "contains_restricted" not in await desk.context(now)
+        assert (NOTHING in answer) is (arguments["action"] == "search")
+    read = _inside(await desk.says(now, through, action="read", chat=str(named.id)))
+    assert (read["title"], [one["text"] for one in read["messages"]]) == ("Chat", ["Fine"])
+
+
+async def test_an_answer_to_an_ordinary_question_is_not(desk: Desk) -> None:
+    """Neither one whose run was only told near such knowledge, nor one whose run is gone."""
+    anna = await _person(desk, "anna")
+    ran = [await desk.run(), await desk.run(RESTRICTED_KNOWLEDGE), uuid.uuid4()]
+    for i, run_id in enumerate(ran):
+        parts = [{"type": "answers", "runId": str(run_id)}]
+        await desk.chat(anna, {"content": f"Heron {i}? - yes", "parts": parts})
+    for provider in ("openai", "ollama"):
+        await _on_a_local_model(desk, provider)
+        now = await desk.turn(anna)
+        assert len(await desk.finds(now, "heron")) == 3
+        assert "contains_restricted" not in await desk.context(now)
+
+
 async def test_only_what_is_told_marks_the_run(desk: Desk) -> None:
     anna = await _person(desk, "anna")
     marked = await desk.run(CONFIDENTIAL_KNOWLEDGE)
@@ -746,52 +881,6 @@ async def test_what_was_looked_for_is_in_no_record_others_read(
         events = list(await db.scalars(select(m.AuditEvent)))
         lines = list(await db.scalars(select(m.ActivityEvent)))
     assert [one for one in events if one.action == "world.read"]
-async def test_an_answer_to_a_restricted_question_is_restricted_too(
-    desk: Desk, through: Through
-) -> None:
-    """It quotes the question, and is stored as the person's own message."""
-    anna = await _person(desk, "anna")
-    asking = await desk.run(RESTRICTED_KNOWLEDGE, context={"contains_restricted": True})
-    parts = [{"type": "answers", "runId": str(asking)}]
-    quoted = {"content": "Is the heron ill? - yes", "parts": parts}
-    chat = await desk.chat(anna, "How is it?", "Wait", quoted, title="A bird")
-    named = await desk.chat(anna, quoted, "Fine", title="Ill heron", title_source="auto")
-    ways = (
-        {"action": "search", "text": "ill"},
-        {"action": "read", "chat": str(chat.id)},
-        {"action": "list"},
-    )
-    for arguments in ways:
-        await _on_a_local_model(desk)
-        now = await desk.turn(anna)
-        answer = await desk.says(now, through, **arguments)
-        assert ("Is the heron ill?" in answer) is (arguments["action"] != "list")
-        assert (await desk.context(now))["contains_restricted"] is True, arguments
-
-        await _on_a_local_model(desk, "openai")
-        now = await desk.turn(anna)
-        answer = await desk.says(now, through, **arguments)
-        assert "heron" not in answer.lower(), arguments
-        assert "contains_restricted" not in await desk.context(now)
-        assert (NOTHING in answer) is (arguments["action"] == "search")
-    read = _inside(await desk.says(now, through, action="read", chat=str(named.id)))
-    assert (read["title"], [one["text"] for one in read["messages"]]) == ("Chat", ["Fine"])
-
-
-async def test_an_answer_to_an_ordinary_question_is_not(desk: Desk) -> None:
-    """Neither one whose run was only told near such knowledge, nor one whose run is gone."""
-    anna = await _person(desk, "anna")
-    ran = [await desk.run(), await desk.run(RESTRICTED_KNOWLEDGE), uuid.uuid4()]
-    for i, run_id in enumerate(ran):
-        parts = [{"type": "answers", "runId": str(run_id)}]
-        await desk.chat(anna, {"content": f"Heron {i}? - yes", "parts": parts})
-    for provider in ("openai", "ollama"):
-        await _on_a_local_model(desk, provider)
-        now = await desk.turn(anna)
-        assert len(await desk.finds(now, "heron")) == 3
-        assert "contains_restricted" not in await desk.context(now)
-
-
     for one in (*events, *lines):
         told = str({c.name: getattr(one, c.key, None) for c in one.__table__.columns}).lower()
         assert "heron" not in told and "oak" not in told and "birds" not in told

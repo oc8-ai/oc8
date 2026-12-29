@@ -21,6 +21,7 @@ import datetime as dt
 import math
 import re
 import time
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from typing import Any, Final
 from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select, true
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from oc8 import models as m
 from oc8.chat.replay import withheld
@@ -155,6 +157,7 @@ class _Candidate:
 
     id: uuid.UUID
     chat_id: uuid.UUID
+    at: dt.datetime
     #: All that is looked for is in it, and any of it. The rest is in the title.
     has_all: bool
     has_any: bool
@@ -172,17 +175,29 @@ async def search(
     asking: Asking,
     words: Sequence[str],
     *when: ColumnElement[bool],
+    before: dt.datetime | None = None,
     size: Size,
 ) -> Found:
     """The messages in which, or in the title of whose chat, each of `words` is, also as a
-    part of a longer one. Of a chat whose title alone has them, the last message."""
+    part of a longer one. Of a chat whose title alone has them, the last message `when`;
+    if that is not `before`, an earlier page had it."""
     message, chat = m.ChatMessage, m.ChatSession
-    said = [message.content.icontains(word, autoescape=True) for word in words]
+    said = [_has(message.content, word) for word in words]
     # The main conversation has the same name for everybody.
-    titled = [and_(not_(chat.main), chat.title.icontains(word, autoescape=True)) for word in words]
+    titled = [and_(not_(chat.main), _has(chat.title, word)) for word in words]
     either = [or_(*both) for both in zip(said, titled, strict=True)]
     found = await _candidates(db, asking, *either, *when, has=(and_(*said), or_(*said)))
-    return await _page(_shown(db, asking, found), size)
+    return await _page(_shown(db, asking, found, before=before), size)
+
+
+def _has(column: InstrumentedAttribute[str], word: str) -> ColumnElement[bool]:
+    return or_(*(column.icontains(form, autoescape=True) for form in _forms(word)))
+
+
+def _forms(word: str) -> list[str]:
+    """As it is, and with what is above or below a letter as part of it or on its own: a
+    system stores what was typed or pasted in one way or the other."""
+    return list(dict.fromkeys([word, *(unicodedata.normalize(f, word) for f in ("NFC", "NFD"))]))
 
 
 async def list_period(
@@ -236,18 +251,22 @@ async def _candidates(
 ) -> list[_Candidate]:
     message = m.ChatMessage
     rows = await db.execute(
-        _messages(select(message.id, message.session_id, *has), asking, *where).order_by(
-            message.created_at.desc(), message.id.desc()
-        )
+        _messages(
+            select(message.id, message.session_id, message.created_at, *has), asking, *where
+        ).order_by(message.created_at.desc(), message.id.desc())
     )
     return [_Candidate(*row) for row in rows.tuples()]
 
 
 async def _shown(
-    db: AsyncSession, asking: Asking, candidates: Sequence[_Candidate]
+    db: AsyncSession,
+    asking: Asking,
+    candidates: Sequence[_Candidate],
+    *,
+    before: dt.datetime | None = None,
 ) -> AsyncIterator[Said]:
-    """Those of them the person is shown and the model may get, in the same order. It goes on
-    until it is asked for no more, there are none or the time is over."""
+    """Those of them `before` that the person is shown and the model may get, in the same
+    order. It goes on until it is asked for no more, there are none or the time is over."""
     begin, many = 0, _AT_ONCE
     #: Chats that were found by their title alone.
     by_title: set[uuid.UUID] = set()
@@ -255,7 +274,8 @@ async def _shown(
         asking.in_time()
         some = {}
         for one in candidates[begin : begin + many]:
-            if not one.has_any and one.chat_id in by_title:
+            told_before = before is not None and one.at >= before
+            if told_before if one.has_any else one.chat_id in by_title:
                 continue
             if not await asking.shows(db, one.chat_id, one.id):
                 continue
@@ -279,6 +299,8 @@ async def _shown(
                 if row.session_id in by_title:
                     continue
                 by_title.add(row.session_id)
+                if before is not None and row.created_at >= before:
+                    continue
             yield Said(row, text, told.by_others.get(row.id))
 
 
@@ -346,6 +368,7 @@ async def answer(
     action = words_of(arguments.get("action"))
     if action not in ("search", "list", "read"):
         raise Refused("`action` has to be search, list or read")
+    part = _part(arguments.get("part")) if action == "read" and arguments.get("message") else 1
     words = _words(arguments.get("text"))
     if action == "search" and not words:
         raise Refused("`text` has to say what is looked for")
@@ -356,11 +379,13 @@ async def answer(
     if (until := time_of(arguments.get("until"), "until", zone, ends=True)) is not None:
         when.append(m.ChatMessage.created_at < until)
 
+    before = time_of(arguments.get("before"), "before", zone)
+
     def size_of_hit(one: Said) -> int:
         return len(as_json(_hit(one, words, zone))) + _CHAT_SIZE // 3
 
     def size_of_message(one: Said) -> int:
-        return len(as_json(_message(one, zone))) + 2
+        return len(as_json(_message(one, zone, part))) + 2
 
     try:
         async with _limited(db):
@@ -371,8 +396,12 @@ async def answer(
             if action == "search":
                 if chat is not None:
                     when.append(m.ChatMessage.session_id == chat.id)
-                found = await search(db, asking, words, *when, size=size_of_hit)
+                found = await search(db, asking, words, *when, before=before, size=size_of_hit)
             elif action == "read" and chat is not None:
+                if arguments.get("message"):
+                    when.append(m.ChatMessage.id == uuid_or_none(arguments["message"]))
+                if before is not None:
+                    when.append(m.ChatMessage.created_at < before)
                 found = await read(db, asking, chat, *when, size=size_of_message)
             else:
                 found = await list_period(db, asking, *when, size=lambda _: _CHAT_SIZE)
@@ -384,13 +413,23 @@ async def answer(
             "there. Please narrow the period with `since` and `until`"
         ) from None
     await _mark(db, run, found, titles)
-    return Asked(await _told(action, found, titles, words, zone), frozenset())
+    if found.said and part > (parts := _parts(found.said[0].text)):
+        raise Refused(f"`part` has to be from 1 to {parts} for this message")
+    return Asked(await _told(action, found, titles, words, zone, part), frozenset())
+
+
+def _part(raw: Any) -> int:
+    said = words_of(raw) or "1"
+    if not (said.isdecimal() and len(said) < 7 and int(said) > 0):
+        raise Refused("`part` has to be a number from 1")
+    return int(said)
 
 
 def _words(raw: Any) -> list[str]:
-    """Without regard to case, as they are looked for."""
+    """As they are written: the lower case of some letters is not found where they are."""
     text = one_line(str(raw)[:_MOST_TEXT], _MOST_TEXT) if raw is not None else ""
-    return list(dict.fromkeys(text.lower().split()))[:_MOST_WORDS]
+    once = {unicodedata.normalize("NFC", word).casefold(): word for word in text.split()}
+    return list(once.values())[:_MOST_WORDS]
 
 
 @asynccontextmanager
@@ -461,6 +500,7 @@ async def _told(
     titles: Mapping[uuid.UUID, Title],
     words: Sequence[str],
     zone: dt.tzinfo,
+    part: int,
 ) -> Told:
     today = dt.datetime.now(zone)
     notes = [f"Today is {today:%A, %Y-%m-%d} where the person is ({zone}), and so are the times."]
@@ -475,12 +515,17 @@ async def _told(
         times = [{"at": _time(one, zone)} for one in found.said]
         parts["chats"] = [chat | at for chat, at in zip(chats, times, strict=True)]
     elif found.said:
-        rest = f"Go on with `until` {_time(found.said[-1], zone)}."
+        rest = f"Go on with `before` {_time(found.said[-1], zone)} and all else as it is."
         if action == "search":
             parts = {"hits": [_hit(one, words, zone) for one in found.said], "chats": chats}
         else:
             [head] = chats
-            parts["messages"] = [_message(one, zone) for one in found.said]
+            parts["messages"] = [_message(one, zone, part) for one in found.said]
+        if any("message" in one for one in (*parts.get("hits", ()), *parts.get("messages", ()))):
+            notes.append(
+                "An entry with a `message` is only a piece of it: `read` its `chat` with that "
+                "`message`, and `part` 2 and so on, for all of it."
+            )
     return Told(
         frozenset(),
         head=head,
@@ -511,13 +556,28 @@ def _who(one: Said) -> dict[str, Any]:
     return {"who": "the person"}
 
 
-def _message(one: Said, zone: dt.tzinfo) -> dict[str, Any]:
-    return {"at": _time(one, zone), **_who(one), "text": one_line(one.text, _MESSAGE_CHARS)}
+def _flat(text: str) -> str:
+    return one_line(text, len(text) + 1)
+
+
+def _parts(text: str) -> int:
+    return max(1, math.ceil(len(_flat(text)) / _MESSAGE_CHARS))
+
+
+def _message(one: Said, zone: dt.tzinfo, part: int) -> dict[str, Any]:
+    """A long one in parts, of which this is the `part`th, from 1."""
+    said = {"at": _time(one, zone), **_who(one)}
+    if (parts := _parts(one.text)) == 1:
+        return {**said, "text": _flat(one.text)}
+    text = _flat(one.text)[(part - 1) * _MESSAGE_CHARS : part * _MESSAGE_CHARS]
+    text = f"{'…' if part > 1 else ''}{text}{'…' if part < parts else ''}"
+    return {**said, "message": str(one.message.id), "part": part, "parts": parts, "text": text}
 
 
 def _hit(one: Said, words: Sequence[str], zone: dt.tzinfo) -> dict[str, Any]:
     return filled(
         chat=str(one.message.session_id),
+        message=str(one.message.id) if len(_flat(one.text)) > _HIT_CHARS else "",
         at=_time(one, zone),
         **_who(one),
         text=_around(one.text, words),
@@ -526,10 +586,11 @@ def _hit(one: Said, words: Sequence[str], zone: dt.tzinfo) -> dict[str, Any]:
 
 def _around(text: str, words: Sequence[str]) -> str:
     """The piece of `text` in which the first of `words` stands."""
-    flat = one_line(text, len(text) + 1)
+    flat = _flat(text)
     if len(flat) <= _HIT_CHARS:
         return flat
-    places = (re.search(re.escape(word), flat, re.IGNORECASE) for word in words)
+    forms = (form for word in words for form in _forms(word))
+    places = (re.search(re.escape(form), flat, re.IGNORECASE) for form in forms)
     at = min((place.start() for place in places if place is not None), default=0)
     begin = max(0, min(at - _HIT_CHARS // 3, len(flat) - _HIT_CHARS))
     piece = flat[begin : begin + _HIT_CHARS].strip()
