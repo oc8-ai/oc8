@@ -35,7 +35,8 @@ What the model writes is untrusted (a mail it read may have written it):
 * a messenger gets the title, the link and the text with every URL in it
   removed; a messenger not cleared for what the run read
   (`channels.replies.classification_of`), and every one when that is
-  restricted, gets a fixed line naming the agent and the bell path instead.
+  restricted, gets a fixed line naming the agent and the path to its Live tab
+  instead, never a link the model wrote.
   Push follows the same rule (`notifications.delivery`).
 
 Limits, counted by the core: a title of at most 120 characters, a text of at
@@ -513,14 +514,16 @@ async def send(
     # The bell keeps the link as written, on a line of its own; it opens oc8
     # paths only, so a web link's row opens the agent's Live tab.
     body = f"{message.text}\n\n{message.link}" if message.web_link else message.text
-    bell_link = message.link if message.link.startswith("/") else f"/agents/{agent.id}?tab=live"
+    live_tab = f"/agents/{agent.id}?tab=live"
+    bell_link = message.link if message.link.startswith("/") else live_tab
     # The model's words are as sensitive as a reply of the run. Without a run nobody can
     # tell what they quote.
     classification = await classification_of(db, run) if run is not None else "restricted"
     # Fixed words and the agent's name, which a person gave it: nothing the
-    # model wrote. What a messenger below the content, and push above its
-    # ceiling, are sent; restricted content is above every channel.
-    neutral = f"{agent.name}: Eine Nachricht wartet in oc8.\n{_absolute(bell_link)}"
+    # model wrote, so not its oc8 path either: a search in one can say it all.
+    # What a messenger below the content, and push above its ceiling, are sent;
+    # restricted content is above every channel.
+    neutral = f"{agent.name}: Eine Nachricht wartet in oc8.\n{_absolute(live_tab)}"
     shown_link = message.link if message.web_link else _absolute(bell_link)
     full = f"{title[1]}\n{shown_link}\n{defused(message.text)}"
     await notify(
@@ -535,6 +538,7 @@ async def send(
         classification=classification,
         messenger_text=full,
         neutral_text=neutral,
+        neutral_link=live_tab,
         push_body=defused(message.text),
     )
     await _without_words(db, agent=agent, subject=subject, members=unread)
