@@ -139,7 +139,7 @@ async def _login(
         # as the organisation's.
         if is_data_system(conn):
             nobodys = entries_in(system_key(conn), (), login_key(conn, None))
-            await take_over(db, run, nobodys)
+            await take_over(db, run, nobodys, readers=())
         return None
     if access.kind != "credential" or access.credential is None:
         return None
