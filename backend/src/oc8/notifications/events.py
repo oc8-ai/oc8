@@ -16,14 +16,14 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
-from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, and_, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.authz.authority import assigned_role_holds
 from oc8.authz.permissions import (
     APPROVAL_DECIDE_ANY,
     BUILTIN_ROLE_PERMISSIONS,
-    DELEGATABLE_PERMISSIONS,
     DEPARTMENT,
     MANAGE,
     MEMBER,
@@ -411,33 +411,9 @@ async def _candidates(
         token_roles = [
             r for r in BUILTIN_ROLE_PERMISSIONS if APPROVAL_DECIDE_ANY in permissions_for(r)
         ]
-        role = m.Role
-        grants = (
-            select(role.id)
-            .outerjoin(
-                m.RolePermission,
-                (m.RolePermission.role_id == role.id)
-                & (m.RolePermission.tenant_id == role.tenant_id),
-            )
-            .where(
-                role.id == member.role_id,
-                role.deleted_at.is_(None),
-                or_(
-                    and_(role.builtin.is_(True), role.name.in_(token_roles)),
-                    # A tenant-defined role's grant counts only if the permission
-                    # is delegable (`authority._role_and_permissions`).
-                    and_(
-                        role.builtin.is_(False),
-                        m.RolePermission.permission == APPROVAL_DECIDE_ANY,
-                        literal(APPROVAL_DECIDE_ANY in DELEGATABLE_PERMISSIONS),
-                    ),
-                ),
-            )
-            .exists()
-        )
         reach: list[ColumnElement[bool]] = [
             member.all_departments.is_(True),
-            and_(member.role_id.is_not(None), grants),
+            assigned_role_holds(APPROVAL_DECIDE_ANY),
             and_(member.role_id.is_(None), member.last_token_role.in_(token_roles)),
         ]
         if department_id is not None:

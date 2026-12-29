@@ -32,7 +32,9 @@ from oc8 import models as m
 from oc8.approvals.repo import card_department, is_personal_card
 from oc8.audit import append_event
 from oc8.auth import Principal
-from oc8.authz.permissions import SEAT_PERMISSIONS
+from oc8.authz.authority import assigned_role_holds
+from oc8.authz.off_request import off_request_rights
+from oc8.authz.permissions import APPROVAL_DECIDE_ANY, APPROVAL_VIEW_ANY, SEAT_PERMISSIONS
 from oc8.authz.scope import APPROVAL_VIEW
 from oc8.models.identity import OrgMember, OrgMemberDepartment
 
@@ -343,6 +345,13 @@ async def has_ever_been_bound(
     return bool(count)
 
 
+async def member_now(db: AsyncSession, member_id: uuid.UUID) -> OrgMember | None:
+    """The member as stored now: the run that raises a card may have read them long ago."""
+    # What this session has changed itself would be overwritten.
+    await db.flush()
+    return await db.get(OrgMember, member_id, populate_existing=True)
+
+
 async def recipients(
     db: AsyncSession,
     *,
@@ -369,7 +378,9 @@ async def recipients(
     `IN ()`.
 
     A binding is kept only when the person behind it is still present and either
-    stands in every department or holds a live seat in this one. Three things
+    stands in every department (`all_departments`, or an assigned role that sees or
+    decides everywhere) or holds a live seat in this one. A role known only from
+    sign-in counts for nothing here, as in `scope_for_binding`. Three things
     earn their place: the INNER join (a binding whose `member_id` is NULL names
     nobody -- that is every row from before this slice, deliberately not
     grandfathered -- and an inner join drops it without a second predicate),
@@ -395,8 +406,9 @@ async def recipients(
     channel and nobody else's, the department ignored. Required, with no
     default, for the same forcing reason: None states "the department decides
     who is told", and no caller reaches the narrow audience -- or leaves it --
-    by forgetting an argument. A member with no live binding here, or who has
-    left, is told nothing.
+    by forgetting an argument. A member with no live binding here, who has left, or
+    who could not answer it from here (`OffRequestRights.may_decide_own`), is told
+    nothing.
     """
     seat = (
         select(OrgMemberDepartment.id)
@@ -413,9 +425,14 @@ async def recipients(
         .exists()
     )
     kind, owner_member_id = await card_department(db, department_id)
+    everywhere = or_(
+        OrgMember.all_departments, assigned_role_holds(APPROVAL_VIEW_ANY, APPROVAL_DECIDE_ANY)
+    )
     covers: ColumnElement[bool]
     if only_member is not None:
-        covers = OrgMember.id == only_member
+        owner = await member_now(db, only_member)
+        answers = owner is not None and (await off_request_rights(db, owner)).may_decide_own
+        covers = OrgMember.id == only_member if answers else false()
     elif is_personal_card(action_type, department_kind=kind):
         # The owner's own seat, nothing else; a department with no owner
         # reaches nobody (fail closed). A departed owner is dropped by
@@ -424,9 +441,9 @@ async def recipients(
             and_(OrgMember.id == owner_member_id, seat) if owner_member_id is not None else false()
         )
     elif department_id is None:
-        covers = OrgMember.all_departments.is_(True)
+        covers = everywhere
     else:
-        covers = or_(OrgMember.all_departments, seat)
+        covers = or_(everywhere, seat)
 
     orphans = (
         await db.scalar(

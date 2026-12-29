@@ -368,8 +368,8 @@ budgets.
 - **Names on suggestions** stay after a person is removed from the tenant,
   as in the audit trail.
 - **A person whose role was lowered** in the sign-in provider may still get
-  the Telegram hint (and lesson notices) until they next sign in. Accepting
-  always checks their current rights.
+  the Telegram hint for up to 30 days after they last opened oc8, and lesson
+  notices until they next sign in. Accepting always checks their current rights.
 
 ## Roles and permissions
 
@@ -415,6 +415,10 @@ send it to the bot in a direct chat.
   you, without saying who it was. If you still use that account, tell your
   administrator.
 - When a member is removed, their links and unused codes end.
+- **Linking gives no rights.** Cards of departments reach, and are decided by, whoever
+  has the right in oc8 at that moment: a role an administrator has given them, a seat in
+  the department, or **All departments** on their page. A role that comes only from the
+  sign-in decides no department card on a messenger.
 - Linking, ending and taking over a link are in the [audit log](ui/audit.md#messenger-links).
 
 **What may be shown there** is set by *Highest allowed confidentiality* in the capa's

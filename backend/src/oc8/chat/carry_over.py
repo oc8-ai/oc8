@@ -9,7 +9,7 @@ publishes the run after its commit.
 A carried-over turn is a turn the person did not send just now, so every
 check the door would make NOW is made again first (the person is still a
 member, still owns the chat, can still reach the agent, may still start
-runs there; on a messenger, still has a live binding and `copilot:manage`;
+runs there; on a messenger, still has a live binding and may chat from it;
 the secret gate). If any refuses, nothing is started and the inputs stay
 unread -- "the run finished before it read this", never "answered as a new
 message" without a turn behind it.
@@ -213,8 +213,9 @@ async def _refusal(
     """The door's checks, made now, in `db` -- a session of their own, so
     every row is read as it is now. A reason when refused, else the owner's
     member id and the door the turn goes through."""
-    from oc8.authz.authority import authority_for_member, member_holds_assigned_permission
-    from oc8.authz.permissions import COPILOT, MANAGE, RUN_START, perm
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.off_request import off_request_rights
+    from oc8.authz.permissions import RUN_START
     from oc8.channels.binding import account_of
     from oc8.chat.reach import member_can_reach_agent
     from oc8.copilot.redaction import carries_secret_value
@@ -243,18 +244,16 @@ async def _refusal(
         return "the secret gate"
     channel = ctx.get("chat_channel")
     if channel and ctx.get("chat_channel_external_id"):
-        # The messenger door (`bind_from_free_text`): a live binding of THIS
+        # The messenger door (`dispatch.authorized_member`): a live binding of THIS
         # member on that channel -- whose current external id is where the
-        # turn goes, never the one stored on the run -- and copilot:manage.
+        # turn goes, never the one stored on the run -- and the right to chat.
         external_id = await account_of(
             db, tenant_id=run.tenant_id, member_id=member.id, channel=str(channel)
         )
         if not external_id:
             return "no live binding on the channel"
-        if not await member_holds_assigned_permission(
-            db, member=member, permission=perm(COPILOT, MANAGE)
-        ):
-            return "no copilot:manage"
+        if not (await off_request_rights(db, member)).may_chat:
+            return "the owner may not talk to Oscar from there"
         return (
             member.id,
             _Door(

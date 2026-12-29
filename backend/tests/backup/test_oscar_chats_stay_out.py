@@ -1513,3 +1513,26 @@ async def test_every_json_column_is_decided() -> None:
     for name, cols in _JSON_COLUMNS.items():
         if name in oscar.KEPT:
             assert not any(_WITH_ROW in why for why in cols.values()), name
+
+
+async def test_when_a_member_was_last_here_is_not_in_the_archive(
+    app_session: AppSessionFactory,
+) -> None:
+    """Otherwise a restore would bring a role from sign-in back to life."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T", settings={}))
+        db.add(
+            m.OrgMember(
+                tenant_id=tenant,
+                subject="pat",
+                subject_uuid=uuid.uuid4(),
+                last_token_role="member",
+                last_seen_at=dt.datetime.now(dt.UTC),
+            )
+        )
+    _manifest, tables = _read(await _export(app_session, tenant))
+    (pat,) = tables["org_member"]
+    assert (pat["last_token_role"], pat["last_seen_at"]) == ("member", None)
+    for name, columns in oscar.EMPTIED.items():
+        assert all(table_by_name(name).c[col].nullable for col in columns)

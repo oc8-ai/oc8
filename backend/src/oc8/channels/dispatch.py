@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.decision_followup import option_labels
-from oc8.authz.authority import member_holds_assigned_permission as _member_has_permission
+from oc8.authz.off_request import off_request_rights
 from oc8.channels import binding
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.binding import BindingError, redeem_code
@@ -242,9 +242,23 @@ async def _may_not_read(
                 continue
             if part:
                 unread[person.id] = PART_WAITS
-            else:
+            elif await _decides_from_here(db, approval, person):
                 del unread[person.id]
     return unread
+
+
+async def _decides_from_here(
+    db: AsyncSession, approval: m.ApprovalRequest, person: m.ApprovalChannelBinding
+) -> bool:
+    """`approval_deciders` counts the role of the last sign-in, however long ago that
+    was. It opens nothing on a phone, where it decides nothing."""
+    member = await binding.member_now(db, person.member_id) if person.member_id else None
+    if member is None:
+        return False
+    rights = await off_request_rights(db, member)
+    if _audience(approval)[1] is not None:
+        return rights.may_decide_own
+    return rights.scope.may_decide(approval.department_id)
 
 
 async def _messenger_muted(
@@ -320,8 +334,11 @@ class _Hints:
             if self._hint is None or self._agent is None or self._row is None or self._db is None:
                 return None
             member = await self._db.get(m.OrgMember, member_id)
-            if member is None or not await may_edit_agent(
-                self._db, member_id=member_id, agent=self._agent, token_role=member.last_token_role
+            if member is None:
+                return None
+            read_role = (await off_request_rights(self._db, member)).read_role
+            if not await may_edit_agent(
+                self._db, member_id=member_id, agent=self._agent, token_role=read_role
             ):
                 return None
             if not await visible_to(self._db, [self._row], member_id=member_id):
@@ -556,9 +573,9 @@ async def decision_from(
     if who is None:
         raise PermissionError(REFUSED)
 
-    # The messenger door has no token, so the ONLY term available here is the row:
-    # the member this binding was issued for, their `all_departments` flag and
-    # their live seats. `scope_for_binding` returns `(None, empty)` -- never a
+    # The messenger door has no token, so only what is stored counts: the member this
+    # binding was issued for, their assigned role, their `all_departments` flag and
+    # their live seats, as they are now. It returns `(None, empty)` -- never a
     # different exception -- for a binding with no member, a removed member and a
     # member in another tenant, so all three collapse into the sentence above.
     member, scope = await scope_for_binding(db, who)
@@ -581,8 +598,9 @@ async def decision_from(
     if only_member is not None:
         # A person's own web card: no department decides it, so `may_decide`
         # (None = tenant-wide) is not its question. Its owner alone, the same
-        # check `load_for_actor` made and `decide_approval` makes again.
-        if member.id != only_member:
+        # check `load_for_actor` made and `decide_approval` makes again -- while they
+        # may still do anything here at all.
+        if member.id != only_member or not (await off_request_rights(db, member)).may_decide_own:
             raise PermissionError(REFUSED)
     elif not scope.may_decide(approval.department_id):
         raise PermissionError(REFUSED)
@@ -790,7 +808,7 @@ async def bind_from_free_text(
     it send messages, and could keep doing it.
 
     The non-oracle property is untouched: a sender who KNOWS a chat is bound
-    still cannot tell "linked but lacks copilot:manage" from "linked and
+    still cannot tell "linked but lacks copilot:use" from "linked and
     refused" from "revoked", because all of those still get the identical
     `REFUSED` sentence. What changes is only that a total stranger is not
     answered at all.
@@ -842,12 +860,11 @@ async def authorized_member(
     external_id: str,
     quiet: bool = False,
 ) -> m.OrgMember | None:
-    """The linked member who may talk to the Assistant from this account, or
-    None -- after telling a once-linked sender `REFUSED`, and telling a total
-    stranger nothing (`bind_from_free_text`'s docstring says why). `quiet`
-    tells nobody anything: a check repeated later in the same exchange."""
-    from oc8.authz.permissions import COPILOT, MANAGE, perm
-
+    """The linked member who may talk to the Assistant from this account
+    (`off_request_rights`), or None -- after telling a once-linked sender
+    `REFUSED`, and telling a total stranger nothing (`bind_from_free_text`'s
+    docstring says why). `quiet` tells nobody anything: a check repeated
+    later in the same exchange."""
     bound = await binding.resolve(db, tenant_id=tenant_id, channel=channel, external_id=external_id)
     if bound is None or bound.member_id is None:
         if not await binding.has_ever_been_bound(
@@ -866,7 +883,7 @@ async def authorized_member(
     if (
         member is None
         or member.deleted_at is not None
-        or not await _member_has_permission(db, member=member, permission=perm(COPILOT, MANAGE))
+        or not (await off_request_rights(db, member)).may_chat
     ):
         if not quiet:
             await tell_sender(impl, external_id, REFUSED)

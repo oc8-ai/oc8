@@ -1,15 +1,9 @@
-"""Where a messenger gets its authority, and why it can only be here.
+"""What linking a messenger does, and that it gives no right.
 
-The webhook carries no oc8 token, so `approval:decide_any` -- the claim that
-makes a CEO unrestricted -- is unreadable at the door where the decision arrives.
-The asymmetry is closed at LINK time instead: `POST /channels/{channel}/link` is
-already authenticated and already `channel:manage`, so the binding is issued
-naming a person, and a caller who holds `decide_any` has `all_departments`
-written on that person once, durably, revocably and audited.
-
-Not in §8's list. It is here because everything §8 does test about the messenger
-door assumes a binding that names somebody -- and this route is the only thing in
-the system that produces one.
+The webhook carries no oc8 token, so who a phone speaks for is written at LINK time, by
+an authenticated request. It used to write `all_departments` as well, for whoever held
+`approval:decide_any` just then, and that outlived the role. What a phone may do is asked
+of the stored role when it does it (`authz.off_request`).
 """
 
 from __future__ import annotations
@@ -26,8 +20,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
-from oc8.auth.principal import Principal
-from oc8.authz.permissions import SEAT_APPROVER
+from oc8.authz.permissions import ORG_ADMIN, SEAT_APPROVER
 from oc8.authz.scope import subject_uuid_for
 from oc8.channels.dispatch import decision_from
 from oc8.main import create_app
@@ -111,93 +104,53 @@ async def test_linking_names_the_person_the_phone_speaks_for(
         )
 
 
-async def test_a_linker_who_cannot_decide_everywhere_does_not_become_able_to(
-    app_session: AppSessionFactory,
-) -> None:
-    """The route body is called directly, and that is deliberate.
+def _stored(member: m.OrgMember) -> dict[str, Any]:
+    return {c.key: getattr(member, c.key) for c in m.OrgMember.__table__.columns}
 
-    `channel:manage` is held by `org_admin` and by nobody else today
-    (`_DEPT_MANAGER` does not carry it), and `org_admin` holds
-    `approval:decide_any` through ALL_PERMISSIONS -- so through HTTP there is
-    currently no caller who can reach this route WITHOUT the claim, and the
-    condition would be untested until the day a tenant-defined role has one and
-    not the other. That day is slice 2. Calling the body with an `operator`
-    principal asks the only question this test is about: is the grant conditional
-    on the permission, or on having reached the route at all?
-    """
-    from oc8.api.v1.channels import create_link_code
 
+@pytest.mark.parametrize("assigned", [False, True])
+async def test_linking_writes_no_right(app_session: AppSessionFactory, assigned: bool) -> None:
     tenant = uuid.uuid4()
-    async with app_session(tenant) as db:
-        # This commits (the route does), which unbinds `app.tenant_id` for the
-        # rest of THIS session -- hence the fresh one below rather than asserting
-        # here on rows that would silently come back empty.
-        await create_link_code(
-            CHANNEL, db, Principal(subject="op-1", tenant_id=tenant, role="operator")
-        )
+    token = get_identity_provider().mint(tenant_id=tenant, subject="boss", role=ORG_ADMIN)
+    headers = {"Authorization": f"Bearer {token}"}
+    async with _http() as http:
+        assert (await http.get("/api/v1/me", headers=headers)).status_code == 200
+        async with app_session(tenant) as db:
+            member = await _person(db, "boss")
+            if assigned:
+                role = m.Role(tenant_id=tenant, name=ORG_ADMIN, builtin=True, kind="human")
+                db.add(role)
+                await db.flush()
+                member.role_id = role.id
+        async with app_session(tenant) as db:
+            before = _stored(await _person(db, "boss"))
+        linked = await http.post(f"/api/v1/channels/{CHANNEL}/link", headers=headers)
+        assert linked.status_code == 200
 
     async with app_session(tenant) as db:
-        member = await _person(db, "op-1")
-        assert member.all_departments is False, (
-            "linking a phone made somebody unrestricted who does not hold "
-            "approval:decide_any -- the grant is on reaching the route, not on "
-            "the claim"
-        )
-        binding = (await db.execute(select(m.ApprovalChannelBinding))).scalar_one()
-        assert binding.member_id == member.id, "the binding still names its person"
-        assert (
-            await db.execute(
-                select(m.AuditEvent).where(m.AuditEvent.action == "member.all_departments_granted")
-            )
-        ).scalars().all() == [], "an audit event for a grant that did not happen"
+        assert _stored(await _person(db, "boss")) == before
+        assert before["all_departments"] is False
+        actions = (await db.execute(select(m.AuditEvent.action))).scalars().all()
+        assert "member.all_departments_granted" not in actions
 
 
-async def test_the_holder_of_decide_any_carries_it_onto_the_phone(
+async def test_a_phone_that_decides_everywhere_still_lifts_no_budget(
     app_session: AppSessionFactory,
 ) -> None:
-    tenant = uuid.uuid4()
-    assert await _link(tenant, "boss", "org_admin") == 200
+    """`all_departments`, given by an administrator, carries a phone into a department its
+    owner has no seat in; without it the phone is refused with the one sentence.
 
-    async with app_session(tenant) as db:
-        member = await _person(db, "boss")
-        assert member.all_departments is True
-
-        event = (
-            await db.execute(
-                select(m.AuditEvent).where(m.AuditEvent.action == "member.all_departments_granted")
-            )
-        ).scalar_one()
-        assert event.resource["member_id"] == str(member.id)
-        assert event.actor_id == member.id
-
-
-async def test_the_grant_is_what_lets_a_phone_reach_a_department_it_has_no_seat_in(
-    app_session: AppSessionFactory,
-) -> None:
-    """The end of the chain, and the reason the row term exists at all.
-
-    The messenger door has no token, so `all_departments` on the row is the ONLY
-    unrestricted term available there. A phone that holds it decides in a
-    department its owner has no seat in; a phone that does not is refused with the
-    flat sentence every refusal at this door shares.
-
-    Asserted on a `tool_send` approval and no longer on the tenant-wide budget
-    incident, because those are now two different questions. The budget incident
-    is still the only thing that carries `department_id IS NULL`, and the
-    scope-half of this test still runs against it below -- but approving one
-    APPLIES a `budget:manage` effect (`resolve_budget_incident` sets
-    `override_until` and resumes the frozen scope), and a `ChannelActor` holds no
-    tenant-wide permission at all because there is no token to read one from. So
-    the phone gets as far as "yes, this is yours" and is then refused by the
-    effect gate, with the same sentence, and the boss opens the app for that one.
-    See `approvals/service.py::EFFECT_PERMISSIONS`: a scope says WHERE, never
-    WHAT.
+    Asked of a held tool call. The tenant-wide budget incident is within the scope as
+    well, but approving it applies a `budget:manage` effect, and no `ChannelActor` holds a
+    tenant-wide permission (`approvals/service.py::EFFECT_PERMISSIONS`): a scope says
+    WHERE, never WHAT.
     """
     tenant = uuid.uuid4()
     assert await _link(tenant, "boss", "org_admin") == 200
 
     async with app_session(tenant) as db:
         boss = await _person(db, "boss")
+        boss.all_departments = True
         binding = (
             await db.execute(
                 select(m.ApprovalChannelBinding).where(
@@ -208,8 +161,7 @@ async def test_the_grant_is_what_lets_a_phone_reach_a_department_it_has_no_seat_
         binding.external_id = "chat-boss"
         binding.code = None
 
-        # The control, built by hand because no seat-holding role can reach the
-        # link route today: a real person, a real live seat, a real bound phone --
+        # The control: a real person, a real live seat, a real bound phone --
         # and no `all_departments`.
         sales = m.Department(tenant_id=tenant, name="Vertrieb")
         db.add(sales)

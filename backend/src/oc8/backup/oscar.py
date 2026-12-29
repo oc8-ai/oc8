@@ -819,10 +819,16 @@ def _pin(ref: Any) -> tuple[str, str] | None:
     return str(ref["kind"]), str(ref.get("id"))
 
 
+#: Columns no archive says anything in. After a restore nobody was here lately, so a role
+#: known only from sign-in counts again from its holder's next visit (`authz.off_request`).
+EMPTIED: Final[Mapping[str, tuple[str, ...]]] = {"org_member": ("last_seen_at",)}
+
+
 def without_oscars_ids(table: Table, row: Mapping[str, Any], out: LeftOut) -> dict[str, Any]:
-    """`row`, which stays in, naming nothing that stayed out."""
+    """`row`, which stays in, naming nothing that stayed out, without what is `EMPTIED`."""
     rule = RULES.get(table.name)
     clean = dict(row)
+    clean.update(dict.fromkeys(EMPTIED.get(table.name, ())))
     for column in rule.clear if rule else ():
         if str(clean[column]) in out.ids:
             clean[column] = None

@@ -23,6 +23,7 @@ from oc8.authz.flow_access import (
     may_manage_flow_anywhere,
     may_view_flows_anywhere,
 )
+from oc8.authz.last_seen import store_visit
 from oc8.authz.permissions import AGENT, ALL_PERMISSIONS, MANAGE, perm
 from oc8.authz.scope import DepartmentScope, HumanActor, holds_in_department, scope_for_principal
 from oc8.boards.repo import has_direct_share
@@ -54,6 +55,7 @@ async def get_db(
 ) -> AsyncIterator[AsyncSession]:
     async with tenant_session(principal.tenant_id) as session:
         yield session
+    await store_visit(session, principal.tenant_id)
 
 
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]

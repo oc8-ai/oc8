@@ -43,6 +43,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from oc8.authz.authority import Authority, _role_and_permissions, granted_for_member
+from oc8.authz.last_seen import note_visit
 from oc8.authz.permissions import (
     AGENT,
     APPROVAL,
@@ -554,7 +555,8 @@ async def _upsert_member(
     no row lock. It is display data and never part of the lookup.
 
     The token's `role` claim is kept the same way (`last_token_role`): a run
-    with no token behind it reads it for this person (ruling U4).
+    with no token behind it reads it for this person (ruling U4). When they
+    were last here is noted, and written after the request (`authz.last_seen`).
     """
     existing = await _member_by_subject(db, tenant_id, subject)
     if existing is not None:
@@ -567,6 +569,7 @@ async def _upsert_member(
         if token_role and existing.last_token_role != token_role:
             existing.last_token_role = token_role
             existing.last_token_role_at = dt.datetime.now(dt.UTC)
+        note_visit(db, existing, token_role)
         return existing
 
     await db.execute(
@@ -600,6 +603,7 @@ async def _upsert_member(
             f"could not mint or re-read org_member for subject {subject!r}; "
             "this transaction is not READ COMMITTED"
         )
+    note_visit(db, minted, token_role)
     return minted
 
 
@@ -725,10 +729,10 @@ async def scope_for_principal(
         member = await _member_by_subject(db, principal.tenant_id, principal.subject)
 
     # One rule, and the two terms are not interchangeable. The RESOLVED term is
-    # available only here (the messenger door has no principal at all); the ROW
-    # term is available at both doors, written at an authenticated moment by
-    # `POST /channels/{channel}/link` and revocable -- never inferred from a
-    # phone number. `approval:view_any` / `approval:decide_any` are separate
+    # the token's only here (the messenger door has no principal at all, and asks
+    # the assigned role alone); the ROW term is available at both doors, given by
+    # an administrator and revocable -- never inferred from a phone number.
+    # `approval:view_any` / `approval:decide_any` are separate
     # permissions rather than a property of a role NAME because a seat may carry
     # `approval:view`/`approval:decide`: if holding those meant "anywhere", every
     # seat would be tenant-wide and this whole module would be decoration.
@@ -773,9 +777,9 @@ async def scope_for_binding(
     population piloting the feature. They are re-issued through
     `POST /channels/{channel}/link`.
 
-    Only the ROW term is available here. There is no token to carry
-    `approval:decide_any`, so a CEO deciding from his phone is unrestricted
-    because `org_member.all_departments` says so, and for no other reason.
+    Only what is stored counts (`scope_for_member`): the assigned role, the seats
+    and `all_departments`, as they are now. There is no token here, and a role
+    known only from an earlier sign-in decides nothing (`authz.off_request`).
     """
     if binding.member_id is None:
         return None, _EMPTY
@@ -799,12 +803,7 @@ async def scope_for_binding(
         )
         return None, _EMPTY
 
-    return member, await _scope_from_seats(
-        db,
-        member,
-        unrestricted=member.all_departments,
-        decide_everywhere=member.all_departments,
-    )
+    return member, await scope_for_member(db, member)
 
 
 async def scope_for_member(
@@ -838,8 +837,8 @@ async def scope_for_member(
     and there is no token here. A caller that captured it at an authenticated
     moment (the chat API writes it into the run's context) may pass it; a caller
     that has none passes nothing and gets the row terms alone, which is the
-    fail-closed direction and exactly what `scope_for_binding` already does at
-    the messenger door.
+    fail-closed direction and exactly what `scope_for_binding` does at the
+    messenger door.
     """
     if member.deleted_at is not None:
         # An offboarded person's stored rows must not keep authorising anything

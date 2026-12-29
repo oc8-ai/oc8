@@ -42,9 +42,7 @@ from oc8.api.deps import (
     require_permission,
     unguarded,
 )
-from oc8.audit import append_event
-from oc8.authz.authority import granted_for_member
-from oc8.authz.permissions import APPROVAL_DECIDE_ANY, CHANNEL, MANAGE, VIEW, perm
+from oc8.authz.permissions import CHANNEL, MANAGE, VIEW, perm
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
 from oc8.channels.binding import issue_code, revoke
 from oc8.channels.dispatch import has_to_be_linked_again, process_inbound
@@ -113,12 +111,8 @@ async def create_link_code(channel: str, db: DbSession, principal: CurrentPrinci
     """A code for the caller to send to the bot. Theirs alone -- it binds THEIR
     account, so it is minted for the authenticated subject and shown once.
 
-    This is also where the messenger door gets its authority, and the only place
-    it could: the webhook carries no token, so `approval:decide_any` -- the claim
-    that makes a CEO unrestricted -- is unreadable there. Rather than mirror the
-    role on every request (two sources of truth for one fact, stale in exactly
-    the direction that costs money), it is written ONCE here, at an authenticated
-    moment, as a durable and revocable row, and audited.
+    It says who the phone speaks for and gives no right: what that person may do from it
+    is asked each time (`authz.off_request`).
     """
     channels = await channels_for_tenant(db, tenant_id=principal.tenant_id)
     if channel not in channels:
@@ -128,40 +122,8 @@ async def create_link_code(channel: str, db: DbSession, principal: CurrentPrinci
     except PermissionError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     if member is None:  # pragma: no cover - `upsert=True` mints or raises
-        # An `assert` and not this line until now, on a value the next statement
-        # hands `all_departments` to. `python -O` strips asserts, so under it that
-        # degraded to an AttributeError and a 500 -- the same reason
-        # `scope_for_principal` raises `PermissionError` rather than asserting its
-        # `kind` (`authz/scope.py`). It fails closed either way; it should fail
-        # closed on purpose.
+        # Raised, not asserted: `python -O` strips asserts.
         raise HTTPException(status.HTTP_403_FORBIDDEN, "could not resolve the caller")
-
-    # RESOLVED, not read off the token. This line writes a DURABLE ROW granting
-    # company-wide decide authority, and the row outlives whatever authorised it
-    # -- so a demoted administrator minting a link code here would have kept
-    # `all_departments = True` after the assignment that took it away, and
-    # revoking the role afterwards would not have taken it back. It is the one
-    # place in the system where reading the wrong source is not merely a wrong
-    # answer but a permanent one.
-    granted, _source = await granted_for_member(db, principal, member)
-    if APPROVAL_DECIDE_ANY in granted and not member.all_departments:
-        member.all_departments = True
-        await append_event(
-            db,
-            tenant_id=principal.tenant_id,
-            actor_type="operator",
-            actor_id=member.id,
-            category="member",
-            action="member.all_departments_granted",
-            resource={"member_id": str(member.id), "channel": channel},
-            # "requested a link code", not "linked": the code is minted here and
-            # redeemed later in the messenger, and it may never be. The audit line
-            # said "linked an approval channel" for an act that had not happened
-            # yet -- and this row is a grant of company-wide decide authority, so
-            # the sentence beside it has to be the one that is true.
-            reason="requested an approval-channel link code while holding approval:decide_any",
-            principal=principal,
-        )
 
     row = await issue_code(
         db,
