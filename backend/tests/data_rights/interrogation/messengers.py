@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import hmac
 import json
@@ -72,6 +73,9 @@ class Messenger:
             patch(module.TeamsChannel, "_access_token", token)
         async with o.db() as db:
             member = await db.get_one(m.OrgMember, o.people[who])
+            # Signed in, as whoever asks for a code is: the role of a sign-in counts for a while
+            # after it (`authz.off_request`), and the code only of who may talk to Oscar.
+            member.last_seen_at = dt.datetime.now(dt.UTC)
             row = await issue_code(
                 db,
                 tenant_id=o.tenant,

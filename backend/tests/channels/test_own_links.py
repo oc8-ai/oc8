@@ -244,6 +244,26 @@ async def test_a_code_is_worth_nothing_once_its_person_may_not_talk_to_oscar(
         assert await _mine(http, tenant, "anna") == []
 
 
+@pytest.mark.parametrize(("days", "links"), [(29, True), (31, False), (None, False)])
+async def test_a_role_from_sign_in_links_only_for_a_while_after_it(
+    app_session: AppSessionFactory, days: int | None, links: bool
+) -> None:
+    """Else a role that was taken away at the identity provider would link for ever."""
+    tenant = uuid.uuid4()
+    seen = None if days is None else dt.datetime.now(dt.UTC) - dt.timedelta(days=days)
+    async with _http() as http:
+        code = await _code(http, tenant, "anna")
+        async with app_session(tenant) as db:
+            [anna] = await db.scalars(select(m.OrgMember))
+            assert anna.role_id is None and anna.last_token_role is not None
+            anna.last_seen_at = seen
+        said = await _sends(app_session, tenant, code, "phone-anna")
+    assert (said == ["This code is not valid."]) is not links
+    async with app_session(tenant) as db:
+        [link] = await db.scalars(select(m.ApprovalChannelBinding))
+        assert link.external_id == ("phone-anna" if links else None)
+
+
 async def test_a_new_code_ends_the_one_before_and_nobody_elses(
     app_session: AppSessionFactory,
 ) -> None:
