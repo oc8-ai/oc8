@@ -349,6 +349,54 @@ async def test_oscar_needs_the_grant_of_the_conversation(chart: Chart) -> None:
     assert await _names(chart, anna, firm, grant=_granted(anna)) == ["S1"]
 
 
+async def test_oscar_asks_on_the_persons_own_login_without_a_department(chart: Chart) -> None:
+    """And no more once it is gone, blocked, or leads to other records than the map's."""
+    from oc8.authz.pdp import ToolPolicy
+    from oc8.capas.discovery import find_plugin
+    from oc8.connections.blocked import set_blocked_systems
+
+    firm = await chart.ref("Solar21")
+    await _holds(chart, firm)
+    anna = await chart.person("anna", *ALL_ODOO)
+    login = await chart.acme.credential(owner=anna, username="anna")
+    oscar = await _agent(chart, is_tenant_assistant=True)
+    found = find_plugin("odoo_mcp")
+    assert found is not None and found.manifest is not None
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        capa = (await db.scalars(select(m.Capa).where(m.Capa.name == "odoo_mcp"))).one()
+        version = m.CapaVersion(
+            tenant_id=capa.tenant_id,
+            capa_id=capa.id,
+            semver="1.0.0",
+            manifest=found.manifest,
+            artifact_hash=b"x",
+            permissions=[],
+        )
+        db.add(version)
+        await db.flush()
+        capa.current_version_id = version.id
+    own = DirectAccessView(anna, own={"odoo": ToolPolicy(enabled=True, read=True)})
+    assert await _offered(chart, anna, firm, oscar, grant=own) == EVERY
+    chart.bridge.calls.clear()
+    assert await _names(chart, anna, firm, agent=oscar, grant=own) == ["S1"]
+    assert _users(chart) == {"anna"}
+    chart.bridge.calls.clear()
+    # A view from before does not lend the organisation's login in its place.
+    await chart.acme.change(m.Credential, login, owner_member_id=chart.acme.admin)
+    assert await _names(chart, anna, firm, agent=oscar, grant=own) is None
+    await chart.acme.change(m.Credential, login, owner_member_id=anna)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        slug = f"t{chart.acme.tenant.hex[:8]}"
+        db.add(
+            m.Organization(id=chart.acme.tenant, slug=slug, name="A", tier="standard", region="eu")
+        )
+        await db.flush()
+        await set_blocked_systems(db, tenant_id=chart.acme.tenant, tool_keys=["odoo"])
+    assert await _offered(chart, anna, firm, oscar, grant=own) == []
+    assert await _names(chart, anna, firm, agent=oscar, grant=own) is None
+    assert not chart.bridge.calls
+
+
 async def test_a_run_is_held_to_the_rules_it_began_with(chart: Chart) -> None:
     firm = await chart.ref("Solar21")
     await _holds(chart, firm)

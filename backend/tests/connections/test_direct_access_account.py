@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -207,7 +208,9 @@ async def test_a_grant_of_another_member_never_lends_its_account(
             raise AssertionError("the direct branch must not run")
 
         monkeypatch.setattr("oc8.connections.access.resolve_direct_access", _spy)
-        await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
+        # Nor is there a login of the organisation to fall back to.
+        with pytest.raises(ConnectionRequired):
+            await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
         assert taken == []
 
 
@@ -272,11 +275,18 @@ async def test_an_ended_grant_lends_its_login_to_the_approved_call_alone(
             taken.append(member_id)
 
         monkeypatch.setattr("oc8.connections.access.resolve_direct_access", _spy)
+
+        async def asks(who: m.AgentRun, gets: bool) -> None:
+            """Whoever gets none of it is refused: there is nothing to fall back to."""
+            before = len(taken)
+            with nullcontext() if gets else pytest.raises(ConnectionRequired):
+                await resolve_tool_access(db, run=who, agent=copilot, conn=conn)
+            assert taken[before:] == ([anna] if gets else [])
+
         with on_a_yes(run, keys):
-            await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
-            assert taken == ([anna] if lent else [])
-            await resolve_tool_access(db, run=other, agent=copilot, conn=conn)
-        await resolve_tool_access(db, run=run, agent=copilot, conn=conn)
+            await asks(run, lent)
+            await asks(other, not ended and not revoked)
+        await asks(run, not ended and not revoked)
         assert taken == ([anna] if lent else [])
 
 

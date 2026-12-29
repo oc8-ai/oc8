@@ -491,24 +491,34 @@ async def _connections(
 async def _direct_connections(
     db: AsyncSession, oscar: m.Agent, systems: dict[str, System], person: m.OrgMember
 ) -> list[m.McpConnection]:
-    """The connections Oscar can ask the person to let him use: he reaches a
-    system for them only by direct access, never by his own department."""
+    """The connections Oscar can use for the person: those of their own logins, and
+    what he can ask them to let him use. Never by his own department."""
     from oc8.connections.direct_access import DirectAccessRun
-    from oc8.connections.usable import direct_connection, member_departments_for
+    from oc8.connections.usable import (
+        direct_connection,
+        member_departments_for,
+        own_connection,
+        own_login_keys,
+    )
     from oc8.copilot.direct_access import copilot_may_read
 
     narrowing = (await resolve_version(db, None, oscar))["narrowing"] or {}
     # He may offer it in any conversation of theirs; no stored one is looked at.
-    direct = DirectAccessRun(member_id=person.id, session_id=uuid.uuid4())
+    direct = DirectAccessRun(member_id=person.id, session_id=uuid.uuid4(), door="web")
+    own = await own_login_keys(db, member_id=person.id)
     found = []
     for key in systems:
-        conn = await direct_connection(
-            db,
-            tenant_id=person.tenant_id,
-            tool_key=key,
-            departments=await member_departments_for(db, member_id=person.id, tool_key=key),
-            right="read",
-            store=False,
+        conn = (
+            await own_connection(db, tenant_id=person.tenant_id, tool_key=key, store=False)
+            if key in own
+            else await direct_connection(
+                db,
+                tenant_id=person.tenant_id,
+                tool_key=key,
+                departments=await member_departments_for(db, member_id=person.id, tool_key=key),
+                right="read",
+                store=False,
+            )
         )
         if (
             conn is not None

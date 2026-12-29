@@ -5,11 +5,13 @@ against. Core-neutral: names no system."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import uuid
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
 from sqlalchemy import ColumnElement, and_, or_, select, update
@@ -20,18 +22,27 @@ from oc8.agent.harness.stages.b_direct_access import (
     HOLDING_DEPARTMENT,
     NO_DIRECT_ACCESS,
     DirectAccessView,
+    Door,
 )
 from oc8.audit import append_event
 from oc8.authz.pdp import Decision, ToolPolicy
 from oc8.chat.main import MAIN_SUGGEST_AGAIN_AFTER
 from oc8.connections.acting import ACTING_PERSON_WITHHELD
+from oc8.connections.blocked import blocked_systems
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
-from oc8.connections.usable import direct_connection, member_departments_for, tool_key_connected
+from oc8.connections.usable import (
+    direct_connection,
+    member_departments_for,
+    own_connection,
+    own_login_keys,
+    tool_key_connected,
+)
+from oc8.copilot.door import chat_door
 from oc8.copilot.tools import uuid_or_none
 from oc8.db.lists import one_of
 from oc8.models.direct_access import grant_counts
-from oc8.runtime.person import person_context
+from oc8.runtime.person import FOR_MEMBER, person_context, wrote_the_turn
 
 #: Successful direct actions after which the Copilot suggests an agent (§11).
 SUGGEST_AGENT_AFTER: Final = 2
@@ -48,27 +59,39 @@ DIRECT_ACTION_NUDGE: Final = (
 class DirectAccessRun:
     member_id: uuid.UUID
     session_id: uuid.UUID
+    #: What a department lends is used in the web chat alone. The person's own login serves
+    #: them by every door.
+    door: Door
+
+    @property
+    def may_change(self) -> bool:
+        """Whether a change may be asked for. Nobody is there to ask in a follow-up."""
+        return self.door != "followup"
 
 
 def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun | None:
-    """The present member a Copilot run acts for, or None.
+    """The member a Copilot run acts for, or None.
 
-    Only a live web turn the conversation's own member wrote: `chat/service`
-    stamps `on_behalf_of` on exactly those. Never a follow-up, a messenger
-    turn, a delegated or triggered run, or one whose person was withheld
-    (§2: only a live conversation with a present member holds a grant)."""
-    if run is None or not agent.is_tenant_assistant or run.source != "chat":
+    A live web turn the conversation's own member wrote: `chat/service` stamps
+    `on_behalf_of` on exactly those (§2: only a live conversation with a present member
+    holds a grant). Or their turn from a messenger, or their follow-up: those name them by id
+    alone (`runtime.person.FOR_MEMBER`; the name that goes with it is for display). Never a
+    delegated or triggered run, or one whose person was withheld."""
+    if run is None or not agent.is_tenant_assistant:
         return None
     ctx = person_context(run)
-    if ctx.get(ACTING_PERSON_WITHHELD) or ctx.get("followup") or ctx.get("trigger_id"):
+    if ctx.get(ACTING_PERSON_WITHHELD) or ctx.get("trigger_id") or ctx.get("parent_task_id"):
         return None
-    if ctx.get("parent_task_id") or ctx.get("door") != "web":
+    came_by = chat_door(run.source, ctx)
+    follows_up = isinstance(ctx.get("followup"), dict)
+    if came_by is None or follows_up != (came_by == "followup"):
         return None
-    member_id = uuid_or_none(ctx.get("on_behalf_of"))
+    door: Door = came_by if came_by in ("web", "followup") else "messenger"
+    member_id = uuid_or_none(ctx.get("on_behalf_of" if door == "web" else FOR_MEMBER))
     session_id = uuid_or_none(ctx.get("chat_session_id"))
     if member_id is None or session_id is None:
         return None
-    return DirectAccessRun(member_id=member_id, session_id=session_id)
+    return DirectAccessRun(member_id=member_id, session_id=session_id, door=door)
 
 
 async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAccessRun | None:
@@ -81,7 +104,7 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
     scheduled, triggered or delegated run, nor a follow-up or a messenger
     turn. A card such a turn raises for a decision only that person can make
     (a web host they reach, `web_hold`) is theirs alone."""
-    from oc8.runtime.person import written_by_its_member, wrote_the_turn
+    from oc8.runtime.person import written_by_its_member
 
     if run is None or run.source != "chat":
         return None
@@ -102,7 +125,7 @@ async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAcces
         or not wrote_the_turn(ctx, member.id)
     ):
         return None
-    return DirectAccessRun(member_id=member.id, session_id=session.id)
+    return DirectAccessRun(member_id=member.id, session_id=session.id, door="web")
 
 
 #: The run whose approved call is being decided or made, and that call's system (`on_a_yes`).
@@ -211,7 +234,8 @@ async def active_grant(
     return row
 
 
-async def _session_is_members(db: AsyncSession, direct: DirectAccessRun) -> bool:
+async def is_members_session(db: AsyncSession, direct: DirectAccessRun) -> bool:
+    """Whether the conversation is the member's own."""
     session = await db.get(m.ChatSession, direct.session_id, populate_existing=True)
     return session is not None and session.member_id == direct.member_id
 
@@ -219,12 +243,26 @@ async def _session_is_members(db: AsyncSession, direct: DirectAccessRun) -> bool
 async def load_direct_access(
     db: AsyncSession, *, run: m.AgentRun | None, agent: m.Agent
 ) -> DirectAccessView:
-    """Read fresh for every call: a grant revoked or ended, a lost seat or a system
-    disconnected since the last call is gone from this view. Never cache it
+    """Read fresh for every call: a grant revoked or ended, a lost seat, a login or a system
+    disconnected or blocked since the last call is gone from this view. Never cache it
     for the run."""
     direct = direct_access_run(run, agent)
-    if direct is None or not await _session_is_members(db, direct):
+    if direct is None or not await is_members_session(db, direct):
         return NO_DIRECT_ACCESS
+    policy = ToolPolicy(enabled=True, read=True, modify=direct.may_change)
+    own = {key: policy for key in await own_login_keys(db, member_id=direct.member_id)}
+    lending = {
+        key: tuple(await member_departments_for(db, member_id=direct.member_id, tool_key=key))
+        for key in own
+    }
+    view = DirectAccessView(direct.member_id, own=own, lending=lending, door=direct.door)
+    return await _with_grants(db, view, direct, run) if direct.door == "web" else view
+
+
+async def _with_grants(
+    db: AsyncSession, view: DirectAccessView, direct: DirectAccessRun, run: m.AgentRun | None
+) -> DirectAccessView:
+    """`view` with what the person allowed in this conversation."""
     granted: dict[str, tuple[tuple[uuid.UUID, ToolPolicy], ...]] = {}
     rows = await active_grants(db, session_id=direct.session_id)
     ended: set[str] = set()
@@ -232,8 +270,9 @@ async def load_direct_access(
         counting = {row.id for row in rows}
         rows = await active_grants(db, session_id=direct.session_id, also_ended=carried)
         ended = {row.tool_key for row in rows if row.id not in counting}
+    blocked = await blocked_systems(db, run.tenant_id) if rows and run is not None else frozenset()
     for row in rows:
-        if row.member_id != direct.member_id:
+        if row.member_id != direct.member_id or row.tool_key in blocked:
             continue
         departments = await member_departments_for(
             db, member_id=direct.member_id, tool_key=row.tool_key
@@ -245,27 +284,36 @@ async def load_direct_access(
             member_id=direct.member_id,
         ):
             granted[row.tool_key] = tuple(departments)
-    return DirectAccessView(
-        member_id=direct.member_id, granted=granted, ended=frozenset(ended & granted.keys())
+    # A call on the person's own login needs no grant, so none of its has ended.
+    return replace(
+        view, granted=granted, ended=frozenset((ended & granted.keys()) - view.own.keys())
     )
 
 
 async def direct_connections(
     db: AsyncSession, *, run: m.AgentRun | None, agent: m.Agent, right: str | None
 ) -> list[m.McpConnection]:
-    """The rows a Copilot run opens: one per granted key, resolved for the
-    person (§6) from a department granting `right`, never from the Copilot's
-    own department.
+    """The rows a Copilot run opens: one per key it reaches. For the person's own login the
+    system's shared one; else resolved for the person (§6) from a department granting
+    `right`, never from the Copilot's own department.
 
     `right=None` opens each key with the STRONGEST right the person holds for
     it (R23): a row of a department granting modify -- one granting read too
     when there is one -- else a reading department's. A run opens one row per
     key, so it must be one both its reads and its writes may use."""
     view = await load_direct_access(db, run=run, agent=agent)
-    if not view.granted or run is None:
+    if run is None:
         return []
     out: list[m.McpConnection] = []
+    for key, policy in view.own.items():
+        if right is not None and not policy.has_right(right):
+            continue
+        conn = await own_connection(db, tenant_id=run.tenant_id, tool_key=key)
+        if conn is not None:
+            out.append(conn)
     for key, departments in view.granted.items():
+        if key in view.own:
+            continue
         conn = (
             await direct_connection(
                 db, tenant_id=run.tenant_id, tool_key=key, departments=departments, right=right
@@ -319,7 +367,8 @@ async def note_direct_action(
     main one at most once in 30 days (`MAIN_SUGGEST_AGAIN_AFTER`)."""
     ctx = run.context or {}
     direct_session = uuid_or_none(ctx.get("chat_session_id"))
-    member = uuid_or_none(ctx.get("on_behalf_of"))
+    # A messenger's turn and a follow-up name the member by id alone (`direct_access_run`).
+    member = uuid_or_none(ctx.get("on_behalf_of")) or uuid_or_none(ctx.get(FOR_MEMBER))
     await append_event(
         db,
         tenant_id=run.tenant_id,
@@ -405,6 +454,20 @@ class DirectHold:
     payload: dict[str, Any]
 
 
+async def login_mark(db: AsyncSession, login: uuid.UUID | None) -> str | None:
+    """Which account of which system a login leads to, to tell whether it is still the one a
+    person said yes to: its id, and what is entered in it but its secrets."""
+    if login is None:
+        return None
+    found: Any = await db.get(m.Credential, login, populate_existing=True)
+    leads: Any = found.field_values if found is not None else None
+    if found is None:
+        found = await db.get(m.OAuthConnection, login, populate_existing=True)
+        leads = [found.provider, found.account_label] if found is not None else None
+    said = json.dumps([str(login), leads], sort_keys=True, default=str)
+    return hashlib.sha256(said.encode()).hexdigest()
+
+
 async def direct_hold(
     db: AsyncSession,
     *,
@@ -412,7 +475,10 @@ async def direct_hold(
     conn: m.McpConnection | None,
     decision: Decision,
     direct: DirectAccessRun,
+    login: uuid.UUID | None = None,
 ) -> DirectHold:
+    """`login`: the one the call would run on. The person's yes is to a call on it
+    (`runtime.approval_resume.Decisions`)."""
     from oc8.connections.access import ConnectionRequired, account_of, resolve_direct_access
 
     member = await db.get(m.OrgMember, direct.member_id, populate_existing=True)
@@ -442,6 +508,7 @@ async def direct_hold(
             "tool_key": conn.name if conn is not None else "",
             "label": label,
             "account": account,
+            "login": await login_mark(db, login),
             # The person's card, always; a holding department decides after
             # them (`approvals.repo.department_after_person`).
             "decider": "member",

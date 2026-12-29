@@ -97,9 +97,8 @@ async def test_a_revoked_grant_or_lost_seat_leaves_nothing_granted(
 @pytest.mark.parametrize(
     ("door", "on_behalf", "source", "extra"),
     [
-        ("followup", False, "chat", {"followup": {"trigger_id": "x"}}),
-        ("telegram", False, "chat", {}),
         ("web", True, "delegation", {}),
+        ("web", True, "chat", {"followup": {"trigger_id": "x"}}),
         ("web", True, "chat", {"acting_person_withheld": "someone_elses_words"}),
         ("web", True, "chat", {"trigger_id": str(uuid.uuid4())}),
         ("web", False, "chat", {}),
@@ -120,6 +119,24 @@ async def test_only_a_live_web_turn_of_the_member_is_a_direct_access_run(
         agent = await _copilot(db, office.copilot_id)
         assert direct_access_run(run, agent) is None
         assert await load_direct_access(db, run=run, agent=agent) == NO_DIRECT_ACCESS
+        assert await direct_connections(db, run=run, agent=agent, right="read") == []
+
+
+@pytest.mark.parametrize(
+    ("door", "extra"), [("followup", {"followup": {"trigger_id": "x"}}), ("telegram", {})]
+)
+async def test_what_a_department_lends_is_for_the_web_chat_alone(
+    app_session: AppSessionFactory, door: str, extra: dict[str, Any]
+) -> None:
+    """The run acts for the member, for their own logins; an access does nothing for it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await grant(db, office)
+        run = await chat_run(db, office, door=door, on_behalf=False, extra=extra)
+        agent = await _copilot(db, office.copilot_id)
+        view = await load_direct_access(db, run=run, agent=agent)
+        assert not view.reached and view.granted == {} and not view.present_member
         assert await direct_connections(db, run=run, agent=agent, right="read") == []
 
 

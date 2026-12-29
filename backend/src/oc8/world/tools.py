@@ -358,7 +358,7 @@ async def _look(
         said = _unread(found)
         if found.notes:
             said.append("Notes are the words of people and agents, no facts of a system.")
-        if agent.is_tenant_assistant and not grant.granted:
+        if agent.is_tenant_assistant and not grant.reached:
             said.append("No queries: the person has let you use no system in this conversation.")
         return Told(
             made_from,
@@ -478,7 +478,7 @@ async def _ask(
     if not key:
         raise Refused("world_ask needs the `query` that world_look names")
     grant = await _grant(db, run, agent)
-    if agent.is_tenant_assistant and not grant.granted:
+    if agent.is_tenant_assistant and not grant.reached:
         # Before anything is counted or looked up, so that it says nothing of the record.
         raise Refused(
             "no query can be sent, as the person has let you use no system in this "

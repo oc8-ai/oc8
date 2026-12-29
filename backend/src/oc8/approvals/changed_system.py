@@ -1,4 +1,5 @@
-"""An approved call whose system was renamed or removed since its card was raised.
+"""An approved call whose system was renamed or removed since its card was raised, or, for
+Oscar, blocked by an administrator.
 
 Rules, frames and routes know a system by its name, so the call can no longer
 be made, and a new card for it could never be either. Every tool gate asks here
@@ -54,7 +55,7 @@ async def told_of_changed_system(
     if decision.effect is Effect.ALLOW and call.connection_id != UNRESOLVED:
         return decision
     for entry in decisions.open_on_its_system(call):
-        if not await _changed(db, entry):
+        if not await _changed(db, run, entry):
             continue
         card_id = uuid_or_none(entry.get("approval_id"))
         if card_id is not None:
@@ -77,7 +78,7 @@ async def note_unmade_calls(db: AsyncSession, run: m.AgentRun) -> None:
     )
     for entry in [decisions.entries[key] for key in decisions.open]:
         card_id = uuid_or_none(entry.get("approval_id"))
-        if card_id is not None and await _changed(db, entry):
+        if card_id is not None and await _changed(db, run, entry):
             await _note(db, run, card_id)
 
 
@@ -92,16 +93,23 @@ async def shown_on_run(db: AsyncSession, run: m.AgentRun, *, actor: DecisionActo
     return False
 
 
-async def _changed(db: AsyncSession, entry: Mapping[str, Any]) -> bool:
+async def _changed(db: AsyncSession, run: m.AgentRun, entry: Mapping[str, Any]) -> bool:
     """Whether the system of the approval is gone or has another name than its
-    card was raised under. A card from before that was kept tells only the first."""
+    card was raised under. A card from before that was kept tells only the first.
+    One that is blocked is gone for Oscar, whatever login the call was to run on."""
+    from oc8.connections.blocked import blocked_systems
     from oc8.connections.tool_connection import replacement_of
 
     held_on = uuid_or_none(entry.get("connection_id"))
     if held_on is None:
         return False
     now = await replacement_of(db, held_on)
-    return now is None or now.name != entry.get(HELD_ON_NAME, now.name)
+    if now is None or now.name != entry.get(HELD_ON_NAME, now.name):
+        return True
+    if now.name not in await blocked_systems(db, run.tenant_id):
+        return False
+    agent = await db.get(m.Agent, run.agent_id)
+    return agent is not None and agent.is_tenant_assistant
 
 
 async def _note(db: AsyncSession, run: m.AgentRun, card_id: uuid.UUID) -> dict[str, Any]:

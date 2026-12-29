@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 from sqlalchemy import func, select, text, update
@@ -24,6 +24,7 @@ from oc8.agent.harness.stages.b_direct_access import DirectAccessView, offers_di
 from oc8.approvals import AgentNotOffered, AgentNotRunnable, EffectRefused, raise_approval
 from oc8.audit import append_event
 from oc8.audit.chain import lock_tenant_audit
+from oc8.authz.pdp import ToolPolicy
 from oc8.chat.main import MAIN_DECLINE_TTL, MAIN_GRANT_TTL
 from oc8.connections.access import (
     ConnectionRequired,
@@ -31,12 +32,19 @@ from oc8.connections.access import (
     account_of,
     resolve_direct_access,
 )
-from oc8.connections.direct_access import DirectAccessRun, active_grant, direct_access_run
+from oc8.connections.blocked import blocked_for_member, blocked_systems
+from oc8.connections.direct_access import (
+    DirectAccessRun,
+    active_grant,
+    direct_access_run,
+    load_direct_access,
+)
 from oc8.connections.usable import (
     direct_connection,
     member_departments_for,
     member_may_use,
     member_usable_tool_keys,
+    own_login_keys,
     tool_key_label,
 )
 from oc8.copilot.agent_match import AgentMatch, matching_agents, member_may_run_agent
@@ -125,12 +133,21 @@ async def copilot_may_read(
     narrowing: Mapping[str, Any] | None,
     scopes: Mapping[str, Any] | None = None,
 ) -> bool:
-    """The person may read through the key AND the Copilot's own pinned
-    narrowing, a ceiling (R14), leaves it a read."""
-    if not await member_may_use(db, member_id=direct.member_id, tool_key=tool_key, right="read"):
+    """The person may read through the key, on their own login or on what a department lends,
+    AND the Copilot's own pinned narrowing, a ceiling (R14), leaves it a read. Nothing of a
+    blocked system."""
+    if tool_key in await blocked_for_member(db, direct.member_id):
         return False
-    departments = await member_departments_for(db, member_id=direct.member_id, tool_key=tool_key)
-    view = DirectAccessView(member_id=direct.member_id, granted={tool_key: tuple(departments)})
+    if tool_key in await own_login_keys(db, member_id=direct.member_id):
+        own = {tool_key: ToolPolicy(enabled=True, read=True)}
+        view = DirectAccessView(direct.member_id, own=own)
+    elif await member_may_use(db, member_id=direct.member_id, tool_key=tool_key, right="read"):
+        departments = await member_departments_for(
+            db, member_id=direct.member_id, tool_key=tool_key
+        )
+        view = DirectAccessView(direct.member_id, granted={tool_key: tuple(departments)})
+    else:
+        return False
     return offers_direct(
         view,
         connection_key=tool_key,
@@ -244,7 +261,7 @@ async def execute_direct_access_tool(
         return ControlOutcome(output="ERROR: only Oscar offers direct access")
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     direct = direct_access_run(run, agent)
-    if run is None or direct is None:
+    if run is None or direct is None or direct.door != "web":
         return ControlOutcome(
             output="ERROR: direct access is offered only in the web chat, to the person "
             "whose conversation it is"
@@ -256,6 +273,15 @@ async def execute_direct_access_tool(
     purpose = one_line(str(args.get("purpose") or ""), 300)
     if not key or not purpose:
         return ControlOutcome(output="ERROR: connection and purpose are required")
+    if key in await blocked_systems(db, tenant_id):
+        return ControlOutcome(
+            output=f"ERROR: an administrator does not allow {key} here; do not offer it"
+        )
+    if key in await own_login_keys(db, member_id=direct.member_id):
+        return ControlOutcome(
+            output=f"The person has their own login to {key}, so nothing has to be allowed: "
+            "use its tools. Every change still asks them."
+        )
     context = run.context if isinstance(run.context, dict) else {}
     if _declined_in_this_run(context, key):
         return ControlOutcome(
@@ -420,16 +446,56 @@ async def direct_access_block(
     agent: m.Agent,
     narrowing: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """The system note listing what the Copilot may offer (§3 step 1), or None."""
+    """The system note of what the Copilot reaches on the person's own logins, and, in the
+    web chat, may offer (§3 step 1), or None."""
     direct = direct_access_run(run, agent)
     if direct is None:
         return None
     if narrowing is None:
         narrowing = agent.narrowing
+    view = await load_direct_access(db, run=run, agent=agent)
+    own = [
+        key
+        for key in view.own
+        if offers_direct(view, connection_key=key, tool=None, scopes=None, narrowing=narrowing)
+    ]
+    own_block = await _own_logins_block(db, own, may_change=direct.may_change)
+    if direct.door != "web":
+        return own_block
+    offers = await _offers_block(db, direct, narrowing, besides=view.own.keys())
+    return "\n\n".join(part for part in (own_block, offers) if part) or None
+
+
+async def _own_logins_block(db: AsyncSession, keys: list[str], *, may_change: bool) -> str | None:
+    if not keys:
+        return None
+    changes = (
+        "Every change asks them first, each time."
+        if may_change
+        else "Nobody is here to be asked, so change nothing."
+    )
+    return "\n".join(
+        [
+            "The person's own logins: you may read there with the connection's tools, and "
+            f"nothing has to be allowed first. {changes}",
+            "Connections (key | name):",
+            *[f"- {key} | {one_line(await tool_key_label(db, key), 80)}" for key in keys],
+        ]
+    )
+
+
+async def _offers_block(
+    db: AsyncSession,
+    direct: DirectAccessRun,
+    narrowing: Mapping[str, Any] | None,
+    *,
+    besides: Collection[str],
+) -> str | None:
     keys = [
         key
         for key in await member_usable_tool_keys(db, member_id=direct.member_id)
-        if await copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing)
+        if key not in besides
+        and await copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing)
     ]
     if not keys:
         return None
@@ -597,6 +663,8 @@ async def resolve_direct_access_approval(
                 token_role=token_role,
             )
         else:
+            if key in await blocked_systems(db, approval.tenant_id):
+                raise EffectRefused("direct_access_blocked")
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")
             if await active_grant(db, session_id=session.id, tool_key=key) is None:
