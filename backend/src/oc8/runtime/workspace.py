@@ -19,7 +19,8 @@ Two ways to read the output
   waiting for approval or for input). None of the runtimes in this
   repository uses it any more (Nanoclaw mounts its own session directory
   and hands files back through its own channel); it stays for a runtime
-  that keeps mounts.
+  that keeps mounts. The sandbox writes that directory, so links and
+  anything but regular files are left out (`oc8.sandbox.shared_files`).
 * **From the sandbox.** A sandbox without mounts has no host directory. The
   runtime wraps the leg in `run_output_sandbox(run_id, tenant_id, spec,
   driver, handle)`. That starts a per-run task which stores the output every
@@ -84,6 +85,7 @@ from oc8 import models as m
 from oc8.config import get_settings
 from oc8.sandbox.archive import is_outside, safe_extract_to_memory
 from oc8.sandbox.driver import SandboxDriver
+from oc8.sandbox.shared_files import list_files, read_file
 from oc8.sandbox.types import SandboxError, SandboxHandle, SandboxSpec
 from oc8.storage.attachments import (
     ALLOWED_CONTENT_TYPES,
@@ -120,23 +122,38 @@ def output_dir(run_id: uuid.UUID) -> str:
 
 
 def _scan_output_dir(root: str) -> list[tuple[str, bytes]]:
-    """Blocking directory walk + read, run inside `asyncio.to_thread` by
-    `sync_run_output` -- the same reasoning `api/v1/run.py`'s own
-    `_list_workspace_files`/`_read_workspace_file` already documents for
-    walking a sandbox's host directory off the event loop."""
-    if not os.path.isdir(root):
-        return []
+    """Blocking directory walk + read of `output/` in the run's folder `root`, run inside
+    `asyncio.to_thread` by `sync_run_output` -- the same reasoning `api/v1/run.py`'s own
+    `_list_workspace_files`/`_read_workspace_file` already documents for walking a sandbox's
+    host directory off the event loop.
+
+    The sandbox writes this folder, `output` itself included, so no link is followed and
+    nothing but regular files is read, within the limits a pass over a sandbox has. There
+    is no next pass here: what is left out is logged."""
+    settings = get_settings()
     out: list[tuple[str, bytes]] = []
-    for dirpath, _dirnames, filenames in os.walk(root):
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            try:
-                with open(full, "rb") as fh:
-                    raw = fh.read()
-            except OSError:
-                continue
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            out.append((rel, raw))
+    total = left_out = 0
+    try:
+        files = list_files(root, OUTPUT_SUBDIR)
+    except OSError:
+        logger.warning("%s: the output could not be listed", root, exc_info=True)
+        return []
+    for path, info in files:
+        if (
+            info.st_size > MAX_ATTACHMENT_BYTES
+            or len(out) >= settings.run_output_max_files
+            or total + info.st_size > settings.run_output_pass_max_bytes
+        ):
+            left_out += 1
+            continue
+        try:
+            raw = read_file(root, path, max_bytes=MAX_ATTACHMENT_BYTES)
+        except (OSError, SandboxError):
+            continue
+        total += len(raw)
+        out.append((path.removeprefix(f"{OUTPUT_SUBDIR}/"), raw))
+    if left_out:
+        logger.warning("%s: %d output files are too large or too many", root, left_out)
     return out
 
 
@@ -235,7 +252,7 @@ async def sync_run_output(
     a session that commits on its own successful exit; each file is flushed
     inside a savepoint, so the dedup sees rows synced earlier in the pass.
     """
-    files = await to_thread(_scan_output_dir, output_dir(run_id))
+    files = await to_thread(_scan_output_dir, workspace_root(run_id))
     if not files:
         return []
     seen = await _existing(db, tenant_id=tenant_id, run_id=run_id)

@@ -6,8 +6,10 @@ newest-wins rule (a changed size gets a new row), that a rejected file
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -164,3 +166,53 @@ async def test_an_empty_or_missing_output_dir_yields_nothing(
         run = await _dept_agent_run(db, tenant)
         synced = await sync_run_output(db, tenant_id=tenant, run_id=run.id)
         assert synced == []
+
+
+async def test_only_files_of_the_run_itself_are_read(
+    app_session: AppSessionFactory, minio_url: str, tmp_path: Path
+) -> None:
+    """The sandbox writes this folder: a link in it leads through the worker's files."""
+    secret = tmp_path / "elsewhere"
+    secret.mkdir()
+    (secret / "secret.txt").write_text("GEHEIM")
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        run = await _dept_agent_run(db, tenant)
+        _write_output_file(run.id, "report.txt", b"ours")
+        root = Path(output_dir(run.id))
+        (root / "sub").mkdir()
+        (root / "sub" / "more.txt").write_text("ours too")
+        (root / "file.txt").symlink_to(secret / "secret.txt")
+        (root / "folder").symlink_to(secret)
+        os.mkfifo(root / "pipe.txt")
+
+        synced = await asyncio.wait_for(
+            sync_run_output(db, tenant_id=tenant, run_id=run.id), timeout=20
+        )
+        assert sorted(f.filename for f in synced) == ["report.txt", "sub/more.txt"]
+
+        other = await _dept_agent_run(db, tenant)
+        os.mkdir(os.path.dirname(output_dir(other.id)))
+        os.symlink(secret, output_dir(other.id))
+        assert await sync_run_output(db, tenant_id=tenant, run_id=other.id) == []
+
+
+async def test_no_more_is_read_than_a_pass_may_read(
+    app_session: AppSessionFactory,
+    minio_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("oc8.runtime.workspace.MAX_ATTACHMENT_BYTES", 100)
+    monkeypatch.setattr(get_settings(), "run_output_pass_max_bytes", 250)
+    monkeypatch.setattr(get_settings(), "run_output_max_files", 3)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        for sizes, kept in (([101, 5], [5]), ([90] * 3, [90] * 2), ([1] * 5, [1] * 3)):
+            run = await _dept_agent_run(db, tenant)
+            for number, size in enumerate(sizes):
+                _write_output_file(run.id, f"{number}.txt", b"x" * size)
+            caplog.clear()
+            synced = await sync_run_output(db, tenant_id=tenant, run_id=run.id)
+            assert [f.size_bytes for f in synced] == kept
+            assert "too large or too many" in caplog.text
