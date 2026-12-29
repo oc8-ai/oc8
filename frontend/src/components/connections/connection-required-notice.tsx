@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ConnectionRequiredInfo } from "@/lib/connections";
 import { useMayManageDataRights } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
-import { providerName, SCHEDULE_CHANGED } from "./texts";
+import { blockedText, providerName, SCHEDULE_CHANGED } from "./texts";
 
 /** A tool call needed an account that is not there: say which, and link to
  *  where it gets fixed. Shown in the run detail and the Copilot's run
@@ -102,10 +102,7 @@ export function ConnectionRequiredNotice({
       }
       break;
     case "blocked":
-      text = t(
-        `Your administrators do not allow personal logins to ${value.label} here.`,
-        `Persönliche Zugänge zu ${value.label} sind hier von der Administration gesperrt.`,
-      );
+      text = blockedText(value.label, t);
       target = null;
       break;
     case "not_configured":
