@@ -13,7 +13,7 @@ account and rights, which no colleague may direct by answering a question."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.data_rights.results import hidden_among, seen_of_a_record
+from oc8.data_rights.results import blocked_among_own, hidden_among, seen_of_a_record
 from oc8.data_rights.touched import AREAS_KEY, READ_BY_KEY, entries_of, runs_behind
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
@@ -177,6 +177,32 @@ async def hidden_messages(
         own = set(await db.scalars(of_member))
         hidden |= {message.id for message in unknown if message.session_id not in own}
     return frozenset(hidden)
+
+
+async def hidden_by_a_block(
+    db: AsyncSession,
+    messages: Iterable[m.ChatMessage],
+    hidden: Collection[uuid.UUID],
+    *,
+    member_id: uuid.UUID | None,
+) -> frozenset[uuid.UUID]:
+    """Those of the `hidden_messages` that only a blocked system hides, for the chat's member:
+    nobody else is told why, as it says what the answer was made from."""
+    withheld = [message for message in messages if message.id in hidden]
+    if not withheld or member_id is None:
+        return frozenset()
+    own = set(
+        await db.scalars(
+            select(m.ChatSession.id).where(
+                m.ChatSession.id.in_({message.session_id for message in withheld}),
+                m.ChatSession.member_id == member_id,
+            )
+        )
+    )
+    ids = [message.id for message in withheld if message.session_id in own]
+    behind = await runs_behind(db, one_of(m.ChatMessage.id, ids)) if ids else {}
+    blocked = await blocked_among_own(db, behind.values(), member_id=member_id)
+    return frozenset(message_id for message_id, run_id in behind.items() if run_id in blocked)
 
 
 async def turn_writer(

@@ -70,6 +70,9 @@ export interface ChatMessageDTO {
   // The reader may not see what this answer was made from: its content,
   // parts, components and suggestions are left out.
   contentHidden?: boolean;
+  // Why, in the reader's own chat: an administrator blocked the system it
+  // came from. Absent or null for any other reason.
+  hiddenBecause?: "blocked" | null;
   // Typed parts an edition tool returned (spec §6.2), e.g.
   // {type: "sources", items: ChatSourceDTO[]} -- stored and delivered unchanged.
   parts?: Record<string, unknown>[];

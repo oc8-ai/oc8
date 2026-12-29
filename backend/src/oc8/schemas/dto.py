@@ -2325,6 +2325,9 @@ class ChatMessageDTO(CamelModel):
     #: The reader may not see what the answer was made from (`chat.told`): its
     #: content, parts, components and suggestions are left out.
     content_hidden: bool = False
+    #: Why, in the reader's own chat: `"blocked"`, from a system an administrator blocked.
+    #: None: nothing is hidden, or there is another reason, which is not told.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class ReportDTO(CamelModel):
