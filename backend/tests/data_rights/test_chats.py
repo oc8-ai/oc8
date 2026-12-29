@@ -17,7 +17,13 @@ from oc8.agent.control_tools import READ_RUN_FILE
 from oc8.chat.port import get_messages
 from oc8.chat.service import regenerate_reply, send_message
 from oc8.chat.turn_context import flattened_task_text
-from oc8.data_rights.touched import PRIVATE_WORDS, hand_up, inherit_from_files, of_systems
+from oc8.data_rights.touched import (
+    CONFIDENTIAL_KNOWLEDGE,
+    PRIVATE_WORDS,
+    hand_up,
+    inherit_from_files,
+    of_systems,
+)
 from oc8.runtime.repository import RunRepository
 from tests.chat.test_checkpoint import _FakeComplete
 from tests.connections.helpers import api, headers
@@ -529,7 +535,10 @@ async def test_a_turn_that_quotes_a_chat_with_oscar_stays_her_own(
         run = await db.get_one(m.AgentRun, run_id)
         pinned = [e["kind"] for e in run.context["context_manifest"]]
     assert pinned == [kind]
-    assert await office.areas(run_id) == [f"oc8/oscar:member:{office.anna}", PRIVATE_WORDS]
+    # His run here is one from before the marks: what it wrote down may hold more.
+    older = [CONFIDENTIAL_KNOWLEDGE] if kind == "responsibility" else []
+    held = [*older, f"oc8/oscar:member:{office.anna}", PRIVATE_WORDS]
+    assert await office.areas(run_id) == held
     for who, sees in {"anna": True, "ben": False, "cleo": False}.items():
         r = await office.get(f"/runs/{run_id}", f"{who}@acme.test")
         assert r.json()["contentHidden"] is not sees, who
