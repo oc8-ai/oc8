@@ -90,7 +90,7 @@ async def _plan(
                 "responsibility_id": str(of),
                 "kind": "once",
                 "timezone": "UTC",
-                "run_at": (dt.datetime.now(dt.UTC) + dt.timedelta(hours=2)).isoformat(),
+                "run_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=1)).isoformat(),
                 "prompt": "look again",
             },
         ),

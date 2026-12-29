@@ -162,19 +162,27 @@ async def test_the_second_successful_action_suggests_an_agent_once(
         run = await chat_run(db, office)
         tool = "search_records"
         assert (
-            await note_direct_action(db, run=run, tool_key="things", tool=tool, succeeded=False)
+            await note_direct_action(
+                db, run=run, tool_key="things", tool=tool, succeeded=False, own=False
+            )
             is False
         )
         assert (
-            await note_direct_action(db, run=run, tool_key="things", tool=tool, succeeded=True)
+            await note_direct_action(
+                db, run=run, tool_key="things", tool=tool, succeeded=True, own=False
+            )
             is False
         )
         assert (
-            await note_direct_action(db, run=run, tool_key="things", tool=tool, succeeded=True)
+            await note_direct_action(
+                db, run=run, tool_key="things", tool=tool, succeeded=True, own=False
+            )
             is True
         )
         assert (
-            await note_direct_action(db, run=run, tool_key="things", tool=tool, succeeded=True)
+            await note_direct_action(
+                db, run=run, tool_key="things", tool=tool, succeeded=True, own=False
+            )
             is False
         )
         await db.refresh(row)
