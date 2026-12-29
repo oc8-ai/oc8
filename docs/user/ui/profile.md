@@ -10,6 +10,7 @@ approvals and similar events.
 ## What it is for
 
 - Enable push / notification channels so My work items do not sit unseen
+- Link your own messenger and, with several, choose the one your notices and approvals go to
 - Manage personal prefs without changing tenant settings
 
 ## Where you are in the flow

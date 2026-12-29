@@ -29,6 +29,7 @@
 
 [plugin]
 name = "whatsapp_approvals"
+label = "WhatsApp"
 version = "1.4.0"
 type = "approval_channel"
 trust = "first_party"

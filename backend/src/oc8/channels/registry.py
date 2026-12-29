@@ -107,6 +107,19 @@ async def channels_for_tenant(
     return built
 
 
+def label_of(channel: str) -> str:
+    """What the capa that offers the channel calls it (`label` in its manifest), else its id."""
+    from oc8.capas.contributions import contributors_of_channel
+    from oc8.capas.discovery import find_plugin
+
+    for name in contributors_of_channel(channel):
+        found = find_plugin(name)
+        label = (found.manifest or {}).get("label") if found is not None else None
+        if isinstance(label, str) and label:
+            return label
+    return channel
+
+
 def _password_field_refs(manifest: dict[str, Any]) -> dict[str, str]:
     """Setup field key -> the `secret_ref` it is stored under, for every
     `kind = "password"` field of the manifest's setup that names one."""

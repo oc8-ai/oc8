@@ -107,6 +107,57 @@ async def test_profile_patch_refuses_name_and_avatar(app_session: AppSessionFact
         assert after.json()["avatar"] == {"shape": "round", "color": "indigo"}
 
 
+async def _link(
+    app_session: AppSessionFactory, tenant: uuid.UUID, member_id: uuid.UUID, channel: str
+) -> None:
+    async with app_session(tenant) as db:
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=tenant,
+                channel=channel,
+                user_id=uuid.uuid4(),
+                member_id=member_id,
+                external_id=f"{channel}-{member_id}",
+            )
+        )
+
+
+async def test_a_member_chooses_among_their_own_channels(app_session: AppSessionFactory) -> None:
+    """A colleague's channel is refused with the words an invented one gets."""
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+
+        async def patch(body: dict[str, object], who: str = "op") -> tuple[int, dict[str, object]]:
+            r = await c.patch("/api/v1/copilot/profile", json=body, headers=_headers(tenant, who))
+            return r.status_code, r.json()
+
+        for who in ("op", "op2"):
+            r = await c.get("/api/v1/copilot/profile", headers=_headers(tenant, who))
+            assert (r.json()["channel"], r.json()["timezone"]) == (None, None)
+        mine = await _member_id(app_session, tenant, "op")
+        await _link(app_session, tenant, mine, "zz_unknown")
+        await _link(app_session, tenant, await _member_id(app_session, tenant, "op2"), "zz_other")
+
+        status, profile = await patch({"channel": "zz_unknown"})
+        assert (status, profile["channel"]) == (200, "zz_unknown")
+        refused = [await patch({"channel": name}) for name in ("zz_other", "zz_nobodys", "a\0")]
+        assert refused == [(422, {"detail": "you have no messenger linked there"})] * 3
+
+        # What is not sent stays as it is, null takes it back.
+        status, profile = await patch({"timezone": "Europe/Lisbon"})
+        assert (profile["channel"], profile["timezone"]) == ("zz_unknown", "Europe/Lisbon")
+        for zone in ("Mars/Olympus", "", "../etc/passwd", "Europe", "x" * 500):
+            assert (await patch({"timezone": zone}))[0] == 422, zone
+        status, profile = await patch({"channel": None})
+        assert (status, profile["channel"], profile["timezone"]) == (200, None, "Europe/Lisbon")
+        status, profile = await patch({"timezone": None})
+        assert (status, profile["timezone"]) == (200, None)
+
+        r = await c.get("/api/v1/copilot/profile", headers=_headers(tenant, "op2"))
+        assert (r.json()["channel"], r.json()["timezone"]) == (None, None)
+
+
 async def test_pause_resume() -> None:
     tenant = uuid.uuid4()
     app = create_app()

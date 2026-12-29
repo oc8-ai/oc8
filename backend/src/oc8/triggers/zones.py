@@ -16,8 +16,10 @@ from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oc8.models.copilot import CopilotProfile
 from oc8.models.core import Organization
 
 
@@ -56,3 +58,19 @@ async def organisation_timezone(db: AsyncSession, tenant_id: uuid.UUID) -> str:
         return valid_timezone(org.timezone if org is not None else "UTC")
     except UnknownTimezone:
         return "UTC"
+
+
+async def zone_for_member(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> dt.tzinfo:
+    """The zone the member's browser last named, else the organisation's. Never raises for
+    what is stored: another server may have known it."""
+    name = await db.scalar(
+        select(CopilotProfile.timezone).where(
+            CopilotProfile.tenant_id == tenant_id, CopilotProfile.member_id == member_id
+        )
+    )
+    try:
+        return ZoneInfo(valid_timezone(name or ""))
+    except UnknownTimezone:
+        return ZoneInfo(await organisation_timezone(db, tenant_id))

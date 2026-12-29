@@ -24,8 +24,9 @@ import hmac
 import logging
 import secrets
 import uuid
+from collections.abc import Callable, Collection
 
-from sqlalchemy import ColumnElement, and_, false, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -65,6 +66,36 @@ class BindingError(Exception):
 
 def _now() -> dt.datetime:
     return dt.datetime.now(tz=dt.UTC)
+
+
+def is_live() -> ColumnElement[bool]:
+    """Whether a row is a link: made, and not ended. Everything that asks takes it from here."""
+    return and_(
+        m.ApprovalChannelBinding.external_id.is_not(None),
+        m.ApprovalChannelBinding.revoked_at.is_(None),
+    )
+
+
+def _links_of_members(tenant_id: uuid.UUID) -> Select[tuple[m.ApprovalChannelBinding]]:
+    """The live links of the members who are still here."""
+    return (
+        select(m.ApprovalChannelBinding)
+        .join(OrgMember, OrgMember.id == m.ApprovalChannelBinding.member_id)
+        .where(
+            m.ApprovalChannelBinding.tenant_id == tenant_id,
+            is_live(),
+            OrgMember.tenant_id == tenant_id,
+            OrgMember.deleted_at.is_(None),
+        )
+    )
+
+
+#: Of several links: the one last used, and of those never used the one linked last.
+_LAST_USED_FIRST = (
+    m.ApprovalChannelBinding.last_used_at.desc().nulls_last(),
+    m.ApprovalChannelBinding.updated_at.desc(),
+    m.ApprovalChannelBinding.id,
+)
 
 
 def new_code() -> str:
@@ -172,6 +203,8 @@ async def redeem_code(
     match.external_id = external_id
     match.code = None
     match.code_expires_at = None
+    # They have just written from it.
+    match.last_used_at = _now()
     await _audit(db, match, action="channel.linked", by=member)
     await db.flush()
     return match
@@ -284,8 +317,7 @@ async def _live_for_person(
                     m.ApprovalChannelBinding.tenant_id == link.tenant_id,
                     m.ApprovalChannelBinding.channel == link.channel,
                     or_(*same),
-                    m.ApprovalChannelBinding.external_id.is_not(None),
-                    m.ApprovalChannelBinding.revoked_at.is_(None),
+                    is_live(),
                 )
             )
         )
@@ -308,7 +340,7 @@ async def resolve(
                 m.ApprovalChannelBinding.tenant_id == tenant_id,
                 m.ApprovalChannelBinding.channel == channel,
                 m.ApprovalChannelBinding.external_id == external_id,
-                m.ApprovalChannelBinding.revoked_at.is_(None),
+                is_live(),
             )
         )
     ).scalar_one_or_none()
@@ -363,7 +395,8 @@ async def recipients(
     to_answer: bool = True,
 ) -> list[m.ApprovalChannelBinding]:
     """Everyone bound to this channel who may be told about THIS department's
-    approval.
+    approval. Which one of their links a new card goes to is not decided here but by
+    `chosen_links`: a card is closed wherever it was sent.
 
     `department_id` is a required keyword rather than an optional filter, and
     that is the same forcing trick `decide_approval`'s `actor` uses: a caller
@@ -456,8 +489,7 @@ async def recipients(
             .where(
                 m.ApprovalChannelBinding.tenant_id == tenant_id,
                 m.ApprovalChannelBinding.channel == channel,
-                m.ApprovalChannelBinding.external_id.is_not(None),
-                m.ApprovalChannelBinding.revoked_at.is_(None),
+                is_live(),
                 m.ApprovalChannelBinding.member_id.is_(None),
             )
         )
@@ -478,16 +510,8 @@ async def recipients(
     return list(
         (
             await db.execute(
-                select(m.ApprovalChannelBinding)
-                .join(OrgMember, OrgMember.id == m.ApprovalChannelBinding.member_id)
-                .where(
-                    m.ApprovalChannelBinding.tenant_id == tenant_id,
-                    m.ApprovalChannelBinding.channel == channel,
-                    m.ApprovalChannelBinding.external_id.is_not(None),
-                    m.ApprovalChannelBinding.revoked_at.is_(None),
-                    OrgMember.tenant_id == tenant_id,
-                    OrgMember.deleted_at.is_(None),
-                    covers,
+                _links_of_members(tenant_id).where(
+                    m.ApprovalChannelBinding.channel == channel, covers
                 )
             )
         )
@@ -518,25 +542,129 @@ async def revoke(
     return row
 
 
+async def end_own(
+    db: AsyncSession, *, member: m.OrgMember, binding_id: uuid.UUID, principal: Principal
+) -> bool:
+    """End a link of the member's own. False for whatever else the id may be -- a
+    colleague's, one that has ended, an unused code, nothing at all: which, nobody is told."""
+    row = await db.scalar(
+        select(m.ApprovalChannelBinding)
+        .where(
+            m.ApprovalChannelBinding.id == binding_id,
+            m.ApprovalChannelBinding.tenant_id == member.tenant_id,
+            m.ApprovalChannelBinding.member_id == member.id,
+            is_live(),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        return False
+    await _end(db, row, by=member, reason="its member removed the link", principal=principal)
+    await db.flush()
+    return True
+
+
+async def own_links(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> list[m.ApprovalChannelBinding]:
+    """The member's live links, the last used first."""
+    rows = await db.scalars(
+        _links_of_members(tenant_id)
+        .where(m.ApprovalChannelBinding.member_id == member_id)
+        .order_by(*_LAST_USED_FIRST)
+    )
+    return list(rows)
+
+
+async def chosen_links(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    member_ids: Collection[uuid.UUID],
+    reaches: Callable[[m.ApprovalChannelBinding], bool] | None = None,
+) -> dict[uuid.UUID, m.ApprovalChannelBinding]:
+    """`channel_for`, for several members in one statement. `reaches`: whether anything can
+    be sent to a link at all (`dispatch.reaches`); one that nothing can be sent to is passed
+    over like one that has ended."""
+    rows = await db.scalars(
+        _links_of_members(tenant_id)
+        .outerjoin(
+            m.CopilotProfile,
+            and_(
+                m.CopilotProfile.tenant_id == tenant_id,
+                m.CopilotProfile.member_id == m.ApprovalChannelBinding.member_id,
+                m.CopilotProfile.channel == m.ApprovalChannelBinding.channel,
+            ),
+        )
+        .where(m.ApprovalChannelBinding.member_id.in_(member_ids))
+        .order_by(m.CopilotProfile.id.is_(None), *_LAST_USED_FIRST)
+    )
+    chosen: dict[uuid.UUID, m.ApprovalChannelBinding] = {}
+    for row in rows:
+        assert row.member_id is not None
+        if row.member_id not in chosen and (reaches is None or reaches(row)):
+            chosen[row.member_id] = row
+    return chosen
+
+
+async def channel_for(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    reaches: Callable[[m.ApprovalChannelBinding], bool] | None = None,
+) -> m.ApprovalChannelBinding | None:
+    """The one link a member's notices and approvals go to: on the messenger they chose, if
+    they have a live link there, else the one last used. A reply does not ask this: it goes
+    where the message came from (`account_of`)."""
+    links = await chosen_links(db, tenant_id=tenant_id, member_ids=[member_id], reaches=reaches)
+    return links.get(member_id)
+
+
+async def note_use(
+    db: AsyncSession, *, tenant_id: uuid.UUID, channel: str, external_id: str, at: dt.datetime
+) -> None:
+    """That a message or tap from this account was accepted at `at`. Waits for nobody: while
+    somebody else holds the row, nothing is noted. An account linked anew since then keeps
+    its own time."""
+    free = (
+        select(m.ApprovalChannelBinding.id)
+        .where(
+            m.ApprovalChannelBinding.tenant_id == tenant_id,
+            m.ApprovalChannelBinding.channel == channel,
+            m.ApprovalChannelBinding.external_id == external_id,
+            is_live(),
+            or_(
+                m.ApprovalChannelBinding.last_used_at.is_(None),
+                m.ApprovalChannelBinding.last_used_at < at,
+            ),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    await db.execute(
+        update(m.ApprovalChannelBinding)
+        .where(m.ApprovalChannelBinding.id.in_(free))
+        # `updated_at` goes on saying when it was linked.
+        .values(last_used_at=at, updated_at=m.ApprovalChannelBinding.updated_at)
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def account_of(
     db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
 ) -> str | None:
     """The account a member has linked on a channel now, None if they have none
     or are no longer here. What is for a member goes there, asked for when it is
     sent: an account stored earlier may be somebody else's by then."""
-    return await db.scalar(
-        select(m.ApprovalChannelBinding.external_id)
-        .join(OrgMember, OrgMember.id == m.ApprovalChannelBinding.member_id)
+    link = await db.scalar(
+        _links_of_members(tenant_id)
         .where(
-            m.ApprovalChannelBinding.tenant_id == tenant_id,
             m.ApprovalChannelBinding.channel == channel,
             m.ApprovalChannelBinding.member_id == member_id,
-            m.ApprovalChannelBinding.revoked_at.is_(None),
-            m.ApprovalChannelBinding.external_id.is_not(None),
-            OrgMember.tenant_id == tenant_id,
-            OrgMember.deleted_at.is_(None),
         )
         # One made before two codes at once were ordered may stand beside another.
-        .order_by(m.ApprovalChannelBinding.updated_at.desc())
+        .order_by(*_LAST_USED_FIRST)
         .limit(1)
     )
+    return link.external_id if link is not None else None

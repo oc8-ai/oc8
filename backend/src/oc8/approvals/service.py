@@ -750,11 +750,11 @@ async def _announce(db: AsyncSession, approval: m.ApprovalRequest) -> None:
         if not channels:
             return
         handles = await announce(db, approval, channels=channels)
-        if handles:
-            # Kept on the approval so `close_out` can withdraw the exact messages
-            # it sent, rather than guessing which chat holds which.
-            approval.payload = {**(approval.payload or {}), "channel_handles": handles}
-            await db.flush()
+        # Kept on the approval so `close_out` can withdraw the exact messages it
+        # sent, rather than guessing which chat holds which. Kept when nobody was
+        # told, too: without a record it tells everybody who may have been.
+        approval.payload = {**(approval.payload or {}), "channel_handles": handles}
+        await db.flush()
     except Exception:
         logger.warning("could not announce approval %s on any channel", approval.id, exc_info=True)
 

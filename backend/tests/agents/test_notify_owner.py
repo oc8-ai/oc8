@@ -819,16 +819,19 @@ async def _deliver_to_messengers(
     async def _channels_for_tenant(db: Any, *, tenant_id: uuid.UUID) -> dict[str, Any]:
         return {"cleared": cleared, "public": public}
 
-    async def _binding(
-        db: Any, *, tenant_id: uuid.UUID, member_id: uuid.UUID, channel: str
-    ) -> str | None:
-        return bindings.get(member_id)
+    async def _links(db: Any, *, member_ids: list[uuid.UUID], **_kw: Any) -> dict[Any, Any]:
+        """The member's one link is on the cleared channel, a colleague's on the public one."""
+        [account] = [bindings[mid] for mid in member_ids if mid in bindings]
+        return {
+            name: m.ApprovalChannelBinding(channel=name, external_id=account)
+            for name in ("cleared", "public")
+        }
 
     async def _push(*a: Any, payload: dict[str, Any], **kw: Any) -> None:
         pushed.append(payload)
 
     monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", _channels_for_tenant)
-    monkeypatch.setattr("oc8.channels.binding.account_of", _binding)
+    monkeypatch.setattr("oc8.channels.binding.chosen_links", _links)
     monkeypatch.setattr(delivery, "send_push_to_members", _push)
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:

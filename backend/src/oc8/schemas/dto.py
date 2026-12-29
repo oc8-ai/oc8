@@ -3040,6 +3040,10 @@ class CopilotProfileDTO(CamelModel):
     status: str
     active_count: int
     agent_id: str
+    #: The messenger chosen for notices and approvals; None: the last used.
+    channel: str | None = None
+    #: The member's own time zone; None: the organisation's.
+    timezone: str | None = None
 
 
 class CopilotOrganisationSkillDTO(CamelModel):
