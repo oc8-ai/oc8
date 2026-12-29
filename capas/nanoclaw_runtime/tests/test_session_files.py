@@ -782,3 +782,42 @@ def test_a_turn_that_is_too_long_is_no_answer(session: str) -> None:
     assert _unsent_answer(session) is None
     _transcript(session, _turn("x" * 2_000_000), _turn("Erledigt."))
     assert _unsent_answer(session) == "[von oc8 nachgereicht] Erledigt."
+
+
+def test_a_long_result_after_the_report_does_not_cost_it(session: str) -> None:
+    from runtime.runtime import _unsent_answer
+
+    said = '{"type": "assistant"} ' + "x" * 1_500_000  # quoted, as a line of it may be
+    result = json.dumps(
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": said}]}}
+    )
+    _transcript(session, _turn("Erledigt."), result, _turn(""))
+    assert _unsent_answer(session) == "[von oc8 nachgereicht] Erledigt."
+
+
+async def test_the_look_for_the_databases_is_not_on_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It waits for whoever is at the file."""
+    from runtime import session as folder
+
+    agent, run = uuid.uuid4(), uuid.uuid4()
+    ours = _session(Path(folder.session_dir(str(tmp_path), agent, run)))
+    threads: list[int] = []
+    real = folder.exists
+
+    def looks(session: str, name: str) -> bool:
+        threads.append(threading.get_ident())
+        return real(session, name)
+
+    monkeypatch.setattr(folder, "exists", looks)
+    got = await folder.provision_session(
+        str(tmp_path),
+        tenant_id=uuid.uuid4(),
+        agent_id=agent,
+        run_id=run,
+        image="x",
+        driver=_NoDriver(),
+    )
+    assert got == ours
+    assert len(threads) == 2 and threading.get_ident() not in threads

@@ -375,10 +375,10 @@ def _unsent_answer(session: str) -> str | None:
         while end > 0:
             start = transcript.rfind(b"\n", 0, end) + 1
             line, end = transcript[start:end], start - 1
-            if len(line) > _MAX_TURN_BYTES:
-                return None
             if b'"assistant"' not in line:
                 continue
+            if len(line) > _MAX_TURN_BYTES:
+                return None
             try:
                 entry = json.loads(line)
             except (ValueError, RecursionError):

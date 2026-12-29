@@ -41,6 +41,7 @@ silently.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -701,7 +702,10 @@ async def provision_session(
         finally:
             os.close(fd)
 
-    if exists(session, "inbound.db") and exists(session, "outbound.db"):
+    # In a thread: it waits for whoever is at the file.
+    if await asyncio.to_thread(exists, session, "inbound.db") and await asyncio.to_thread(
+        exists, session, "outbound.db"
+    ):
         # A resume leg: the session already exists and CARRIES the conversation
         # (nanoclaw keeps its SDK session id in session_state). Re-running the
         # provisioner over it would waste a container at best and clobber the

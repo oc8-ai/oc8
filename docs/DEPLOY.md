@@ -1180,6 +1180,9 @@ connections themselves.
     folders now fails instead of starting.
   - If a worker is stopped at the very moment it writes to a session, that run may fail when
     it is resumed ("a write to inbound.db was cut off"). Start it again.
+  - A session's database may have 16 MB and one message in it 4 MB; a run beyond that ends as
+    failed. An answer the agent wrote but never sent is only looked for in the last 8 MB of
+    its transcript, and handed in up to 1 MB.
 - **Upgrading to 0.91.1:** what Oscar sends to a messenger goes only to the account its
   member has linked at that moment, and says no more than the channel is cleared for.
   **One migration** (0202: two empty columns, no rows are changed), no new environment
