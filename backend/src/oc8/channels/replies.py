@@ -18,9 +18,12 @@ from oc8.config import get_settings
 from oc8.data_rights.touched import (
     CONFIDENTIAL_KNOWLEDGE,
     RESTRICTED_KNOWLEDGE,
+    flow_agent_runs,
+    flow_mark,
     of_systems,
     run_entries,
 )
+from oc8.db.lists import one_of
 from oc8.db.savepoints import contained
 from oc8.ids import uuid_or_none
 
@@ -46,6 +49,31 @@ async def classification_of(db: AsyncSession, run: m.AgentRun) -> str:
     except Exception:
         logger.warning("run %s: could not tell what it read", run.id, exc_info=True)
         return _NEVER_LEAVES
+    return _class_of(entries)
+
+
+async def classification_of_flow(db: AsyncSession, flow_run: m.FlowRun) -> str:
+    """The same of what a flow run says: by the event that started it and the runs of its
+    stages, which it hands from one to the next."""
+    try:
+        async with contained(db):
+            entries = (await flow_mark(db, flow_run)).entries
+            runs = await flow_agent_runs(db, flow_run)
+            told_restricted = await db.scalar(
+                select(m.AgentRun.id)
+                .where(
+                    one_of(m.AgentRun.id, {run_id for run_id in runs if run_id is not None}),
+                    m.AgentRun.context["contains_restricted"].astext == "true",
+                )
+                .limit(1)
+            )
+    except Exception:
+        logger.warning("flow run %s: could not tell what it read", flow_run.id, exc_info=True)
+        return _NEVER_LEAVES
+    return _class_of(entries) if told_restricted is None else _NEVER_LEAVES
+
+
+def _class_of(entries: frozenset[str]) -> str:
     if RESTRICTED_KNOWLEDGE in entries:
         return _NEVER_LEAVES
     if CONFIDENTIAL_KNOWLEDGE in entries or of_systems(entries):
