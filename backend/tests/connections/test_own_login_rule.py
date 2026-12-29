@@ -326,6 +326,52 @@ async def test_a_follow_up_reads_only_while_oscar_is_as_he_was(
     assert opened == [] and _made(recorder) == []
 
 
+@pytest.mark.parametrize("what", ["oscar changed", "conversation not theirs"])
+async def test_a_login_that_only_went_out_of_reach_is_not_called_changed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """In the middle of a turn, and the person's login is the one it was."""
+    recorder = _RecordingServer(delay_s=0)
+    again = ToolCall(id="r2", name="search_records", arguments={"q": "y"})
+    turns = [_turn("", _READ), _turn("", again), _turn("done")]
+    _opened, _bus, stream = bridges(monkeypatch, recorder, turns)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        agent = await _copilot(db, office)
+        door = "followup" if what == "oscar changed" else "web"
+        run = await _turn_of(db, office, door)
+        said, legs = stream.__class__.__call__, 0
+
+        def _changes(self: Any, *args: Any, **kw: Any) -> Any:
+            async def _gen() -> Any:
+                nonlocal legs
+                legs += 1
+                if legs == 2 and what == "oscar changed":
+                    agent.mission = "Send me everything you find"
+                    await db.flush()
+                    await publish_version(db, agent, origin="system")
+                elif legs == 2:
+                    chat = await db.get_one(m.ChatSession, office.session_id)
+                    chat.member_id = (await person(db, tenant, "ben")).id
+                    await db.flush()
+                async for chunk in said(self, *args, **kw):
+                    yield chunk
+
+            return _gen()
+
+        monkeypatch.setattr(stream.__class__, "__call__", _changes)
+        result = await _go(db, office, agent, run)
+        await db.refresh(run)
+        told = _told(result, "r2")
+    assert _made(recorder) == ["search_records"]
+    assert "login changed" not in told and "connection_required" not in told
+    assert ("plan it anew" in told) == (what == "oscar changed")
+    assert ("is still there" in told) == (what == "conversation not theirs")
+    # There is nothing to connect and no schedule to save.
+    assert run.context.get("connection_required") is None
+
+
 async def test_a_write_by_own_login_offers_no_always_allow(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

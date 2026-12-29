@@ -15,7 +15,7 @@ import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -177,17 +177,21 @@ class ConnectionRequired(Exception):
         return out
 
 
-class LoginChanged(PermissionError):
-    """The person's own login is there, but it is not the one their turn began on: that turn
-    does not go on with it. No `ConnectionRequired`: there is nothing they have to connect."""
+#: Said to Oscar in a follow-up its person planned with him as he was before (`schedule_confirmed`).
+FOLLOWUP_UNCONFIRMED: Final = (
+    "The person has not confirmed you as you are now for this follow-up, so it may "
+    "not use their own logins. If you need one for it, say that they have to plan it "
+    "anew in a message of their own."
+)
 
-    def __init__(self, integration: Integration) -> None:
+
+class LoginStands(PermissionError):
+    """The person's own login is there, but the turn that began on theirs does not go on with
+    it. No `ConnectionRequired`: there is nothing they have to connect."""
+
+    def __init__(self, integration: Integration, text: str) -> None:
         self.integration = integration
-        super().__init__(
-            f"the person's own {integration.label} login changed while this turn was running. "
-            "The new one works from their next message on. Tell them so, and do not ask them to "
-            "connect it."
-        )
+        super().__init__(text)
 
 
 @dataclass(frozen=True)
@@ -326,10 +330,18 @@ async def own_access(
 
 
 async def own_login_gone(
-    db: AsyncSession, *, member_id: uuid.UUID, conn: m.McpConnection
-) -> ConnectionRequired | LoginChanged | None:
+    db: AsyncSession,
+    *,
+    member_id: uuid.UUID,
+    conn: m.McpConnection,
+    unreached_by: m.AgentRun | None = None,
+    followup: bool = False,
+) -> ConnectionRequired | LoginStands | None:
     """Why the person's own login a turn began on can be used through `conn` no more: what they
-    are told of a call that was to run on it. None: not of a system one can connect."""
+    are told of a call that was to run on it. None: not of a system one can connect.
+
+    The caller found another login than the turn's, or that `unreached_by` (a `followup`?)
+    does not reach the system on their own login: that says nothing about the login itself."""
     integration = integration_for_connection(conn)
     if integration is None:
         return None
@@ -341,7 +353,20 @@ async def own_login_gone(
         await _user(db, integration, ActingPerson(member_id))
     except ConnectionRequired as exc:
         return exc
-    return LoginChanged(integration)
+    label = integration.label
+    if unreached_by is None:
+        return LoginStands(
+            integration,
+            f"the person's own {label} login changed while this turn was running. The new one "
+            "works from their next message on. Tell them so, and do not ask them to connect it.",
+        )
+    if followup and not await schedule_confirmed(db, unreached_by):
+        return LoginStands(integration, FOLLOWUP_UNCONFIRMED)
+    return LoginStands(
+        integration,
+        f"the person's own {label} login is still there, but {label} can no longer be reached "
+        "with it from here. Tell them so, and do not ask them to connect it.",
+    )
 
 
 async def blocked_login(

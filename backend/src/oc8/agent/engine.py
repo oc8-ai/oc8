@@ -209,7 +209,7 @@ from oc8.coding.tools import CODING_FRAME_KEY, CODING_TOOL_RIGHTS, Toolset
 from oc8.config import get_settings
 from oc8.connections.access import (
     ConnectionRequired,
-    LoginChanged,
+    LoginStands,
     blocked_login,
     own_login_gone,
 )
@@ -1075,7 +1075,7 @@ async def run_agent(
         async def _told_why(why: Exception) -> str:
             """What the person's own login refuses a call with. The run asks them to connect it
             only if that is what is missing, and not any more once they have."""
-            if run_row is not None and isinstance(why, LoginChanged):
+            if run_row is not None and isinstance(why, LoginStands):
                 await clear_connection_required(db, run_row, why.integration.name, None, own=True)
             elif run_row is not None and isinstance(why, ConnectionRequired):
                 if not is_rehearsal(run_row):
@@ -1312,7 +1312,13 @@ async def run_agent(
                     if held_on is not None and held_on.name not in view.own:
                         gone = held_on
             why = (
-                await own_login_gone(db, member_id=direct_run.member_id, conn=gone)
+                await own_login_gone(
+                    db,
+                    member_id=direct_run.member_id,
+                    conn=gone,
+                    unreached_by=run_row,
+                    followup=direct_run.door == "followup",
+                )
                 if gone is not None
                 else None
             )
@@ -2089,7 +2095,7 @@ async def run_agent(
                         )
                         text = (
                             await _told_why(why)
-                            if isinstance(why, LoginChanged)
+                            if isinstance(why, LoginStands)
                             else no_access_text()
                         )
                         return DataCheck(refusal=text, unjudged=True)

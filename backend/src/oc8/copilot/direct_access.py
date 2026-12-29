@@ -27,6 +27,7 @@ from oc8.audit.chain import lock_tenant_audit
 from oc8.authz.pdp import ToolPolicy
 from oc8.chat.main import MAIN_DECLINE_TTL, MAIN_GRANT_TTL
 from oc8.connections.access import (
+    FOLLOWUP_UNCONFIRMED,
     ConnectionRequired,
     ToolAccess,
     account_of,
@@ -457,11 +458,7 @@ async def direct_access_block(
     if direct.door == "followup" and not await lends_own_logins(db, run):
         if not await own_login_keys(db, member_id=direct.member_id):
             return None
-        return (
-            "The person has not confirmed you as you are now for this follow-up, so it may "
-            "not use their own logins. If you need one for it, say that they have to plan it "
-            "anew in a message of their own."
-        )
+        return FOLLOWUP_UNCONFIRMED
     view = await load_direct_access(db, run=run, agent=agent)
     own = [
         key
