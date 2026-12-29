@@ -29,6 +29,7 @@ from oc8.connections.blocked import (
     BLOCKED_SYSTEMS_SETTING,
     blockable_systems,
     blocked_systems,
+    change_blocked_systems,
     set_blocked_systems,
     unknown_systems,
 )
@@ -427,22 +428,7 @@ async def block_system(
     before = await blocked_systems(db, principal.tenant_id)
     after = before | {key} if body.blocked else before - {key}
     if after != before:
-        await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=after)
-        await append_event(
-            db,
-            tenant_id=principal.tenant_id,
-            actor_type="operator",
-            actor_id=None,
-            category="admin",
-            action="organization.settings.updated",
-            resource={
-                "organization_id": str(organization.id),
-                "by": principal.subject,
-                "before": {BLOCKED_SYSTEMS_SETTING: sorted(before)},
-                "after": {BLOCKED_SYSTEMS_SETTING: sorted(after)},
-            },
-            principal=principal,
-        )
+        await change_blocked_systems(db, principal=principal, before=before, after=after)
     systems = await _systems(db, principal.tenant_id)
     await db.commit()
     return systems

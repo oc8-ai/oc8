@@ -3,6 +3,7 @@ person's login or Oscar could reach it. Agents on a login of the organisation go
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import uuid
 from collections.abc import Iterator
@@ -22,7 +23,7 @@ from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.chat.service import _automatic_mode
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired, resolve_tool_access
-from oc8.connections.blocked import BLOCKED_SYSTEMS_SETTING, blocked_systems
+from oc8.connections.blocked import BLOCKED_SYSTEMS_SETTING, blocked_systems, is_blocked
 from oc8.connections.direct_access import direct_connections, load_direct_access
 from oc8.connections.usable import own_login_keys
 from oc8.copilot.direct_access import direct_access_block, execute_direct_access_tool
@@ -509,3 +510,148 @@ async def test_a_renamed_connection_is_blocked_by_its_system(
             await resolve_tool_access(db, **asked)
         await block(db, tenant)
         assert (await resolve_tool_access(db, **asked)).kind == "legacy"
+
+
+async def _by_hand(c: AsyncClient, headers: dict[str, str], name: str) -> str:
+    body = {"name": name, "transport": "http", "serverUrl": "https://a.test", "scopes": []}
+    made = await c.post("/api/v1/mcp/connections", json=body, headers=headers)
+    assert made.status_code == 201, made.text
+    return str(made.json()["id"])
+
+
+async def test_the_block_goes_with_a_server_that_gets_another_name(
+    app_session: AppSessionFactory,
+) -> None:
+    """Whoever may manage integrations but not the settings would else open it by a rename."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await own_office(db, tenant)
+    token = get_identity_provider().mint(tenant_id=tenant, subject="op", role="org_admin")
+    admin = {"Authorization": f"Bearer {token}"}
+    url, app = "/api/v1/settings/copilot/systems", create_app()
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+    ):
+
+        async def rename(conn: str, name: str) -> None:
+            done = await c.patch(
+                f"/api/v1/mcp/connections/{conn}", json={"name": name}, headers=admin
+            )
+            assert done.status_code == 200, done.text
+
+        async def listed() -> dict[str, bool]:
+            got = await c.get(url, headers=admin)
+            return {one["toolKey"]: one["blocked"] for one in got.json()}
+
+        async def stored() -> frozenset[str]:
+            async with app_session(tenant) as db:
+                return await blocked_systems(db, tenant)
+
+        one = await _by_hand(c, admin, "By hand")
+        await rename(one, "Still open")
+        assert await stored() == frozenset()
+        put = await c.put(url, json={"toolKey": "Still open", "blocked": True}, headers=admin)
+        assert put.status_code == 200, put.text
+        await rename(one, "Renamed")
+        assert await stored() == {"Renamed"}
+        assert await listed() == {"Renamed": True, KEY: False}
+        async with app_session(tenant) as db:
+            assert await is_blocked(db, await db.get_one(m.McpConnection, uuid.UUID(one)))
+
+        # Another system has the old name too: that one stays blocked with it.
+        await _by_hand(c, admin, "Renamed")
+        await rename(one, "Third name")
+        assert await stored() == {"Renamed", "Third name"}
+
+        # Deleted, the name stays blocked as the page says, and so is whoever takes it.
+        gone = await c.delete(f"/api/v1/mcp/connections/{one}", headers=admin)
+        assert gone.status_code == 204, gone.text
+        assert (await listed())["Third name"] is True
+        anew = await _by_hand(c, admin, "Third name")
+        async with app_session(tenant) as db:
+            assert await is_blocked(db, await db.get_one(m.McpConnection, uuid.UUID(anew)))
+    async with app_session(tenant) as db:
+        await flush_audit(db)
+        events = await db.scalars(
+            select(m.AuditEvent)
+            .where(m.AuditEvent.action == "organization.settings.updated")
+            .order_by(m.AuditEvent.seq)
+        )
+        said = [(one.resource["before"], one.resource["after"]) for one in events]
+    key = BLOCKED_SYSTEMS_SETTING
+    assert said[-2:] == [
+        ({key: ["Still open"]}, {key: ["Renamed"]}),
+        ({key: ["Renamed"]}, {key: ["Renamed", "Third name"]}),
+    ]
+
+
+async def test_a_blocked_system_goes_by_a_name_people_know(app_session: AppSessionFactory) -> None:
+    """Also with its capa switched off and no connection left; two of one name are told apart."""
+    from oc8.connections.blocked import blockable_systems
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await own_office(db, tenant)
+        await block(db, tenant, KEY)
+        await db.execute(update(m.CapaInstallation).values(status="disabled"))
+        assert [(one.tool_key, one.label) for one in await blockable_systems(db, tenant)] == [
+            (KEY, "Zz Unknown")
+        ]
+        db.add(
+            m.McpConnection(
+                tenant_id=tenant, name="Zz Unknown", server_url="https://a.test", transport="http"
+            )
+        )
+        await db.flush()
+        assert {one.tool_key: one.label for one in await blockable_systems(db, tenant)} == {
+            "Zz Unknown": "Zz Unknown",
+            KEY: f"Zz Unknown ({KEY})",
+        }
+
+
+async def test_every_connection_of_a_capa_goes_by_the_capas_name(
+    app_session: AppSessionFactory,
+) -> None:
+    """Also of one nobody can connect with a login, and of its second connection."""
+    from oc8.connections.blocked import blockable_systems
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await own_office(db, tenant)
+        manifest = copy.deepcopy(await db.scalar(select(m.CapaVersion.manifest)))
+        assert manifest is not None
+        manifest |= {"name": "zz_pair", "label": "Zz Pair"}
+        first = manifest["tool_pack"]["connections"][0]
+        first |= {"name": "zz_one", "credential_type": "", "credential_env_fields": {}}
+        manifest["tool_pack"]["connections"].append({**first, "key": "other", "name": "zz_two"})
+        capa = m.Capa(tenant_id=tenant, name="zz_pair", type="tool_pack")
+        db.add(capa)
+        await db.flush()
+        version = m.CapaVersion(
+            tenant_id=tenant,
+            capa_id=capa.id,
+            semver="1.0.0",
+            manifest=manifest,
+            artifact_hash=b"zz",
+            permissions=[],
+        )
+        db.add(version)
+        await db.flush()
+        capa.current_version_id = version.id
+        db.add_all(
+            m.McpConnection(
+                tenant_id=tenant,
+                name=name,
+                server_url="",
+                transport="stdio",
+                config={"_plugin_name": "zz_pair", "_connection_key": key},
+            )
+            for key, name in (("primary", "zz_one"), ("other", "zz_two"))
+        )
+        await db.flush()
+        assert [(one.tool_key, one.label) for one in await blockable_systems(db, tenant)] == [
+            ("zz_one", "Zz Pair (zz_one)"),
+            ("zz_two", "Zz Pair (zz_two)"),
+            (KEY, "Zz Unknown"),
+        ]

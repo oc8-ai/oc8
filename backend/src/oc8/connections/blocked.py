@@ -11,6 +11,7 @@ every use: a block bites on the next call."""
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
@@ -19,8 +20,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.auth import Principal
 from oc8.db.lists import one_of
-from oc8.tenants.settings import change_settings
+from oc8.tenants.settings import change_settings, locked_organization
 
 #: In `organization.settings`: a list of tool keys.
 BLOCKED_SYSTEMS_SETTING: Final = "blocked_systems"
@@ -91,8 +93,15 @@ async def blocked_among(
 async def _names_by_capa(
     db: AsyncSession, keys: Mapping[str, Collection[str]]
 ) -> dict[tuple[str, str], str]:
-    """By capa and connection key the tool key the capa declares: from the disk, else from
-    what the organisation installed."""
+    """By capa and connection key the tool key the capa declares."""
+    return {place: name for place, (name, _label) in (await _declared_by(db, keys)).items()}
+
+
+async def _declared_by(
+    db: AsyncSession, keys: Mapping[str, Collection[str]]
+) -> dict[tuple[str, str], tuple[str, str]]:
+    """By capa and connection key the tool key and the label the capa declares: from the
+    disk, else from what the organisation installed."""
     from oc8.capas.discovery import find_plugin
 
     manifests: dict[str, Any] = {}
@@ -108,21 +117,36 @@ async def _names_by_capa(
         )
         manifests |= dict(installed.tuples().all())
     return {
-        (capa, key): name
+        (capa, key): (name, label)
         for capa, manifest in manifests.items()
-        for key in keys[capa]
-        if (name := _declared(manifest, key)) is not None
+        for key, name, label in _connections_in(manifest)
+        if key in keys[capa]
     }
 
 
-def _declared(manifest: Any, key: str) -> str | None:
+def _connections_in(manifest: Any) -> list[tuple[str, str, str]]:
+    """Key, tool key and label of every connection the capa declares."""
     from oc8.capas.manifest import ManifestError, parse_manifest
 
     try:
-        pack = parse_manifest(manifest).tool_pack
+        parsed = parse_manifest(manifest)
     except ManifestError:
-        return None
-    return next((conn.name for conn in pack.connections if conn.key == key), None) if pack else None
+        return []
+    pack = parsed.tool_pack
+    label = parsed.label or parsed.name
+    return [(conn.key, conn.name, label) for conn in pack.connections] if pack else []
+
+
+async def _of_installed_capas(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, str]:
+    """Label by tool key of what the capas of the organisation declare, switched on or not."""
+    manifests = await db.scalars(
+        select(m.CapaVersion.manifest)
+        .join(m.Capa, m.Capa.current_version_id == m.CapaVersion.id)
+        .where(m.Capa.tenant_id == tenant_id)
+    )
+    return {
+        name: label for manifest in manifests for _key, name, label in _connections_in(manifest)
+    }
 
 
 async def unknown_systems(
@@ -171,10 +195,20 @@ async def blockable_systems(db: AsyncSession, tenant_id: uuid.UUID) -> list[Bloc
         if place[0]:
             of_capas.setdefault(place[0], set()).add(place[1])
     # A renamed connection is the system its capa says it is (`is_blocked`).
-    declared = await _names_by_capa(db, of_capas)
-    keys = {declared.get(place, name) for name, place in found} | switched_on | blocked
+    declared = await _declared_by(db, of_capas)
+    for name, label in declared.values():
+        labels.setdefault(name, label)
+    keys = {declared.get(place, (name, ""))[0] for name, place in found} | switched_on | blocked
+    if blocked - labels.keys():
+        labels = await _of_installed_capas(db, tenant_id) | labels
+    twice = Counter(labels.get(key, key) for key in keys)
+
+    def shown(key: str) -> str:
+        label = labels.get(key, key)
+        return f"{label} ({key})" if twice[label] > 1 and label != key else label
+
     return sorted(
-        (BlockableSystem(key, labels.get(key, key), key in blocked) for key in keys),
+        (BlockableSystem(key, shown(key), key in blocked) for key in keys),
         key=lambda one: (one.label.lower(), one.tool_key),
     )
 
@@ -188,6 +222,53 @@ async def set_blocked_systems(
         raise LookupError("organization not found")
 
 
+async def change_blocked_systems(
+    db: AsyncSession, *, principal: Principal, before: Collection[str], after: Collection[str]
+) -> None:
+    """`set_blocked_systems` with its audit entry. The caller holds the organisation
+    (`locked_organization`) since it read `before`."""
+    from oc8.audit import append_event
+
+    await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=after)
+    await append_event(
+        db,
+        tenant_id=principal.tenant_id,
+        actor_type="operator",
+        actor_id=None,
+        category="admin",
+        action="organization.settings.updated",
+        resource={
+            "organization_id": str(principal.tenant_id),
+            "by": principal.subject,
+            "before": {BLOCKED_SYSTEMS_SETTING: sorted(before)},
+            "after": {BLOCKED_SYSTEMS_SETTING: sorted(after)},
+        },
+        principal=principal,
+    )
+
+
+async def carry_block(
+    db: AsyncSession, conn: m.McpConnection, *, old_name: str, principal: Principal
+) -> None:
+    """After `conn` got another name: a block that named it by the old one names it by the
+    new one. The old name stays blocked as well while another system goes by it. A deleted
+    connection's name stays blocked, as rules that name it stay."""
+    # Also when it is not blocked: whoever blocks it now must find the new name.
+    await locked_organization(db, conn.tenant_id)
+    before = await blocked_systems(db, conn.tenant_id)
+    if old_name not in before:
+        return
+    row = m.McpConnection
+    others = await db.scalar(
+        select(row.id).where(row.tenant_id == conn.tenant_id, row.name == old_name).limit(1)
+    )
+    after = before if await is_blocked(db, conn) else before | {conn.name}
+    if others is None and old_name not in await _of_installed_capas(db, conn.tenant_id):
+        after = after - {old_name}
+    if after != before:
+        await change_blocked_systems(db, principal=principal, before=before, after=after)
+
+
 __all__ = [
     "BLOCKED_SYSTEMS_SETTING",
     "BlockableSystem",
@@ -195,6 +276,8 @@ __all__ = [
     "blocked_among",
     "blocked_for_member",
     "blocked_systems",
+    "carry_block",
+    "change_blocked_systems",
     "is_blocked",
     "set_blocked_systems",
     "unknown_systems",
