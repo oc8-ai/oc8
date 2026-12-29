@@ -4,7 +4,6 @@ and one of the few places a person has."""
 from __future__ import annotations
 
 import asyncio
-import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -21,6 +20,7 @@ from oc8.config import get_settings
 from oc8.db import engine as engine_module
 from oc8.db.session import NotLendable, lendable, lent
 from oc8.guardrails import setup_audit
+from oc8.world import sight as sight_module
 from oc8.world.read import search, view
 from tests.connections.helpers import api, headers
 from tests.world.chart import ENTITIES, Chart
@@ -61,6 +61,26 @@ async def _get(chart: Chart, client: AsyncClient, path: str, who: str, **params:
     return await client.get(f"/api/v1/world{path}", headers=asks, params=params)
 
 
+class _Waits(Pace):
+    """Opens its session, and answers, when it is told to."""
+
+    def __init__(self, **pace: float) -> None:
+        super().__init__(opens_s=0, **pace)  # type: ignore[arg-type]
+        self.opening, self.opens = asyncio.Event(), asyncio.Event()
+        self.asked, self.answers = asyncio.Event(), asyncio.Event()
+
+    async def open(self) -> bool:
+        self.opening.set()
+        await self.opens.wait()
+        return await super().open()
+
+    async def take(self) -> None:
+        await self.open()
+        self.asked.set()
+        await self.answers.wait()
+        await super().take()
+
+
 async def test_a_slow_system_keeps_nobody_from_the_database(
     chart: Chart, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -68,22 +88,27 @@ async def test_a_slow_system_keeps_nobody_from_the_database(
     for name in ("anna", "ben"):
         await _asker(chart, name)
     await chart.person("carl", "contacts")
-    chart.bridge.pace = Pace(opens_s=1.5, call_s=0.3)
+    # However long this takes here, the system is not given up.
+    monkeypatch.setattr(sight_module, "WITHIN_S", 60)
+    monkeypatch.setattr(sight_module, "OPENS_WITHIN_S", 60)
+    system = chart.bridge.pace = _Waits(call_s=0)
     async with api() as client, _pool_of(2, monkeypatch):
         asked = [
             asyncio.ensure_future(_get(chart, client, "/search", who, q="klein"))
             for who in ("anna", "ben") * 3
         ]
-        waited = []
-        while not all(one.done() for one in asked):
-            await asyncio.sleep(0.2)
-            began = time.monotonic()
-            assert (await _get(chart, client, "/systems", "carl")).status_code == 200
-            waited.append(time.monotonic() - began)
-        found = [one.result() for one in asked]
+        # It opens no session, and then answers nothing, for as long as Carl looks: with
+        # the two connections held his look would end in an error.
+        for reached, goes_on in ((system.opening, system.opens), (system.asked, system.answers)):
+            async with asyncio.timeout(60):
+                await reached.wait()
+            for _ in range(5):
+                assert (await _get(chart, client, "/systems", "carl")).status_code == 200
+            assert not any(one.done() for one in asked)
+            goes_on.set()
+        found = await asyncio.gather(*asked)
     assert [one.status_code for one in found] == [200] * 6
     assert [(len(one.json()["hits"]), one.json()["silent"]) for one in found] == [(1, [])] * 6
-    assert len(waited) >= 5 and max(waited) < 1
 
 
 @pytest.mark.parametrize("path", ["/search", "/things/{}", "/things/{}/queries", "/suggestions"])
