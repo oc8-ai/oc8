@@ -21,17 +21,15 @@ required = true
 help = "Obtained from @BotFather via /newbot, format 123456:ABC-DEF..."
 secret_ref = "telegram/bot_token"
 
-# Read by channels/registry.py's _resolved_config -> ChannelCapabilities.
-# Stays at "public" by default -- the same value ChannelCapabilities itself
-# defaults to when nothing is configured at all -- so leaving this untouched
-# (or re-saving this form without deliberately raising it) never carries more
-# than the channel was already cleared for. Raise it here once you actually
-# want this chat to carry more than a bare "something is waiting" pointer.
+# Read by channels/registry.py's _resolved_config -> ChannelCapabilities. Whoever
+# sets the channel up has to answer: there is no answer given beforehand, only the
+# empty first option. A channel set up before keeps what it has; without a value
+# `[plugin.config]` says "public", which shows nothing but a hint.
 [[fields]]
 key = "max_classification"
 label = "Highest allowed confidentiality"
 kind = "select"
-options = ["public", "internal", "confidential", "restricted"]
-default = "public"
-required = false
-help = "How sensitive may the messages this channel actually displays be (approval details, Oscar's replies)? With \"public\", only a heads-up that something is waiting arrives -- the content itself stays in oc8."
+options = ["", "public", "internal", "confidential", "restricted"]
+option_labels = { "" = "Please choose" }
+required = true
+help = "How sensitive may the messages be that this channel shows (approvals, Oscar's replies)? With \"public\" only a hint arrives that something is waiting: the content stays in oc8, and nothing can be approved there. Approvals of a department need \"internal\", those of your own assistant \"confidential\"."

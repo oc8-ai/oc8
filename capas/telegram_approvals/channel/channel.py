@@ -7,7 +7,7 @@ Three things this file is careful about, all of them consequences of Telegram
 being somebody else's system:
 
 * **the callback payload is an identifier, never a claim.** A button carries
-  only `<approval-id>:<verdict>[:<option>]`, and core still resolves the sender
+  only `<approval-id>:<verdict>:<option>:<mark>`, and core still resolves the sender
   to a binding before anything is written. Telegram will happily deliver an
   update from anyone who finds the bot.
 * **the approval id is not a secret, and is not treated as one.** Knowing it
@@ -23,6 +23,7 @@ import hmac
 import logging
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -44,14 +45,20 @@ CHANNEL_ID = "telegram"
 API = "https://api.telegram.org"
 
 #: Telegram rejects a callback_data over 64 bytes, and silently -- the button
-#: simply never fires. A uuid plus a verdict is 43; that leaves 21 for an option
-#: key, which is checked rather than hoped for.
+#: simply never fires. With the id as 32 digits and a mark of 10 that leaves 12
+#: for an option key, which is checked rather than hoped for.
 _MAX_CALLBACK = 64
 
-#: Telegram's own cap. A long approval detail is truncated rather than dropped:
-#: a shortened question an approver can act on beats a message that never
-#: arrives, and the full text is one tap away in oc8.
-_MAX_TEXT = 4096
+#: The longest label a button gets. A longer one is not cut: nobody presses what
+#: they cannot read in full.
+_MAX_LABEL = 64
+
+#: What a mark may look like when it comes back (`ApprovalNotice.mark`).
+_MARK = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+#: Telegram's own cap is 4096 UTF-16 units, counted without the markup. Counted
+#: with it here, and with room for the line `withdraw` adds.
+MAX_TEXT = 4096 - 96
 
 #: The Bot API's own download limit: `getFile` refuses a bigger file.
 MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
@@ -106,36 +113,108 @@ def _to_telegram_html(text: str) -> str:
     return "\n".join(re.sub(r"^[-*]\s+", "• ", line) for line in bolded.splitlines())
 
 
+#: What Telegram makes a link, a mention, a hashtag or a command of on its own.
+_LIVE = re.compile(r"[@/#$](?=\w)|\.(?=[^\W\d])")
+
+
+def _plain(text: str) -> str:
+    """A text from outside as it reads, and nothing in it to tap on."""
+    return _escape(_LIVE.sub(lambda found: found.group(0) + "\u200d", text))
+
+
 def render(notice: ApprovalNotice) -> str:
     """The message body. Readable on a phone, in the reader's own language --
     which means the text core supplied, untranslated and unsummarised."""
-    lines = [f"<b>{_escape(notice.title)}</b>"]
+    lines = [f"<b>{_plain(notice.title)}</b>"]
     if notice.content_withheld:
         lines += [
             "",
             "The content of this request may not go through Telegram.",
             "Please open it in oc8 and decide there.",
         ]
-        return "\n".join(lines)[:_MAX_TEXT]
+        if notice.open_url:
+            lines.append(_escape(notice.open_url))
+        return "\n".join(lines)
     if notice.amount_text:
-        lines.append(f"<b>{_escape(notice.amount_text)}</b>")
+        lines.append(f"<b>{_plain(notice.amount_text)}</b>")
     if notice.detail:
-        lines += ["", _escape(notice.detail)]
+        lines += ["", _plain(notice.detail)]
+    for field in notice.fields:
+        # Telegram makes nothing of what stands in `<code>`.
+        lines += ["", f"<b>{_plain(field.label)}:</b>", f"<code>{_escape(field.value)}</code>"]
     if notice.record_url:
         # A bare URL, deliberately unlabelled: Telegram auto-links it, and a
-        # URL needs no label in any language. Placed before the
-        # expiry line so the _MAX_TEXT truncation below can never cut a link in
-        # half (a half URL is worse than none).
+        # URL needs no label in any language.
         lines += ["", _escape(notice.record_url)]
     if notice.hint:
         # For an editor only (core decides); a hint and a link, never a button:
         # the outward acknowledgement cannot be given in a chat.
-        lines += ["", _escape(notice.hint)]
+        lines += ["", _plain(notice.hint)]
         if notice.hint_url:
             lines.append(_escape(notice.hint_url))
+    if where := _where_to_decide(notice):
+        lines += ["", where]
     if notice.expires_at is not None:
         lines += ["", f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}"]
-    return "\n".join(lines)[:_MAX_TEXT]
+    return "\n".join(lines)
+
+
+def _size(notice: ApprovalNotice) -> int:
+    """UTF-16 units, which is what Telegram counts in."""
+    return len(render(notice).encode("utf-16-le")) // 2
+
+
+def _fitting(notice: ApprovalNotice) -> ApprovalNotice:
+    """`notice`, or one that says it is too long and can only be rejected. Core makes a message
+    fit (`text_size`); this is for one it did not, as nothing is ever cut in silence."""
+    if _size(notice) <= MAX_TEXT:
+        return notice
+    short = replace(
+        notice,
+        detail="It is too long to be shown here.",
+        amount_text="",
+        options=(),
+        fields=(),
+        record_url="",
+        hint="",
+        hint_url="",
+        may_approve=False,
+    )
+    if _size(short) <= MAX_TEXT:
+        return short
+    return replace(short, title="A request waits for your decision.")
+
+
+def _where_to_decide(notice: ApprovalNotice) -> str:
+    """What cannot be answered here, and where it can. Empty when every answer has a button."""
+    if not notice.may_approve:
+        said = "This can only be approved in oc8"
+    elif len(_offered(notice)) < len(notice.options):
+        said = "More answers are in oc8"
+    else:
+        return ""
+    return f"{said}: {_escape(notice.open_url)}" if notice.open_url else f"{said}."
+
+
+def _callback(notice: ApprovalNotice, verdict: str, option: str = "") -> str:
+    parts = [notice.approval_id.hex, verdict, option, notice.mark]
+    while not parts[-1]:
+        parts.pop()
+    return ":".join(parts)
+
+
+def _offered(notice: ApprovalNotice) -> list[dict[str, str]]:
+    """A button for every option that fits one. The others are named
+    (`_where_to_decide`) and stay available in oc8."""
+    out: list[dict[str, str]] = []
+    for option in notice.options:
+        data = _callback(notice, "approve", option.key)
+        whole = option.key and ":" not in option.key and len(data.encode()) <= _MAX_CALLBACK
+        if whole and option.label.strip() and len(option.label) <= _MAX_LABEL:
+            out.append({"text": option.label, "callback_data": data})
+        else:
+            logger.warning("option %r does not fit a Telegram button", option.key)
+    return out
 
 
 def keyboard(notice: ApprovalNotice) -> dict[str, Any] | None:
@@ -143,29 +222,19 @@ def keyboard(notice: ApprovalNotice) -> dict[str, Any] | None:
 
     A redacted notice gets NO buttons on purpose: a button labelled "Full
     refund" tells you what the request is about even with the text removed,
-    which is exactly what withholding it was for.
+    which is exactly what withholding it was for. There is always a way to
+    reject, and a plain Approve only where the request has no options: with
+    some, it would leave open which one was meant.
     """
     if notice.content_withheld:
         return None
-    rows: list[list[dict[str, str]]] = []
-    for option in notice.options:
-        data = f"{notice.approval_id}:approve:{option.key}"
-        if len(data.encode()) > _MAX_CALLBACK:
-            # Silently over the limit is a button that never fires. Skipping it
-            # is honest: the option stays available in oc8.
-            logger.warning("option %r does not fit a Telegram callback", option.key)
-            continue
-        rows.append([{"text": option.label[:64], "callback_data": data}])
-    if not rows:
-        rows = [
-            [
-                {"text": "✅ Approve", "callback_data": f"{notice.approval_id}:approve"},
-                {"text": "✖️ Reject", "callback_data": f"{notice.approval_id}:reject"},
-            ]
-        ]
-    else:
-        rows.append([{"text": "✖️ Reject", "callback_data": f"{notice.approval_id}:reject"}])
-    return {"inline_keyboard": rows}
+    reject = {"text": "✖️ Reject", "callback_data": _callback(notice, "reject")}
+    if not notice.may_approve:
+        return {"inline_keyboard": [[reject]]}
+    if not notice.options:
+        approve = {"text": "✅ Approve", "callback_data": _callback(notice, "approve")}
+        return {"inline_keyboard": [[approve, reject]]}
+    return {"inline_keyboard": [*([button] for button in _offered(notice)), [reject]]}
 
 
 def _sender_id(payload: dict[str, Any]) -> Any:
@@ -188,16 +257,20 @@ def _is_forwarded(message: dict[str, Any]) -> bool:
     return bool(message.get("forward_origin") or message.get("forward_date"))
 
 
-def parse_callback(data: str) -> tuple[str, str, str | None] | None:
-    """`<approval-id>:<verdict>[:<option>]` -> its parts, or None if it is not ours.
+def parse_callback(data: str) -> tuple[str, str, str | None, str] | None:
+    """`<approval-id>:<verdict>[:<option>[:<mark>]]` -> its parts, or None if it is not ours.
+    A button from before there were marks has none.
 
     Returns strings, not a uuid: the caller has to look the approval up anyway
     and parsing it here would only move the failure earlier.
     """
     parts = data.split(":")
-    if len(parts) < 2 or parts[1] not in ("approve", "reject"):
+    if len(parts) not in (2, 3, 4) or parts[1] not in ("approve", "reject"):
         return None
-    return parts[0], parts[1], parts[2] if len(parts) > 2 and parts[2] else None
+    option, mark = [*parts[2:], "", ""][:2]
+    if mark and not _MARK.fullmatch(mark):
+        return None
+    return parts[0], parts[1], option or None, mark
 
 
 def decision_from_update(update: dict[str, Any]) -> tuple[ChannelDecision, str] | None:
@@ -213,7 +286,7 @@ def decision_from_update(update: dict[str, Any]) -> tuple[ChannelDecision, str] 
     parsed = parse_callback(str(query.get("data") or ""))
     if parsed is None:
         return None
-    approval_id, verdict, option = parsed
+    approval_id, verdict, option, mark = parsed
     sender = _sender_id(query)
     if sender is None:
         return None
@@ -230,6 +303,7 @@ def decision_from_update(update: dict[str, Any]) -> tuple[ChannelDecision, str] 
             option_key=option,
             external_id=str(sender),
             direct=_is_private(query.get("message")),
+            mark=mark,
         ),
         str(query.get("id") or ""),
     )
@@ -447,7 +521,12 @@ class TelegramChannel:
             unsolicited=True,
             supports_options=True,
             renders_hint=True,
+            max_text=MAX_TEXT,
+            returns_mark=True,
         )
+
+    def text_size(self, notice: ApprovalNotice) -> int:
+        return _size(notice)
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
         """One Bot API call. A failure is a `TelegramApiError` naming the
@@ -531,10 +610,13 @@ class TelegramChannel:
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
         if not self.is_direct(external_id):
             return None
+        notice = _fitting(notice)
         payload: dict[str, Any] = {
             "chat_id": external_id,
             "text": render(notice),
             "parse_mode": "HTML",
+            # Never fetched and shown by Telegram, whoever wrote the link.
+            "link_preview_options": {"is_disabled": True},
         }
         markup = keyboard(notice)
         if markup is not None:
@@ -561,8 +643,9 @@ class TelegramChannel:
             {
                 "chat_id": external_id,
                 "message_id": handle,
-                "text": f"{render(notice)}\n\n<i>Decided: {_escape(said)}</i>",
+                "text": f"{render(_fitting(notice))}\n\n<i>Decided: {_escape(said)}</i>",
                 "parse_mode": "HTML",
+                "link_preview_options": {"is_disabled": True},
             },
         )
 

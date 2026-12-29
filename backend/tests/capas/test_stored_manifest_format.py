@@ -101,7 +101,8 @@ def test_only_the_capa_that_uses_a_newer_attribute_stores_it() -> None:
         connections = (dumped["tool_pack"] or {}).get("connections", [])
         if NEWER & set().union(*map(set, fields), *map(set, connections)):
             using.add(found.name)
-    assert using == {"odoo_mcp"}
+    # The messengers use `option_labels`, which every release since 0.85 reads.
+    assert using == {"odoo_mcp", "telegram_approvals"}
 
 
 @pytest.mark.parametrize(
