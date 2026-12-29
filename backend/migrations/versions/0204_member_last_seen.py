@@ -9,7 +9,10 @@ linking a messenger.
   transaction and without a statement timeout, as in 0146: the log is the one large table
   here, and nobody who writes to it waits.
 
-A process of the version before leaves the column alone.
+- `run_input.from_messenger`: a run somebody wrote into from a messenger no longer uses the
+  role its web turn was sent with (`oc8.runtime.person.claimed_role`).
+
+A process of the version before leaves the columns alone.
 
 Revision ID: 0204
 Revises: 0202
@@ -37,6 +40,10 @@ _DDL = (
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("ALTER TABLE org_member ADD COLUMN IF NOT EXISTS last_seen_at timestamptz")
+    op.execute(
+        "ALTER TABLE run_input ADD COLUMN IF NOT EXISTS from_messenger boolean "
+        "NOT NULL DEFAULT false"
+    )
     # An INVALID leftover of a build that failed would be kept by `IF NOT EXISTS`.
     with op.get_context().autocommit_block():
         op.execute("SET statement_timeout = 0")
@@ -62,4 +69,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute(f"DROP INDEX IF EXISTS {_INDEX}")
+    op.execute("ALTER TABLE run_input DROP COLUMN IF EXISTS from_messenger")
     op.execute("ALTER TABLE org_member DROP COLUMN IF EXISTS last_seen_at")

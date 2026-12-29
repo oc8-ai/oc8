@@ -21,12 +21,13 @@ own question.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import (
     ColumnElement,
@@ -195,14 +196,70 @@ def may_answer_its_question(context: Mapping[str, Any], member: Any) -> bool:
     return bool(person_behind(context) == member.subject)
 
 
-def claimed_role(run: Any, member_id: uuid.UUID) -> str | None:
-    """The role claim of the token a chat turn was sent with, for the member who
-    sent it (`wrote_the_turn`) -- None for anybody else: a claim is never lent."""
+#: How long the role a web turn was sent with goes on counting: from the start of its run,
+#: or from when its sender was last here. For what goes on from that run, from its start alone
+#: (`control_tools.person_token_role`).
+INHERITED_ROLE_MAX_AGE: Final = dt.timedelta(hours=24)
+#: Set on a run whose person decided a held call of it from a messenger, in their own words.
+SIGN_IN_ROLE_ENDED: Final = "sign_in_role_ended"
+
+#: The roles a web turn's run keeps: the sender's, and the chat's member's when they sent it.
+KeptRole = Literal["operator_role", "acting_token_role"]
+
+
+def keeps_a_sign_in_role(run: Any) -> bool:
+    """Whether the run was started with the role of somebody's token, still good or not."""
     ctx = run.context if isinstance(run.context, Mapping) else {}
-    role = ctx.get("operator_role")
+    return present(ctx.get("operator_role")) or present(ctx.get("acting_token_role"))
+
+
+async def claimed_role(
+    db: AsyncSession, run: Any, member_id: uuid.UUID, kept: KeptRole = "operator_role"
+) -> str | None:
+    """The role claim of the token a chat turn was sent with, for the member who
+    sent it (`wrote_the_turn`) -- None for anybody else: a claim is never lent.
+    The one place that reads it, so that nobody misses when it ends:
+
+    - a day after the run began, unless its sender was here within a day (`last_seen_at`);
+    - once they have been here with another role, or with none;
+    - once their words went into the run from a messenger, which never uses a claim. An
+      assigned role let them in there, and may be taken away before the run ends."""
+    ctx = run.context if isinstance(run.context, Mapping) else {}
+    role = ctx.get(kept)
     if run.source != "chat" or not isinstance(role, str) or not role:
         return None
-    return role if wrote_the_turn(ctx, member_id) else None
+    if ctx.get(SIGN_IN_ROLE_ENDED) or not wrote_the_turn(ctx, member_id):
+        return None
+    from oc8 import models as m
+
+    # From the database: the session of a run may have read them long ago.
+    by_phone = select(m.RunInput.id).where(
+        m.RunInput.run_id == run.id, m.RunInput.from_messenger.is_(True)
+    )
+    sender = (
+        await db.execute(
+            select(
+                m.OrgMember.last_token_role,
+                m.OrgMember.last_token_role_at,
+                m.OrgMember.last_seen_at,
+                by_phone.exists().label("by_phone"),
+            ).where(
+                m.OrgMember.id == member_id,
+                m.OrgMember.tenant_id == run.tenant_id,
+                m.OrgMember.deleted_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if sender is None or sender.by_phone:
+        return None
+    began = run.created_at
+    # The request that began the run stored its role first. No date: they were never here.
+    if sender.last_token_role != role and sender.last_token_role_at is not None:
+        return None
+    a_day_ago = dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE
+    if began < a_day_ago and (sender.last_seen_at is None or sender.last_seen_at < a_day_ago):
+        return None
+    return role
 
 
 # -- Whose run ----------------------------------------------------------------

@@ -1717,7 +1717,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         run_id=run.id,
         acting_member_id=session.member_id,
         # Theirs alone: nobody else's claim is lent (`person.claimed_role`).
-        acting_role=claimed_role(run, session.member_id),
+        acting_role=await claimed_role(db, run, session.member_id),
     )
     await _checkpoint_when_long(db, session=session, run=run, reply=reply)
 

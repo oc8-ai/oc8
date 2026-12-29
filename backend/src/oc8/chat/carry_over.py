@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.db.session import tenant_session
 from oc8.runtime import run_inputs
-from oc8.runtime.person import whose_run
+from oc8.runtime.person import claimed_role, whose_run
 from oc8.runtime.run_inputs import (
     CARRIED_OVER_STEP,
     ConsumedInput,
@@ -267,8 +267,7 @@ async def _refusal(
     # RUN_START unless it is the Assistant -- under the member's stored rights
     # and the token role only if this run recorded HER live one (Ruling 33),
     # else none: fail closed.
-    raw_role = ctx.get("acting_token_role")
-    token_role = str(raw_role) if isinstance(raw_role, str) and raw_role else None
+    token_role = await claimed_role(db, run, member.id, "acting_token_role")
     if not await member_can_reach_agent(
         db, member=member, agent_id=agent.id, token_role=token_role
     ):

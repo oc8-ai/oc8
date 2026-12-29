@@ -19,7 +19,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import case, or_, select
 from sqlalchemy import text as sql_text
@@ -98,6 +98,7 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
+    INHERITED_ROLE_MAX_AGE,
     claimed_role,
     is_withheld,
     named_member_sql,
@@ -2723,7 +2724,9 @@ async def _resolve_agent_actor(
         member,
         token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
-    return AgentActor(member=member, scope=scope)
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    from_messenger = run is not None and bool((run.context or {}).get("chat_channel"))
+    return AgentActor(member=member, scope=scope, from_messenger=from_messenger)
 
 
 async def _acting_token_role(
@@ -2766,13 +2769,7 @@ async def _acting_token_role(
     # tenant or another door has no business supplying one.
     if run is None or run.tenant_id != tenant_id:
         return None
-    return claimed_role(run, member.id)
-
-
-#: How old the person's web turn may be for a later turn of its causal chain
-#: to judge with its role claim: a token lives for a request, a claim recorded
-#: from it is trusted for a day at most, never for as long as a chain lasts.
-INHERITED_ROLE_MAX_AGE: Final = dt.timedelta(hours=24)
+    return await claimed_role(db, run, member.id)
 
 
 async def person_token_role(
@@ -2801,13 +2798,13 @@ async def person_token_role(
     if start is None or start.tenant_id != tenant_id or is_withheld(start.context):
         return None
     if _carries_a_claim(start):
-        return claimed_role(start, person.id)
+        return await claimed_role(db, start, person.id)
     async for current in causal_ancestors(db, start):
         if not _carries_a_claim(current):
             continue
         if current.created_at < dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE:
             return None
-        return claimed_role(current, person.id)
+        return await claimed_role(db, current, person.id)
     return None
 
 
@@ -2968,10 +2965,8 @@ async def _acting_viewer(
     member = await _chat_owner_of_run(db, tenant_id=tenant_id, run=run)
     if member is None:
         return None
-    role = (run.context or {}).get("acting_token_role")
-    return await viewer_for_member(
-        db, member, token_role=role if isinstance(role, str) and role else None
-    )
+    role = await claimed_role(db, run, member.id, "acting_token_role")
+    return await viewer_for_member(db, member, token_role=role)
 
 
 async def _released_for_member(

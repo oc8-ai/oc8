@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -255,6 +255,62 @@ async def test_a_visit_brings_the_role_it_was_made_with(app_session: AppSessionF
     assert pat.last_token_role is None
     async with app_session(tenant) as db:
         assert (await off_request_rights(db, pat)).may_chat is False
+
+
+@pytest.mark.parametrize("role", ["", MEMBER_ROLE])
+async def test_a_refused_visit_brings_its_role_too(
+    app_session: AppSessionFactory, role: str
+) -> None:
+    """The request undoes what it wrote, but she was here, and without the role."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _member(db, tenant, last_token_role=ORG_ADMIN, last_seen_at=_ago(hours=1))
+    path = "/api/v1/approvals" if not role else f"/api/v1/approvals/{uuid.uuid4()}/decision"
+    async with _http() as http:
+        headers = _headers(tenant, role)
+        if role:
+            got = await http.post(path, json={"decision": "approve"}, headers=headers)
+        else:
+            got = await http.get(path, headers=headers)
+    assert got.status_code in (403, 404), got.text
+    assert (await _pat(app_session, tenant)).last_token_role == (role or None)
+
+
+async def test_an_older_request_does_not_bring_a_role_back(app_session: AppSessionFactory) -> None:
+    """It began with the role, and ends after a visit without it."""
+    from oc8.authz.last_seen import expect_visit, store_visit
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _member(db, tenant, last_token_role=ORG_ADMIN, last_seen_at=_ago(hours=25))
+    async with app_session(tenant) as db:
+        expect_visit(db)
+        name = Principal(subject="pat", tenant_id=tenant, role=ORG_ADMIN)
+        await scope_for_principal(db, name, upsert=True)
+        async with _http() as http:
+            await http.get("/api/v1/me", headers=_headers(tenant, role=MEMBER_ROLE))
+    await store_visit(db, tenant)
+    assert (await _pat(app_session, tenant)).last_token_role == MEMBER_ROLE
+
+
+@pytest.mark.parametrize("path", ["/api/v1/me", "/api/v1/approvals"], ids=["answered", "refused"])
+async def test_a_visit_that_cannot_be_stored_changes_no_answer(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    from oc8.authz import last_seen
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await _member(db, tenant, last_token_role=ORG_ADMIN, last_seen_at=_ago(hours=25))
+    async with _http() as http:
+        expected = await http.get(path, headers=_headers(tenant, role=""))
+    async with app_session(tenant) as db:
+        pat = (await db.execute(select(m.OrgMember))).scalar_one()
+        pat.last_token_role, pat.last_seen_at = ORG_ADMIN, _ago(hours=25)
+    monkeypatch.setattr(last_seen, "_visited", lambda *_a: text("SELECT 1 / 0"))
+    async with _http() as http:
+        got = await http.get(path, headers=_headers(tenant, role=""))
+    assert (got.status_code, got.json()) == (expected.status_code, expected.json())
 
 
 async def test_work_without_a_sign_in_is_no_visit(app_session: AppSessionFactory) -> None:

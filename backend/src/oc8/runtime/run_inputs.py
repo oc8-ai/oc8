@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.audit.chain import append_event
 from oc8.authz.authority import Authority
+from oc8.authz.last_seen import moves_a_run
 from oc8.authz.permissions import AGENT, MANAGE, RUN_CONTROL, perm
 from oc8.authz.scope import DepartmentScope
 from oc8.chat.reach import reachable_chat_agent
@@ -207,6 +208,7 @@ async def add_run_input(
     text: str,
     delivery: Delivery = "steer",
     web: bool = False,
+    from_messenger: bool = False,
 ) -> m.RunInput:
     """Queue `text` for `run`. The caller has already checked `may_steer_run`,
     and, for `steer`, that the run's runtime takes messages at all
@@ -215,6 +217,7 @@ async def add_run_input(
     `web` is the person's "Web" switch for the turn a `next_turn` input
     becomes; a `steer` input never changes the running run's, so it is
     dropped there."""
+    moves_a_run(db)
     body = await _checked_text(db, run=run, text=text)
     if delivery == "next_turn" and run.source != "chat":
         # Only a chat turn has a next turn to become; anywhere else the
@@ -257,6 +260,7 @@ async def add_run_input(
         text=body,
         delivery=delivery,
         web=web and delivery == "next_turn",
+        from_messenger=from_messenger,
     )
     db.add(row)
     await db.flush()

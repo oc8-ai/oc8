@@ -477,6 +477,8 @@ class AgentActor:
     member: OrgMember
     scope: DepartmentScope
     via: str = "copilot"
+    #: They wrote to Oscar from a messenger.
+    from_messenger: bool = False
 
 
 #: What every human funnel takes. `decide_approval(..., *, actor: DecisionActor)`
@@ -556,7 +558,7 @@ async def _upsert_member(
 
     The token's `role` claim is kept the same way (`last_token_role`): a run
     with no token behind it reads it for this person (ruling U4). When they
-    were last here is noted, and written after the request (`authz.last_seen`).
+    were last here is noted, and written as the request ends (`authz.last_seen`).
     """
     existing = await _member_by_subject(db, tenant_id, subject)
     if existing is not None:
@@ -566,10 +568,11 @@ async def _upsert_member(
             from oc8.auth.second_factors import sign_in_address_changed
 
             await sign_in_address_changed(db, existing)
+        # Before the role is taken over: undone when the request is refused.
+        note_visit(db, existing, token_role)
         if token_role and existing.last_token_role != token_role:
             existing.last_token_role = token_role
             existing.last_token_role_at = dt.datetime.now(dt.UTC)
-        note_visit(db, existing, token_role)
         return existing
 
     await db.execute(

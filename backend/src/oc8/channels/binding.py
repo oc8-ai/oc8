@@ -360,6 +360,7 @@ async def recipients(
     department_id: uuid.UUID | None,
     action_type: str,
     only_member: uuid.UUID | None,
+    to_answer: bool = True,
 ) -> list[m.ApprovalChannelBinding]:
     """Everyone bound to this channel who may be told about THIS department's
     approval.
@@ -406,9 +407,10 @@ async def recipients(
     channel and nobody else's, the department ignored. Required, with no
     default, for the same forcing reason: None states "the department decides
     who is told", and no caller reaches the narrow audience -- or leaves it --
-    by forgetting an argument. A member with no live binding here, who has left, or
-    who could not answer it from here (`OffRequestRights.may_decide_own`), is told
-    nothing.
+    by forgetting an argument. A member with no live binding here, or who has left,
+    is told nothing. Nor is one who could not answer it from here
+    (`OffRequestRights.may_decide_own`) asked to; `to_answer=False` is for closing a card,
+    which they may have been sent while they could.
     """
     seat = (
         select(OrgMemberDepartment.id)
@@ -430,9 +432,11 @@ async def recipients(
     )
     covers: ColumnElement[bool]
     if only_member is not None:
-        owner = await member_now(db, only_member)
-        answers = owner is not None and (await off_request_rights(db, owner)).may_decide_own
-        covers = OrgMember.id == only_member if answers else false()
+        covers = OrgMember.id == only_member
+        if to_answer:
+            owner = await member_now(db, only_member)
+            if owner is None or not (await off_request_rights(db, owner)).may_decide_own:
+                covers = false()
     elif is_personal_card(action_type, department_kind=kind):
         # The owner's own seat, nothing else; a department with no owner
         # reaches nobody (fail closed). A departed owner is dropped by

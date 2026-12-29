@@ -159,7 +159,7 @@ async def _may_open(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
     member = await live_member(db, asker.member_id)
     if member is None:
         return False
-    role = claimed_role(run, member.id) or MEMBER_ROLE
+    role = await claimed_role(db, run, member.id) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return perm(WORLD, VIEW) in authority.tenant_wide
 

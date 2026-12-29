@@ -132,7 +132,7 @@ async def asker_with_own_login(
             return None
         if not await _consented(db, root, asker.member_id):
             return None
-        claim = claimed_role(root, asker.member_id)
+        claim = await claimed_role(db, root, asker.member_id)
         if run.source not in _GOES_ON:
             started_with = root.agent_id  # it goes on with its own work
     elif run.source in _GOES_ON:

@@ -15,6 +15,7 @@ department with agent Pia. All three have bound a phone.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -31,7 +32,7 @@ from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.channels import ChannelCapabilities
 from oc8.channels import binding as binding_mod
 from oc8.channels.base import ApprovalChannel
-from oc8.channels.dispatch import decision_from
+from oc8.channels.dispatch import close_out, decision_from
 from oc8.channels.notice import ApprovalNotice
 from oc8.connections.direct_access import DirectAccessRun, web_hold
 from tests.conftest import AppSessionFactory
@@ -462,3 +463,27 @@ async def test_deciding_in_the_app_withdraws_the_message_from_the_phone(
         await decide_approval(db, row, decision="reject", tenant_id=w.tenant, actor=actor)
 
     assert channel.withdrawn == [("phone-anna", "msg-phone-anna")]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_card_is_withdrawn_from_an_owner_who_may_no_longer_answer_it(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    """Else it goes on looking open on the phone. Never on an account that is not hers
+    any more."""
+    w = await _world(app_session)
+    channel = _spy(monkeypatch)
+    card = await _raise_web_card(app_session, w, agent_id=w.pia)
+    assert channel.delivered == ["phone-anna"]
+    async with app_session(w.tenant) as db:
+        now = dt.datetime.now(dt.UTC)
+        for seat in (await db.execute(select(m.OrgMemberDepartment))).scalars():
+            if seat.member_id == w.members["anna"]:
+                seat.revoked_at = now
+        if not linked:
+            for phone in (await db.execute(select(m.ApprovalChannelBinding))).scalars():
+                phone.revoked_at = now
+    async with app_session(w.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        await close_out(db, row, channels={_CHANNEL: cast(ApprovalChannel, channel)}, outcome="x")
+    assert [phone for phone, _ in channel.withdrawn] == (["phone-anna"] if linked else [])

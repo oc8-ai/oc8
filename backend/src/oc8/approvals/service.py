@@ -40,8 +40,9 @@ from oc8.approvals.repo import (
 )
 from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
+from oc8.authz.last_seen import moves_a_run
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
-from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
+from oc8.authz.scope import AgentActor, ChannelActor, DecisionActor, HumanActor
 from oc8.db.session import tenant_session
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -1063,6 +1064,7 @@ async def decide_approval(
     23:40, the trail should say so rather than leave it looking like somebody was
     at a desk.
     """
+    moves_a_run(db)
     # FIRST, and before the row's own state is looked at (`AlreadyDecided` names
     # the status and the time): may this actor decide this row at all?
     refusal = await decision_refusal(db, approval, actor=actor)
@@ -1212,7 +1214,12 @@ async def decide_approval(
 
         resumes_run = True
         resumed_run = await resolve_tool_approval(
-            db, approval=approval, decision=decision, edited_arguments=edited
+            db,
+            approval=approval,
+            decision=decision,
+            edited_arguments=edited,
+            from_messenger=isinstance(actor, ChannelActor)
+            or (isinstance(actor, AgentActor) and actor.from_messenger),
         )
         if resumed_run is None:
             # Nothing to resume -- the run is gone, already moved on, or was never

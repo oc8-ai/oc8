@@ -418,7 +418,13 @@ send it to the bot in a direct chat.
 - **Linking gives no rights.** Cards of departments reach, and are decided by, whoever
   has the right in oc8 at that moment: a role an administrator has given them, a seat in
   the department, or **All departments** on their page. A role that comes only from the
-  sign-in decides no department card on a messenger.
+  sign-in decides no department card on a messenger, and what you write there does not go
+  into an answer you asked for in oc8 with such a role: you are told that it is running, or
+  a new answer starts.
+- **In oc8, too, a role from the sign-in does not last.** An answer that waits goes on with
+  it for a day, or as long as you open oc8 every day, and not once you have signed in with
+  another role. Oscar then does what you may do without it. Approve in oc8 and it goes on as
+  before.
 - Linking, ending and taking over a link are in the [audit log](ui/audit.md#messenger-links).
 
 **What may be shown there** is set by *Highest allowed confidentiality* in the capa's

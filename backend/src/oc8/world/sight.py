@@ -329,7 +329,7 @@ async def may_open_world(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID
         return False
     # Without an assigned role the token says which, and only a web turn has one. No
     # person has less than a member.
-    role = claimed_role(run, member.id) or MEMBER_ROLE
+    role = await claimed_role(db, run, member.id) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return perm(WORLD, VIEW) in authority.tenant_wide
 

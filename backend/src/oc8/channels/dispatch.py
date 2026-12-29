@@ -520,6 +520,7 @@ async def close_out(
                 department_id=approval.department_id,
                 action_type=approval.action_type,
                 only_member=only_member,
+                to_answer=False,
             )
             unread = await _may_not_read(db, approval, people)
             known = by_channel.get(channel_id) or {}
@@ -971,6 +972,12 @@ _STOPPED = "Stopped."
 #: stopped, and a second run beside it would answer the same chat twice.
 _NOT_STEERABLE = 'The running answer takes no messages. Write "stop" if you want to cancel it.'
 
+#: Sent when the running answer was asked for in oc8 with a role from sign-in.
+_ANSWERING_IN_OC8 = (
+    "An answer is still running in oc8, and it takes no messages from here. "
+    'Write "stop" if you want to cancel it.'
+)
+
 #: Sent when the running answer already holds the most messages it may.
 _TOO_MANY_WAITING = (
     'Too many messages are already waiting for the running answer. Wait a moment or write "stop".'
@@ -1021,7 +1028,7 @@ async def _steer_running_turn(
     running, or the run is somebody else's)."""
     from sqlalchemy import select
 
-    from oc8.runtime.person import whose_run
+    from oc8.runtime.person import keeps_a_sign_in_role, whose_run
     from oc8.runtime.run_inputs import (
         InputRefused,
         add_run_input,
@@ -1055,11 +1062,18 @@ async def _steer_running_turn(
         return True
     if not whose.is_steered_by(member.id):
         return False
+    if member.role_id is None and keeps_a_sign_in_role(run):
+        # It would act on their words with a role that may be gone since, and that never
+        # counts here. A parked one may wait for days: a new turn, as for a question.
+        if run.state == "waiting_for_approval":
+            return False
+        await tell_sender_gated(impl, text.external_id, _ANSWERING_IN_OC8)
+        return True
     if not await run_accepts_inputs(db, run):
         await tell_sender_gated(impl, text.external_id, _NOT_STEERABLE)
         return True
     try:
-        await add_run_input(db, run=run, member=member, text=text.text)
+        await add_run_input(db, run=run, member=member, text=text.text, from_messenger=True)
     except InputRefused as exc:
         if exc.code == "finished":
             # The run ended before the text got to it: it is a new turn after

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.stages.c_ledger import mark_decision_answered
 from oc8.agent.harness.state import CONTEXT_KEY, HarnessState
+from oc8.authz.last_seen import moves_a_run
 from oc8.chat.questions import (
     Answer,
     Question,
@@ -155,6 +156,7 @@ async def resolve_clarification(
     Raises `QuestionError` (does not fit) or `AnswerRefused` (the secret gate)
     BEFORE changing anything.
     """
+    moves_a_run(db)
     await _refuse_secret_answer(db, run=run, answer=answer, answers=answers)
     structured: Answer | None = None
     pending = run.context.get("pending_questions")
