@@ -8,6 +8,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
+import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
@@ -125,8 +126,14 @@ async def _link(
         )
 
 
-async def test_a_member_chooses_among_their_own_channels(app_session: AppSessionFactory) -> None:
+async def test_a_member_chooses_among_their_own_channels(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A colleague's channel is refused with the words an invented one gets."""
+    monkeypatch.setattr(
+        "oc8.api.v1.copilot_member.label_of",
+        lambda channel: "Zz Messenger" if channel == "zz_unknown" else channel,
+    )
     tenant = uuid.uuid4()
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
@@ -144,6 +151,7 @@ async def test_a_member_chooses_among_their_own_channels(app_session: AppSession
 
         status, profile = await patch({"channel": "zz_unknown"})
         assert (status, profile["channel"]) == (200, "zz_unknown")
+        assert profile["channelLabel"] == "Zz Messenger"
         refused = [await patch({"channel": name}) for name in ("zz_other", "zz_nobodys", "a\0")]
         assert refused == [(422, {"detail": "you have no messenger linked there"})] * 3
 
@@ -154,6 +162,7 @@ async def test_a_member_chooses_among_their_own_channels(app_session: AppSession
             assert (await patch({"timezone": zone}))[0] == 422, zone
         status, profile = await patch({"channel": None})
         assert (status, profile["channel"], profile["timezone"]) == (200, None, "Europe/Lisbon")
+        assert profile["channelLabel"] is None
         status, profile = await patch({"timezone": None})
         assert (status, profile["timezone"]) == (200, None)
 

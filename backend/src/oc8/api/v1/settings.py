@@ -27,6 +27,7 @@ from oc8.auth.two_factor_policy import (
 from oc8.authz.permissions import MANAGE, SETTINGS, VIEW, perm
 from oc8.connections.blocked import (
     BLOCKED_SYSTEMS_SETTING,
+    blockable_systems,
     blocked_systems,
     set_blocked_systems,
     unknown_systems,
@@ -78,6 +79,17 @@ class CopilotSettings(CamelModel):
     blocked_systems: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
         default=None, max_length=200
     )
+
+
+class BlockableSystemDTO(CamelModel):
+    tool_key: str
+    label: str
+    blocked: bool
+
+
+class SystemBlock(CamelModel):
+    tool_key: str = Field(min_length=1, max_length=200)
+    blocked: bool
 
 
 class CopilotSkillDTO(CamelModel):
@@ -375,6 +387,65 @@ async def put_copilot_settings(
         personal_skill_choice=await personal_choice(db, tenant_id=principal.tenant_id),
         blocked_systems=sorted(await blocked_systems(db, principal.tenant_id)),
     )
+
+
+async def _systems(db: DbSession, tenant_id: uuid.UUID) -> list[BlockableSystemDTO]:
+    return [
+        BlockableSystemDTO(tool_key=one.tool_key, label=one.label, blocked=one.blocked)
+        for one in await blockable_systems(db, tenant_id)
+    ]
+
+
+@router.get(
+    "/settings/copilot/systems",
+    response_model=list[BlockableSystemDTO],
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def list_blockable_systems(
+    db: DbSession, principal: CurrentPrincipal
+) -> list[BlockableSystemDTO]:
+    """The systems an administrator may block for people's own logins."""
+    return await _systems(db, principal.tenant_id)
+
+
+@router.put(
+    "/settings/copilot/systems",
+    response_model=list[BlockableSystemDTO],
+    dependencies=[Depends(require_permission(perm(SETTINGS, MANAGE)))],
+)
+async def block_system(
+    body: SystemBlock, db: DbSession, principal: CurrentPrincipal
+) -> list[BlockableSystemDTO]:
+    """Block one system or open it. The page changes one at a time: a whole list sent back
+    from what it read before would open what somebody else has blocked since."""
+    organization = await locked_organization(db, principal.tenant_id)
+    if organization is None:
+        raise HTTPException(status_code=404, detail="organization not found")
+    key = body.tool_key.strip()
+    if await unknown_systems(db, principal.tenant_id, [key]):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"no such system: {key}")
+    before = await blocked_systems(db, principal.tenant_id)
+    after = before | {key} if body.blocked else before - {key}
+    if after != before:
+        await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=after)
+        await append_event(
+            db,
+            tenant_id=principal.tenant_id,
+            actor_type="operator",
+            actor_id=None,
+            category="admin",
+            action="organization.settings.updated",
+            resource={
+                "organization_id": str(organization.id),
+                "by": principal.subject,
+                "before": {BLOCKED_SYSTEMS_SETTING: sorted(before)},
+                "after": {BLOCKED_SYSTEMS_SETTING: sorted(after)},
+            },
+            principal=principal,
+        )
+    systems = await _systems(db, principal.tenant_id)
+    await db.commit()
+    return systems
 
 
 def _copilot_skill_dto(skill: CopilotSkill) -> CopilotSkillDTO:

@@ -2703,6 +2703,8 @@ class ConnectableIntegrationDTO(CamelModel):
     #: Opt-in permissions a person may switch on when connecting their own
     #: account: `{key, label, help, scopes}` (`StartOAuthRequest.scope_options`).
     scope_options: list[dict[str, Any]] = []
+    #: An administrator allows no login of a person's own to it (`connections.blocked`).
+    blocked: bool = False
 
 
 class SystemDTO(CamelModel):
@@ -3042,6 +3044,8 @@ class CopilotProfileDTO(CamelModel):
     agent_id: str
     #: The messenger chosen for notices and approvals; None: the last used.
     channel: str | None = None
+    #: What its capa calls it, also when it is no longer linked.
+    channel_label: str | None = None
     #: The member's own time zone; None: the organisation's.
     timezone: str | None = None
 

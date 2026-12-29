@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -138,6 +139,44 @@ async def unknown_systems(
     return sorted({key.strip() for key in tool_keys} - known - {""})
 
 
+@dataclass(frozen=True)
+class BlockableSystem:
+    tool_key: str
+    label: str
+    blocked: bool
+
+
+async def blockable_systems(db: AsyncSession, tenant_id: uuid.UUID) -> list[BlockableSystem]:
+    """Every system of the organisation once, by its label: what is switched on, what has a
+    connection, servers added by hand included, and what is blocked though it is gone."""
+    from oc8.connections.integrations import installed_integrations
+    from oc8.connections.tool_connection import not_retired
+
+    blocked = await blocked_systems(db, tenant_id)
+    labels = {
+        one.integration.tool_key: one.integration.label
+        for one in await installed_integrations(db)
+        if one.available or one.integration.tool_key in blocked
+    }
+    row = m.McpConnection
+    rows = await db.scalars(select(row).where(row.tenant_id == tenant_id, not_retired()))
+    of_capas: dict[str, set[str]] = {}
+    found: list[tuple[str, tuple[str, str]]] = []
+    for conn in rows:
+        config = conn.config if isinstance(conn.config, dict) else {}
+        place = str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
+        found.append((conn.name, place))
+        if place[0]:
+            of_capas.setdefault(place[0], set()).add(place[1])
+    # A renamed connection is the system its capa says it is (`is_blocked`).
+    declared = await _names_by_capa(db, of_capas)
+    keys = {declared.get(place, name) for name, place in found} | labels.keys() | blocked
+    return sorted(
+        (BlockableSystem(key, labels.get(key, key), key in blocked) for key in keys),
+        key=lambda one: (one.label.lower(), one.tool_key),
+    )
+
+
 async def set_blocked_systems(
     db: AsyncSession, *, tenant_id: uuid.UUID, tool_keys: Collection[str]
 ) -> None:
@@ -149,6 +188,8 @@ async def set_blocked_systems(
 
 __all__ = [
     "BLOCKED_SYSTEMS_SETTING",
+    "BlockableSystem",
+    "blockable_systems",
     "blocked_among",
     "blocked_for_member",
     "blocked_systems",

@@ -364,6 +364,93 @@ async def test_only_who_manages_the_settings_blocks_and_it_is_on_record(
     ]
 
 
+async def test_an_administrator_blocks_one_system_of_those_connected(
+    app_session: AppSessionFactory,
+) -> None:
+    """Each once and by its label, a server added by hand too. Two administrators at work at once do
+    not open what the other has just blocked: a change names one system."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        await own_office(db, tenant)
+        db.add_all(
+            [
+                m.McpConnection(
+                    tenant_id=tenant,
+                    name="By hand",
+                    server_url="https://a.test",
+                    transport="http",
+                    connected=True,
+                ),
+                # Its other row, under another name: a block of the system closes both.
+                m.McpConnection(
+                    tenant_id=tenant,
+                    name="zz second",
+                    server_url="",
+                    transport="stdio",
+                    config={"_plugin_name": KEY, "_connection_key": "primary"},
+                ),
+            ]
+        )
+
+    def headers(role: str) -> dict[str, str]:
+        token = get_identity_provider().mint(tenant_id=tenant, subject="op", role=role)
+        return {"Authorization": f"Bearer {token}"}
+
+    url, app = "/api/v1/settings/copilot/systems", create_app()
+    admin = headers("org_admin")
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+    ):
+
+        async def listed() -> list[tuple[str, str, bool]]:
+            got = await c.get(url, headers=admin)
+            assert got.status_code == 200, got.text
+            return [(one["toolKey"], one["label"], one["blocked"]) for one in got.json()]
+
+        for role in ("operator", "member"):
+            assert (await c.get(url, headers=headers(role))).status_code == 403
+            refused = await c.put(
+                url, json={"toolKey": KEY, "blocked": True}, headers=headers(role)
+            )
+            assert refused.status_code == 403
+        assert await listed() == [
+            ("By hand", "By hand", False),
+            (KEY, "Zz Unknown", False),
+        ]
+        for key in (KEY, "By hand"):
+            put = await c.put(url, json={"toolKey": key, "blocked": True}, headers=admin)
+            assert put.status_code == 200, put.text
+        assert [blocked for _key, _label, blocked in await listed()] == [True, True]
+        wrong = await c.put(url, json={"toolKey": "zz_unknwon", "blocked": True}, headers=admin)
+        assert wrong.status_code == 422
+        # What is gone stays listed while it is blocked, or nobody could open it again.
+        async with app_session(tenant) as db:
+            await db.execute(delete(m.McpConnection).where(m.McpConnection.name == "By hand"))
+        assert ("By hand", "By hand", True) in await listed()
+        await c.put(url, json={"toolKey": "By hand", "blocked": False}, headers=admin)
+        assert [key for key, _label, _blocked in await listed()] == [KEY]
+        # A member is told so of a system they may connect, and that is all.
+        mine = await c.get("/api/v1/connections/integrations", headers=headers("member"))
+        assert {one["toolKey"]: one["blocked"] for one in mine.json()}[KEY] is True
+    async with app_session(tenant) as db:
+        await flush_audit(db)
+        events = await db.scalars(
+            select(m.AuditEvent)
+            .where(m.AuditEvent.action == "organization.settings.updated")
+            .order_by(m.AuditEvent.seq)
+        )
+        changes = [
+            (event.resource["before"][BLOCKED_SYSTEMS_SETTING], event.resource["after"])
+            for event in events
+        ]
+    assert changes == [
+        ([], {BLOCKED_SYSTEMS_SETTING: [KEY]}),
+        ([KEY], {BLOCKED_SYSTEMS_SETTING: ["By hand", KEY]}),
+        (["By hand", KEY], {BLOCKED_SYSTEMS_SETTING: [KEY]}),
+    ]
+
+
 async def test_the_block_survives_a_write_of_another_setting(
     app_session: AppSessionFactory,
 ) -> None:
