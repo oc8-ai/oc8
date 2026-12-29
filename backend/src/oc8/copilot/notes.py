@@ -8,8 +8,9 @@ One is written by `save_note`, whoever writes it, which overwrites and drops not
 * the notes always present are few and short. One more than that is refused with the list
   (`AlwaysFull`), and so is every other way to have one more (`edit_note`, `check_room`);
 * what the person wrote or reworded themselves Oscar replaces only word for word as he
-  proposed it in the message they answered (`_agreed`). A replaced note is archived, and can
-  be brought back;
+  proposed it in the message they answered (`_agreed`), and never makes it always present or
+  takes its end off (`_keep_their_settings`). A replaced note is archived, and can be brought
+  back;
 * it takes over what the replaced ones hold (`memory.router.write_memory`).
 
 He names and is shown only notes he may use in this turn (`Turn`); any other is unknown."""
@@ -28,6 +29,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.copilot.wording import says_something, stands_in
 from oc8.data_rights.asker import resolve_asker
 from oc8.data_rights.touched import ASKED_BY_RUN
 from oc8.ids import uuid_or_none
@@ -41,7 +43,6 @@ from oc8.memory.router import (
     embed_query,
     embedded_text,
     has_expired,
-    one_line_of,
     pass_on_areas,
     refuse_secrets,
     title_of,
@@ -56,6 +57,10 @@ ALWAYS_CHARACTERS: Final = 2000
 #: Cosine similarity from which on a note may say the same as another. Higher than the
 #: learning's (`learning.reconcile`): there a model decides, here a person is kept waiting.
 SIMILAR_MIN_SCORE: Final = 0.75
+#: Up to here a note the person wrote is replaced only once they were shown all of it: some
+#: six lines on a phone, so that it and the new one fit one message. A longer one goes by its
+#: title.
+QUOTED_IN_FULL: Final = 500
 
 
 class _Unset:
@@ -345,14 +350,6 @@ async def _named(
     return [found[note_id] for note_id in dict.fromkeys(ids)]
 
 
-_MARKUP: Final = re.compile(r"[*_`>#\"'„“”‚‘’«»]")  # noqa: RUF001
-
-
-def _plain(text: str) -> str:
-    """As it reads: quoted, in bold or on lines of its own it is the same wording."""
-    return one_line_of(_MARKUP.sub("", text)).casefold()
-
-
 async def _answered(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> list[str]:
     """What the member had before them when they wrote what `run` goes by: Oscar's message
     right before theirs, and the questions of this run they answered."""
@@ -395,21 +392,62 @@ async def _answered(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> 
 
 
 async def _agreed(
-    db: AsyncSession, turn: Turn, member_id: uuid.UUID, wording: Sequence[str]
+    db: AsyncSession,
+    turn: Turn,
+    member_id: uuid.UUID,
+    wording: Sequence[Sequence[str]],
+    instead: str = "",
 ) -> None:
     """Refuse to replace what the person wrote unless all of `wording` stood in one message
-    they answered. Whether the answer was a yes Oscar reads; what it was about he does not
-    get to say."""
+    they answered, each in one of its forms and as a piece of its own (`wording.stands_in`).
+    Whether the answer was a yes Oscar reads; what it was about he does not get to say.
+    `instead`: what else he can do than ask."""
+    if not all(any(says_something(form) for form in forms) for forms in wording):
+        raise MemoryWriteError(
+            "nothing is saved: a note or a title of nothing but marks cannot be shown to the "
+            "person who wrote what it replaces. They can change that themselves, under Notes"
+        )
     for text in await _answered(db, turn.run, member_id):
-        plain = _plain(text)
-        if all(_plain(part) in plain for part in wording):
+        if all(any(stands_in(form, text) for form in forms) for forms in wording):
             return
     raise MemoryWriteError(
         "nothing is saved: the person wrote or reworded that note themselves. Propose the "
-        "change in your answer and ask whether it is right. Quote word for word: "
-        + "; ".join(json.dumps(part, ensure_ascii=False) for part in wording)
+        "change in your answer and ask whether it is right. Show each of these word for word "
+        "and whole, in quotation marks or on lines of its own: "
+        + "; ".join(json.dumps(forms[0], ensure_ascii=False) for forms in wording)
         + ". When they agree, call this again with the same arguments"
+        + instead
     )
+
+
+def _as_shown(note: m.MemoryRecord) -> list[str]:
+    """How the person can be shown what is replaced: all of it, or by its title if it is
+    long (`QUOTED_IN_FULL`); they find that among the archived ones."""
+    if len(note.content) <= QUOTED_IN_FULL:
+        return [note.content]
+    title = title_of(note)
+    return [title, title.rstrip("…"), note.content]
+
+
+def _keep_their_settings(
+    theirs: Sequence[m.MemoryRecord], *, kind: str, expires_at: dt.datetime | None
+) -> None:
+    """Refuse what only the person decides about a note of theirs, whether Oscar said so or
+    it came from another note replaced along with it."""
+    fewer = "replace fewer notes at once"
+    kinds = {note.kind for note in theirs}
+    if kinds != {kind}:
+        way = f"set kind='{next(iter(kinds))}', or {fewer}" if len(kinds) == 1 else fewer
+        raise MemoryWriteError(
+            f"nothing is saved: this would be kind '{kind}', and whether a note the person "
+            f"wrote is always present they decide themselves, under Notes. Instead {way}"
+        )
+    if expires_at is None and any(note.expires_at is not None for note in theirs):
+        raise MemoryWriteError(
+            "nothing is saved: this would have no end, and the end of a note the person wrote "
+            "they take off themselves, under Notes. Instead name its last day in expires_at, "
+            f"or {fewer}"
+        )
 
 
 def _checked_end(expires_at: dt.datetime | None) -> dt.datetime | None:
@@ -481,14 +519,21 @@ async def save_note(
         )
     if any((note.record_metadata or {}).get(LOCAL_ONLY_KEY) for note in replaced):
         locality = "local"
-    said_kind, said_title, said_end = kind, title, expires_at
     if kind is None:
         kind = "always" if any(note.kind == "always" for note in replaced) else "lookup"
     if title is None and len(replaced) == 1:
         title = checked_title(replaced[0].title, content)
         refuse_secrets(content, title)
+    end_is_derived = isinstance(expires_at, _Unset)
     if isinstance(expires_at, _Unset):
         expires_at = _end_of(replaced)
+
+    # Judged by what it comes to, not by what was said: the rest is derived.
+    theirs = [note for note in replaced if written_by_member(note)]
+    if turn is not None and replaced:
+        _keep_safeguards(replaced)
+    if turn is not None and theirs:
+        _keep_their_settings(theirs, kind=kind, expires_at=expires_at)
 
     if store_id is not None and not replaced and not keep_both:
         embedding = await embed_query(
@@ -534,26 +579,20 @@ async def save_note(
         except AlwaysFull as full:
             raise await show(full) from None
 
-    theirs = [note for note in replaced if written_by_member(note)]
-    if turn is not None and replaced:
-        _keep_safeguards(replaced)
     if turn is not None and theirs:
-        if said_kind is not None and any(note.kind != said_kind for note in theirs):
-            raise MemoryWriteError(
-                "whether a note the person wrote is always present they decide themselves, "
-                "under Notes; leave out kind"
-            )
-        # A title cut short is quoted whole, or as it stands.
-        wording = [content, *(title_of(note).rstrip("…") for note in theirs)]
-        if said_title is not None:
-            wording.append(said_title)
-        if isinstance(said_end, dt.datetime) and said_end != _end_of(replaced):
-            wording.append(last_day(said_end, turn.timezone))
-        elif said_end is None and any(note.expires_at is not None for note in theirs):
-            raise MemoryWriteError(
-                "the end of a note the person wrote they take off themselves, under Notes"
-            )
-        await _agreed(db, turn, member_id, wording)
+        instead = ""
+        wording = [[content], *map(_as_shown, theirs)]
+        # Carried over from the one it replaces it is the person's own.
+        if title is not None and not (len(replaced) == 1 and title == replaced[0].title):
+            wording.append([title])
+        if expires_at is not None and any(note.expires_at != expires_at for note in theirs):
+            wording.append([last_day(expires_at, turn.timezone)])
+            if end_is_derived:
+                instead = (
+                    ". The end comes from another of the notes: to keep the person's, name its "
+                    "last day in expires_at, or replace fewer notes at once"
+                )
+        await _agreed(db, turn, member_id, wording, instead)
 
     if replaced and store_id is not None:
         before = [_state(note) for note in replaced]

@@ -513,7 +513,7 @@ async def test_what_the_person_wrote_is_not_overwritten(desk: Desk, how: str) ->
 async def test_a_long_note_may_be_quoted_in_full(desk: Desk) -> None:
     old = "Send me updates " + "about the project " * 8
     theirs = await desk.note(old, origin="manual", source_run_id=None)
-    await desk.says("yes", after=f"Instead of: {old}\nI would write: Send none")
+    await desk.says("yes", after=f'Instead of:\n{old}\nI would write: "Send none"')
     assert "memory recorded" in await desk.write("Send none", replaces=str(theirs.id))
 
 
@@ -526,6 +526,104 @@ async def test_a_yes_covers_the_title_and_the_end_too(desk: Desk) -> None:
     assert (await desk.write(new, expires_at="2999-01-01", **change)).startswith("ERROR:")
     assert (await desk.write(new, kind="always", **change)).startswith("ERROR:")
     assert "memory recorded" in await desk.write(new, **change)
+
+
+async def test_a_merge_makes_nothing_always_present_that_the_person_did_not(desk: Desk) -> None:
+    """What nobody said is derived from the notes replaced, one of which is Oscar's."""
+    theirs = await desk.note("Invoices go to Anna", origin="manual", source_run_id=None)
+    his = await desk.note("She works on mondays", kind="always")
+    new = "Invoices go to Anna on mondays"
+    await desk.says("yes", after=f"{theirs.content}\n{new}")
+    both = {"replaces": [str(theirs.id), str(his.id)]}
+    answer = await desk.write(new, **both)
+    assert answer.startswith("ERROR:") and "kind='lookup'" in answer and "fewer" in answer
+    await desk.db.refresh(theirs)
+    assert theirs.archived_at is None
+    assert "memory recorded" in await desk.write(new, kind="lookup", **both)
+
+
+@pytest.mark.parametrize("other", [None, "2999-12-31"])
+async def test_a_merge_moves_no_end_unseen(desk: Desk, other: str | None) -> None:
+    from oc8.copilot.notes import parse_end
+
+    day = "2998-12-31"
+    theirs = await desk.note(
+        "Invoices go to Anna",
+        origin="manual",
+        source_run_id=None,
+        expires_at=parse_end(day, dt.UTC),
+    )
+    his = await desk.note(
+        "She works on mondays", expires_at=parse_end(other, dt.UTC) if other else None
+    )
+    new = "Invoices go to Anna on mondays"
+    shown = f"{theirs.content}\n{new}"
+    both = {"replaces": [str(theirs.id), str(his.id)]}
+    await desk.says("yes", after=shown)
+    answer = await desk.write(new, **both)
+    assert answer.startswith("ERROR:") and "expires_at" in answer and "fewer" in answer
+    if other is not None:
+        assert other in answer
+        await desk.says("yes", after=f"{shown}\nUntil:\n{other}")
+        assert "memory recorded" in await desk.write(new, **both)
+        return
+    assert (await desk.write(new, expires_at="never", **both)).startswith("ERROR:")
+    assert "memory recorded" in await desk.write(new, expires_at=day, **both)
+
+
+@pytest.mark.parametrize("said", ["Never send invoices to Anna", "Send invoices to Anna and Bert"])
+async def test_a_yes_to_a_longer_sentence_is_none_to_a_part_of_it(desk: Desk, said: str) -> None:
+    theirs = await desk.note("Send invoices to Carl", origin="manual", source_run_id=None)
+    await desk.says("yes", after=f'"{theirs.content}" becomes "{said}"?')
+    answer = await desk.write("Send invoices to Anna", replaces=str(theirs.id))
+    assert answer.startswith("ERROR:") and "in quotation marks" in answer
+
+
+async def test_an_end_the_person_did_not_set_is_shown_to_them(desk: Desk) -> None:
+    theirs = await desk.note("Invoices go to Anna", origin="manual", source_run_id=None)
+    change = {"replaces": str(theirs.id), "expires_at": "2999-12-31"}
+    await desk.says("yes", after=f"{theirs.content}\nInvoices go to Bert")
+    assert "2999-12-31" in await desk.write("Invoices go to Bert", **change)
+    await desk.says("yes", after=f'{theirs.content}\nInvoices go to Bert\nuntil "2999-12-31"')
+    assert "memory recorded" in await desk.write("Invoices go to Bert", **change)
+
+
+async def test_a_title_of_the_persons_stays_and_another_is_shown_to_them(desk: Desk) -> None:
+    theirs = await desk.note(
+        "Invoices go to Anna", title="Billing", origin="manual", source_run_id=None
+    )
+    shown = f"{theirs.content}\nInvoices go to Bert"
+    await desk.says("yes", after=shown)
+    change = {"replaces": str(theirs.id)}
+    assert (await desk.write("Invoices go to Bert", title="Bert", **change)).startswith("ERROR:")
+    assert "nothing but marks" in await desk.write("Invoices go to Bert", title='""', **change)
+    assert "memory recorded" in await desk.write("Invoices go to Bert", **change)
+    assert [note.title for note in await desk.notes()] == ["Billing"]
+
+
+async def test_the_person_is_shown_what_goes_and_not_just_its_beginning(desk: Desk) -> None:
+    short = "Invoices go to Anna\nReminders go to Bert"
+    theirs = await desk.note(short, origin="manual", source_run_id=None)
+    change = {"replaces": str(theirs.id)}
+    await desk.says("yes", after="Invoices go to Anna\n\nInvoices go to Carl")
+    assert (await desk.write("Invoices go to Carl", **change)).startswith("ERROR:")
+    await desk.says("yes", after=f"{short}\n\nInvoices go to Carl")
+    assert "memory recorded" in await desk.write("Invoices go to Carl", **change)
+
+
+async def test_a_note_too_long_to_quote_goes_by_its_title(desk: Desk) -> None:
+    from oc8.copilot.notes import QUOTED_IN_FULL
+    from oc8.memory.router import title_of
+
+    long = "Send me updates " + "about the project " * 30
+    assert len(long) > QUOTED_IN_FULL
+    theirs = await desk.note(long, origin="manual", source_run_id=None)
+    title = title_of(theirs)
+    assert title.endswith("…")
+    await desk.says("yes", after='"Send me updates" becomes "Send none"')
+    assert (await desk.write("Send none", replaces=str(theirs.id))).startswith("ERROR:")
+    await desk.says("yes", after=f'"{title}" becomes "Send none"')
+    assert "memory recorded" in await desk.write("Send none", replaces=str(theirs.id))
 
 
 async def test_a_yes_to_a_question_of_the_same_run_counts(desk: Desk) -> None:
@@ -542,7 +640,7 @@ async def test_a_yes_to_a_question_of_the_same_run_counts(desk: Desk) -> None:
             parts=[
                 {
                     "type": "answers",
-                    "questions": [{"id": "q", "prompt": f"{old} -> {new}?"}],
+                    "questions": [{"id": "q", "prompt": f"“{old}” -> “{new}”?"}],
                     "answers": {"q": "yes"},
                     "runId": str(run),
                 }

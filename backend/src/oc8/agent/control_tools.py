@@ -174,7 +174,8 @@ OWN_NOTE_WRITE = NeutralTool(
         "or private finances you note only when they ask you to. If a similar note is there "
         "you are shown it and nothing is saved: then merge the two into one text and name "
         "the old one in replaces, or set keep_both. What the person wrote themselves you "
-        "replace only with the wording you proposed and they agreed to."
+        "replace only once they agreed: show them the old note and the new one word for word, "
+        "each in quotation marks or on lines of its own."
     ),
     parameters={
         "type": "object",
