@@ -424,7 +424,13 @@ setup. Oscar's own words count as sensitive as what he read for them:
 |-----------------|---------------------------|
 | Nothing of the kinds below | internal or higher |
 | Data that needs a release, or that was read with your own login; confidential knowledge | confidential or higher |
-| Restricted or local-only content | never |
+| Restricted or local-only content | never, except on an approval card |
+
+Approval cards follow the channel's setting alone: on a channel set to restricted they
+show everything.
+
+Messages from your agents and the reason why a flow failed count the same way. That a
+dashboard is new or was shared with you is told without its title.
 
 Otherwise you get a hint with a link to the chat. With "internal", many answers about
 your mails or business data therefore arrive as a hint only.

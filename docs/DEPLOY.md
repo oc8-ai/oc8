@@ -1169,17 +1169,33 @@ connections themselves.
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
 - **Upgrading to 0.91.1:** what Oscar sends to a messenger goes only to the account its
-  member has linked at that moment, and says no more than the channel is cleared for. No
-  migration, no new environment variables, Helm chart 0.40.1.
+  member has linked at that moment, and says no more than the channel is cleared for.
+  **One migration** (0202: two empty columns, no rows are changed), no new environment
+  variables, Helm chart 0.40.1.
+  - **Stop the app first, the backend as much as the workers**, in the way shown for
+    0.91.0 below, not as a rolling update. Whatever of 0.91.0 still runs beside the new
+    version leaves notes that are wrong, and nothing corrects them later:
+    - A worker of 0.91.0 that carries out a turn the new backend has accepted does not
+      note which confidential or restricted knowledge it read. The turn then counts as
+      having read none, and its answers can go to a messenger that is not cleared for them.
+    - A worker of 0.91.0 that rewrites the next step of one of Oscar's responsibilities
+      leaves the former writer standing beside it, so the new words count as what the
+      former turn had read.
+  - **Going back to 0.91.0:** stop the app, run `alembic downgrade 0201` with the code of
+    0.91.1, then start 0.91.0. The commands are those of
+    "Going back to 0.90.0" below, with these numbers.
   - **Expect more hints instead of answers** on channels whose *Highest allowed
     confidentiality* is "internal": answers that rest on data of connected systems, on
     somebody's own login or on confidential knowledge now need "confidential". Raise it in
     the capa's setup if you want them there. Answers, questions and notices that rest on
     restricted or local-only content are never sent any more, also with "restricted";
-    approval cards still follow the setting alone. Chats and agents' notes from
+    approval cards still follow the setting alone. The title of a new or shared dashboard
+    is never sent. Chats and agents' notes from
     before the upgrade do not say which knowledge they rest on. Where you have a knowledge
     base or a source marked confidential, restricted or local-only, or a remote index, an
-    answer that follows in such a chat or recalls such a note counts as resting on it. See
+    answer that follows in such a chat or recalls such a note counts as resting on it. An
+    older responsibility or follow-up of Oscar's always counts as confidential, and as
+    resting on what he had read for that person until its last change. See
     [Approval channels](user/governance-and-approvals.md#approval-channels).
   - **A channel capa of your own or of a third party** needs the method `is_direct`, or
     nothing is sent on it any more. The log names it: "has no `is_direct`". The shipped
