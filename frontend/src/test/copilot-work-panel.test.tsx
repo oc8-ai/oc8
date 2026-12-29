@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   endFollowup: vi.fn(),
   deleteNote: vi.fn(),
   updateNote: vi.fn(),
+  createNote: vi.fn(),
   restoreNote: vi.fn(),
   acceptNote: vi.fn(),
   rejectNote: vi.fn(),
@@ -107,10 +108,29 @@ vi.mock("@/lib/hooks-copilot", () => ({
         status: "approved",
         archived: true,
       },
+      {
+        id: "n5",
+        content: "Leads the Berlin office",
+        createdAt: "2026-10-01T00:00:00Z",
+        origin: "manual",
+        kind: "always",
+        title: "Role",
+        expiresAt: "2999-07-02T00:00:00",
+        writtenByMe: true,
+      },
+      {
+        id: "n6",
+        content: "On holiday",
+        createdAt: "2026-10-01T00:00:00Z",
+        kind: "lookup",
+        title: "On holiday",
+        expiresAt: "2020-07-02T00:00:00",
+      },
     ],
     isLoading: false,
   }),
   useDeleteCopilotNote: () => ({ mutate: m.deleteNote, isPending: false }),
+  useCreateCopilotNote: () => ({ mutateAsync: m.createNote, isPending: false }),
   useUpdateCopilotNote: () => ({ mutateAsync: m.updateNote, isPending: false }),
   useCopilotNoteAction: (action: "restore" | "accept" | "reject") => ({
     mutate: { restore: m.restoreNote, accept: m.acceptNote, reject: m.rejectNote }[action],
@@ -146,6 +166,7 @@ vi.mock("@/components/dashboard/widgets/needs-me-widget", () => ({
 
 import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
+import { ApiError } from "@/lib/api";
 import { isWorkPanelTab } from "@/components/copilot-work-rail";
 
 function wrap(ui: React.ReactNode) {
@@ -296,9 +317,105 @@ describe("CopilotWorkPanel", () => {
 
     const first = screen.getByText("Prefers short answers").closest("li") as HTMLElement;
     fireEvent.click(within(first).getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Prefers bullet points" } });
+    fireEvent.change(screen.getByLabelText("Note"), {
+      target: { value: "Prefers bullet points" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(m.updateNote).toHaveBeenCalledWith({ id: "n1", content: "Prefers bullet points" });
+  });
+
+  it("notes tab says what is always present and what has expired", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const always = screen.getByText("Leads the Berlin office").closest("li") as HTMLElement;
+    expect(within(always).getByText("Role")).toBeInTheDocument();
+    expect(within(always).getByText("Always present")).toBeInTheDocument();
+    expect(within(always).getByText(/^Until /)).toBeInTheDocument();
+    expect(within(always).queryByText(/Expired/)).toBeNull();
+    const ended = screen.getByText("On holiday").closest("li") as HTMLElement;
+    expect(within(ended).getByText(/Expired/)).toBeInTheDocument();
+    expect(within(ended).queryByText("Always present")).toBeNull();
+  });
+
+  it("notes tab prolongs an expired note and sends nothing else", async () => {
+    m.updateNote.mockReset().mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const ended = screen.getByText("On holiday").closest("li") as HTMLElement;
+    fireEvent.click(within(ended).getByRole("button", { name: "Edit" }));
+    const day = screen.getByLabelText("Valid until") as HTMLInputElement;
+    // The last day on which it held.
+    expect(day.value).toBe("2020-07-01");
+    fireEvent.change(day, { target: { value: "2999-03-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.updateNote).toHaveBeenCalledWith({
+      id: "n6",
+      expiresAt: new Date(2999, 3, 1).toISOString(),
+    });
+    await waitFor(() => expect(screen.queryByLabelText("Valid until")).toBeNull());
+  });
+
+  it("notes tab takes the title and the end off a note", () => {
+    m.updateNote.mockReset().mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const always = screen.getByText("Leads the Berlin office").closest("li") as HTMLElement;
+    fireEvent.click(within(always).getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: " " } });
+    fireEvent.change(screen.getByLabelText("Valid until"), { target: { value: "" } });
+    fireEvent.click(screen.getByLabelText("Always present"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.updateNote).toHaveBeenCalledWith({
+      id: "n5",
+      title: null,
+      kind: "lookup",
+      expiresAt: null,
+    });
+  });
+
+  it("notes tab writes a note, and asks first when there is a similar one", async () => {
+    const similar = new ApiError("similar", 409, {
+      detail: {
+        code: "similar_notes",
+        notes: [{ id: "n1", title: "Prefers short answers", content: "Prefers short answers" }],
+      },
+    });
+    m.createNote.mockReset().mockRejectedValueOnce(similar).mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "Prefers long answers" } });
+    fireEvent.click(screen.getByLabelText("Always present"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const written = { content: "Prefers long answers", kind: "always" };
+    expect(m.createNote).toHaveBeenLastCalledWith(written);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Prefers short answers");
+    fireEvent.click(within(alert).getByRole("button", { name: "Replace" }));
+    expect(m.createNote).toHaveBeenLastCalledWith({ ...written, replaces: ["n1"] });
+    await waitFor(() => expect(screen.queryByLabelText("Note")).toBeNull());
+  });
+
+  it("notes tab keeps both when told so", async () => {
+    const similar = new ApiError("similar", 409, {
+      detail: { code: "similar_notes", notes: [{ id: "n1", title: "A", content: "A" }] },
+    });
+    m.createNote.mockReset().mockRejectedValueOnce(similar).mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keep both" }));
+    expect(m.createNote).toHaveBeenLastCalledWith({ content: "B", keepBoth: true });
+  });
+
+  it("notes tab names the limit of the notes that are always present", async () => {
+    m.createNote
+      .mockReset()
+      .mockRejectedValue(new ApiError("full", 409, { detail: { code: "always_full", notes: [] } }));
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("20 notes and 2,000 characters");
+    // What was written is still there.
+    expect(screen.getByLabelText("Note")).toHaveValue("B");
   });
 
   it("waiting tab never renders the unscoped queue before the profile is known", () => {
