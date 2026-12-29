@@ -1125,17 +1125,9 @@ async def run_agent(
             """The call's system, when a person approved this very call on it and the approval
             is unused: their yes carries the call although the access has ended since. It must
             then use the approval up, needed or not, so that it does so once."""
-            conn_id = _conn_id(call_key)
-            if (
-                direct_run is None
-                or decided is None
-                or call_key is None
-                or conn_id is None
-                or call.connection_id != str(conn_id)
-                or not decided.available(call)
-            ):
+            if direct_run is None or decided is None or call_key is None:
                 return ()
-            return (call_key,)
+            return (call_key,) if decided.carries(call, _conn_id(call_key)) else ()
 
         def _approved(call_id: str, call: HeldCall) -> bool:
             """A person's approval covers this very call (claimed or set aside)."""

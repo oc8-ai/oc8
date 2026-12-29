@@ -36,7 +36,7 @@ from oc8.agent.engine import run_agent
 from oc8.approvals import EffectRefused, decide_approval
 from oc8.connections.direct_access import active_grants, revoke_grant
 from oc8.modelrouter import ToolCall
-from oc8.runtime.approval_resume import live_decisions
+from oc8.runtime.approval_resume import Decisions, HeldCall, claim_approval, live_decisions
 
 pytestmark = pytest.mark.asyncio
 
@@ -344,3 +344,150 @@ async def test_the_answered_call_a_person_approved_is_made_too(
         await _resume(db, office, agent, run)
         assert await _cards(db) == 1
     assert _made(recorder) == ["update_record"]
+
+
+READS_HELD: dict[str, Any] = {**READ_WRITE, "approval_actions": ["read"]}
+
+
+def _search(call_id: str, q: str = "XYZ") -> ToolCall:
+    return ToolCall(id=call_id, name="search_records", arguments={"q": q})
+
+
+def _answered(tool: str) -> dict[str, Any]:
+    """The system asked something about a call, and the person answered."""
+    return {
+        "pending_elicitation": {
+            "connection": "things",
+            "tool": tool,
+            "arguments": {"q": "XYZ"},
+            "question": "Which customer?",
+        },
+        "clarifications": [{"question": "Which customer?", "answer": "ACME"}],
+    }
+
+
+async def _both_say_yes(db: AsyncSession, office: DirectOffice, card: m.ApprovalRequest) -> None:
+    await _yes(db, office, card)
+    stage = (
+        await db.execute(
+            select(m.ApprovalRequest).where(
+                m.ApprovalRequest.action_type == "tool_send",
+                m.ApprovalRequest.id != card.id,
+            )
+        )
+    ).scalar_one()
+    hos = await _approver(db, office)
+    await decide_approval(db, stage, decision="approve", tenant_id=office.tenant, actor=hos)
+
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_a_read_that_needs_no_approval_any_more_still_uses_its_yes_up(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, answered: bool
+) -> None:
+    """A department's policy held the read and asks no more when it runs. Nothing but the yes
+    lets it through after the end, so it runs once, not as often as it is asked for."""
+    recorder = _RecordingServer(delay_s=0)
+    first = [] if answered else [_turn("", _search("a1"))]
+    _opened, _bus, stream = _patch(monkeypatch, recorder, [*first, _turn("done"), _turn("done")])
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant, policy=READS_HELD)
+        row = await grant(db, office)
+        agent = await _copilot(db, office)
+        run = await chat_run(db, office, extra=_answered("search_records") if answered else None)
+        assert (await _run(db, office, agent, run)).status == "waiting_for_approval"
+        run.state = "waiting_for_approval"
+        card = await _held(db)
+        await _both_say_yes(db, office, card)
+        await _end(db, row)
+        dept = await db.get(m.Department, office.department_id)
+        assert dept is not None
+        dept.frame = {"tools": {"things": dict(READ_WRITE)}}
+        await db.flush()
+        same = ToolCall(id="b0", name="search_records", arguments=dict(card.payload["arguments"]))
+        again = [
+            _turn("", ToolCall(id=i, name=same.name, arguments=dict(same.arguments)))
+            for i in ("b1", "b2")
+        ]
+        stream.script[:] = [*again, *[_turn("done") for _ in range(6)]]
+        await _resume(db, office, agent, run)
+        assert await _cards(db) == 2
+    assert _made(recorder) == ["search_records"]
+
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_a_yes_another_request_used_meanwhile_raises_no_new_card(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, answered: bool
+) -> None:
+    """The leg read its decisions, then somebody else made the call. The access has ended:
+    a card would ask for something that cannot be done under it."""
+    recorder = _RecordingServer(delay_s=0)
+    call = ToolCall(id="c1", name="update_record", arguments={"id": 7})
+    first = [] if answered else [_turn("", call)]
+    _opened, _bus, stream = _patch(monkeypatch, recorder, [*first, _turn("done"), _turn("done")])
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        row = await grant(db, office)
+        agent = await _copilot(db, office)
+        run = await chat_run(db, office, extra=_answered("update_record") if answered else None)
+        assert (await _run(db, office, agent, run)).status == "waiting_for_approval"
+        run.state = "waiting_for_approval"
+        card = await _held(db)
+        await _end(db, row)
+        await _yes(db, office, card)
+        await db.refresh(run)
+        mine, other = [
+            await live_decisions(db, context=run.context, tenant_id=tenant, task_id=run.task_id)
+            for _ in range(2)
+        ]
+        held = HeldCall(str(mine.resolved[0]["sig"]), str(office.connection_id))
+        assert await claim_approval(db, run, other, held) is not None
+        repeat = ToolCall(id="c2", name=call.name, arguments=dict(card.payload["arguments"]))
+        stream.script[:] = [
+            *([] if answered else [_turn("", repeat)]),
+            *[_turn("done") for _ in range(6)],
+        ]
+        result = await run_agent(
+            db,
+            agent=agent,
+            task_text="resume",
+            tenant_id=tenant,
+            run_id=run.id,
+            pre_decided=mine,
+        )
+        assert await _cards(db) == 1
+    assert result.status == "done"
+    assert _made(recorder) == []
+
+
+async def test_an_access_allowed_again_makes_the_card_approvable(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = _RecordingServer(delay_s=0)
+    _patch(monkeypatch, recorder, _script(_turn("", _update("c3"))))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office, agent, run, row, card = await _parked(db, tenant)
+        await revoke_grant(db, grant=row, member_id=office.member_id)
+        await grant(db, office)
+        assert (await _yes(db, office, card)).approval.status == "approved"
+        await _resume(db, office, agent, run)
+    assert _made(recorder) == ["get_record", "update_record"]
+
+
+async def test_a_yes_carries_to_the_system_its_call_goes_to_alone() -> None:
+    here, there = uuid.uuid4(), uuid.uuid4()
+
+    def decided(**on: Any) -> Decisions:
+        entry = {"sig": "s", "decision": "approve", **on}
+        return Decisions({"resolved_tool_approvals": [entry]})
+
+    on_here = decided(connection_id=str(here))
+    assert on_here.carries(HeldCall("s", str(here)), here)
+    assert not on_here.carries(HeldCall("other", str(here)), here)
+    assert not on_here.carries(HeldCall("s", str(there)), there)
+    # The run's system is only where a call without one would fall back to.
+    assert not decided(connection_id=None).carries(HeldCall("s", None, alone=True), here)
+    assert not decided().carries(HeldCall("s", "", alone=True), here)
+    assert not on_here.carries(HeldCall("s", str(here)), None)

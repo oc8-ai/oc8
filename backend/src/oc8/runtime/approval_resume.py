@@ -628,6 +628,16 @@ class Decisions:
         if key in self.open:
             self.open.remove(key)
 
+    def carries(self, call: HeldCall, connection_id: uuid.UUID | None) -> bool:
+        """Whether an unused approval of this very call takes it to that system. Never a call
+        without a system of its own (a core tool, one whose system is gone), whatever
+        connection the run would fall back to for it."""
+        return (
+            connection_id is not None
+            and call.connection_id == str(connection_id)
+            and self.available(call) > 0
+        )
+
     def open_systems(self) -> set[uuid.UUID]:
         """The connections an approved call not made yet goes to."""
         ids = (uuid_or_none(self.entries[key].get("connection_id")) for key in self.open)
