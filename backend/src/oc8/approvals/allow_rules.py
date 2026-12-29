@@ -98,13 +98,13 @@ def rule_eligible(approval: m.ApprovalRequest) -> bool:
     a source in `ELIGIBLE_SOURCES`, or the gate's ask for a web host (which
     names its host); a card that names no source is never eligible. Nor is a
     change on the person's own login: each asks them, and no rule of theirs
-    from another time answers it. A card that does not say whose login it is
-    about counts as one."""
+    from another time answers it. A call to a connection whose card does not say
+    whose login it is about counts as one; a core tool or the web has none."""
     payload = approval.payload or {}
     source = card_source(approval)
     direct = payload.get("direct_access")
     account = direct.get("account") if isinstance(direct, dict) else None
-    if source != WEB_SOURCE and account != "organisation":
+    if payload.get("connection_id") is not None and account != "organisation":
         return False
     return (
         approval.action_type == "tool_send"
