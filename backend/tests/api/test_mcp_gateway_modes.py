@@ -87,13 +87,17 @@ async def test_a_withheld_call_is_audited_as_a_denial(
     )
     async with app_session(tenant) as db:
         rows = (
-            await db.execute(
-                select(m.AuditEvent).where(
-                    m.AuditEvent.tenant_id == tenant,
-                    m.AuditEvent.action == "tool.call:create_record",
+            (
+                await db.execute(
+                    select(m.AuditEvent).where(
+                        m.AuditEvent.tenant_id == tenant,
+                        m.AuditEvent.action == "tool.call:create_record",
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert [r.decision for r in rows] == ["deny"]
         assert "/plan" in (rows[0].reason or "")
 
@@ -138,7 +142,20 @@ async def test_plan_refuses_a_writing_core_tool_called_anyway(
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
         assert "isolated_result" not in run.context, "the run must not park"
-        memories = (
-            await db.execute(select(func.count()).select_from(m.MemoryRecord))
-        ).scalar_one()
+        memories = (await db.execute(select(func.count()).select_from(m.MemoryRecord))).scalar_one()
         assert memories == 0
+
+
+@pytest.mark.parametrize("oscar", [True, False])
+async def test_oscar_is_offered_his_own_way_to_write_a_note(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, oscar: bool
+) -> None:
+    """The answers of `memory_write` tell him to use arguments only his has."""
+    monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _FakeMcp)
+    tenant = uuid.uuid4()
+    agent_id, run_id = await _run_in_mode(app_session, tenant, None)
+    async with app_session(tenant) as db:
+        (await db.get_one(m.Agent, agent_id)).is_tenant_assistant = oscar
+    _code, body = await _rpc(_token(tenant, agent_id, run_id), "tools/list")
+    (tool,) = [t for t in body["result"]["tools"] if t["name"] == "memory_write"]
+    assert ("replaces" in tool["inputSchema"]["properties"]) is oscar

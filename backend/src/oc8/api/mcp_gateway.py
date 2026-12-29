@@ -49,6 +49,7 @@ from oc8.agent.control_tools import (
     DELEGATE_TASK,
     MEMORY_WRITE,
     NOTIFY_OWNER,
+    OWN_NOTE_WRITE,
     READ_CHAT_FILE,
     READ_CONTEXT,
     RENDER_COMPONENT,
@@ -771,18 +772,19 @@ async def _list_tools(
     # it is advertised like any other core tool. Withholding any of these would
     # mean the only agents able to hand a decision to a human are the ones NOT
     # running in a container -- that is, not the ones doing the work.
+    note_tool = OWN_NOTE_WRITE if agent.is_tenant_assistant else MEMORY_WRITE
     core = [
         REQUEST_DECISION,
         SEARCH_KNOWLEDGE,
         SEARCH_MEMORY,
-        MEMORY_WRITE,
+        note_tool,
         RENDER_COMPONENT,
         SUGGEST_REPLIES,
     ]
     # A temporary chat keeps no notes (offered_tools' temporary_chat); the
     # dispatch refuses the call as well.
     if await in_temporary_chat(db, run.context):
-        core.remove(MEMORY_WRITE)
+        core.remove(note_tool)
     # A read of what the member pinned to this chat turn -- only when the
     # turn's manifest lists something readable (offered_tools' has_context).
     if has_readable_context(run.context):
