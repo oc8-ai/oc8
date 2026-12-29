@@ -213,6 +213,8 @@ EXEMPT: dict[str, str] = {
     "copilot_member_skill.description": "content column to encrypt as-is, not yet migrated, design spec §6a -- a person's own free text, same class as chat_project.instructions",
     "copilot_member_skill.instructions": "content column to encrypt as-is, not yet migrated, design spec §6a -- a person's own free text, same class as chat_project.instructions",
     "copilot_profile.avatar": "a {shape, color} pair from a closed set -- structural, not customer free text, design spec §6c",
+    "copilot_profile.channel": "a channel plugin id, same rationale as approval_channel_binding.channel, not customer free text -- see design spec §6",
+    "copilot_profile.timezone": "an IANA zone name, same rationale as trigger.timezone -- structural/config column, not customer free text -- see design spec §6",
     "copilot_profile.display_name": "always 'Oscar' since migration 0182, no longer member-editable, not customer free text, design spec §6c",
     "clarification.answer": "content column to encrypt as-is, not yet migrated, design spec §6a",
     "clarification.status": "structural enum-like column (status/state/kind/classification/...), CHECK-constrained, not content, design spec §6c",
