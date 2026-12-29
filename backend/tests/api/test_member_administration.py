@@ -589,6 +589,69 @@ async def test_re_inviting_a_passwordless_member_revokes_the_earlier_link(
     # this file's `_office` fixture does not set up.
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"allDepartments": False},
+        {"allDepartments": True},
+        {"allDepartments": False, "displayName": "Sso"},
+        {"displayName": "Another name"},
+        {"displayName": "Sso", "invite": False},
+    ],
+)
+async def test_changing_a_passwordless_member_is_no_invitation(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    """Somebody who signs in another way has no password either. They get no mail and no link
+    from it, and the link they were sent before still works."""
+    _community(monkeypatch)
+    office = await _office(app_session)
+    admin = _headers(office.tenant, "boss", "org_admin")
+    async with app_session(office.tenant) as db:
+        await _configure_smtp(db, office.tenant)
+    subject = {"subject": "sso@example.com"}
+    with patch("oc8.credentials.smtp.smtplib.SMTP") as smtp_cls:
+        client = MagicMock()
+        smtp_cls.return_value.__enter__.return_value = client
+        async with _http() as http:
+            added = await http.post(
+                "/api/v1/members", json={**subject, "displayName": "Sso"}, headers=admin
+            )
+            assert added.status_code == 201, added.text
+            assert client.send_message.call_count == 1
+            changed = await http.post("/api/v1/members", json={**subject, **change}, headers=admin)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["inviteLink"] is None
+    assert changed.json()["inviteSent"] is False
+    assert client.send_message.call_count == 1
+    async with app_session(office.tenant) as db:
+        used = await db.scalars(
+            select(m.AccountVerificationToken.used_at).where(
+                m.AccountVerificationToken.tenant_id == office.tenant,
+                m.AccountVerificationToken.purpose == "invite",
+            )
+        )
+        assert used.all() == [None]
+
+
+async def test_a_member_is_invited_again_when_asked_for_whatever_else_changes(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _community(monkeypatch)
+    office = await _office(app_session)
+    admin = _headers(office.tenant, "boss", "org_admin")
+    async with _http() as http:
+        links = []
+        for name in ("Before", "After"):
+            answer = await http.post(
+                "/api/v1/members",
+                json={"subject": "again@example.com", "displayName": name, "invite": True},
+                headers=admin,
+            )
+            links.append(answer.json()["inviteLink"])
+    assert all(links) and links[0] != links[1]
+
+
 async def test_creating_a_member_with_a_password_mints_no_invite(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:

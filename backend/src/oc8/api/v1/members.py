@@ -20,7 +20,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -258,6 +258,9 @@ async def create_member(
     same door -- and on `not get_settings().is_dev`, because in dev mode local
     passwords are meaningless (the dev-login/dev-tenants flow is how everybody
     signs in there) and `GET /auth/config` reports that same flag as `mode`.
+
+    An existing member whose name or `allDepartments` this request changes is
+    not invited again by it (`CreateMemberRequest.invite` says otherwise).
     """
     inviter = get_member_inviter()
     subject = body.subject
@@ -266,15 +269,16 @@ async def create_member(
     # A person who is already a member is updated, never invited again: the
     # member page saves a new display name through this same door with the
     # member's sign-in subject, which an inviter would take for an address.
-    already_member = (
-        await db.scalar(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == principal.tenant_id,
-                m.OrgMember.subject == body.subject,
-            )
+    known_as = await db.scalar(
+        select(func.coalesce(m.OrgMember.display_name, ""))
+        .where(
+            m.OrgMember.tenant_id == principal.tenant_id,
+            m.OrgMember.subject == body.subject,
         )
-        is not None
+        .order_by(m.OrgMember.deleted_at.is_not(None))
+        .limit(1)
     )
+    already_member = known_as is not None
     invited = inviter is not None and not already_member
     if inviter is not None and not already_member:
         # The deployment invites people itself (e.g. through its identity
@@ -320,6 +324,10 @@ async def create_member(
             reason="invited through the deployment's member inviter (POST /members)",
             principal=principal,
         )
+    # A change of an existing member is no invitation, unless the caller says so: it would
+    # mail them, and spend the link they still have.
+    changes = body.all_departments is not None or body.display_name not in ("", known_as)
+    wants_invite = body.invite if body.invite is not None else created or not changes
     invite_link: str | None = None
     invite_smtp: SmtpConfig | None = None
     invite_recipient: str | None = None
@@ -343,7 +351,12 @@ async def create_member(
             reason="password set through POST /members",
             principal=principal,
         )
-    elif inviter is None and not get_settings().is_dev and member.password_hash is None:
+    elif (
+        wants_invite
+        and inviter is None
+        and not get_settings().is_dev
+        and member.password_hash is None
+    ):
         # A re-invite (this same branch, reached again for a subject whose
         # first link leaked, went to the wrong inbox, or simply expired
         # unused) must not leave that earlier link live for the rest of its

@@ -260,6 +260,7 @@ function CreateMemberDialog({
       {
         subject: trimmed,
         displayName: displayName.trim(),
+        invite: true,
         ...(localAuth && password.length > 0 ? { password } : {}),
         ...(externalInvites ? { role } : {}),
       },

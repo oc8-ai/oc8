@@ -229,6 +229,8 @@ describe("Create-user invite link", () => {
     openCreateDialogAndSubmit("newperson@example.com");
 
     expect(createMemberMutateMock).toHaveBeenCalledTimes(1);
+    // Also for somebody who is here already: this is where a person is invited again.
+    expect(createMemberMutateMock.mock.calls[0][0]).toMatchObject({ invite: true });
     act(() => {
       lastOnSuccess()({
         id: "m-3",
