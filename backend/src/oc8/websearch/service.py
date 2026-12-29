@@ -30,6 +30,7 @@ from oc8 import models as m
 from oc8.config import get_settings
 from oc8.records.citations import cited_numbers
 from oc8.secrets.service import SecretNotFound, delete_secret, resolve_secret, store_secret
+from oc8.tenants.settings import change_settings
 from oc8.websearch.providers import (
     KEYED_PROVIDERS,
     PROVIDERS,
@@ -144,18 +145,12 @@ async def save_tenant_setting(
 ) -> None:
     """Store the tenant's choice. The caller has validated it. A new key
     replaces the stored one; a provider that needs none drops it."""
-    org = await db.get(m.Organization, tenant_id)
-    if org is None:
+    entry: dict[str, Any] = {"provider": provider}
+    if provider == "searxng" and base_url:
+        entry["base_url"] = base_url
+    changed = {SETTINGS_KEY: entry} if provider is not None else {}
+    if await change_settings(db, tenant_id, changed, without=[SETTINGS_KEY]) is None:
         raise LookupError("organization not found")
-    settings = dict(org.settings or {})
-    if provider is None:
-        settings.pop(SETTINGS_KEY, None)
-    else:
-        entry: dict[str, Any] = {"provider": provider}
-        if provider == "searxng" and base_url:
-            entry["base_url"] = base_url
-        settings[SETTINGS_KEY] = entry
-    org.settings = settings
     if provider in KEYED_PROVIDERS and api_key:
         await store_secret(
             db, tenant_id=tenant_id, name=API_KEY_SECRET, value=api_key, kind="credential"

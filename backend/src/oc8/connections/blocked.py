@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.lists import one_of
+from oc8.tenants.settings import change_settings
 
 #: In `organization.settings`: a list of tool keys.
 BLOCKED_SYSTEMS_SETTING: Final = "blocked_systems"
@@ -140,15 +141,10 @@ async def unknown_systems(
 async def set_blocked_systems(
     db: AsyncSession, *, tenant_id: uuid.UUID, tool_keys: Collection[str]
 ) -> None:
-    """These and no others. The caller records who did it. The row is read anew under a lock:
-    the settings are one value, and a write at the same time would take back this one."""
-    await db.flush()
-    organization = await db.get_one(
-        m.Organization, tenant_id, populate_existing=True, with_for_update=True
-    )
+    """These and no others. The caller records who did it."""
     kept = sorted({key.strip() for key in tool_keys} - {""})
-    organization.settings = {**organization.settings, BLOCKED_SYSTEMS_SETTING: kept}
-    await db.flush()
+    if await change_settings(db, tenant_id, {BLOCKED_SYSTEMS_SETTING: kept}) is None:
+        raise LookupError("organization not found")
 
 
 __all__ = [

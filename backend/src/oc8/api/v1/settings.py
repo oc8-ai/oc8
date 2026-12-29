@@ -50,6 +50,7 @@ from oc8.mail.send import active_smtp_credential
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import CopilotPersonalSkillOwnerDTO
 from oc8.secrets.keyprovider import SecretStoreUnavailable
+from oc8.tenants.settings import change_settings, locked_organization
 from oc8.triggers.zones import valid_timezone
 
 router = APIRouter()
@@ -224,10 +225,11 @@ async def put_organization_settings(
             )
             if not any(str(c.id) == body.active_smtp_credential_id for c in smtp_credentials):
                 raise HTTPException(status_code=404, detail="smtp_server credential not found")
-        organization.settings = {
-            **organization.settings,
-            "active_smtp_credential_id": body.active_smtp_credential_id,
-        }
+        await change_settings(
+            db,
+            principal.tenant_id,
+            {"active_smtp_credential_id": body.active_smtp_credential_id},
+        )
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -287,14 +289,11 @@ async def get_learning_setting(db: DbSession, principal: CurrentPrincipal) -> Le
 async def put_learning_setting(
     body: LearningSetting, db: DbSession, principal: CurrentPrincipal
 ) -> LearningSetting:
-    organization = await db.get(m.Organization, principal.tenant_id)
+    organization = await locked_organization(db, principal.tenant_id)
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
     before = (organization.settings or {}).get(LEARNING_TENANT_SETTING, True) is not False
-    organization.settings = {
-        **(organization.settings or {}),
-        LEARNING_TENANT_SETTING: body.enabled,
-    }
+    await change_settings(db, principal.tenant_id, {LEARNING_TENANT_SETTING: body.enabled})
     await append_event(
         db,
         tenant_id=principal.tenant_id,
@@ -335,21 +334,17 @@ async def get_copilot_settings(db: DbSession, principal: CurrentPrincipal) -> Co
 async def put_copilot_settings(
     body: CopilotSettings, db: DbSession, principal: CurrentPrincipal
 ) -> CopilotSettings:
-    # All of these settings are one value: read under a lock, or a write at the same time
-    # would take one of them back.
-    organization = await db.get(
-        m.Organization, principal.tenant_id, populate_existing=True, with_for_update=True
-    )
+    # Before the block list is read: it is compared, and goes on record.
+    organization = await locked_organization(db, principal.tenant_id)
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
     if unknown := await unknown_systems(db, principal.tenant_id, body.blocked_systems or []):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, f"no such system: {', '.join(unknown)}"
         )
-    organization.settings = {
-        **organization.settings,
-        "copilot_max_active_followups": body.max_active_followups,
-    }
+    await change_settings(
+        db, principal.tenant_id, {"copilot_max_active_followups": body.max_active_followups}
+    )
     if body.personal_skill_choice is not None:
         await set_personal_choice(
             db, tenant_id=principal.tenant_id, choice=body.personal_skill_choice
@@ -604,8 +599,9 @@ async def put_two_factor_settings(
                 "Set up one of the allowed methods first.",
             )
 
+    await locked_organization(db, principal.tenant_id)
     old = policy_for(organization)
-    organization.settings = {**organization.settings, SETTINGS_KEY: new.as_settings()}
+    await change_settings(db, principal.tenant_id, {SETTINGS_KEY: new.as_settings()})
     await append_event(
         db,
         tenant_id=principal.tenant_id,
