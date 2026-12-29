@@ -6181,6 +6181,10 @@ async def execute_control_tool(
             if dept is None:
                 return ControlOutcome(output="ERROR: department not found")
             goal = dept.goal or "(none)"
+            from oc8.copilot.proposed import mark_of_goals, take_over_wording
+
+            reads = await db.get(m.AgentRun, run_id) if run_id is not None else None
+            await take_over_wording(db, reads, await mark_of_goals(db, tenant_id, [dept.goal]))
             return ControlOutcome(output=f"{dept.name} | id {dept.id} | goal: {goal}")
         search = tc.arguments.get("search")
         search_str = str(search) if search else None
@@ -6227,6 +6231,10 @@ async def execute_control_tool(
             # sending its id again with agent.guardrails.set.
             own = await copilot_rule_lines(db, target)
             if own:
+                from oc8.copilot.proposed import mark_of_rules, take_over_wording
+
+                reads = await db.get(m.AgentRun, run_id) if run_id is not None else None
+                await take_over_wording(db, reads, await mark_of_rules(db, target))
                 output += "\n" + fence(
                     "Rules you proposed (id | status | understood as):\n" + "\n".join(own),
                     tag="agent_rules",

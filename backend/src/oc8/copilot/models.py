@@ -41,6 +41,10 @@ class CopilotProposal(Base, PkMixin, TenantMixin, TimestampMixin):
     )
     #: The chat a builder proposal belongs to; NULL for "operations".
     session_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    #: The run that proposed it, by which whoever reads its words later holds what that run
+    #: had read (`oc8.copilot.proposed`). NULL for one no run made, and for one from before
+    #: 0.92.0. Provenance only, so no FK.
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     #: A builder proposal expires after seven days (spec 3.5).
     expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     #: What happened to a builder proposal, for its card: `agentId` once

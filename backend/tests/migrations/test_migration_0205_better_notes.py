@@ -1,5 +1,5 @@
-"""Migration 0205: a note has a kind, a title and an end, and knowledge with a label of its
-own is found by an index."""
+"""Migration 0205: a note has a kind, a title and an end, a proposal says which run it is
+of, and knowledge with a label of its own is found by an index."""
 
 from __future__ import annotations
 
@@ -16,6 +16,10 @@ _COLUMNS = (
     "SELECT column_name, is_nullable, column_default FROM information_schema.columns "
     "WHERE table_name = 'memory_record' AND column_name IN ('kind', 'title', 'expires_at') "
     "ORDER BY 1"
+)
+_RUN = (
+    "SELECT is_nullable FROM information_schema.columns "
+    "WHERE table_name = 'copilot_proposal' AND column_name = 'run_id'"
 )
 _INDEX = "ix_kb_chunk_tenant_labelled"
 _VALID = (
@@ -38,6 +42,7 @@ def test_a_note_from_before_is_looked_up_and_only_a_members_is_always_present(
         command.downgrade(cfg, "0202")
         with psycopg.connect(pg_url.replace("+psycopg", ""), autocommit=True) as conn:
             assert conn.execute(_COLUMNS).fetchall() == []
+            assert conn.execute(_RUN).fetchall() == []
             assert conn.execute(_VALID, (_INDEX,)).fetchall() == []
             of = (tenant, uuid.uuid4(), uuid.uuid4())
             conn.execute(_NOTE, (personal, *of, '{"member_id": "x"}'))
@@ -47,6 +52,7 @@ def test_a_note_from_before_is_looked_up_and_only_a_members_is_always_present(
                 ("kind", "NO", "'lookup'::text"),
                 ("title", "YES", None),
             ]
+            assert conn.execute(_RUN).fetchall() == [("YES",)]
             assert conn.execute(_VALID, (_INDEX,)).fetchall() == [(True,)]
             # As the version before writes one: it names no kind.
             conn.execute(_NOTE, (shared, *of, "{}"))

@@ -390,7 +390,10 @@ you see it, no administrator does. You can write, change and delete notes there.
 He writes none in a [temporary chat](#temporary-chat) or when he follows something up
 on his own. An answer for which he read a note from protected knowledge counts as
 protected too: a messenger that is not cleared for it gets a hint instead of the
-answer.
+answer. The same goes for an answer for which he read a department's goal, a dashboard's
+title or an agent's rule that he once proposed in a chat with protected knowledge. For
+those from before version 0.92.0 nobody can tell, so they count as protected if your
+organisation has knowledge that is marked confidential or restricted.
 
 ## Your customers, orders and tickets
 

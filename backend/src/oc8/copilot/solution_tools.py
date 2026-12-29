@@ -125,6 +125,7 @@ async def solution_options_text(
     query: str = "",
     flow_id: uuid.UUID | None = None,
     budget: int = OPTIONS_BUDGET,
+    run: m.AgentRun | None = None,
 ) -> str:
     """What a solution may use, fenced, about `budget` characters (a flow's
     spec is shown whole when it fits, else as an outline). A superset of
@@ -138,6 +139,7 @@ async def solution_options_text(
             token_role=token_role,
             section=section,
             query=query,
+            run=run,
         )
     authority = await authority_for_member(db, actor.member, token_role=token_role)
     query = one_line(query, 80) if query else ""

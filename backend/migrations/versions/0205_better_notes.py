@@ -6,7 +6,11 @@
   without being rewritten, and one the version before writes has too.
 - `memory_record.expires_at`: from then on no model is given it.
 
-Also `ix_kb_chunk_tenant_labelled`: whether an organisation has any passage labelled
+Also `copilot_proposal.run_id`: the run of Oscar's that proposed it. Whoever reads a goal,
+a dashboard title or a rule out of it later holds what that run had read
+(`copilot.proposed`). NULL for the proposals that are there, which count as of unknown origin.
+
+And `ix_kb_chunk_tenant_labelled`: whether an organisation has any passage labelled
 confidential or restricted is asked for each piece of work nobody can tell the origin of
 (`data_rights.touched.knowledge_there_is`), and read every passage where there is none. The
 index holds the labelled ones only. Built CONCURRENTLY as in 0146, so writers are not
@@ -47,6 +51,7 @@ def upgrade() -> None:
         "ADD COLUMN IF NOT EXISTS title text, "
         "ADD COLUMN IF NOT EXISTS expires_at timestamptz"
     )
+    op.execute("ALTER TABLE copilot_proposal ADD COLUMN IF NOT EXISTS run_id uuid")
     op.execute(f"ALTER TABLE memory_record DROP CONSTRAINT IF EXISTS {_CHECK}")
     op.execute(
         f"ALTER TABLE memory_record ADD CONSTRAINT {_CHECK} CHECK (kind = 'lookup' "
@@ -78,6 +83,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute(f"DROP INDEX IF EXISTS {_INDEX}")
+    op.execute("ALTER TABLE copilot_proposal DROP COLUMN IF EXISTS run_id")
     op.execute(f"ALTER TABLE memory_record DROP CONSTRAINT IF EXISTS {_CHECK}")
     op.execute(
         "ALTER TABLE memory_record "

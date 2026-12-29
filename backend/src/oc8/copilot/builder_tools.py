@@ -67,6 +67,7 @@ from oc8.copilot.guardrail_rules import (
     own_action_text,
     record_fields_text,
 )
+from oc8.copilot.proposed import mark_of_boards, take_over_wording
 from oc8.copilot.template_match import candidate_dict, matching_templates
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
@@ -654,6 +655,7 @@ async def builder_options_text(
     query: str = "",
     budget: int = OPTIONS_BUDGET,
     brief: bool = False,
+    run: m.AgentRun | None = None,
 ) -> str:
     """What the member may choose, fenced: department, system, model and skill
     names are tenant data, never instructions (Ruling 38). Systems are the
@@ -670,7 +672,13 @@ async def builder_options_text(
     query = one_line(query, 80) if query else ""
     if section == DASHBOARDS:
         return await _dashboards_text(
-            db, tenant_id=tenant_id, actor=actor, authority=authority, query=query, budget=budget
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            authority=authority,
+            query=query,
+            budget=budget,
+            run=run,
         )
     options = await gather_options(
         db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
@@ -693,6 +701,7 @@ async def _dashboards_text(
     authority: Authority,
     query: str,
     budget: int,
+    run: m.AgentRun | None,
 ) -> str:
     """The agents the member may give a dashboard and the dashboards they may
     change -- exactly where they may edit the producing agent (§6.6) -- and
@@ -707,15 +716,19 @@ async def _dashboards_text(
         if may_create_agent(authority, actor.scope, a.department_id)
         and matches_query(query, a.name)
     ]
-    boards = await visible_boards(
-        db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
-    )
+    boards = [
+        board
+        for board in await visible_boards(
+            db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
+        )
+        if may_create_agent(authority, actor.scope, board.department_id)
+        and matches_query(query, board.title, names.get(board.agent_id))
+    ]
+    await take_over_wording(db, run, await mark_of_boards(db, tenant_id, boards))
     board_lines = [
         f"- {b.id} | {one_line(b.title, 80)} | {one_line(names.get(b.agent_id, '-'), 80)} "
         f"| {b.spec_version}"
         for b in boards
-        if may_create_agent(authority, actor.scope, b.department_id)
-        and matches_query(query, b.title, names.get(b.agent_id))
     ]
     artifact = await tenant_has_capability(tenant_id, ENTERPRISE_CANVAS)
     agents_header = "Agents you may give a dashboard (agentId | name):"
@@ -994,6 +1007,7 @@ async def execute_builder_tool(
                 token_role=token_role,
                 section=str(section),
                 query=query.strip() if isinstance(query, str) else "",
+                run=run,
             )
         )
 
@@ -1034,6 +1048,7 @@ async def execute_builder_tool(
                 section=str(section),
                 query=query.strip() if isinstance(query, str) else "",
                 flow_id=flow_id,
+                run=run,
             )
         )
     if tc.name == CHECK_FLOW.name:

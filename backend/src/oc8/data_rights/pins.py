@@ -200,6 +200,7 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
         oscar_session_members,
         oscar_task_members,
     )
+    from oc8.copilot.proposed import mark_of_goals
     from oc8.data_rights.private_work import (
         PRIVATE_WORDS_KEY,
         pins_nobody_can_tell,
@@ -239,6 +240,16 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     chats = set(pins.get("chat_session", ()))
     #: Members of what is Oscar's, None where nobody can tell.
     owners: set[uuid.UUID | None] = set()
+
+    if departments := pins.get("department"):
+        goals = await db.scalars(
+            select(m.Department.goal).where(
+                m.Department.id.in_(departments), m.Department.tenant_id == tenant
+            )
+        )
+        worded = await mark_of_goals(db, tenant, goals)
+        pinned.entries |= worded.entries
+        pinned.readers |= worded.readers
 
     files = list(
         await db.scalars(

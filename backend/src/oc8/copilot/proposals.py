@@ -98,6 +98,7 @@ async def create_proposal(
         created_by=actor.subject,
         idempotency_key=idempotency_key or uuid.uuid4(),
         result=result,
+        run_id=uuid_or_none((link or {}).get("run_id")),
     )
     db.add(proposal)
     await db.flush()
