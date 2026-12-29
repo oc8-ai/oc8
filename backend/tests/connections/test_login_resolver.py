@@ -42,6 +42,7 @@ from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
 from oc8.credentials.service import update_credential
 from oc8.data_rights.asker import Asker, asker_stamp, record_text_author, resolve_asker
+from oc8.data_rights.decide import LoginGone
 from oc8.runtime.intake import enqueue_run
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row, member
@@ -1535,3 +1536,32 @@ async def test_copilot_engine_wraps_a_read_resolved_session_read_only(
     assert refused.value.reason == "read_only"
     assert inner.calls == ["look"]
     assert opened and opened[0]["LOGIN_URL"] == "https://svc.acme.test"
+
+
+async def test_a_removed_login_does_not_keep_the_run_from_its_other_tools(
+    app_session: AppSessionFactory,
+) -> None:
+    """A connection that still names a login which was removed offers nothing. The handshake
+    of the gateway goes on: without it the run would have no tool at all."""
+    from oc8.api.mcp_gateway import _initialize_result, _list_tools
+    from oc8.api.v1.internal_agent import _discover_connection_tools
+
+    agent, _anna, conn, run = await _world(app_session)
+    async with app_session(agent.tenant_id) as db:
+        dept = await db.get_one(m.Department, agent.department_id)
+        dept.frame = FRAME
+        (await db.get_one(m.McpConnection, conn)).credential_id = uuid.uuid4()
+    async with app_session(agent.tenant_id) as db:
+        run_row, conn_row = (
+            await db.get_one(m.AgentRun, run),
+            await db.get_one(m.McpConnection, conn),
+        )
+        live = await db.get_one(m.Agent, agent.id)
+        dept = await db.get_one(m.Department, agent.department_id)
+        with pytest.raises(LoginGone):
+            await run_mcp_env(db, run=run_row, conn=conn_row, listing=True)
+        about = {"run": run_row, "agent": live, "dept": dept, "conns": [conn_row]}
+        assert "instructions" not in await _initialize_result(db, **about)
+        assert KEY not in str(await _list_tools(db, **about))
+        found = await _discover_connection_tools(db, **about, pinned={"narrowing": {}})
+        assert found[0] == []

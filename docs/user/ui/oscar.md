@@ -372,6 +372,10 @@ you see it, no administrator does. You can write, change and delete notes there.
   only knows how many such notes there are, and reads one when a question fits it. The
   page says so at the note. The same goes for an old note where nobody can tell any more
   what it came from. When Oscar misses one, ask him to look in his notes.
+- **From a blocked system:** while your administrators block a system for personal
+  logins, a note Oscar made from your own login there is hidden. Neither you nor Oscar
+  sees its title or text, and it takes no room among the notes that are always present.
+  You can delete it. It is back when the block ends.
 - **Valid until:** after that day, in your organisation's timezone, Oscar is no longer
   given the note. You still see it, marked as expired, and can set a new day.
 - **Similar notes** are shown before anything is saved, to you and to Oscar. A note

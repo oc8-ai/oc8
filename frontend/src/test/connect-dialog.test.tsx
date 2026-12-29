@@ -295,6 +295,28 @@ describe("ConnectDialog", () => {
     );
   });
 
+  it("says what Oscar may do with one's own access, and nothing of it for the organisation's", () => {
+    may.mockReturnValue(true);
+    const said = /From now on Oscar may read .* changes nothing without your yes/;
+    const unknown = {
+      name: "zz_unknown",
+      label: "Zz Unknown",
+      summary: "",
+      toolKey: "zz_unknown",
+      kind: "credential",
+      provider: null,
+      credentialType: "zz_unknown_login",
+      available: true,
+      capaId: "c3",
+      credentialFields: [{ key: "url", label: "URL", kind: "url" }],
+    };
+    integrations.mockReturnValue({ data: [unknown], isLoading: false });
+    renderDialog("zz_unknown");
+    expect(screen.getByText(said)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("For the organisation"));
+    expect(screen.queryByText(said)).toBeNull();
+  });
+
   it("lets an admin connect for the organisation", async () => {
     may.mockReturnValue(true);
     start.mockResolvedValue({ authorizationUrl: "https://x" });

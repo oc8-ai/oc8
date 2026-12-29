@@ -38,6 +38,7 @@ from oc8.credentials.enablement import for_another_agent
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required, require_complete
 from oc8.data_rights.asker import Asker
+from oc8.data_rights.decide import LoginGone
 from oc8.schemas.dto import AccessOptionDTO, AgentToolAccessDTO, EffectiveLoginDTO
 from oc8.schemas.requests import SetAgentToolAccessRequest
 
@@ -283,6 +284,9 @@ async def effective_login(
         )
     except ConnectionRequired as exc:
         return EffectiveLoginDTO(reason=exc.reason, missing=exc.missing)
+    except LoginGone:
+        # The connection still names a login that was removed.
+        return EffectiveLoginDTO(reason="not_configured")
     if choice is None:
         return EffectiveLoginDTO(source="legacy")
     if choice.oauth_connection is not None:

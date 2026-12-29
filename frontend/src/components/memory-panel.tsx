@@ -35,6 +35,8 @@ export interface MemoryItem {
   expiresAt?: string | null;
   lastDay?: string | null;
   onlyWhenNeeded?: boolean;
+  /** Its text is kept back while an administrator blocks the system it is from. */
+  hidden?: string | null;
 }
 
 export interface MemoryPanelProps {
@@ -281,6 +283,13 @@ function MemoryRow({
               aria-label={t("Memory", "Erinnerung")}
               className="w-full rounded-md border border-border bg-background/30 p-2 text-sm text-foreground"
             />
+          ) : r.hidden ? (
+            <p className="italic text-muted-foreground">
+              {t(
+                "Hidden: this note is from a system your administrators have blocked for personal logins. It comes back when the block ends.",
+                "Ausgeblendet: Diese Notiz stammt aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Sie ist wieder da, wenn die Sperre endet.",
+              )}
+            </p>
           ) : (
             <>
               {title && <p className="font-medium">{title}</p>}
@@ -290,7 +299,7 @@ function MemoryRow({
         </div>
         {mayManage && !editing && (
           <div className="flex shrink-0 items-center gap-0.5">
-            {kind === "proposal" && onAccept && (
+            {kind === "proposal" && onAccept && !r.hidden && (
               <button
                 type="button"
                 onClick={() => onAccept(r.id)}
@@ -312,7 +321,7 @@ function MemoryRow({
                 {t("Discard", "Verwerfen")}
               </button>
             )}
-            {kind === "archived" && onRestore && (
+            {kind === "archived" && onRestore && !r.hidden && (
               <button
                 type="button"
                 onClick={() => onRestore(r.id)}
@@ -323,7 +332,7 @@ function MemoryRow({
                 {t("Restore", "Wiederherstellen")}
               </button>
             )}
-            {(onEdit || renderEditor) && kind !== "archived" && (
+            {(onEdit || renderEditor) && kind !== "archived" && !r.hidden && (
               <button
                 type="button"
                 onClick={() => {
@@ -407,7 +416,7 @@ function MemoryRow({
         </p>
       )}
 
-      {r.onlyWhenNeeded && (
+      {r.onlyWhenNeeded && !r.hidden && (
         <p className="mt-2 text-xs text-muted-foreground">
           {t(
             "Oscar reads this only when it is needed, because it comes from protected knowledge.",
@@ -418,7 +427,7 @@ function MemoryRow({
 
       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <OriginBadge origin={r.origin} />
-        {r.kind === "always" && !r.onlyWhenNeeded && (
+        {r.kind === "always" && !r.onlyWhenNeeded && !r.hidden && (
           <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
             {t("Always present", "Immer dabei")}
           </span>

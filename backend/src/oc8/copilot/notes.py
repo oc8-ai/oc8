@@ -35,7 +35,13 @@ from oc8 import models as m
 from oc8.copilot.wording import is_among, pieces_of, says_something
 from oc8.data_rights.asker import resolve_asker
 from oc8.data_rights.pins import less_own_of
-from oc8.data_rights.touched import ASKED_BY_RUN
+from oc8.data_rights.touched import (
+    ASKED_BY_RUN,
+    closed_entries,
+    distinct_entries,
+    entries_of,
+    holds_only,
+)
 from oc8.ids import uuid_or_none
 from oc8.knowledge.embedding_policy import model_receives_local_content
 from oc8.memory.router import (
@@ -89,6 +95,18 @@ class NoteBusy(MemoryWriteError):
 
     def __init__(self) -> None:
         super().__init__("nothing is saved: the note is being changed right now, try again")
+
+
+class NoteBlocked(MemoryWriteError):
+    """The note is one of `hidden_notes`."""
+
+    code = "note_blocked"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this note is from a system your administrators have blocked for personal logins. "
+            "Until the block ends you can only delete it"
+        )
 
 
 class NotSaved(MemoryWriteError):
@@ -196,6 +214,35 @@ async def only_when_needed(
     ]
     marks = await marks_of_notes(db, in_use)
     return {note_id for note_id, held in marks.items() if less_own_of(member_id, held)}
+
+
+async def hidden_notes(
+    db: AsyncSession, tenant_id: uuid.UUID, notes: Collection[m.MemoryRecord]
+) -> frozenset[uuid.UUID]:
+    """Those that hold what was read on a person's own login from a system an administrator
+    has blocked since: until the block ends their text is shown to nobody, not even to that
+    person (`data_rights.touched.closed_entries`)."""
+    holds = {note.id: entries_of(note.record_metadata) for note in notes}
+    closed = await closed_entries(db, tenant_id, frozenset().union(*holds.values()))
+    return frozenset(note_id for note_id, entries in holds.items() if entries & closed)
+
+
+async def refuse_hidden(
+    db: AsyncSession, tenant_id: uuid.UUID, notes: Collection[m.MemoryRecord]
+) -> None:
+    if await hidden_notes(db, tenant_id, notes):
+        raise NoteBlocked
+
+
+async def _not_hidden(
+    db: AsyncSession, tenant_id: uuid.UUID, *among: ColumnElement[bool]
+) -> ColumnElement[bool]:
+    """The condition on the queried notes, those `among` admits, for none of `hidden_notes`:
+    what is told to nobody is not hinted at either."""
+    stored = m.MemoryRecord.record_metadata.expression
+    entries = await distinct_entries(db, stored, *among)
+    closed = await closed_entries(db, tenant_id, entries)
+    return holds_only(stored, entries - closed) if closed else true()
 
 
 async def member_note(
@@ -321,6 +368,7 @@ async def similar_notes(
 async def check_room(
     db: AsyncSession,
     *,
+    tenant_id: uuid.UUID,
     store_id: uuid.UUID,
     member_id: uuid.UUID,
     content: str,
@@ -329,17 +377,20 @@ async def check_room(
     shown: ColumnElement[bool] | None = None,
 ) -> None:
     """Refuse (`AlwaysFull`) one more note that is always present, beside those there are
-    but `without`. `shown`: which of them the caller may be told of.
+    but `without`. `shown`: which of them the caller may be told of. One of `hidden_notes`
+    takes no room, as it is in no turn and nobody could shorten it; when the block ends there
+    may be too many, of which none is dropped.
 
     Not locked: a run's transaction is open for minutes, and whoever waited for it could
     not save. Two at the same moment may make it one too many, of which none is dropped."""
     note = m.MemoryRecord
+    theirs = and_(note.store_id == store_id, _of(member_id))
     there = and_(
-        note.store_id == store_id,
-        _of(member_id),
+        theirs,
         unexpired(),
         note.kind == "always",
         note.id.not_in(list(without)),
+        await _not_hidden(db, tenant_id, theirs),
     )
     held = list(await db.scalars(select(note).where(there).order_by(note.created_at, note.id)))
     used = sum(len(kept.content) + len(kept.title or "") for kept in held)
@@ -553,6 +604,9 @@ async def save_note(
         replaced = await _named(
             db, replaces, store_id=store_id, member_id=member_id, allowed=allowed
         )
+        if turn is None:
+            # Of those `allowed` says so for Oscar: to him there is no such note.
+            await refuse_hidden(db, agent.tenant_id, replaced)
         if asker is not None:
             # Before any refusal: some say what stands in them.
             await pass_on_areas(db, run, replaced, asker=asker)
@@ -576,6 +630,9 @@ async def save_note(
         _keep_their_settings(theirs, kind=kind, expires_at=expires_at)
 
     if store_id is not None and not replaced and not keep_both:
+        if turn is None:
+            theirs_here = and_(m.MemoryRecord.store_id == store_id, _of(member_id))
+            allowed = await _not_hidden(db, agent.tenant_id, theirs_here)
         embedding = await embed_query(
             db,
             agent=agent,
@@ -603,6 +660,7 @@ async def save_note(
             if store_id is not None:
                 await check_room(
                     db,
+                    tenant_id=agent.tenant_id,
                     store_id=store_id,
                     member_id=member_id,
                     content=content,
@@ -760,6 +818,7 @@ async def edit_note(
     if is_present and note.archived_at is None and (longer or not was_present):
         await check_room(
             db,
+            tenant_id=note.tenant_id,
             store_id=note.store_id,
             member_id=member_id,
             content=new_content,
@@ -797,6 +856,7 @@ async def restore_note(
     if note.archived_at is not None and note.kind == "always" and not has_expired(note):
         await check_room(
             db,
+            tenant_id=note.tenant_id,
             store_id=note.store_id,
             member_id=member_id,
             content=note.content,
@@ -818,6 +878,7 @@ async def accept_note(
     if note.kind == "always" and not has_expired(note):
         await check_room(
             db,
+            tenant_id=note.tenant_id,
             store_id=note.store_id,
             member_id=member_id,
             content=note.content,

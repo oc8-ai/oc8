@@ -1108,11 +1108,19 @@ async def decide_approval(
         raise UnknownOption("only a direct-access offer starts a chosen agent")
     direct = (approval.payload or {}).get("direct_access")
     if decision == "approve" and approval.action_type == "tool_send" and isinstance(direct, dict):
+        from oc8.connections.blocked import blocked_systems
         from oc8.connections.direct_access import was_taken_back
 
+        if direct.get("tool_key") in await blocked_systems(db, approval.tenant_id):
+            raise EffectRefused("direct_access_blocked")
         session_id = uuid_or_none(direct.get("session_id"))
-        if session_id is not None and await was_taken_back(
-            db, session_id=session_id, tool_key=str(direct.get("tool_key") or "")
+        # A call on the person's own login stands on no access they allowed.
+        if (
+            direct.get("account") != "own"
+            and session_id is not None
+            and await was_taken_back(
+                db, session_id=session_id, tool_key=str(direct.get("tool_key") or "")
+            )
         ):
             # The run would refuse the call: said now, instead of "approved". One that ended
             # by itself is no reason (`connections.direct_access.on_a_yes`). "No" stays possible.

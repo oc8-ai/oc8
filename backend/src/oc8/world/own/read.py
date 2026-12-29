@@ -41,6 +41,7 @@ from oc8.db.lists import one_of
 from oc8.db.savepoints import contained
 from oc8.db.session import bind_member
 from oc8.world.own import OWN_MARK
+from oc8.world.own.sources import not_blocked
 from oc8.world.own.store import Kind, in_window
 from oc8.world.paging import Place
 from oc8.world.read import Marks, everything, visible_refs
@@ -197,7 +198,7 @@ async def shows_any(db: AsyncSession, sight: WorldSight, kind: Kind) -> bool:
     query = (
         select(entry.id)
         .join(source, source.id == entry.source_id)
-        .where(*_shown(sight, sight.member_id), entry.kind == kind)
+        .where(*await _shown(db, sight, sight.member_id), entry.kind == kind)
         .limit(1)
     )
     await bind_member(db, sight.member_id)
@@ -209,13 +210,16 @@ async def shows_any(db: AsyncSession, sight: WorldSight, kind: Kind) -> bool:
 # ------------------------------------------------------------------ the member's rows
 
 
-def _shown(sight: WorldSight, member_id: uuid.UUID) -> list[ColumnElement[bool]]:
+async def _shown(
+    db: AsyncSession, sight: WorldSight, member_id: uuid.UUID
+) -> list[ColumnElement[bool]]:
     """Which entries, joined with their sources, the member is shown at all."""
     entry, source = m.WorldOwnEntry, m.WorldOwnSource
     return [
         *_theirs(sight, member_id, entry),
         *_theirs(sight, member_id, source),
         source.state != "off",
+        await not_blocked(db, sight.tenant_id),
         not_(entry.cancelled),
         in_window(dt.datetime.now(dt.UTC)),
     ]
@@ -235,7 +239,7 @@ async def _rows(
     query = (
         select(entry, source.account)
         .join(source, source.id == entry.source_id)
-        .where(*_shown(sight, member_id), *fits)
+        .where(*await _shown(db, sight, member_id), *fits)
         .order_by(*(by if order == "asc" else [one.desc() for one in by]))
         .limit(limit + 1)
     )

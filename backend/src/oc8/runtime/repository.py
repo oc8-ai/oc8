@@ -171,6 +171,7 @@ class RunRepository:
             agent_version_id = (
                 await self._s.execute(select(Agent.current_version_id).where(Agent.id == agent_id))
             ).scalar_one_or_none()
+        from oc8.connections.confirmation import SEEN_KEY
         from oc8.data_rights.touched import (
             AREAS_KEY,
             READ_BY_KEY,
@@ -185,7 +186,9 @@ class RunRepository:
             state=RunState.QUEUED.value,
             # What it read is told by the runs it comes from, never by a caller.
             context={
-                k: v for k, v in context.items() if k not in (AREAS_KEY, READ_BY_KEY, UNASKED_KEY)
+                k: v
+                for k, v in context.items()
+                if k not in (AREAS_KEY, READ_BY_KEY, UNASKED_KEY, SEEN_KEY)
             }
             | {SAYS_KNOWLEDGE_KEY: True},
             source=source,
@@ -274,6 +277,11 @@ class RunRepository:
             )
             return
         assert_transition(src, dst)
+        if dst in (RunState.WAITING_FOR_APPROVAL, RunState.WAITING_FOR_INPUT):
+            # The one way into waiting, whatever the run waits for.
+            from oc8.connections.confirmation import keep_seen
+
+            await keep_seen(self._s, run)
         run.state = dst.value
         await self._s.flush()
         self._s.add(
@@ -314,10 +322,12 @@ class RunRepository:
             _delete_state_after_commit(self._s, tenant_id=run.tenant_id, run_id=run.id)
             # The images a paused leg kept for its resume (up to a few MB of
             # base64): an ended run never resumes. Same transaction.
+            # So does what its person had seen when it stopped.
             from oc8.agent.view_images import CARRIED_KEY, PENDING_KEY
+            from oc8.connections.confirmation import SEEN_KEY
             from oc8.runtime.run_context import drop_context_keys
 
-            await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY])
+            await drop_context_keys(self._s, run, [CARRIED_KEY, PENDING_KEY, SEEN_KEY])
         from oc8.agent.rehearsal import REHEARSAL_SOURCE
         from oc8.batches.context import BATCH_SOURCE
         from oc8.collab.flow_context import FLOW_SOURCE

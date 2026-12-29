@@ -40,6 +40,7 @@ async def test_copilot_settings_read_write_and_validate(app_session: AppSessionF
             assert got.status_code == 200 and got.json() == {
                 "maxActiveFollowups": 20,
                 "personalSkillChoice": "released",
+                "blockedSystems": [],
             }
 
             forbidden = await c.put(
@@ -66,6 +67,7 @@ async def test_copilot_settings_read_write_and_validate(app_session: AppSessionF
             assert put.status_code == 200 and put.json() == {
                 "maxActiveFollowups": 5,
                 "personalSkillChoice": "released",
+                "blockedSystems": [],
             }
             opened = await c.put(
                 "/api/v1/settings/copilot",
@@ -74,7 +76,11 @@ async def test_copilot_settings_read_write_and_validate(app_session: AppSessionF
             )
             assert opened.json()["personalSkillChoice"] == "all"
             got = await c.get("/api/v1/settings/copilot", headers=_headers(tenant))
-            assert got.json() == {"maxActiveFollowups": 5, "personalSkillChoice": "all"}
+            assert got.json() == {
+                "maxActiveFollowups": 5,
+                "personalSkillChoice": "all",
+                "blockedSystems": [],
+            }
             bad = await c.put(
                 "/api/v1/settings/copilot",
                 json={"maxActiveFollowups": 5, "personalSkillChoice": "anyone"},

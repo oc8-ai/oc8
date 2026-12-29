@@ -36,6 +36,11 @@ from oc8.runtime.run_context import (
 )
 from oc8.runtime.states import RunState
 
+#: In an entry of a direct call: the login its card was raised for
+#: (`connections.direct_access.login_mark`), and whose it is ("own": the person's). A yes is
+#: to a call on that login (`agent.engine`).
+HELD_ON_LOGIN: Final = "held_on_login"
+HELD_ON_ACCOUNT: Final = "held_on_account"
 #: How long a rejection reason may be when the model is told it.
 REASON_LIMIT: Final = 500
 #: Who rejected a call, when the decider has no name the model may be told.
@@ -347,11 +352,14 @@ async def resolve_tool_approval(
     arguments = approval.payload.get("arguments") or {}
     # The system the call was held for (`HeldCall`): None for a tool of no
     # connection, and nothing when the card does not say.
-    held_on = {
+    held_on: dict[str, Any] = {
         key: approval.payload[key]
         for key in ("connection_id", HELD_ON_NAME)
         if key in approval.payload
     } | await _system_told(db, run, approval, tool)
+    direct = approval.payload.get("direct_access")
+    if isinstance(direct, dict) and "login" in direct:
+        held_on |= {HELD_ON_LOGIN: direct["login"], HELD_ON_ACCOUNT: direct.get("account")}
     decider = await _decider_name(db, approval)
     if decision == "approve" and edited_arguments is not None:
         await append_resolved_approval(

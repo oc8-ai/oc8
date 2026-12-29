@@ -183,7 +183,7 @@ async def _raise_web_card(
     assert verdict is not None and verdict.scope is not None
     async with app_session(w.tenant) as db:
         agent = (await db.execute(select(m.Agent).where(m.Agent.id == agent_id))).scalar_one()
-        direct = DirectAccessRun(member_id=w.members["anna"], session_id=uuid.uuid4())
+        direct = DirectAccessRun(member_id=w.members["anna"], session_id=uuid.uuid4(), door="web")
         title, extra, kwargs = await web_hold(db, direct=direct, agent=agent, scope=verdict.scope)
         card = await raise_approval(
             db,

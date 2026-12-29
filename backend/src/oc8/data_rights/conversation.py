@@ -71,7 +71,7 @@ async def origin_mark(db: AsyncSession, origin: object, agent_id: uuid.UUID | No
     the message is for."""
     from oc8.capas.discovery import find_plugin
     from oc8.capas.manifest import ManifestError, parse_manifest
-    from oc8.data_rights.decide import login_owner
+    from oc8.data_rights.decide import LoginGone, login_owner
     from oc8.data_rights.touched import NO_MARK, UNPLACED, Mark, read_by
 
     if not isinstance(origin, Mapping):
@@ -89,7 +89,13 @@ async def origin_mark(db: AsyncSession, origin: object, agent_id: uuid.UUID | No
     if declared is not None:
         tools = {call.tool for call in declared.calls}
         connections = [c for c in connections if tools & set(c.served_tools)] or connections
-    owner = await login_owner(db, uuid_or_none(origin.get("login_id")))
+    login = uuid_or_none(origin.get("login_id"))
+    try:
+        owner = await login_owner(db, login)
+    except LoginGone:
+        # It may have been a member's own, and nobody can say whose: an id no member has,
+        # so that nobody is shown it as the organisation's.
+        owner = login
     entries = set()
     for connection in connections:
         # `touched.system_key` of a shipped capa's connection. A capa with areas

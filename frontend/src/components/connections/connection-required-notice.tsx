@@ -101,6 +101,13 @@ export function ConnectionRequiredNotice({
         target = null;
       }
       break;
+    case "blocked":
+      text = t(
+        `Your administrators do not allow personal logins to ${value.label} here.`,
+        `Persönliche Zugänge zu ${value.label} sind hier von der Administration gesperrt.`,
+      );
+      target = null;
+      break;
     case "not_configured":
       text = t(
         `No access to ${value.label} is set up yet.`,

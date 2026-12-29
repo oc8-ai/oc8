@@ -179,7 +179,7 @@ from oc8.agent.tool_notes import apply_tool_notes
 from oc8.agent.tool_routing import RoutedToolset, is_nobodys
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
-from oc8.approvals.changed_system import told_of_changed_system
+from oc8.approvals.changed_system import SYSTEM_CHANGED_TEXT, told_of_changed_system
 from oc8.audit import append_event
 from oc8.audit.tool_calls import audit_tool_result, kept_arguments, run_link, told_arguments
 from oc8.authz.pdp import (
@@ -207,9 +207,15 @@ from oc8.chat.replay import chat_replay_of, prompt_cache_key
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, in_temporary_chat
 from oc8.coding.tools import CODING_FRAME_KEY, CODING_TOOL_RIGHTS, Toolset
 from oc8.config import get_settings
-from oc8.connections.access import ConnectionRequired
+from oc8.connections.access import (
+    ConnectionRequired,
+    LoginStands,
+    blocked_login,
+    own_login_gone,
+)
 from oc8.connections.read_only import ReadOnlyBridge
 from oc8.connections.runtime_env import (
+    clear_connection_required,
     integration_connections,
     login_now,
     require_enabled,
@@ -217,11 +223,11 @@ from oc8.connections.runtime_env import (
 )
 from oc8.connections.tool_connection import disconnected_since, note_connected, replacement_of
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
-from oc8.connections.usable import direct_connection
+from oc8.connections.usable import direct_connection, serves_own_login
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
 from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
-from oc8.data_rights.asker import record_text_author
+from oc8.data_rights.asker import record_text_author, resolve_asker
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
     DataCheck,
@@ -233,6 +239,8 @@ from oc8.data_rights.decide import (
     lookups_allowed,
     no_access_text,
     no_connection,
+    open_login,
+    still_stored,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files
@@ -303,6 +311,8 @@ from oc8.records.sources import number_records, without_sources
 from oc8.records.vetting import vet_answer_links
 from oc8.runtime.agent_status import settle_agent_status
 from oc8.runtime.approval_resume import (
+    HELD_ON_ACCOUNT,
+    HELD_ON_LOGIN,
     UNRESOLVED,
     CallTarget,
     Decisions,
@@ -614,7 +624,7 @@ async def _open_mcp_session(
         else None
     )
     if logins is not None and launch is not None:
-        logins[mcp_conn.id] = SessionLogin(launch.identity.login)
+        logins[mcp_conn.id] = await open_login(db, mcp_conn, launch.identity.login)
     env = (
         launch.env
         if launch is not None
@@ -1048,6 +1058,54 @@ async def run_agent(
 
         initial_direct = await _direct_view(ready_as_asked, ready_on_a_yes)
 
+        async def _begun_on_own() -> frozenset[str]:
+            """The systems on which a call of an earlier leg was held for the person's own
+            login. The turn does not go on there with another one."""
+            names: set[str] = set()
+            for entry in decided.resolved if direct_run is not None and decided else ():
+                if entry.get(HELD_ON_ACCOUNT) != "own" or not entry.get("connection_id"):
+                    continue
+                held_on = uuid.UUID(str(entry["connection_id"]))
+                if (conn := await replacement_of(db, held_on)) is not None:
+                    names.add(conn.name)
+            return frozenset(names)
+
+        begun_on_own = initial_direct.own.keys() | await _begun_on_own()
+
+        async def _told_why(why: Exception) -> str:
+            """What the person's own login refuses a call with. The run asks them to connect it
+            only if that is what is missing, and not any more once they have."""
+            if run_row is not None and isinstance(why, LoginStands):
+                await clear_connection_required(db, run_row, why.integration.name, None, own=True)
+            elif run_row is not None and isinstance(why, ConnectionRequired):
+                if not is_rehearsal(run_row):
+                    await merge_context(db, run_row, {"connection_required": why.as_context()})
+            return str(why)
+
+        async def _not_on_this_login(
+            conn: m.McpConnection, session: SessionLogin
+        ) -> DataCheck | None:
+            """Why a call may not use the login its session was opened with: a member's that
+            was removed, or whose system is blocked, since; or not the person's, on whose the
+            turn began. `check_data` refuses any other that was removed."""
+            owner = session.owner
+            if owner is None or run_row is None:
+                changed_over = direct_run is not None and conn.name in begun_on_own
+                return DataCheck(refusal=no_access_text(), unjudged=True) if changed_over else None
+            if direct_run is not None:
+                return None  # Oscar's login is looked up anew for each call
+            why: ConnectionRequired | PermissionError | None = await blocked_login(db, conn)
+            if why is None:
+                if await still_stored(db, session):
+                    return None
+                # Only its owner can connect it again, and is told so when they ask.
+                asker = await resolve_asker(db, run_row)
+                if asker.kind == "person" and asker.member_id == owner:
+                    why = await own_login_gone(db, member_id=owner, conn=conn)
+            if why is None:
+                return DataCheck(refusal=no_access_text(), unjudged=True)
+            return DataCheck(refusal=await _told_why(why), unjudged=True)
+
         # Writes a person approved that had PASSED the read-before-write gate
         # before they were parked (the raiser marks the approval, see
         # resolve_tool_approval). A resumed leg starts with a fresh ledger, so
@@ -1106,6 +1164,24 @@ async def run_agent(
         #: not spend a person's "yes".
         reserved: dict[str, HeldCall] = {}
 
+        async def _drop_for_another_login(call: HeldCall) -> None:
+            """A person's yes to a direct call was to one on the login its card was raised
+            for. It may lead to another account by now: then they are asked anew."""
+            if direct_run is None or decided is None or not decided.open_for(call):
+                return
+            session = next(
+                (
+                    login
+                    for conn, login in session_logins.items()
+                    if str(conn) == call.connection_id
+                ),
+                None,
+            )
+            now = await _direct.login_mark(db, session.login) if session is not None else None
+            for key in decided.open_for(call):
+                if decided.entries[key].get(HELD_ON_LOGIN, now) != now:
+                    decided.discard(key)
+
         async def _reserve(call_id: str, call: HeldCall) -> bool:
             """Whether an unused approval covers this call, set aside for it
             (claimed only at dispatch). Counts the ones other calls of this
@@ -1115,6 +1191,7 @@ async def run_agent(
             if call_id in claimed or call_id in reserved or decided is None:
                 return False
             await drop_used(db, run_row, decided, call)
+            await _drop_for_another_login(call)
             others = sum(1 for s in reserved.values() if s == call)
             if decided.available(call) - others <= 0:
                 return False
@@ -1172,6 +1249,15 @@ async def run_agent(
             department no longer grants the right (a seat or a policy lost)."""
             if call_key is None:
                 return decision
+            if call_key in view.own:
+                # On the system's shared row, never a department's own.
+                if owner is not None and serves_own_login(owner, call_key):
+                    return decision
+                return Decision(
+                    Effect.DENY,
+                    f"this conversation does not reach {call_key!r} through the person's own login",
+                    reason_code=NOT_THIS_CONNECTION,
+                )
             departments = view.granted.get(call_key, ())
             granting = {d for d, policy in departments if policy.has_right(right)}
             if owner is not None and owner.department_id is not None:
@@ -1206,6 +1292,42 @@ async def run_agent(
                 f"this {action} is not possible here",
                 reason_code=NOT_THIS_CONNECTION,
             )
+
+        async def _own_login_left(
+            decision: Decision, *, view: DirectAccessView, call_key: str | None, call: HeldCall
+        ) -> Decision:
+            """A call that was to run on the person's own login, which is gone by now: refused,
+            also where the conversation could reach the system on the organisation's, and they
+            are asked to connect theirs. Said of a call they approved, too."""
+            if direct_run is None or run_row is None:
+                return decision
+            gone = None
+            if call_key is not None and call_key in begun_on_own and call_key not in view.own:
+                gone = _conn_named(call_key)
+            elif decision.effect is Effect.DENY and decided is not None:
+                for entry in decided.open_on_its_system(call):
+                    if entry.get(HELD_ON_ACCOUNT) != "own":
+                        continue
+                    held_on = await replacement_of(db, uuid.UUID(str(entry["connection_id"])))
+                    if held_on is not None and held_on.name not in view.own:
+                        gone = held_on
+            why = (
+                await own_login_gone(
+                    db,
+                    member_id=direct_run.member_id,
+                    conn=gone,
+                    unreached_by=run_row,
+                    followup=direct_run.door == "followup",
+                )
+                if gone is not None
+                else None
+            )
+            if why is None:
+                return decision
+            told = await _told_why(why)
+            if decision.reason == SYSTEM_CHANGED_TEXT:
+                return decision
+            return Decision(Effect.DENY, told, reason_code=NOT_THIS_CONNECTION)
 
         if toolset is not None:
             connection_config: dict[str, Any] = {}
@@ -1652,7 +1774,7 @@ async def run_agent(
                         else None
                     ),
                     edition_tools=edition.neutral_tools(),
-                    offer_direct_access=direct_run is not None and not ready_as_asked,
+                    offer_direct_access=initial_direct.present_member and not ready_as_asked,
                     submit_result=submit_result_tool(result_request),
                     offer_web_search=has_web_search,
                     world_tools=world_tools,
@@ -1758,8 +1880,8 @@ async def run_agent(
                 config: dict[str, Any] | None,
                 arguments: dict[str, Any],
             ) -> tuple[UsageLimit, ...]:
-                """The usage limits a call through a grant counts against: the
-                departments' behind it."""
+                """The usage limits a direct call counts against: those of the person's
+                departments that lend the system."""
                 policy = direct_limits(
                     view, connection_key=call_key or "", narrowing=pinned["narrowing"] or {}
                 )
@@ -1836,7 +1958,7 @@ async def run_agent(
                     identity=None,
                     identities=record_identities(tc.name, tc.arguments, spec, config),
                     procedures=_active_procedures(active_skills),
-                    # A Copilot call through a grant: every write asks the
+                    # A direct call of the Copilot's: every write asks the
                     # person, whatever the autonomy (§1).
                     always_ask_writes=direct,
                     web_consent=web_consent,
@@ -1855,6 +1977,11 @@ async def run_agent(
                         else None
                     ),
                 )
+
+            def _session_login(call_key: str | None) -> uuid.UUID | None:
+                conn = _conn_named(call_key)
+                session = session_logins.get(conn.id) if conn is not None else None
+                return session.login if session is not None else None
 
             async def _direct_hold_terms(
                 conn_key: str | None, decision: Decision, tool_name: str
@@ -1877,6 +2004,7 @@ async def run_agent(
                     conn=_conn_named(conn_key),
                     decision=decision,
                     direct=direct_run,
+                    login=_session_login(conn_key),
                 )
                 name = one_line(str(hold.payload.get("member_name") or ""), 120)
                 label = one_line(str(hold.payload.get("label") or conn_key or ""), 120)
@@ -1939,13 +2067,38 @@ async def run_agent(
                 session = session_logins.get(conn.id)
                 if call_key in initial_direct.ended and not carried:
                     return DataCheck(refusal=no_access_text(), unjudged=True)
-                if ready_as_asked and not asked and session is not None:
+                if session is not None and (refused := await _not_on_this_login(conn, session)):
+                    return refused
+                # Oscar's session may have been started on a login that is gone, or no longer
+                # the one the call would get: neither the person's own nor the organisation's
+                # stands in for the other.
+                if session is not None and (
+                    direct_run is not None or (ready_as_asked and not asked)
+                ):
                     try:
-                        login = await login_now(db, run=run_row, agent=agent, conn=conn, tool=real)
+                        with as_asked(run_row, asked), _direct.on_a_yes(run_row, carried):
+                            login = await login_now(
+                                db,
+                                run=run_row,
+                                agent=agent,
+                                conn=conn,
+                                # As the session was opened.
+                                tool=real if direct_run is None else "*",
+                            )
                     except (ConnectionRequired, PermissionError):
                         return DataCheck(refusal=no_access_text(), unjudged=True)
                     if login != session.login:
-                        return DataCheck(refusal=no_access_text(), unjudged=True)
+                        why = (
+                            await own_login_gone(db, member_id=direct_run.member_id, conn=conn)
+                            if direct_run is not None and session.owner == direct_run.member_id
+                            else None
+                        )
+                        text = (
+                            await _told_why(why)
+                            if isinstance(why, LoginStands)
+                            else no_access_text()
+                        )
+                        return DataCheck(refusal=text, unjudged=True)
                 with as_asked(run_row, asked), _direct.on_a_yes(run_row, carried):
                     return await check_data(
                         db,
@@ -2256,7 +2409,7 @@ async def run_agent(
                     connection=call_key,
                     spec=spec,
                     advertised=advertised,
-                    direct=call_key is not None and call_key in direct_view.granted,
+                    direct=direct_view.reaches(call_key),
                     rules_decided=guardrail_runtime.rules_decided(decision),
                 )
                 waived = (
@@ -2503,14 +2656,15 @@ async def run_agent(
                         # to this very context): re-read, or the whole-context
                         # assignment below would overwrite it.
                         parked_ctx = dict(parked.context or {})
-                        held_direct = (
-                            direct_run is not None
-                            and held_route[0] is not None
-                            and held_route[0] in held_view.granted
-                        )
+                        held_direct = direct_run is not None and held_view.reaches(held_route[0])
                         held_nudge = False
                         held_overview: str | None = None
                         held_cite: str | None = None
+                        left = await _own_login_left(
+                            held_decision, view=held_view, call_key=held_route[0], call=held_call
+                        )
+                        if left is not held_decision:
+                            effect, why, held_decision = "refuse", left.reason, left
                         if held_direct and effect != "refuse":
                             checked = await _direct_right_check(
                                 held_decision,
@@ -2791,6 +2945,7 @@ async def run_agent(
                                     tool_key=held_route[0] or "",
                                     tool=held_route[6],
                                     succeeded=not finished.startswith("ERROR:"),
+                                    own=held_route[0] in held_view.own,
                                 )
                         if effect == "run" and not finished.startswith("ERROR:"):
                             held_overview = await overviews.overview_for(
@@ -4010,8 +4165,7 @@ async def run_agent(
                     )
                     direct_call = (
                         direct_run is not None
-                        and call_key is not None
-                        and call_key in direct_view.granted
+                        and direct_view.reaches(call_key)
                         and not is_core_call(auth_tc.name, routed=auth_tc.name != tc.name)
                         and not skill_load
                     )
@@ -4131,7 +4285,7 @@ async def run_agent(
                         and tc.name == auth_tc.name
                     ):
                         read_key = str(tc.arguments.get("connection", "")).strip() or None
-                        if read_key is not None and read_key in direct_view.granted:
+                        if direct_view.reaches(read_key):
                             direct_read_conn = _conn_named(read_key)
                             if decision.effect is not Effect.DENY:
                                 decision = await _direct_right_check(
@@ -4166,6 +4320,13 @@ async def run_agent(
                     decision = await told_of_changed_system(
                         db, run=run_row, decisions=decided, call=this_call, decision=decision
                     )
+                    if connection_call or direct_read_conn is not None:
+                        reads_on = (
+                            direct_read_conn.name if direct_read_conn is not None else call_key
+                        )
+                        decision = await _own_login_left(
+                            decision, view=direct_view, call_key=reads_on, call=this_call
+                        )
                     if nowhere and decision.effect is not Effect.DENY:
                         # Held, its card could never work either.
                         decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
@@ -5471,16 +5632,18 @@ async def run_agent(
                             # Audited "on behalf of", counted when it worked;
                             # a failing call keeps the grant (§9, §11). The
                             # Copilot's read_resource counts like a read tool.
+                            reached = (
+                                direct_read_conn.name
+                                if direct_read_conn is not None and not direct_call
+                                else call_key or ""
+                            )
                             direct_nudge = await _direct.note_direct_action(
                                 db,
                                 run=run_row,
-                                tool_key=(
-                                    direct_read_conn.name
-                                    if direct_read_conn is not None and not direct_call
-                                    else call_key or ""
-                                ),
+                                tool_key=reached,
                                 tool=auth_tc.name,
                                 succeeded=succeeded,
+                                own=reached in direct_view.own,
                             )
                         # harness.shape() below prepends a "[step N/max · ...]"
                         # stamp to EVERY shaped result, so the reassigned

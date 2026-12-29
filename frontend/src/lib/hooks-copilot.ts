@@ -79,6 +79,9 @@ export interface CopilotNoteDTO {
   writtenByMe?: boolean;
   /** From protected knowledge: Oscar reads it only when a question fits it, whatever `kind` says. */
   onlyWhenNeeded?: boolean;
+  /** Why its text is kept back (`title` and `content` are empty then): "blocked", it is
+   *  from a system the administrators have blocked for personal logins. */
+  hidden?: string | null;
 }
 
 /** What the caller sets on a note of theirs. Null takes the title or the end off. */

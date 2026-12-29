@@ -4075,6 +4075,9 @@ async def _execute_read_resource(
         launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
     except ConnectionRequired as exc:
         return ControlOutcome(output=str(exc))
+    except PermissionError as exc:
+        # Also a login that was removed since the check (`LoginGone`).
+        return ControlOutcome(output=f"ERROR: {exc}")
     if not check.covers(launch.identity.login):
         return ControlOutcome(output=f"ERROR: {no_access_text(row, check.asker)}")
     try:

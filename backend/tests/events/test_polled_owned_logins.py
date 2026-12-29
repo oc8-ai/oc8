@@ -707,3 +707,30 @@ async def test_an_archived_agents_trigger_is_never_polled(app_session: AppSessio
     assert owned.fake.calls == []
     row = await _trigger(app_session, owned.tenant, t.id)
     assert row.enabled is False and row.last_skip_reason == AGENT_ARCHIVED
+
+
+async def test_a_login_to_a_blocked_system_is_not_listened_on_until_it_is_open(
+    app_session: AppSessionFactory,
+) -> None:
+    """The trigger stays on: once the administrator opens the system it goes on by itself."""
+    from oc8.connections.blocked import set_blocked_systems
+
+    owned = await owned_polled_setup(app_session)
+    owned.fake.respond = baseline_then(lambda _c: [event(1)])
+    t = await _create(app_session, owned)
+    await poll_tick()
+    polls = len(owned.fake.calls)
+
+    async def blocked(*keys: str) -> None:
+        async with app_session(owned.tenant) as db:
+            await set_blocked_systems(db, tenant_id=owned.tenant, tool_keys=keys)
+        await _make_due(app_session, owned.tenant, t.id)
+        await poll_tick()
+
+    await blocked(owned.tool_key)
+    assert len(owned.fake.calls) == polls
+    assert (await _trigger(app_session, owned.tenant, t.id)).enabled
+    assert "administrator" in str((await _cursor(app_session, owned.tenant, t.id)).last_error)
+    await blocked()
+    assert len(owned.fake.calls) == polls + 1
+    assert len(await _runs(app_session, owned.tenant, owned.agent_id)) == 1

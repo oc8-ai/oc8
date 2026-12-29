@@ -805,6 +805,13 @@ async def _login_fields(
     resolved; or an OAuth connection's fresh access token with the facts
     about it a poller needs (`_oauth_login_fields`). The login is the
     organisation's or `owner`'s own, never anyone else's."""
+    if await login_owner(db, target) is not None:
+        from oc8.connections.blocked import blocked_systems
+
+        if spec.tool_key in await blocked_systems(db, tenant_id):
+            raise PollLoginUnavailable(
+                "an administrator does not allow people's own logins to this system"
+            )
     if target.kind == "oauth":
         return await _oauth_login_fields(tenant_id, target.id, spec, config, owner=owner)
     return await _credential_fields(db, tenant_id, target.id, owner=owner)

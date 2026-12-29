@@ -328,18 +328,21 @@ async def _note_dtos(
     db: DbSession, actor: HumanActor, notes: Collection[m.MemoryRecord]
 ) -> list[CopilotNoteDTO]:
     """The caller's own notes, as the page shows them."""
+    hidden = await nt.hidden_notes(db, actor.principal.tenant_id, notes)
     only_when_needed = await nt.only_when_needed(db, notes, member_id=actor.member.id)
     zone = await _zone(db, actor)
     return [
         CopilotNoteDTO(
             id=str(note.id),
-            content=note.content,
+            # The title may be the first line.
+            content="" if note.id in hidden else note.content,
+            title="" if note.id in hidden else title_of(note),
+            hidden="blocked" if note.id in hidden else None,
             created_at=note.created_at,
             status=note.status,
             origin=note.origin,
             archived=note.archived_at is not None,
             kind=note.kind,
-            title=title_of(note),
             expires_at=note.expires_at,
             last_day=nt.last_day(note.expires_at, zone) if note.expires_at else None,
             written_by_me=nt.written_by_member(note),
@@ -370,7 +373,7 @@ async def _note_errors(db: DbSession, actor: HumanActor) -> AsyncIterator[None]:
             for note in await _note_dtos(db, actor, exc.notes)
         ]
         raise refused(status.HTTP_409_CONFLICT, exc.code, exc, notes) from exc
-    except nt.NoteBusy as exc:
+    except (nt.NoteBusy, nt.NoteBlocked) as exc:
         raise refused(status.HTTP_409_CONFLICT, exc.code, exc) from exc
     except lp.ProposalConflict as exc:
         raise refused(status.HTTP_409_CONFLICT, "note_changed", exc) from exc
@@ -404,10 +407,11 @@ async def create_note(
 
 
 async def _my_note(
-    db: DbSession, actor: HumanActor, note_id: uuid.UUID
+    db: DbSession, actor: HumanActor, note_id: uuid.UUID, *, unread: bool = False
 ) -> tuple[m.Agent, m.MemoryRecord]:
     """Oscar and the caller's own note `note_id`; another member's note
-    is 404, like a missing one."""
+    is 404, like a missing one. One whose text is hidden from them is 409,
+    unless what they do needs no reading (`unread`)."""
     tenant = actor.principal.tenant_id
     assistant = await get_or_create_assistant(db, tenant_id=tenant)
     note = await nt.member_note(
@@ -419,6 +423,9 @@ async def _my_note(
     )
     if note is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "note not found")
+    if not unread:
+        async with _note_errors(db, actor):
+            await nt.refuse_hidden(db, tenant, [note])
     return assistant, note
 
 
@@ -472,7 +479,7 @@ async def accept_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> Copilo
 @router.post("/copilot/notes/{note_id}/reject", response_model=CopilotNoteDTO)
 async def reject_note(note_id: uuid.UUID, db: DbSession, actor: Actor) -> CopilotNoteDTO:
     """Reject a lesson Oscar proposed to the caller: kept, never used."""
-    _assistant, note = await _my_note(db, actor, note_id)
+    _assistant, note = await _my_note(db, actor, note_id, unread=True)
     async with _note_errors(db, actor):
         await nt.reject_note(db, note=note)
     [dto] = await _note_dtos(db, actor, [note])

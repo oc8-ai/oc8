@@ -38,6 +38,11 @@ export function noteErrorText(t: T, error: unknown): string {
         "The note was changed in the meantime. Reload the page.",
         "Die Notiz wurde inzwischen geändert. Lade die Seite neu.",
       );
+    case "note_blocked":
+      return t(
+        "This note is from a system your administrators have blocked for personal logins. Until the block ends you can only delete it.",
+        "Diese Notiz stammt aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Bis die Sperre endet, kannst du sie nur löschen.",
+      );
     case "credential":
       return t(
         "A note can't hold a password, a key or other credentials.",
