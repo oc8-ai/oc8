@@ -628,7 +628,8 @@ async def test_the_clis_own_words_are_never_an_answer(play: Run) -> None:
     assert (got.status, got.output) == ("failed", "the harness produced no message")
 
     # Nor is the report of a failed call, after a later turn that said nothing.
-    lines = [prompt("x"), api_error(ERROR), prompt("Und?"), turn(text("<internal>-</internal>"))]
+    error = api_error("API Error: Request timed out.")
+    lines = [prompt("x"), error, prompt("Und?"), turn(THOUGHT)]
     got = await play(lambda w: (w.writes(*lines), w.acks()))
     assert (got.status, got.output) == ("failed", "the harness produced no message")
 
