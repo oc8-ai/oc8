@@ -31,7 +31,7 @@ def test_nobody_counts_as_seen_and_the_way_back_is_clean(pg_url: str) -> None:
     )
     command.upgrade(cfg, "head")
     try:
-        command.downgrade(cfg, "0202")
+        command.downgrade(cfg, "0203")
         with psycopg.connect(pg_url.replace("+psycopg", ""), autocommit=True) as conn:
             assert conn.execute(_COLUMN).fetchall() == []
             assert conn.execute(_BY_PHONE).fetchall() == []
@@ -45,7 +45,7 @@ def test_nobody_counts_as_seen_and_the_way_back_is_clean(pg_url: str) -> None:
             conn.execute(insert, (uuid.uuid4(), tenant, "after", uuid.uuid4()))
             seen = "SELECT subject, last_seen_at FROM org_member WHERE tenant_id = %s ORDER BY 1"
             assert conn.execute(seen, (tenant,)).fetchall() == [("after", None), ("before", None)]
-            command.downgrade(cfg, "0202")
+            command.downgrade(cfg, "0203")
             assert conn.execute(_COLUMN).fetchall() == []
             assert conn.execute(_BY_PHONE).fetchall() == []
             assert conn.execute(_INDEX).fetchall() == []
