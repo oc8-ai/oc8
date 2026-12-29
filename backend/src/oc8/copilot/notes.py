@@ -864,10 +864,12 @@ async def restore_note(
     """Bring back an archived note of the member's (`learning.proposals.restore_record`)."""
     from oc8.learning.proposals import chain_of, restore_record
 
-    # The other versions of it go.
-    chain = [version.id for version in await chain_of(db, note)]
+    # The other versions of it go, but none unread.
+    versions = await chain_of(db, note)
+    chain = [version.id for version in versions]
     await _hold(db, chain)
     await db.refresh(note)
+    await refuse_hidden(db, note.tenant_id, [one for one in versions if one.archived_at is None])
     _refuse_far_end(note.expires_at)
     if note.archived_at is not None and note.kind == "always" and not has_expired(note):
         await check_room(
