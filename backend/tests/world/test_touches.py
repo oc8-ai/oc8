@@ -246,13 +246,24 @@ async def nora(
     await mcp_pool.close_all()
 
 
+async def _alone(one: Office, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tick has some seconds for all organisations, begins with any of them and goes on
+    with the next one another time: those that other tests left would use it up."""
+    async with tenant_session(None) as db:
+        others = set(await db.scalars(select(m.Organization.id))) - {one.world.tenant}
+    now = time.monotonic()
+    monkeypatch.setattr(touches, "_no_system", dict.fromkeys(others, now))
+
+
 @pytest.fixture
 async def one(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Office]:
     """Through one gate: what does not depend on which."""
     await mcp_pool.close_all()
-    yield await _office("internal_agent", app_session, monkeypatch)
+    office = await _office("internal_agent", app_session, monkeypatch)
+    await _alone(office, monkeypatch)
+    yield office
     await mcp_pool.close_all()
 
 
@@ -1326,14 +1337,6 @@ async def _ended_ago(one: Office, hours: float) -> None:
         await db.execute(update(m.RunStateTransition).where(of_run).values(at=at))
 
 
-async def _alone(one: Office, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A tick may begin with any organisation, also one another test left."""
-    async with tenant_session(None) as db:
-        others = set(await db.scalars(select(m.Organization.id))) - {one.world.tenant}
-    now = time.monotonic()
-    monkeypatch.setattr(touches, "_no_system", dict.fromkeys(others, now))
-
-
 BOTH = [("agent_changed", "7"), ("task_done", "7")]
 
 
@@ -1420,7 +1423,6 @@ async def test_a_tick_makes_up_for_only_so_much_and_the_next_goes_on(
     one: Office, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runs = await _missed_runs(one, 0.3, 0.2, 0.1)
-    await _alone(one, monkeypatch)
     monkeypatch.setattr(touches, "_RUNS_A_TICK", 1)
     for told in (1, 2, 3):
         await touches.make_up_events()
@@ -1431,7 +1433,6 @@ async def test_what_was_not_committed_is_looked_at_again(
     one: Office, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runs = await _missed_runs(one, 20, 19, 18)
-    await _alone(one, monkeypatch)
     monkeypatch.setattr(touches, "_RUNS_A_TICK", 1)
     await touches.make_up_events()
 
@@ -1455,7 +1456,6 @@ async def test_a_run_whose_events_fail_does_not_stop_the_others(
     one: Office, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first, bad, last = await _missed_runs(one, 0.3, 0.2, 0.1)
-    await _alone(one, monkeypatch)
     tells = touches._events_of_ended
 
     async def fails(db: Any, notes: Any) -> Any:
@@ -1804,7 +1804,6 @@ async def test_a_tick_adds_only_so_much_and_the_next_goes_on(
         monkeypatch.setattr(touches, "_RUNS_A_TICK", 2)
     else:
         monkeypatch.setattr(touches, "_SECONDS_A_TICK", 0.0)
-    await _alone(one, monkeypatch)
     before = 0
     for _ in range(len(ids) + 1):
         done = await _backfilled(one)
