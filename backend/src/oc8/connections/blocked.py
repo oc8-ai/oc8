@@ -135,7 +135,8 @@ async def unknown_systems(
     row = m.McpConnection
     known = {one.integration.tool_key for one in await installed_integrations(db)}
     known |= set(await db.scalars(select(row.name).where(row.tenant_id == tenant_id)))
-    known |= await blocked_systems(db, tenant_id)
+    # Also what the page lists: a system whose only connection was renamed.
+    known |= {one.tool_key for one in await blockable_systems(db, tenant_id)}
     return sorted({key.strip() for key in tool_keys} - known - {""})
 
 
@@ -149,20 +150,21 @@ class BlockableSystem:
 async def blockable_systems(db: AsyncSession, tenant_id: uuid.UUID) -> list[BlockableSystem]:
     """Every system of the organisation once, by its label: what is switched on, what has a
     connection, servers added by hand included, and what is blocked though it is gone."""
-    from oc8.connections.integrations import installed_integrations
+    from oc8.connections.integrations import installed_integrations, integration_of_row
     from oc8.connections.tool_connection import not_retired
 
     blocked = await blocked_systems(db, tenant_id)
-    labels = {
-        one.integration.tool_key: one.integration.label
-        for one in await installed_integrations(db)
-        if one.available or one.integration.tool_key in blocked
-    }
+    installed = await installed_integrations(db)
+    labels = {one.integration.tool_key: one.integration.label for one in installed}
+    switched_on = {one.integration.tool_key for one in installed if one.available}
     row = m.McpConnection
     rows = await db.scalars(select(row).where(row.tenant_id == tenant_id, not_retired()))
     of_capas: dict[str, set[str]] = {}
     found: list[tuple[str, tuple[str, str]]] = []
     for conn in rows:
+        # A capa that is switched off is not among the installed ones.
+        if (integration := integration_of_row(conn)) is not None:
+            labels.setdefault(integration.tool_key, integration.label)
         config = conn.config if isinstance(conn.config, dict) else {}
         place = str(config.get("_plugin_name") or ""), str(config.get("_connection_key") or "")
         found.append((conn.name, place))
@@ -170,7 +172,7 @@ async def blockable_systems(db: AsyncSession, tenant_id: uuid.UUID) -> list[Bloc
             of_capas.setdefault(place[0], set()).add(place[1])
     # A renamed connection is the system its capa says it is (`is_blocked`).
     declared = await _names_by_capa(db, of_capas)
-    keys = {declared.get(place, name) for name, place in found} | labels.keys() | blocked
+    keys = {declared.get(place, name) for name, place in found} | switched_on | blocked
     return sorted(
         (BlockableSystem(key, labels.get(key, key), key in blocked) for key in keys),
         key=lambda one: (one.label.lower(), one.tool_key),

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -358,7 +358,7 @@ async def test_only_who_manages_the_settings_blocks_and_it_is_on_record(
         )
         changes = [(one["before"], one["after"]) for one in said if "after" in one]
     key = BLOCKED_SYSTEMS_SETTING
-    assert changes == [
+    assert changes[-3:] == [
         ({key: []}, {key: ["by hand", KEY]}),
         ({key: ["by hand", KEY]}, {key: []}),
     ]
@@ -418,6 +418,14 @@ async def test_an_administrator_blocks_one_system_of_those_connected(
             ("By hand", "By hand", False),
             (KEY, "Zz Unknown", False),
         ]
+        # Switched off with a connection left: still there, and still by its label.
+        for status in ("disabled", "enabled"):
+            async with app_session(tenant) as db:
+                await db.execute(update(m.CapaInstallation).values(status=status))
+            for blocked in (True, False):
+                put = await c.put(url, json={"toolKey": KEY, "blocked": blocked}, headers=admin)
+                assert put.status_code == 200, put.text
+                assert (KEY, "Zz Unknown", blocked) in await listed()
         for key in (KEY, "By hand"):
             put = await c.put(url, json={"toolKey": key, "blocked": True}, headers=admin)
             assert put.status_code == 200, put.text
@@ -444,7 +452,7 @@ async def test_an_administrator_blocks_one_system_of_those_connected(
             (event.resource["before"][BLOCKED_SYSTEMS_SETTING], event.resource["after"])
             for event in events
         ]
-    assert changes == [
+    assert changes[-3:] == [
         ([], {BLOCKED_SYSTEMS_SETTING: [KEY]}),
         ([KEY], {BLOCKED_SYSTEMS_SETTING: ["By hand", KEY]}),
         (["By hand", KEY], {BLOCKED_SYSTEMS_SETTING: [KEY]}),
