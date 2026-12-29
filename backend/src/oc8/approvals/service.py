@@ -1107,6 +1107,17 @@ async def decide_approval(
     # Choosing an agent is an answer to a direct-access offer only.
     if agent_id is not None and approval.action_type != "direct_access":
         raise UnknownOption("only a direct-access offer starts a chosen agent")
+    direct = (approval.payload or {}).get("direct_access")
+    if decision == "approve" and approval.action_type == "tool_send" and isinstance(direct, dict):
+        from oc8.connections.direct_access import was_taken_back
+
+        session_id = uuid_or_none(direct.get("session_id"))
+        if session_id is not None and await was_taken_back(
+            db, session_id=session_id, tool_key=str(direct.get("tool_key") or "")
+        ):
+            # The run would refuse the call: said now, instead of "approved". One that ended
+            # by itself is no reason (`connections.direct_access.on_a_yes`). "No" stays possible.
+            raise EffectRefused("direct_access_revoked")
     edited: dict[str, Any] | None = None
     if arguments is not None:
         from oc8.runtime.approval_resume import InvalidEdit as BadEdit

@@ -199,3 +199,22 @@ async def offboard_member(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: 
         )
     )
     await db.flush()
+
+
+async def delete_main_conversation(
+    db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID
+) -> None:
+    """The last part of offboarding, in its transaction, but not in `offboard_member`: this
+    takes the tenant's audit lock (`chat.tree`), so it comes after the member's logins were
+    revoked at their providers."""
+    from oc8.chat.service import delete_session
+
+    main = await db.scalar(
+        select(m.ChatSession).where(
+            m.ChatSession.tenant_id == tenant_id,
+            m.ChatSession.member_id == member_id,
+            m.ChatSession.main.is_(True),
+        )
+    )
+    if main is not None:
+        await delete_session(db, tenant_id=tenant_id, session=main, offboarding=True)

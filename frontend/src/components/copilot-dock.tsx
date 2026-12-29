@@ -34,7 +34,7 @@ import { useLiveConnectionStatus } from "@/lib/live/provider";
 import { ChatTitleText } from "@/components/conversation/chat-title";
 import { ProposedRules } from "@/components/conversation/proposed-rules";
 import { builderBasicText } from "@/lib/agent-builder-api";
-import { useTemporaryChatText } from "@/components/conversation/new-chat-label";
+import { useChatLabel, useTemporaryChatText } from "@/components/conversation/new-chat-label";
 import { TemporaryChatLease } from "@/components/conversation/temporary-chat";
 import { SessionPicker } from "@/components/conversation/session-picker";
 
@@ -495,6 +495,7 @@ function CopilotDockPanel() {
   }, []);
 
   const temporaryText = useTemporaryChatText();
+  const chatLabel = useChatLabel();
   const navigate = useNavigate();
   const activeTab = tabs.find((tab) => tab.uiId === activeUiId);
   const activeAgentId = activeTab?.agentId ?? assistantAgentId;
@@ -610,7 +611,9 @@ function CopilotDockPanel() {
                 : null;
               const title = tab.temporary
                 ? temporaryText.label
-                : session?.title || agentName || untitledChatText(de);
+                : session?.main
+                  ? chatLabel(session)
+                  : session?.title || agentName || untitledChatText(de);
               return (
                 <div
                   key={tab.uiId}

@@ -66,6 +66,17 @@ describe("SessionPicker", () => {
     expect(screen.getByRole("button", { name: "Switch chat" })).toHaveTextContent("New chat");
   });
 
+  it("offers neither rename nor delete for the main conversation", () => {
+    const main = { ...(sessions as never as object[])[0], id: "s0", title: "Oscar", main: true };
+    render(<SessionPicker sessions={[main] as never} sessionId="s0" onSelect={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Switch chat" })).toHaveTextContent(
+      "Main conversation",
+    );
+    openPicker();
+    expect(screen.queryByRole("menuitem", { name: /Rename|Delete/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Export as Markdown" })).toBeInTheDocument();
+  });
+
   it("renaming an untitled chat starts empty, and saving nothing renames nothing", async () => {
     renderPicker("s2");
     openPicker();

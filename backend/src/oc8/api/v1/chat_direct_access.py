@@ -41,6 +41,7 @@ from oc8.chat.service import get_session
 from oc8.connections.direct_access import active_grants, revoke_grant
 from oc8.connections.usable import tool_key_label
 from oc8.db.lists import one_of
+from oc8.models.direct_access import grant_counts
 from oc8.runtime.intake import publish_run
 from oc8.schemas.dto import ApprovalDTO, DirectAccessGrantDTO
 from oc8.schemas.requests import ApprovalDecisionRequest
@@ -74,7 +75,7 @@ async def my_direct_access_approvals(
             await db.execute(
                 select(m.DirectAccessGrant).where(
                     one_of(m.DirectAccessGrant.approval_id, [r.id for r in rows]),
-                    m.DirectAccessGrant.revoked_at.is_(None),
+                    grant_counts(),
                 )
             )
         ).scalars()
@@ -183,6 +184,7 @@ async def session_direct_access(
             label=await tool_key_label(db, g.tool_key),
             approval_id=str(g.approval_id),
             granted_at=g.granted_at.isoformat(),
+            expires_at=g.expires_at.isoformat() if g.expires_at else None,
         )
         for g in await active_grants(db, session_id=session.id)
     ]
@@ -197,6 +199,8 @@ async def revoke_direct_access(
 ) -> None:
     session = await _own_session(db, actor, session_id)
     grant = await db.get(m.DirectAccessGrant, grant_id)
+    # One that ended meanwhile can still be taken back: a change approved under it may be
+    # about to be made (`connections.direct_access.on_a_yes`).
     if grant is None or grant.chat_session_id != session.id or grant.revoked_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "grant not found")
     await revoke_grant(db, grant=grant, member_id=actor.member.id)
