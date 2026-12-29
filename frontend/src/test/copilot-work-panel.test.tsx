@@ -115,7 +115,9 @@ vi.mock("@/lib/hooks-copilot", () => ({
         origin: "manual",
         kind: "always",
         title: "Role",
-        expiresAt: "2999-07-02T00:00:00",
+        // Where the organisation is; elsewhere the end is on another day.
+        expiresAt: "2999-07-01T12:00:00Z",
+        lastDay: "2999-07-01",
         writtenByMe: true,
       },
       {
@@ -124,7 +126,8 @@ vi.mock("@/lib/hooks-copilot", () => ({
         createdAt: "2026-10-01T00:00:00Z",
         kind: "lookup",
         title: "On holiday",
-        expiresAt: "2020-07-02T00:00:00",
+        expiresAt: "2020-07-02T10:00:00Z",
+        lastDay: "2020-07-01",
       },
       {
         id: "n7",
@@ -337,7 +340,8 @@ describe("CopilotWorkPanel", () => {
     const always = screen.getByText("Leads the Berlin office").closest("li") as HTMLElement;
     expect(within(always).getByText("Role")).toBeInTheDocument();
     expect(within(always).getByText("Always present")).toBeInTheDocument();
-    expect(within(always).getByText(/^Until /)).toBeInTheDocument();
+    const day = new Date(2999, 6, 1).toLocaleDateString();
+    expect(within(always).getByText(`Until ${day}`)).toBeInTheDocument();
     expect(within(always).queryByText(/Expired/)).toBeNull();
     const ended = screen.getByText("On holiday").closest("li") as HTMLElement;
     expect(within(ended).getByText(/Expired/)).toBeInTheDocument();
@@ -364,7 +368,7 @@ describe("CopilotWorkPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(m.updateNote).toHaveBeenCalledWith({
       id: "n6",
-      expiresAt: new Date(2999, 3, 1).toISOString(),
+      lastDay: "2999-03-31",
     });
     await waitFor(() => expect(screen.queryByLabelText("Valid until")).toBeNull());
   });
@@ -382,7 +386,7 @@ describe("CopilotWorkPanel", () => {
       id: "n5",
       title: null,
       kind: "lookup",
-      expiresAt: null,
+      lastDay: null,
     });
   });
 
@@ -404,7 +408,13 @@ describe("CopilotWorkPanel", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Prefers short answers");
     fireEvent.click(within(alert).getByRole("button", { name: "Replace" }));
-    expect(m.createNote).toHaveBeenLastCalledWith({ ...written, replaces: ["n1"] });
+    // All that the form shows: the old note may have a title and an end.
+    expect(m.createNote).toHaveBeenLastCalledWith({
+      ...written,
+      title: null,
+      lastDay: null,
+      replaces: ["n1"],
+    });
     await waitFor(() => expect(screen.queryByLabelText("Note")).toBeNull());
   });
 
@@ -432,6 +442,40 @@ describe("CopilotWorkPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("20 notes and 2,000 characters");
     // What was written is still there.
     expect(screen.getByLabelText("Note")).toHaveValue("B");
+  });
+
+  it.each([
+    ["note_busy", 409, /Oscar is changing this note/],
+    ["note_changed", 409, /changed in the meantime/],
+    ["credential", 422, /can't hold a password/],
+    ["past_end", 422, /in the past/],
+    ["far_end", 422, /too far away/],
+    ["lesson_too_long", 422, /Shorten it/],
+    ["something new", 422, /Couldn't save the change/],
+  ])("notes tab says %s in its own words", async (code, status, words) => {
+    const raw = "text of the server";
+    const refused = new ApiError(raw, status, { detail: { code, message: raw, notes: [] } });
+    m.createNote.mockReset().mockRejectedValue(refused);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(words);
+    expect(alert).not.toHaveTextContent(raw);
+  });
+
+  it("notes tab says why a note could not be restored", () => {
+    m.restoreNote.mockImplementationOnce(
+      (_id: string, o: { onSettled: () => void; onError: (e: Error) => void }) => {
+        o.onError(new ApiError("full", 409, { detail: { code: "always_full", notes: [] } }));
+        o.onSettled();
+      },
+    );
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("20 notes and 2,000 characters");
   });
 
   it("waiting tab never renders the unscoped queue before the profile is known", () => {

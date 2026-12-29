@@ -33,6 +33,7 @@ export interface MemoryItem {
   title?: string;
   kind?: "always" | "lookup";
   expiresAt?: string | null;
+  lastDay?: string | null;
   onlyWhenNeeded?: boolean;
 }
 
@@ -184,11 +185,10 @@ function OriginBadge({ origin }: { origin: string | undefined }) {
 }
 
 /** Until when a note holds, by its last day. */
-function Expiry({ at }: { at: string }) {
+function Expiry({ at, lastDay }: { at: string; lastDay: string }) {
   const t = useT();
-  const end = new Date(at).getTime();
-  const day = new Date(end - 1).toLocaleDateString();
-  if (end > Date.now()) return <span>{t(`Until ${day}`, `Bis ${day}`)}</span>;
+  const day = new Date(`${lastDay}T00:00`).toLocaleDateString();
+  if (new Date(at).getTime() > Date.now()) return <span>{t(`Until ${day}`, `Bis ${day}`)}</span>;
   return (
     <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
       {t(`Expired ${day}, no longer used`, `Abgelaufen ${day}, wird nicht mehr genutzt`)}
@@ -423,7 +423,7 @@ function MemoryRow({
             {t("Always present", "Immer dabei")}
           </span>
         )}
-        {r.expiresAt && <Expiry at={r.expiresAt} />}
+        {r.expiresAt && r.lastDay && <Expiry at={r.expiresAt} lastDay={r.lastDay} />}
         <span>{new Date(r.createdAt).toLocaleString()}</span>
         {r.edited && <span>· {t("edited", "bearbeitet")}</span>}
       </div>

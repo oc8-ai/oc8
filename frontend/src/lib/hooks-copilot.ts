@@ -67,6 +67,8 @@ export interface CopilotNoteDTO {
   title?: string;
   /** From then on Oscar is no longer given it. */
   expiresAt?: string | null;
+  /** The last day before that where the organisation is (2026-12-31). */
+  lastDay?: string | null;
   /** Written or reworded by the caller: Oscar replaces it only when they agree. */
   writtenByMe?: boolean;
   /** From protected knowledge: Oscar reads it only when a question fits it, whatever `kind` says. */
@@ -78,7 +80,7 @@ export interface CopilotNoteFields {
   content?: string;
   kind?: "always" | "lookup";
   title?: string | null;
-  expiresAt?: string | null;
+  lastDay?: string | null;
 }
 
 export const copilotKeys = {

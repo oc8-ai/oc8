@@ -38,6 +38,7 @@ import {
   type ResponsibilityDTO,
 } from "@/lib/hooks-copilot";
 import { useLang, useT } from "@/lib/i18n";
+import { noteErrorText } from "@/lib/note-error";
 
 const ACTIVE_RUN_STATES = new Set([
   "queued",
@@ -325,14 +326,21 @@ function NotesTab() {
   const reject = useCopilotNoteAction("reject");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   /** One note's action; its buttons wait until it is done. */
   function run(
-    action: { mutate: (id: string, options: { onSettled: () => void }) => void },
+    action: {
+      mutate: (
+        id: string,
+        options: { onSettled: () => void; onError: (error: Error) => void },
+      ) => void;
+    },
     id: string,
   ) {
     setBusyId(id);
-    action.mutate(id, { onSettled: () => setBusyId(null) });
+    setError(null);
+    action.mutate(id, { onSettled: () => setBusyId(null), onError: setError });
   }
 
   return (
@@ -351,6 +359,11 @@ function NotesTab() {
         <Button size="sm" variant="outline" onClick={() => setWriting(true)}>
           {t("Write a note", "Notiz schreiben")}
         </Button>
+      )}
+      {error != null && (
+        <p role="alert" className="text-xs text-[color:var(--status-error)]">
+          {noteErrorText(t, error)}
+        </p>
       )}
       <MemoryPanel
         bare
