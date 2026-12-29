@@ -183,7 +183,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
-from oc8.audit.tool_calls import audit_tool_result, run_link, told_arguments
+from oc8.audit.tool_calls import audit_tool_result, kept_arguments, run_link, told_arguments
 from oc8.authz.pdp import (
     Decision,
     Effect,
@@ -6040,7 +6040,9 @@ async def _dispatch_one_tool(
     await db.flush()
     live_call: dict[str, Any] = {
         "tool": tc.name,
-        "arguments": tc.arguments,
+        "arguments": kept_arguments(
+            tc.name, tc.arguments, core=is_core_call(tc.name, routed=renamed)
+        ),
         "result": output[:300],
         "step": int(ctx.get("steps", 0)),
         "connection": conn.name if conn is not None else None,

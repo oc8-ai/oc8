@@ -181,7 +181,7 @@ from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
-from oc8.audit.tool_calls import audit_tool_result, run_link, told_arguments
+from oc8.audit.tool_calls import audit_tool_result, kept_arguments, run_link, told_arguments
 from oc8.authz.pdp import (
     NOT_THIS_CONNECTION,
     Decision,
@@ -4225,7 +4225,13 @@ async def run_agent(
                                 {
                                     "tool": tc.name,
                                     "id": tc.id,
-                                    "arguments": tc.arguments,
+                                    "arguments": kept_arguments(
+                                        tc.name,
+                                        tc.arguments,
+                                        core=is_core_call(
+                                            auth_tc.name, routed=auth_tc.name != tc.name
+                                        ),
+                                    ),
                                     "result": output[:300],
                                     "step": steps,
                                     "connection": call_key,
@@ -5561,7 +5567,11 @@ async def run_agent(
                         _tool_call_entry: dict[str, Any] = {
                             "id": tc.id,
                             "tool": tc.name,
-                            "arguments": tc.arguments,
+                            "arguments": kept_arguments(
+                                tc.name,
+                                tc.arguments,
+                                core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                            ),
                             "result": output[:300],
                             "step": steps,
                             "connection": call_key,

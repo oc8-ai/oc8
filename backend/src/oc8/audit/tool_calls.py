@@ -9,7 +9,8 @@ The result event carries the outcome and the duration and nothing else: a tool
 result can hold customer data or secrets, and the chain cannot be redacted
 afterwards. For the same reason the call event leaves out the arguments of the
 tools of the company overview and of what is a member's own (`told_arguments`):
-they are what somebody looked for.
+they are what somebody looked for. And a note that is refused as it holds a
+credential leaves none behind, here or in the run's own trace (`kept_arguments`).
 """
 
 from __future__ import annotations
@@ -32,6 +33,20 @@ logger = logging.getLogger(__name__)
 OWN_TOOL_NAMES: Final = MAP_TOOL_NAMES
 
 
+def kept_arguments(tool: str, arguments: Mapping[str, Any], *, core: bool) -> dict[str, Any]:
+    """The arguments of a call as they may be stored: without the credentials for which a
+    `memory_write` is refused (`memory.router.refuse_secrets`)."""
+    if not core or tool != "memory_write":
+        return dict(arguments)
+    # Deferred: the Copilot package imports this module.
+    from oc8.copilot.redaction import carries_secret_value, redact_value
+
+    kept: dict[str, Any] = redact_value(dict(arguments))
+    if kept.get("title") and carries_secret_value(f"{kept['title']}: {kept.get('content')}"):
+        kept["content"] = "[redacted]"
+    return kept
+
+
 def told_arguments(
     tool: str, arguments: Mapping[str, Any], *, core: bool, nobodys: bool
 ) -> dict[str, Any]:
@@ -43,7 +58,9 @@ def told_arguments(
     `nobodys`: the call is refused and names no tool there is for the run. Nothing was
     done, and the words may have been meant for a tool of the overview. Whoever is not
     sure of either says no."""
-    return {} if nobodys or (core and tool in OWN_TOOL_NAMES) else dict(arguments)
+    if nobodys or (core and tool in OWN_TOOL_NAMES):
+        return {}
+    return kept_arguments(tool, arguments, core=core)
 
 
 def run_link(run_id: uuid.UUID | None, context: Mapping[str, Any] | None) -> dict[str, str]:
