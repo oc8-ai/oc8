@@ -793,6 +793,11 @@ def test_push_carries_nothing_above_its_ceiling() -> None:
         "url": "/x",
     }
     assert delivery._push_payload("T", "B", "/x", "internal", neutral)["body"] == "B"
+    # A link that somebody else worded says as much as the words.
+    withheld = delivery._push_payload("T", "B", "/x?q=T", "restricted", neutral, neutral_link="/a")
+    assert withheld["url"] == "/a"
+    shown = delivery._push_payload("T", "B", "/x?q=T", "internal", neutral, neutral_link="/a")
+    assert shown["url"] == "/x?q=T"
     # A kind without a neutral line of its own still says nothing.
     assert delivery._push_payload("T", "B", "/x", "confidential", None)["body"] == ""
 
@@ -968,10 +973,14 @@ async def test_a_message_is_as_sensitive_as_what_its_run_read(
     [(_, said)] = cleared.said
     assert (_ARGS["title"] in said) is carried
     assert carried or said.startswith(f"{_WAITS}\n")
+    assert (_URGENT["link"] in said) is carried
     [(_, said)] = public.said
     assert said.startswith(f"{_WAITS}\n")
+    # Nor the link, which the agent words as well: the way to the agent instead.
+    assert said.endswith("?tab=live") and "Weber" not in said
     [payload] = pushed
     if carried and ceiling == "internal":
-        assert _ARGS["title"] in payload["title"]
+        assert _ARGS["title"] in payload["title"] and payload["url"] == _URGENT["link"]
     else:
         assert (payload["title"], payload["body"]) == (_WAITS, "")
+        assert payload["url"].startswith("/agents/") and payload["url"].endswith("?tab=live")

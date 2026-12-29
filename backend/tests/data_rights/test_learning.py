@@ -12,6 +12,7 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.data_rights.touched import COLLEAGUES, entries_of, read_by
 from oc8.learning.outcomes import write_signal
+from oc8.learning.reconcile import RECONCILE_LIMIT
 from oc8.learning.reflect import reflect_on_run
 from tests.data_rights.test_touched import Office, _embedder, office
 from tests.learning.helpers import FakeComplete, answer
@@ -99,9 +100,12 @@ async def test_a_lesson_is_compared_with_what_its_asker_could_recall(
         await office.note(source, f"When an Acme invoice is overdue, list net sums {i}")
     await office.note(await office.left(), "An Acme invoice overdue means ring the front desk")
     _, compared = await _reflects(office, await office.asked_by(office.ben), monkeypatch)
-    assert "ring the front desk" in compared and "net sums 1" not in compared
+    assert "ring the front desk" in compared and "list net sums" not in compared
     calls = await _reflects(office, await office.asked_by(office.anna), monkeypatch)
-    assert "net sums 1" in calls[1]
+    # The new lesson, and the same one as the note that Ben's run left, which comes first. The
+    # six are equally close to it: which of them get the places left is open.
+    assert calls[1].count(LESSON) == 2
+    assert calls[1].count("list net sums") == RECONCILE_LIMIT - 1
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,7 @@ from tests.data_rights.interrogation.deciding import (
     decides,
     flow_card,
     flow_that_fails,
+    says_only,
     sent_back,
     stopped_in_a_retry,
     told_managers,
@@ -219,14 +220,15 @@ async def listed_cards_released(o: Org) -> None:
 
 
 async def told_released(o: Org) -> None:
-    """Title, text and link, in the bell and by push."""
+    """Title, text and link, in the bell. The push only says that something waits."""
     await _released(o)
     await o.scheduled([("search_records", INVOICES)], TOLD)
     [told] = (await o.get("mara", "/notifications")).json()["items"]
     assert holds_marker(told["title"]["en"]) and "owes 4711" in told["body"]["en"], told
     assert told["link"] == f"/runs?q={MARKER}"
     [(who, pushed)] = o.pushes
-    assert who == "mara" and holds_marker(pushed) and "owes 4711" in pushed, pushed
+    assert who == "mara"
+    says_only(pushed, "Nora: Eine Nachricht wartet in oc8.")
 
 
 async def told_a_manager_who_may_see_it(o: Org) -> None:
@@ -234,7 +236,7 @@ async def told_a_manager_who_may_see_it(o: Org) -> None:
     await told_managers(o)
     [told] = (await o.get("anna", "/notifications")).json()["items"]
     assert holds_marker(told["title"]["de"]) and "owes 4711" in told["body"]["de"], told
-    assert "owes 4711" in dict(o.pushes)["anna"]
+    says_only(dict(o.pushes)["anna"], "Nora: Eine Nachricht wartet in oc8.")
 
 
 def _told_on_a_messenger(messenger: Messenger) -> Callable[[Org], Awaitable[None]]:
