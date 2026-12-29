@@ -48,6 +48,7 @@ SAFE_CONTROL_TOOLS: frozenset[str] = frozenset(
         "read_chat_file",
         "read_context",
         "colleague_find",
+        "own_chats",
         "own_find",
         "read_instruction_file",
         "read_reference_file",

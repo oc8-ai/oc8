@@ -112,12 +112,12 @@ async def _parents(
 def _ancestry(parents: dict[uuid.UUID, uuid.UUID | None], start: uuid.UUID) -> list[uuid.UUID]:
     """`start` and every message above it, nearest first. Stops at a parent
     that is not in the session (or at a cycle, which no writer creates)."""
-    chain: list[uuid.UUID] = []
+    chain: dict[uuid.UUID, None] = {}  # in order, and quick to look in
     current: uuid.UUID | None = start
     while current is not None and current in parents and current not in chain:
-        chain.append(current)
+        chain[current] = None
         current = parents[current]
-    return chain
+    return list(chain)
 
 
 def _newest_leaf(parents: dict[uuid.UUID, uuid.UUID | None], top: uuid.UUID) -> uuid.UUID:
@@ -176,14 +176,23 @@ async def visible_path(db: AsyncSession, *, session: m.ChatSession) -> list[m.Ch
     Every message in order for a linear session, and -- defensively -- for a
     chat whose leaf is unset or no longer exists."""
     messages = await _all_messages(db, session=session)
-    leaf = session.current_leaf_id
-    if not _has_tree(session) or leaf is None:
-        return messages
     by_id = {msg.id: msg for msg in messages}
-    if leaf not in by_id:
-        return messages
-    chain = _ancestry({msg.id: msg.parent_id for msg in messages}, leaf)
-    return [by_id[message_id] for message_id in reversed(chain)]
+    parents = {msg.id: msg.parent_id for msg in messages}
+    return [by_id[message_id] for message_id in _on_screen(parents, session)]
+
+
+async def visible_ids(db: AsyncSession, *, session: m.ChatSession) -> list[uuid.UUID]:
+    """`visible_path` by id, for a caller that needs few of the messages."""
+    return _on_screen(await _parents(db, session=session), session)
+
+
+def _on_screen(
+    parents: dict[uuid.UUID, uuid.UUID | None], session: m.ChatSession
+) -> list[uuid.UUID]:
+    leaf = session.current_leaf_id
+    if not _has_tree(session) or leaf is None or leaf not in parents:
+        return sorted(parents)
+    return _ancestry(parents, leaf)[::-1]
 
 
 async def path_before(

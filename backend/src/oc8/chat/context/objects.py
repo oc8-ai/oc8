@@ -67,7 +67,7 @@ from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import register
 from oc8.chat.context.sources import DEFAULT_CLASSIFICATION
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
-from oc8.chat.told import Told, hidden_messages, shown_parts
+from oc8.chat.told import told_to
 from oc8.chat.tree import visible_path
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
@@ -539,14 +539,16 @@ class ChatSessionResolver(_Summarized):
                 )
             )
         # Its owner is the only one who pins it (`authorize`).
-        hidden = await hidden_messages(db, newest_first, member_id=obj.member_id)
-        told = Told(parts=await shown_parts(db, newest_first, member_id=obj.member_id))
+        told = await told_to(db, newest_first, writer=obj.member_id, owner=obj.member_id)
         text = f"Chat '{_compact(obj.title or 'Chat', 80)}':"
         lines: list[str] = []
         budget = SUMMARY_CHARS - len(text)
         for msg in newest_first:
-            content = "(not shown)" if msg.id in hidden else told.answer(msg)
-            line = f" {msg.role}: {_compact(content, _CHAT_MESSAGE_CHARS)}"
+            content = "(not shown)" if msg.id in told.hidden else told.answer(msg)
+            # Of a colleague who wrote in it: their name, else it reads as the owner's words.
+            other = told.by_others.get(msg.id)
+            role = msg.role if other is None else f"{msg.role} ({_compact(other, 80)}, a colleague)"
+            line = f" {role}: {_compact(content, _CHAT_MESSAGE_CHARS)}"
             if len(line) > budget:
                 break
             lines.insert(0, line)

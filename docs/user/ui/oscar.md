@@ -107,6 +107,20 @@ searches subjects, people and times, never the text, only when you ask, and only
 for you. See
 [Your own appointments and mails](../company-overview.md#your-own-appointments-and-mails).
 
+## Your earlier conversations
+
+Ask Oscar what the two of you talked about before: "What did we agree on for the
+trade fair?", "What did I ask you last week?" He searches your own
+conversations with him, on the web and from messengers, and names the date and a
+link. "Last week" is meant in your time zone.
+
+- Only you can have your conversations searched, and only while you are talking to
+  Oscar. Nobody else can, administrators included.
+- Temporary and deleted chats, versions you switched away from and chats with other
+  agents are not searched.
+- What you may no longer see is left out. Restricted content stays restricted when
+  Oscar reads it again, and is only given to local models.
+
 ## Long chats
 
 A long conversation does not run out of room. When a chat grows past what the

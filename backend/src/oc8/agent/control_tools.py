@@ -4910,15 +4910,22 @@ async def execute_control_tool(
         from oc8.world.tools import execute_world_tool
 
         cards: list[dict[str, Any]] = []
+        asking = await db.get(m.AgentRun, run_id) if run_id is not None else None
         of_the_map = await execute_world_tool(
             db,
-            run=await db.get(m.AgentRun, run_id) if run_id is not None else None,
+            run=asking,
             agent=agent,
             tc=tc,
             originating_operator=originating_operator,
             cards=cards,
         )
-        return ControlOutcome(output=of_the_map, rendered_component=cards[0] if cards else None)
+        return ControlOutcome(
+            output=of_the_map,
+            rendered_component=cards[0] if cards else None,
+            # An old conversation may hold such text; the run says so already.
+            contains_restricted=asking is not None
+            and bool((asking.context or {}).get("contains_restricted")),
+        )
 
     if tc.name == FIND_TOOLS.name:
         return _execute_find_tools(tc, harness_state)
