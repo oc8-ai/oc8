@@ -861,6 +861,11 @@ async def run_agent(
                 return DispatchResult()
             return await dispatch_claude_event(*args, **kwargs)
 
+        def _for_hooks(tc: ToolCall, decided: ToolCall) -> dict[str, Any]:
+            """A call's arguments as a plugin's hook gets them: as they may be stored."""
+            core = is_core_call(decided.name, routed=decided.name != tc.name)
+            return kept_arguments(tc.name, tc.arguments, core=core)
+
         # The slash command this turn was sent with, if any (chat/service.py
         # writes it into the run's context; oc8.chat.modes reads it back).
         chat_mode = mode_from_context(run_row.context if run_row is not None else None)
@@ -4402,7 +4407,7 @@ async def run_agent(
                             "PreToolUse",
                             tool_event(
                                 tool_name=tc.name,
-                                tool_input=tc.arguments,
+                                tool_input=_for_hooks(tc, auth_tc),
                                 **_hook_ctx(),
                             ),
                             tool_name=tc.name,
@@ -4486,7 +4491,7 @@ async def run_agent(
                                 "PostToolUseFailure",
                                 tool_result(
                                     tool_name=tc.name,
-                                    tool_input=tc.arguments,
+                                    tool_input=_for_hooks(tc, auth_tc),
                                     result=output,
                                     **_hook_ctx(),
                                 ),
@@ -5865,7 +5870,7 @@ async def run_agent(
                             post_event,
                             tool_result(
                                 tool_name=tc.name,
-                                tool_input=tc.arguments,
+                                tool_input=_for_hooks(tc, auth_tc),
                                 result=output,
                                 **_hook_ctx(),
                             ),

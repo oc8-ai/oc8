@@ -10,7 +10,8 @@ result can hold customer data or secrets, and the chain cannot be redacted
 afterwards. For the same reason the call event leaves out the arguments of the
 tools of the company overview and of what is a member's own (`told_arguments`):
 they are what somebody looked for. And a note that is refused as it holds a
-credential leaves none behind, here or in the run's own trace (`kept_arguments`).
+credential leaves none behind, here, in the run's own trace and transcript or with a plugin's
+hook (`kept_arguments`).
 """
 
 from __future__ import annotations

@@ -471,11 +471,17 @@ def _to_messages(raw: list[dict[str, Any]]) -> list[NeutralMessage]:
     return out
 
 
+def _stored_arguments(tc: ToolCall) -> dict[str, Any]:
+    """Of a call in the transcript, which is kept with the run. The shell is handed what the
+    model said, and sends that back."""
+    return kept_arguments(tc.name, tc.arguments, core=is_core_call(tc.name, routed=False))
+
+
 def _from_message(msg: NeutralMessage) -> dict[str, Any]:
     d: dict[str, Any] = {"role": msg.role, "content": _content_to_json(msg.content)}
     if msg.tool_calls:
         d["tool_calls"] = [
-            {"id": t.id, "name": t.name, "arguments": t.arguments} for t in msg.tool_calls
+            {"id": t.id, "name": t.name, "arguments": _stored_arguments(t)} for t in msg.tool_calls
         ]
     if msg.tool_call_id:
         d["tool_call_id"] = msg.tool_call_id
@@ -4836,7 +4842,8 @@ async def _dispatch_one_tool(
         calls = message.get("tool_calls", [])
         matched = next((call for call in calls if call.get("id") == tc.id), None)
         if matched is not None:
-            matched["arguments"] = dict(tc.arguments)
+            core = is_core_call(tc.name, routed=renamed)
+            matched["arguments"] = kept_arguments(tc.name, tc.arguments, core=core)
             break
     ctx["transcript"] = transcript
     # Honour an operator's earlier decision on this exact call (resume) -- an
