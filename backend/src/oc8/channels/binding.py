@@ -58,6 +58,9 @@ CODE_BYTES = 8
 CODE_TTL = dt.timedelta(minutes=10)
 
 
+_NOT_VALID = "that code is not valid"
+
+
 class BindingError(Exception):
     """A code could not be redeemed. Deliberately one type with one message:
     telling "expired" from "already used" from "never existed" would let anyone
@@ -131,7 +134,52 @@ async def issue_code(
     )
     db.add(row)
     await db.flush()
+    # One open code per person and channel: the newest. Ended after the new one is written,
+    # so that the member's row is held before the codes', as when a member is removed.
+    await db.execute(
+        update(m.ApprovalChannelBinding)
+        .where(
+            _same_person_and_channel(row),
+            _is_open_code(),
+            m.ApprovalChannelBinding.id != row.id,
+        )
+        .values(revoked_at=_now())
+    )
     return row
+
+
+def _is_open_code() -> ColumnElement[bool]:
+    """Neither a link yet nor ended. It may have expired."""
+    return and_(
+        m.ApprovalChannelBinding.external_id.is_(None),
+        m.ApprovalChannelBinding.revoked_at.is_(None),
+    )
+
+
+async def _find_code(
+    db: AsyncSession, *, tenant_id: uuid.UUID, channel: str, code: str
+) -> m.ApprovalChannelBinding | None:
+    """The row of a code that may still be redeemed.
+
+    Compared in constant time against every such code rather than looked up by equality: a
+    code is a bearer token while it lives, and an indexed lookup leaks its prefix through
+    timing. The set is small: one per person who asked within `CODE_TTL`.
+    """
+    rows = await db.scalars(
+        select(m.ApprovalChannelBinding)
+        .where(
+            m.ApprovalChannelBinding.tenant_id == tenant_id,
+            m.ApprovalChannelBinding.channel == channel,
+            _is_open_code(),
+            m.ApprovalChannelBinding.code_expires_at > _now(),
+        )
+        .execution_options(populate_existing=True)
+    )
+    match = None
+    for row in rows:
+        if row.code is not None and hmac.compare_digest(row.code.encode(), code.encode()):
+            match = row
+    return match
 
 
 async def redeem_code(
@@ -145,40 +193,17 @@ async def redeem_code(
 
     Raises `BindingError` for every failure, with one message.
     """
+    # Every single word somebody writes to the bot comes here. One that is no code waits for
+    # nobody.
+    if await _find_code(db, tenant_id=tenant_id, channel=channel, code=code) is None:
+        raise BindingError(_NOT_VALID)
     # One at a time per channel. Two codes sent at once -- for one account, or of
     # one person -- would each not see the link the other is making.
     key = f"channel-link:{tenant_id}:{channel}"
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
-    candidates = (
-        (
-            await db.execute(
-                select(m.ApprovalChannelBinding)
-                .where(
-                    m.ApprovalChannelBinding.tenant_id == tenant_id,
-                    m.ApprovalChannelBinding.channel == channel,
-                    m.ApprovalChannelBinding.external_id.is_(None),
-                    m.ApprovalChannelBinding.revoked_at.is_(None),
-                )
-                .execution_options(populate_existing=True)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    # Compared in constant time against every open code rather than looked up by
-    # equality: a code is a bearer token while it lives, and an indexed lookup
-    # leaks its prefix through timing. The set is small by construction -- codes
-    # expire in minutes and are issued by hand.
-    now = _now()
-    match: m.ApprovalChannelBinding | None = None
-    for row in candidates:
-        if row.code is None or row.code_expires_at is None:
-            continue
-        if hmac.compare_digest(row.code, code) and row.code_expires_at > now:
-            match = row
-            break
+    match = await _find_code(db, tenant_id=tenant_id, channel=channel, code=code)
     if match is None or not await _still_open(db, match):
-        raise BindingError("that code is not valid")
+        raise BindingError(_NOT_VALID)
 
     # Somebody re-binding replaces their own earlier account rather than
     # accumulating two: an approver who switches phones should not leave a live
@@ -303,27 +328,25 @@ async def end_links_of(db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uui
     await db.flush()
 
 
+def _same_person_and_channel(link: m.ApprovalChannelBinding) -> ColumnElement[bool]:
+    same = [m.ApprovalChannelBinding.user_id == link.user_id]
+    if link.member_id is not None:
+        same.append(m.ApprovalChannelBinding.member_id == link.member_id)
+    return and_(
+        m.ApprovalChannelBinding.tenant_id == link.tenant_id,
+        m.ApprovalChannelBinding.channel == link.channel,
+        or_(*same),
+    )
+
+
 async def _live_for_person(
     db: AsyncSession, link: m.ApprovalChannelBinding
 ) -> list[m.ApprovalChannelBinding]:
     """The live links, on its channel, of the person `link` is for."""
-    same = [m.ApprovalChannelBinding.user_id == link.user_id]
-    if link.member_id is not None:
-        same.append(m.ApprovalChannelBinding.member_id == link.member_id)
-    return list(
-        (
-            await db.execute(
-                select(m.ApprovalChannelBinding).where(
-                    m.ApprovalChannelBinding.tenant_id == link.tenant_id,
-                    m.ApprovalChannelBinding.channel == link.channel,
-                    or_(*same),
-                    is_live(),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    rows = await db.scalars(
+        select(m.ApprovalChannelBinding).where(_same_person_and_channel(link), is_live())
     )
+    return list(rows)
 
 
 async def resolve(

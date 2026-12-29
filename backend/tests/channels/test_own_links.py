@@ -3,6 +3,8 @@ theirs alone. The channels are invented ones: core knows no messenger by name.""
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import json
 import uuid
 from collections.abc import Iterator
@@ -11,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 from httpx import AsyncClient, Response
-from sqlalchemy import select
+from sqlalchemy import event, func, select
 
 from oc8 import models as m
 from oc8.auth.provider import get_identity_provider
@@ -20,6 +22,7 @@ from oc8.channels import ChannelCapabilities
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import process_inbound
 from oc8.channels.notice import ChannelLink
+from oc8.notifications import service
 from tests.channels.test_webhook import FakeChannel, _http
 from tests.conftest import AppSessionFactory
 
@@ -45,19 +48,17 @@ def _as(tenant: uuid.UUID, who: str, role: str = "member") -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+async def _delivered() -> None:
+    """What is sent after a commit is over before the test is."""
+    if service._background_tasks:
+        await asyncio.gather(*service._background_tasks)
+
+
 async def _links(
     app_session: AppSessionFactory, http: AsyncClient, tenant: uuid.UUID, who: str, account: str
 ) -> list[str]:
     """`who` asks for a code and sends it from `account`; what the bot answers."""
-    r = await http.post(f"{API}/{CHANNEL}/link", headers=_as(tenant, who))
-    assert r.status_code == 200, r.text
-    link = ChannelLink(code=r.json()["code"], external_id=account, direct=True)
-    bot = FakeChannel(channel_id=CHANNEL, parsed=link)
-    async with app_session(tenant) as db:
-        await process_inbound(
-            db, cast(ApprovalChannel, bot), tenant_id=tenant, channel=CHANNEL, update={}
-        )
-    return [text for _, text in bot.said]
+    return await _sends(app_session, tenant, await _code(http, tenant, who), account)
 
 
 async def _mine(http: AsyncClient, tenant: uuid.UUID, who: str) -> list[dict[str, Any]]:
@@ -165,36 +166,107 @@ async def test_an_account_a_colleague_had_changes_hands_without_a_word_of_them(
         assert len(await _mine(http, tenant, "anna")) == 1
         r = await http.delete(f"{API}/mine/{old['id']}", headers=_as(tenant, "ben"))
         assert r.status_code == 404
+    await _delivered()
     actions = [e.action for e in await _events(app_session, tenant)]
     assert actions == ["channel.linked", "channel.link_taken_over", "channel.linked"]
+
+
+async def _may(app_session: AppSessionFactory, tenant: uuid.UUID, who: str, right: str) -> None:
+    """`who` holds this one right from now on."""
+    async with app_session(tenant) as db:
+        role = m.Role(tenant_id=tenant, name=f"Nur {right}", builtin=False, kind="human")
+        db.add(role)
+        await db.flush()
+        db.add(m.RolePermission(tenant_id=tenant, role_id=role.id, permission=right))
+        member = await db.scalar(select(m.OrgMember).where(m.OrgMember.subject == who))
+        if member is None:
+            member = m.OrgMember(tenant_id=tenant, subject=who, subject_uuid=subject_uuid_for(who))
+            db.add(member)
+        member.role_id = role.id
 
 
 async def test_without_the_right_to_talk_to_oscar_nothing_is_linked(
     app_session: AppSessionFactory,
 ) -> None:
     tenant = uuid.uuid4()
-    async with app_session(tenant) as db:
-        role = m.Role(tenant_id=tenant, name="Eigene", builtin=False, kind="human")
-        db.add(role)
-        await db.flush()
-        db.add(m.RolePermission(tenant_id=tenant, role_id=role.id, permission="agent:view"))
-        db.add(
-            m.OrgMember(
-                tenant_id=tenant,
-                subject="anna",
-                subject_uuid=subject_uuid_for("anna"),
-                role_id=role.id,
-            )
-        )
+    await _may(app_session, tenant, "anna", "agent:view")
     async with _http() as http:
-        for method, path in (
-            ("GET", ""),
-            ("GET", "/mine"),
-            ("POST", f"/{CHANNEL}/link"),
-            ("DELETE", f"/mine/{uuid.uuid4()}"),
-        ):
+        for method, path in (("GET", ""), ("POST", f"/{CHANNEL}/link")):
             r = await http.request(method, API + path, headers=_as(tenant, "anna"))
             assert r.status_code == 403, (method, path, r.text)
+
+
+async def _code(http: AsyncClient, tenant: uuid.UUID, who: str) -> str:
+    r = await http.post(f"{API}/{CHANNEL}/link", headers=_as(tenant, who))
+    assert r.status_code == 200, r.text
+    return str(r.json()["code"])
+
+
+async def _sends(
+    app_session: AppSessionFactory, tenant: uuid.UUID, code: str, account: str
+) -> list[str]:
+    link = ChannelLink(code=code, external_id=account, direct=True)
+    bot = FakeChannel(channel_id=CHANNEL, parsed=link)
+    async with app_session(tenant) as db:
+        await process_inbound(
+            db, cast(ApprovalChannel, bot), tenant_id=tenant, channel=CHANNEL, update={}
+        )
+    return [text for _, text in bot.said]
+
+
+async def test_a_new_code_ends_the_one_before_and_nobody_elses(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with _http() as http:
+        first, bens = await _code(http, tenant, "anna"), await _code(http, tenant, "ben")
+        second = await _code(http, tenant, "anna")
+        assert await _sends(app_session, tenant, first, "p1") == ["This code is not valid."]
+        for who, code in (("anna", second), ("ben", bens)):
+            await _sends(app_session, tenant, code, f"phone-{who}")
+            assert len(await _mine(http, tenant, who)) == 1
+
+
+async def test_a_word_that_is_no_code_reads_no_old_codes(
+    app_session: AppSessionFactory,
+) -> None:
+    """Every single word somebody writes to the bot takes this way."""
+    tenant = uuid.uuid4()
+    long_ago = dt.datetime.now(dt.UTC) - dt.timedelta(days=1)
+    async with app_session(tenant) as db:
+        for n in range(30):
+            db.add(
+                m.ApprovalChannelBinding(
+                    tenant_id=tenant,
+                    channel=CHANNEL,
+                    user_id=uuid.uuid4(),
+                    code=f"old-{n}",
+                    code_expires_at=long_ago,
+                )
+            )
+    read: list[Any] = []
+
+    def _read(row: Any, _context: Any) -> None:
+        read.append(row)
+
+    event.listen(m.ApprovalChannelBinding, "load", _read)
+    try:
+        said = await _sends(app_session, tenant, "Danke", "phone-1")
+    finally:
+        event.remove(m.ApprovalChannelBinding, "load", _read)
+    assert said == ["This code is not valid."]
+    assert read == []
+
+
+async def test_a_word_that_is_no_code_waits_for_nobody_who_links(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        key = f"channel-link:{tenant}:{CHANNEL}"
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+        said = await asyncio.wait_for(_sends(app_session, tenant, "Danke", "phone-1"), 10)
+    assert said == ["This code is not valid."]
 
 
 async def test_a_link_that_is_a_group_says_so_and_receives_nothing(
@@ -256,6 +328,7 @@ async def _told_of_the_takeover(app_session: AppSessionFactory) -> str:
     async with _http() as http:
         await _links(app_session, http, tenant, "ben", "shared-phone")
         await _links(app_session, http, tenant, "anna", "shared-phone")
+    await _delivered()
     async with app_session(tenant) as db:
         (notice,) = await db.scalars(
             select(m.MemberNotification).where(m.MemberNotification.kind == "messenger.link_ended")

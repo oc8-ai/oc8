@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from oc8 import models as m
 from oc8.auth.provider import get_identity_provider
@@ -153,6 +153,9 @@ async def test_one_person_who_links_two_accounts_at_once_keeps_one(
         tenant = uuid.uuid4()
         anna = await _member(app_session, tenant, "Anna")
         codes = [await _code(app_session, anna) for _ in range(2)]
+        # A new code ends the one before. Two that were asked for at once do not.
+        async with app_session(tenant) as db:
+            await db.execute(update(m.ApprovalChannelBinding).values(revoked_at=None))
         await asyncio.gather(
             *(_sends(app_session, tenant, code, f"phone-{n}") for n, code in enumerate(codes))
         )
