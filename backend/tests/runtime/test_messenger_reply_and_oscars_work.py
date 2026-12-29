@@ -18,13 +18,17 @@ from oc8.authz.pdp import Decision, Effect
 from oc8.authz.permissions import APPROVAL, COPILOT_USE, VIEW, perm
 from oc8.chat.context.base import viewer_for_member
 from oc8.chat.context.manifest import build_manifest, manifest_text
+from oc8.chat.service import delete_session
 from oc8.copilot.followups import fire_followup
 from oc8.data_rights.results import hidden_among
 from oc8.data_rights.touched import (
+    CONFIDENTIAL_KNOWLEDGE,
     OUTSIDE_WORDS,
     PRIVATE_WORDS,
+    RESTRICTED_KNOWLEDGE,
     entries_of,
     note_knowledge,
+    run_is_marked,
     take_over,
 )
 from oc8.modelrouter.types import ToolCall
@@ -457,3 +461,156 @@ async def test_the_cards_he_lists_bring_what_the_work_behind_them_read(
     world.channel.ceiling = "confidential"
     await world.turn(lists, await world.new_chat())
     assert world.withheld() is (label == "restricted")
+
+
+def _writes(world: _Oscar, duty: m.Responsibility, text: str, first: Any = None) -> Any:
+    async def writes(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        if first is not None:
+            await first(db, agent, run_id)
+        of = {"responsibility_id": str(duty.id)}
+        await world.calls(db, agent, run_id, "responsibility_update", next_step=text, **of)
+
+    return writes
+
+
+async def _opened(world: _Oscar) -> m.Responsibility:
+    async def opens(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        await world.calls(db, agent, run_id, "responsibility_open", title="Carl", goal="Paid?")
+
+    await world.open()
+    await world.turn(opens)
+    return await world.duty()
+
+
+async def _from_before(world: _Oscar) -> m.Responsibility:
+    """Opened and given a next step by turns that read nothing; the second is not known."""
+    duty = await _opened(world)
+    await world.turn(_writes(world, duty, "ask"), await world.new_chat())
+    async with world.app_session(world.tenant) as db:
+        await db.execute(
+            update(m.Responsibility).values(
+                next_step_run_id=None, updated_at=m.Responsibility.updated_at
+            )
+        )
+    return duty
+
+
+async def test_the_second_writer_counts(world: _Oscar) -> None:
+    duty = await _opened(world)
+    await world.knows(source="confidential")
+    await world.turn(_writes(world, duty, "ask"), await world.new_chat())
+    assert not world.withheld()
+    await world.turn(_writes(world, duty, OWES, _searches), await world.new_chat())
+    await world.turn(run_id=await world.new_chat(duty))
+    assert world.withheld()
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_one_from_before_is_as_usual_where_nothing_sensitive_was_read(
+    world: _Oscar, pinned: bool
+) -> None:
+    duty = await _from_before(world)
+    await world.turn(
+        _writes(world, duty, "call him"), await world.new_chat(*[duty] if pinned else [])
+    )
+    assert not world.withheld()
+    await world.turn(run_id=await world.new_chat(await world.duty()))
+    assert not world.withheld()
+
+
+async def test_a_chat_goes_on_as_usual_after_a_follow_up_from_before(world: _Oscar) -> None:
+    async def plans(db: Any, agent: m.Agent, run_id: uuid.UUID) -> None:
+        soon = dt.datetime.now(tz=dt.UTC) + dt.timedelta(hours=1)
+        when = {"kind": "once", "run_at": soon.isoformat(), "timezone": "Europe/Berlin"}
+        of = {"responsibility_id": str(duty.id)}
+        await world.calls(db, agent, run_id, "schedule_followup", prompt="ask", **when, **of)
+
+    duty = await _opened(world)
+    await world.turn(plans, await world.new_chat())
+    async with world.app_session(world.tenant) as db:
+        (await db.scalars(select(m.Trigger))).one().written_by_run_id = None
+    await _told_in_a_new_chat(world, "follow-up", duty)
+    assert not world.withheld()
+    await world.turn(run_id=await world.next_turn())
+    assert not world.withheld()
+
+
+async def test_one_from_before_may_hold_the_restricted_knowledge_there_is(world: _Oscar) -> None:
+    world.channel.ceiling = "restricted"
+    duty = await _from_before(world)
+    await world.knows(source="restricted")
+    held = await _holds(world, await _told_in_a_new_chat(world, "pin", duty))
+    assert world.withheld() and RESTRICTED_KNOWLEDGE in held
+
+
+async def test_other_members_runs_stay_out(world: _Oscar) -> None:
+    duty = await _from_before(world)
+    async with world.app_session(world.tenant) as db:
+        carl = m.OrgMember(tenant_id=world.tenant, subject="carl", subject_uuid=uuid.uuid4())
+        db.add(carl)
+        await db.flush()
+        chats = [
+            m.ChatSession(tenant_id=world.tenant, agent_id=world.agent, member_id=carl.id)
+            for _ in range(2)
+        ]
+        db.add_all(chats)
+        await db.flush()
+        for chat in chats:
+            run = await RunRepository(db).create(
+                tenant_id=world.tenant,
+                agent_id=world.agent,
+                source="chat",
+                context={
+                    "task": "x",
+                    "chat_session_id": str(chat.id),
+                    "originating_operator": "carl",
+                    "for_member": str(carl.id),
+                },
+            )
+            await take_over(db, run, {LEDGER}, readers=())
+        await db.delete(chats[1])
+    async with world.app_session(world.tenant) as db:
+        # Moves the time of its last change past his runs.
+        (await db.get_one(m.Responsibility, duty.id)).next_step = "ask him"
+    held = await _holds(world, await _told_in_a_new_chat(world, "pin", duty))
+    assert LEDGER not in held and CONFIDENTIAL_KNOWLEDGE not in held
+
+
+async def _deletes_the_writers_chat(world: _Oscar) -> None:
+    async with world.app_session(world.tenant) as db:
+        run = await db.scalar(select(m.AgentRun).where(run_is_marked(), _read_the_ledger()))
+        assert run is not None
+        chat = await db.get_one(m.ChatSession, uuid.UUID(run.context["chat_session_id"]))
+        await delete_session(db, session=chat, tenant_id=world.tenant)
+
+
+def _read_the_ledger() -> Any:
+    return m.AgentRun.context["data_areas"].contains([LEDGER])
+
+
+async def test_a_run_of_a_chat_she_deleted_may_have_written_it(world: _Oscar) -> None:
+    duty = await _planned_after_reading(world)
+    await _writer_unknown(world, "never known")
+    await _deletes_the_writers_chat(world)
+    held = await _holds(world, await _told_in_a_new_chat(world, "pin", duty))
+    assert world.withheld() and LEDGER in held
+
+
+@pytest.mark.parametrize("what", ["opener gone", "older than the marks", "nobody's by now"])
+async def test_one_from_before_is_confidential_where_a_writer_cannot_tell(
+    world: _Oscar, what: str
+) -> None:
+    duty = await _from_before(world)
+    async with world.app_session(world.tenant) as db:
+        opener = await db.get_one(m.AgentRun, duty.created_by_run_id)
+        other = (await db.scalars(select(m.AgentRun).where(m.AgentRun.id != opener.id))).one()
+        if what == "opener gone":
+            await db.delete(opener)
+        elif what == "older than the marks":
+            other.says_private_words = None
+        else:
+            left = {k: v for k, v in other.context.items() if k != "for_member"}
+            other.context = left
+            await db.delete(await db.get_one(m.ChatSession, uuid.UUID(left["chat_session_id"])))
+    held = await _holds(world, await _told_in_a_new_chat(world, "pin", duty))
+    assert world.withheld() and CONFIDENTIAL_KNOWLEDGE in held

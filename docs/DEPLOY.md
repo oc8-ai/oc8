@@ -1194,8 +1194,11 @@ connections themselves.
     before the upgrade do not say which knowledge they rest on. Where you have a knowledge
     base or a source marked confidential, restricted or local-only, or a remote index, an
     answer that follows in such a chat or recalls such a note counts as resting on it. An
-    older responsibility or follow-up of Oscar's always counts as confidential, and as
-    resting on what he had read for that person until its last change. See
+    older responsibility or follow-up of Oscar's counts as resting on such knowledge too,
+    and on all that he had read for that person until its last change. It counts as
+    confidential where that cannot be told: a run of his from before 0.88.0 may have
+    written it, or the run that opened it is gone. The way out is to close it and open it
+    again in a new chat. See
     [Approval channels](user/governance-and-approvals.md#approval-channels).
   - **A channel capa of your own or of a third party** needs the method `is_direct`, or
     nothing is sent on it any more. The log names it: "has no `is_direct`". The shipped

@@ -435,7 +435,9 @@ dashboard is new or was shared with you is told without its title.
 Otherwise you get a hint with a link to the chat. With "internal", many answers about
 your mails or business data therefore arrive as a hint only.
 
-What an agent read for him counts too, and so do the earlier answers in the chat. If
+What an agent read for him counts too, and so do the earlier answers in the chat. A
+responsibility or a follow-up counts like the turn in which he wrote it down; for one from
+before 0.91.1, all that he had read for you until its last change counts. If
 something is too sensitive for the channel, the answers after it arrive as a hint as
 well. If you start a new chat in oc8, the messenger goes on in that one.
 
