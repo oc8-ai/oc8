@@ -34,6 +34,7 @@ from oc8.connections.direct_access import (
 from oc8.connections.usable import own_login_keys
 from oc8.copilot.direct_access import direct_access_block
 from oc8.data_rights.decide import check_data
+from oc8.data_rights.releases import ALL_AREAS
 from oc8.data_rights.touched import entries_of, member_of
 from oc8.modelrouter import ToolCall
 from oc8.runtime.approval_resume import live_decisions
@@ -649,3 +650,71 @@ async def test_what_it_read_marks_the_run_as_the_members_own(
             select(m.AuditEvent.resource).where(m.AuditEvent.action == "direct_access.call")
         )
     assert said is not None and said["on_behalf_of"] == str(office.member_id)
+
+
+@pytest.mark.parametrize("next_call", ["the change", "a read", "two reads"])
+async def test_a_yes_that_waited_on_a_login_that_is_gone(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, next_call: str
+) -> None:
+    """The conversation may use the organisation's login too. The rest of this turn does not
+    change over to it: the person hears that theirs is gone and is asked nothing anew."""
+    reads = [ToolCall(id=f"n{n}", name="search_records", arguments={"q": str(n)}) for n in (1, 2)]
+    calls = {"the change": [_change("n1")], "a read": reads[:1], "two reads": reads}[next_call]
+    recorder = _RecordingServer(delay_s=0)
+    bridges(monkeypatch, recorder, [_turn("", _change()), _turn("", *calls), _turn("done")])
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        team = await seat(db, office, READ_WRITE)
+        shown = {"department_id": team.id, "tool_key": KEY, "area": ALL_AREAS}
+        db.add(m.DataAreaRelease(tenant_id=tenant, **shown))
+        await login(db, tenant, None)
+        await grant(db, office, tool_key=KEY)
+        agent = await _copilot(db, office)
+        run = await _turn_of(db, office)
+        assert (await _go(db, office, agent, run)).status == "waiting_for_approval"
+        (card,) = await _cards(db)
+        assert card.payload["direct_access"]["account"] == "own"
+        await _yes(db, office, card)
+        mine = await _own(db, office)
+        await db.execute(delete(m.Credential).where(m.Credential.id == mine.id))
+        await db.refresh(run)
+        result = await _go(db, office, agent, run, resumed=True)
+        assert result.status == "done" and len(await _cards(db)) == 1
+        assert _made(recorder) == []
+        assert all("connection_required" in _told(result, call.id) for call in calls)
+        await db.refresh(run)
+        assert run.context["connection_required"]["reason"] == "not_connected"
+        # The next turn has what the person allowed in this conversation.
+        bridges(monkeypatch, recorder, [_turn("", _READ), _turn("done")])
+        await _go(db, office, agent, await _turn_of(db, office))
+    assert _made(recorder) == ["search_records"]
+
+
+async def test_a_call_on_ones_own_login_is_not_counted_on_a_grant(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = _RecordingServer(delay_s=0)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        team = await seat(db, office, READ_WRITE)
+        shown = {"department_id": team.id, "tool_key": KEY, "area": ALL_AREAS}
+        db.add(m.DataAreaRelease(tenant_id=tenant, **shown))
+        await login(db, tenant, None)
+        lent = await grant(db, office, tool_key=KEY)
+        agent = await _copilot(db, office)
+        for own, counted in ((True, 0), (False, 1)):
+            if not own:
+                await db.delete(await _own(db, office))
+                await db.flush()
+            bridges(monkeypatch, recorder, [_turn("", _READ), _turn("done")])
+            await _go(db, office, agent, await _turn_of(db, office))
+            await db.refresh(lent)
+            assert lent.actions == counted
+        await flush_audit(db)
+        said = await db.scalars(
+            select(m.AuditEvent.id).where(m.AuditEvent.action == "direct_access.call")
+        )
+        assert len(said.all()) == 2
+    assert _made(recorder) == ["search_records"] * 2

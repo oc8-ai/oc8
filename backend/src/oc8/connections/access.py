@@ -28,7 +28,7 @@ from oc8.connections.acting import (
     needs_say_so,
     resolve_acting_person,
 )
-from oc8.connections.blocked import blocked_systems
+from oc8.connections.blocked import blocked_systems, is_blocked
 from oc8.connections.integrations import (
     Integration,
     integration_enabled,
@@ -252,8 +252,8 @@ async def _oscars_access(
 
     direct = direct_access_run(run, agent)
     integration = integration_for_connection(conn)
-    if conn.name in await blocked_systems(db, conn.tenant_id):
-        raise _refused(conn, integration, "blocked")
+    if (blocked := await blocked_login(db, conn)) is not None:
+        raise blocked
     # A run that only asks which login there would be (`live_chat`) has no conversation.
     is_stored = run.id is not None
     if direct is None or (is_stored and not await is_members_session(db, direct)):
@@ -331,17 +331,25 @@ async def own_login_gone(
     return ConnectionRequired(integration, "needs_reauth")
 
 
-async def _refuse_blocked(
-    db: AsyncSession, conn: m.McpConnection, integration: Integration | None, access: ToolAccess
-) -> None:
+async def blocked_login(
+    db: AsyncSession, conn: m.McpConnection
+) -> ConnectionRequired | PermissionError | None:
+    """Why no person's own login may be used through `conn`. None: an administrator allows it."""
+    from oc8.connections.integrations import integration_of_row
+
+    if not await is_blocked(db, conn):
+        return None
+    return _refused(conn, integration_of_row(conn), "blocked")
+
+
+async def _refuse_blocked(db: AsyncSession, conn: m.McpConnection, access: ToolAccess) -> None:
     """An agent, too, uses no person's own login to a blocked system. It goes on with one of
     the organisation."""
     from oc8.data_rights.decide import login_behind
 
     _, owner = await login_behind(db, conn, access)
-    key = integration.tool_key if integration is not None else conn.name
-    if owner is not None and key in await blocked_systems(db, conn.tenant_id):
-        raise _refused(conn, integration, "blocked")
+    if owner is not None and (blocked := await blocked_login(db, conn)) is not None:
+        raise blocked
 
 
 def live_chat(agent: m.Agent, person: uuid.UUID | None) -> m.AgentRun:
@@ -391,7 +399,7 @@ async def agent_login(
     acting = await resolve_acting_person(db, run)
     integration = integration_for_connection(conn)
     if integration is None:
-        await _refuse_blocked(db, conn, None, ToolAccess("legacy", None, acting.member_id))
+        await _refuse_blocked(db, conn, ToolAccess("legacy", None, acting.member_id))
         return acting, None, None
     if not await integration_enabled(db, integration):
         # Disabling keeps the plugin's rows (there is no uninstall): its tools
@@ -409,7 +417,7 @@ async def agent_login(
         run=run,
         acting=acting,
     )
-    await _refuse_blocked(db, conn, integration, _to_access(choice, integration, None))
+    await _refuse_blocked(db, conn, _to_access(choice, integration, None))
     login = choice.oauth_connection or choice.credential
     if member_id is not None and login is not None and login.owner_member_id == member_id:
         # The asking person's own login: they are the one it acts for.

@@ -443,6 +443,13 @@ async def _login_owner(
     return await login_owner(db, login or _pinned_login(conn))
 
 
+async def session_owner(
+    db: AsyncSession, conn: m.McpConnection, session: SessionLogin
+) -> uuid.UUID | None:
+    """The member whose login an open session was started with; None: the organisation's."""
+    return await _login_owner(db, conn, session.login)
+
+
 async def login_owner(db: AsyncSession, login: uuid.UUID | None) -> uuid.UUID | None:
     """The member the login or sign-in belongs to; None: the organisation's, or
     gone."""

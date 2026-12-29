@@ -369,10 +369,11 @@ async def _strongest_connection(
 
 
 async def note_direct_action(
-    db: AsyncSession, *, run: m.AgentRun, tool_key: str, tool: str, succeeded: bool
+    db: AsyncSession, *, run: m.AgentRun, tool_key: str, tool: str, succeeded: bool, own: bool
 ) -> bool:
-    """Audit one call executed through a grant ("copilot on behalf of
-    <member>"), count a successful one, and say whether this is the one
+    """Audit one call executed on behalf of the member. One through a grant (not
+    on a login of their `own`, which needs none) is counted when it succeeded;
+    say whether it is the one
     after which the Copilot suggests an agent: once per conversation, in the
     main one at most once in 30 days (`MAIN_SUGGEST_AGAIN_AFTER`)."""
     ctx = run.context or {}
@@ -395,7 +396,7 @@ async def note_direct_action(
             "succeeded": succeeded,
         },
     )
-    if not succeeded or direct_session is None:
+    if own or not succeeded or direct_session is None:
         return False
     row = await active_grant(db, session_id=direct_session, tool_key=tool_key)
     if row is None:
