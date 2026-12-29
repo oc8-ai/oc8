@@ -193,6 +193,9 @@ class FakeDriver:
     async def teardown(self, handle: Any) -> None:
         self.torn_down += 1
 
+    async def remove_leftovers(self, run_id: str, folder: str) -> None:
+        return None
+
 
 class DeadDriver(FakeDriver):
     """A container that starts and dies: no DB writes, no heartbeat, and its

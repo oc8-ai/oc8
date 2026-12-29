@@ -102,6 +102,32 @@ async def test_what_runs_beside_it_for_the_same_run_stays(world: World) -> None:
     assert world.alive(new)
 
 
+async def test_the_container_of_another_installation_stays(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two of them on one host may even share a folder: neither clears up after the other."""
+    monkeypatch.setenv("OC8_DEPLOYMENT_NAMESPACE", "other")
+    get_settings.cache_clear()
+    theirs = await world.start(world.mounts()[0])
+    monkeypatch.delenv("OC8_DEPLOYMENT_NAMESPACE")
+    get_settings.cache_clear()
+    await world.start(*world.mounts())
+    await world.driver.remove_leftovers(world.run, str(world.session))
+    assert world.alive(theirs)
+
+
+async def test_leftovers_can_be_removed_before_anything_is_provisioned(world: World) -> None:
+    whole = await world.start(world.mounts()[0])
+    reads = await world.start(BindMount(str(world.session), "/in", readonly=True))
+    inner = BindMount(str(world.session / "agent"), "/workspace/agent", readonly=False)
+    part = await world.start(inner, run=world.run)
+    assert not world.alive(whole)
+    await world.driver.remove_leftovers(world.run, str(world.session))
+    assert [world.alive(one) for one in (reads, part)] == [True, False]
+    # A run that never had one.
+    await world.driver.remove_leftovers(str(uuid.uuid4()), str(world.root / "nowhere"))
+
+
 async def test_a_leftover_that_does_not_go_away_keeps_the_new_one_out(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

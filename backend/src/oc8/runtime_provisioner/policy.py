@@ -101,6 +101,11 @@ class ProvisionerPolicy:
         if sum(entry.size_mb for entry in spec.scratch) > self.max_scratch_mb:
             raise SandboxError("scratch size exceeds policy")
 
+    def validate_folder(self, path: str, *, run: str) -> None:
+        inner = below(path, self.session_root)
+        if inner is None or not _in_folder_of(run, inner):
+            raise SandboxError("not a folder of the run")
+
     def _validate_mount(self, mount: BindMount, *, run: str | None) -> None:
         inner = below(mount.host_path, self.session_root)
         if inner is not None:

@@ -550,6 +550,9 @@ class NanoclawRuntime:
         )
         root = _root()
         driver = get_sandbox_driver()
+        # Before anything is written for this leg: a container of the leg before, left
+        # running by a worker that died, would take the message and answer it.
+        await driver.remove_leftovers(str(run_id), session_dir(root, agent.id, run_id))
         session = await provision_session(
             root,
             tenant_id=tenant_id,

@@ -356,17 +356,14 @@ class DockerSandboxDriver:
         # refused create each.
         self._scratch_quota: bool | None = None
 
-    def _remove_leftovers(self, spec: SandboxSpec) -> None:
+    def _remove_leftovers(self, run: str, folders: list[str]) -> None:
         """A run has one container at a time that writes its folder: one leg follows the
         other. If a worker died, that of the leg before may still run, and could change what
-        is mounted now. Everything else of the run stays: a sandbox without mounts, one
-        that only reads, one that writes elsewhere."""
+        is in `folders`, or what leads there. Everything else of the run stays: a sandbox
+        without mounts, one that only reads, one that writes elsewhere."""
         # Deferred: oc8.sandbox.reaper imports this module.
         from oc8.sandbox.reaper import RUN_LABEL, _ours_namespace
 
-        run = spec.labels.get(RUN_LABEL)
-        if not run or not spec.mounts:
-            return
         root = get_settings().runtime_session_root
 
         def place(path: str) -> str:
@@ -374,21 +371,30 @@ class DockerSandboxDriver:
             inner = below(path, root)
             return os.path.realpath(path if inner is None else root) + f"/{inner or ''}"
 
-        sources = [place(mount.host_path).rstrip("/") + "/" for mount in spec.mounts]
+        wanted = [place(folder).rstrip("/") + "/" for folder in folders]
         found = self._client.containers.list(
             filters={"label": ["oc8.sandbox=1", f"{RUN_LABEL}={run}"]}, ignore_removed=True
         )
         for container in found:
-            written = _writes(container)
+            written = [place(folder).rstrip("/") + "/" for folder in _writes(container)]
             if not _ours_namespace(container) or not any(
-                source.startswith(place(folder).rstrip("/") + "/")
-                for folder in written
-                for source in sources
+                one.startswith(other) or other.startswith(one)
+                for one in written
+                for other in wanted
             ):
                 continue
             logger.warning("run %s: removing %s, left over from before", run, container.name)
             if not _gone(container):
-                raise SandboxError("provision failed: a container of an earlier leg still runs")
+                raise SandboxError("a container of an earlier leg still runs")
+
+    async def remove_leftovers(self, run_id: str, folder: str) -> None:
+        def _run() -> None:
+            try:
+                self._remove_leftovers(run_id, [folder])
+            except docker.errors.DockerException as exc:
+                raise SandboxError(f"could not look for an earlier container: {exc}") from exc
+
+        await asyncio.to_thread(_run)
 
     def _start(self, spec: SandboxSpec, run_kwargs: dict[str, object]) -> Container:
         """Create and start the container.
@@ -480,8 +486,13 @@ class DockerSandboxDriver:
             except docker.errors.DockerException as exc:
                 raise SandboxError(f"provision failed: {exc}") from exc
             if spec.mounts:
+                # Deferred: oc8.sandbox.reaper imports this module.
+                from oc8.sandbox.reaper import RUN_LABEL
+
+                run = spec.labels.get(RUN_LABEL)
                 try:
-                    self._remove_leftovers(spec)
+                    if run:
+                        self._remove_leftovers(run, [m.host_path for m in spec.mounts])
                 except docker.errors.DockerException as exc:
                     raise SandboxError(f"provision failed: {exc}") from exc
                 # Only now: nothing is left that could swap a folder after the look.

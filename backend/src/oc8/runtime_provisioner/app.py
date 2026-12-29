@@ -24,6 +24,7 @@ from oc8.sandbox.provisioner_models import (
     FileReadRequestDTO,
     FileReadResponseDTO,
     FileWriteRequestDTO,
+    LeftoversRequestDTO,
     LogsResponseDTO,
     ReapResponseDTO,
     SandboxHandleDTO,
@@ -406,6 +407,27 @@ def create_provisioner_app(
                 status_code=status.HTTP_502_BAD_GATEWAY, detail="sandbox operation failed"
             ) from exc
         return LogsResponseDTO(output=output)
+
+    @app.post("/v1/remove-leftovers", status_code=status.HTTP_204_NO_CONTENT)
+    async def remove_leftovers(
+        request: LeftoversRequestDTO, request_owner: str = Depends(authenticated_owner)
+    ) -> Response:
+        """Remove what an earlier leg of a run left behind in the run's own folder. No handle:
+        whoever had it is gone."""
+        del request_owner  # Authentication is required even though it has no per-handle scope.
+        try:
+            active_policy.validate_folder(request.folder, run=request.run_id)
+        except SandboxError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        try:
+            await active_driver.remove_leftovers(request.run_id, request.folder)
+        except SandboxError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY, detail="sandbox operation failed"
+            ) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post("/v1/reap-orphans", response_model=ReapResponseDTO)
     async def reap_orphans(request_owner: str = Depends(authenticated_owner)) -> ReapResponseDTO:
