@@ -208,6 +208,7 @@ async def on_board_created(
 
     async def _hook() -> None:
         agent = await db.get(m.Agent, board.agent_id) if board.agent_id else None
+        title: Localized = ("New dashboard", "Neues Dashboard")
         body = f"{board.title} · {agent.name}" if agent is not None else board.title
         members = await seat_holders(
             db, tenant_id=board.tenant_id, department_id=board.department_id
@@ -221,10 +222,15 @@ async def on_board_created(
             # Same kind and body shape as a share (`boards/sharing.py`):
             # "<board> · <agent>". The title carries the reason -- "New
             # dashboard" here, "Dashboard shared with you" there.
-            title=("New dashboard", "Neues Dashboard"),
+            title=title,
             body=(body, body),
             link="/workspace",
             classification="internal",
+            # An agent chose the wording of the title, out of a chat that may have read
+            # anything, and no board says which: it stays in oc8.
+            messenger_text=title[1],
+            neutral_text=title[1],
+            quiet_push=True,
         )
 
     await _guarded(db, f"board {board.id}", _hook)
