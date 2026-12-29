@@ -41,7 +41,12 @@ def _evict() -> None:
 _evict()
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-from runtime.session import provision_session, provisioner_image  # noqa: E402
+from runtime.session import (  # noqa: E402
+    provision_session,
+    provisioner_image,
+    write_routing,
+)
+from runtime.session_db import ack_status, read_messages_out, write_message_in  # noqa: E402
 
 from oc8.sandbox import get_sandbox_driver  # noqa: E402
 
@@ -101,3 +106,24 @@ async def test_the_session_dbs_use_the_journal_mode_the_harness_requires(tmp_pat
         with sqlite3.connect(f"{session}/{name}") as conn:
             mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
         assert mode.lower() == "delete", f"{name} is in {mode}"
+
+
+async def test_the_pinned_schema_is_one_oc8_works_with(tmp_path: Path) -> None:
+    """session_db refuses a schema that calculates anything. If a pin bump brings such a
+    column, default or trigger, every run would fail: here first."""
+    run = uuid.uuid4()
+    session = await provision_session(
+        str(tmp_path),
+        tenant_id=uuid.uuid4(),
+        agent_id=uuid.uuid4(),
+        run_id=run,
+        image=provisioner_image(),
+        driver=get_sandbox_driver(),
+    )
+    write_routing(session, run_id=run)
+    message = write_message_in(session, text="Hallo", platform_id=str(run))
+    assert read_messages_out(session, after_seq=0) == []
+    assert ack_status(session, message) is None
+    with sqlite3.connect(f"{session}/inbound.db") as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT seq, status FROM messages_in").fetchall() == [(2, "pending")]

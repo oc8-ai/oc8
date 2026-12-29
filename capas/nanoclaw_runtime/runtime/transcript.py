@@ -21,20 +21,25 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from oc8.sandbox.shared_files import list_files, open_file
+from oc8.sandbox.types import SandboxError
+
 from .session_db import ROUTE_NAME
+
+#: Of a longer transcript the end is read: the last turn is what is asked for.
+MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+#: One line is one block of a turn. Nobody reads an answer that is longer.
+MAX_TURN_BYTES = 1024 * 1024
 
 #: How the harness begins the reminder it sends once, when an answer was not wrapped.
 _ASKED_AGAIN = "<system>Your response was not delivered"
-#: `<internal>` is how a model marks what it does not want sent. One never closed
-#: withholds the rest.
-_INTERNAL = re.compile(r"<internal>.*?(?:</internal>|\Z)", re.DOTALL)
 #: The harness's own tools that write to the operator, as the model sees them.
 _SENDS = ("mcp__nanoclaw__send_message", "mcp__nanoclaw__send_card")
-_MESSAGE = re.compile(r'<message\s+to="([^"]+)"\s*>([\s\S]*?)</message>')
+_ENVELOPE = re.compile(r'<message\s+to="([^"]+)"\s*>')
 
 
 @dataclass(frozen=True)
@@ -57,54 +62,60 @@ class Leg:
     asked_again: bool = False
 
 
-def _files(session: str) -> list[str]:
-    root = os.path.join(session, "claude-home", "projects")
-    return [
-        os.path.join(parent, name)
-        for parent, _, names in os.walk(root)
-        for name in names
-        if name.endswith(".jsonl") and os.path.basename(parent) != "subagents"
-    ]
+def _files(session: str) -> dict[str, os.stat_result]:
+    return {
+        path: info
+        for path, info in list_files(session, "claude-home/projects")
+        if path.endswith(".jsonl") and os.path.basename(os.path.dirname(path)) != "subagents"
+    }
 
 
 def sizes(session: str) -> dict[str, int]:
     """How far each transcript reaches now. A resumed run goes on in the same file, and
     what an earlier leg said is no answer of this one."""
-    found: dict[str, int] = {}
-    for path in _files(session):
-        try:
-            found[path] = os.path.getsize(path)
-        except OSError:
-            continue
-    return found
+    try:
+        return {path: info.st_size for path, info in _files(session).items()}
+    except (OSError, SandboxError):
+        return {}
 
 
 def read_leg(session: str, since: Mapping[str, int] | None = None) -> Leg | None:
     """What was written since `since`; None if there is nothing this file understands.
-    Never raises: it is asked on the way out of a run, and must not end one."""
+    Never raises: it is asked on the way out of a run, and must not end one. The container
+    can write all of it, so no link is followed and only so much is read."""
     try:
         files = _files(session)
         if not files:
             return None
-        newest = max(files, key=os.path.getmtime)
-        with open(newest, "rb") as fh:
-            fh.seek((since or {}).get(newest, 0))
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
+        newest = max(files, key=lambda path: files[path].st_mtime)
+        with os.fdopen(open_file(session, newest), "rb") as fh:
+            start = (since or {}).get(newest, 0)
+            end = os.fstat(fh.fileno()).st_size
+            cut = end - start > MAX_TRANSCRIPT_BYTES
+            fh.seek(end - MAX_TRANSCRIPT_BYTES if cut else start)
+            lines = fh.read(MAX_TRANSCRIPT_BYTES).split(b"\n")
+    except (OSError, SandboxError):
         return None
-    return _leg(lines)
+    return _leg(lines[1:] if cut else lines)
 
 
-def _leg(lines: list[str]) -> Leg | None:
+def _leg(lines: list[bytes]) -> Leg | None:
     answer: str | None = None
     last_text: str | None = None
     error = open_ = silent = asked_again = False
     prompts = 0
     known = False
     for line in lines:
+        if len(line) > MAX_TURN_BYTES:
+            if b'"assistant"' in line or b'"user"' in line:
+                known, open_, silent = True, True, False
+            if b'"assistant"' in line:
+                # Not read, and what was said before it was not the last.
+                answer = last_text = None
+            continue
         try:
             entry = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(entry, dict) or entry.get("isSidechain"):
             continue
@@ -170,15 +181,41 @@ def same(text: str) -> str:
 
 
 def without_internal(text: str) -> str:
-    return _INTERNAL.sub("", text)
+    """`<internal>` is how a model marks what it does not want sent. One never closed
+    withholds the rest. No regular expression here and below: with many marks that are not
+    closed it searches to the end for each, and holds every thread of the worker meanwhile."""
+    kept, at = [], 0
+    while (start := text.find("<internal>", at)) >= 0:
+        kept.append(text[at:start])
+        end = text.find("</internal>", start)
+        if end < 0:
+            return "".join(kept)
+        at = end + len("</internal>")
+    return "".join(kept) + text[at:]
+
+
+def _envelopes(text: str) -> Iterator[tuple[int, int, str, str]]:
+    """Each `<message to="...">...</message>`: where it begins and ends, to whom, what."""
+    at = 0
+    while head := _ENVELOPE.search(text, at):
+        end = text.find("</message>", head.end())
+        if end < 0:
+            return
+        at = end + len("</message>")
+        yield head.start(), at, head[1], text[head.end() : end].strip()
 
 
 def visible(text: str) -> str:
     """What of a text an operator may read: nothing marked internal, no envelope."""
-    return _MESSAGE.sub(lambda m: m[2].strip(), without_internal(text)).strip()
+    text = without_internal(text)
+    kept, at = [], 0
+    for start, end, _, body in _envelopes(text):
+        kept += [text[at:start], body]
+        at = end
+    return ("".join(kept) + text[at:]).strip()
 
 
 def sent_by_harness(text: str) -> list[str]:
     """The messages the harness delivers out of a turn's text: only what is wrapped, and
     only to the one name it knows here. It does not look at `<internal>`."""
-    return [m[2].strip() for m in _MESSAGE.finditer(text) if m[1] == ROUTE_NAME and m[2].strip()]
+    return [body for _, _, to, body in _envelopes(text) if to == ROUTE_NAME and body]

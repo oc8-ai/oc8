@@ -533,7 +533,7 @@ class NanoclawRuntime:
         write_claude_settings(root, agent.id, run_id)
         # Not optional: without a destination the harness drops the model's reply
         # and acks the message anyway -- success with an empty output (Task 0, Q1).
-        write_routing(session, run_id=run_id)
+        await asyncio.to_thread(write_routing, session, run_id=run_id)
 
         # The TASK is a message, not standing instruction: it is what the harness
         # wakes on, and CLAUDE.md would make this run's instruction permanent.
@@ -1005,7 +1005,9 @@ class NanoclawRuntime:
                 # its work in ONE final turn (decompose an order, decide, plan)
                 # and lose it purely to the delivery convention. Read before it
                 # is called a failure.
-                unsent = _unsent_answer(session, progress.transcripts)
+                unsent = await asyncio.to_thread(
+                    _unsent_answer, session, progress.transcripts
+                )
                 if unsent is not None and not _is_gateway_error(unsent):
                     logger.warning("run: recovered an undelivered answer from the transcript")
                     return "done", unsent
