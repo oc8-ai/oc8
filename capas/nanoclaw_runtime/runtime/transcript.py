@@ -11,8 +11,10 @@ Shapes read off the pinned CLI (claude-code 2.1.197, driven with a scripted mode
   block of a turn as its result, so that is the one that counts here;
 * `stop_reason` is on every assistant line: `tool_use` means the turn goes on;
 * a prompt, the harness's reminder included, is a `user` line without a tool result;
-* a line may reach the disk a moment AFTER the ack, so one look is not enough to call a
-  turn unfinished (see `Leg.open`);
+* what the CLI says itself, in the model's place, has the model `<synthetic>`: a failed
+  call (`isApiErrorMessage`), or a filler where a torn-down leg is picked up;
+* a line may reach the disk a moment AFTER the ack (seen: over a second), so one look is
+  not enough to call a turn unfinished (see `Leg.open`);
 * a turn that ends with no content at all leaves no line. It looks unfinished for ever.
 """
 
@@ -28,6 +30,7 @@ from typing import Any
 from oc8.sandbox.shared_files import list_files, open_file
 from oc8.sandbox.types import SandboxError
 
+from .messages import text_of
 from .session_db import ROUTE_NAME
 
 #: Of a longer transcript the end is read: the last turn is what is asked for.
@@ -46,17 +49,20 @@ _ENVELOPE = re.compile(r'<message\s+to="([^"]+)"\s*>')
 class Leg:
     """The transcript since this container was started."""
 
-    #: The last text of a turn that ended, as written; None if there is none, or if the
-    #: model has sent something by tool since.
+    #: The last text for the operator that a turn ended with, as written. A later turn that
+    #: has nothing for them, or fails, does not take it back. None if there is none, or if
+    #: the model has sent something by tool since.
     answer: str | None = None
-    #: The last text of any turn, working notes included.
+    #: What the last turn that ended wrote last, whoever it is for; None if nothing.
+    closing: str | None = None
+    #: `closing` is not the model's: it is the CLI's report of a failed call.
+    failed: bool = False
+    #: The last text of the model in any turn, working notes included.
     last_text: str | None = None
-    #: `answer` is the harness's report of a failed model call.
-    error: bool = False
+    #: What the model sent by tool, as the operator got it.
+    by_tool: tuple[str, ...] = ()
     #: The last line belongs to a turn that has not ended -- or ended with no content.
     open: bool = False
-    #: A turn ended after `answer` (or without one) and wrote no text.
-    silent: bool = False
     prompts: int = 0
     #: The last prompt is the harness's reminder. It reminds once.
     asked_again: bool = False
@@ -101,14 +107,16 @@ def read_leg(session: str, since: Mapping[str, int] | None = None) -> Leg | None
 
 def _leg(lines: list[bytes]) -> Leg | None:
     answer: str | None = None
+    closing: str | None = None
     last_text: str | None = None
-    error = open_ = silent = asked_again = False
+    by_tool: list[str] = []
+    failed = open_ = asked_again = known = False
     prompts = 0
-    known = False
     for line in lines:
+        if b'"assistant"' not in line and b'"user"' not in line:
+            continue
         if len(line) > MAX_TURN_BYTES:
-            if b'"assistant"' in line or b'"user"' in line:
-                known, open_, silent = True, True, False
+            known = open_ = True
             if b'"assistant"' in line:
                 # Not read, and what was said before it was not the last.
                 answer = last_text = None
@@ -124,7 +132,6 @@ def _leg(lines: list[bytes]) -> Leg | None:
             continue
         if entry["type"] == "user":
             known = open_ = True
-            silent = False
             prompt = _prompt(entry, message.get("content"))
             if prompt is not None:
                 prompts += 1
@@ -132,15 +139,17 @@ def _leg(lines: list[bytes]) -> Leg | None:
             continue
         failed_call = bool(entry.get("isApiErrorMessage"))
         if message.get("model") == "<synthetic>" and not failed_call:
-            # The CLI's own filler where a torn-down leg is picked up, no word of the model.
             continue
         content = message.get("content")
         if not isinstance(content, list):
             continue
         known = True
-        if any(isinstance(p, dict) and p.get("name") in _SENDS for p in content):
-            # What it says now goes out by itself, and is later than what it said before.
-            answer = None
+        for part in content:
+            if isinstance(part, dict) and part.get("name") in _SENDS:
+                # It went out by itself, and is later than what the model said before.
+                answer = None
+                if isinstance(part.get("input"), dict):
+                    by_tool.append(text_of(part["input"]))
         texts = [
             part["text"]
             for part in content
@@ -150,15 +159,16 @@ def _leg(lines: list[bytes]) -> Leg | None:
             and part["text"].strip()
         ]
         text = "\n".join(texts) or None
-        last_text = text or last_text
-        ended = message.get("stop_reason") not in (None, "tool_use")
-        open_ = not ended
-        silent = ended and text is None
-        if ended and text is not None:
-            answer, error = text, failed_call
+        if not failed_call:
+            last_text = text or last_text
+        open_ = message.get("stop_reason") in (None, "tool_use")
+        if not open_:
+            closing, failed = text, failed_call and text is not None
+            if text is not None and not failed_call and visible(text):
+                answer = text
     if not known:
         return None
-    return Leg(answer, last_text, error, open_, silent, prompts, asked_again)
+    return Leg(answer, closing, failed, last_text, tuple(by_tool), open_, prompts, asked_again)
 
 
 def _prompt(entry: dict[str, Any], content: Any) -> str | None:
@@ -180,14 +190,17 @@ def same(text: str) -> str:
     return " ".join(text.split())
 
 
-def without_internal(text: str) -> str:
+def without_internal(text: str, *, unclosed: bool = False) -> str:
     """`<internal>` is how a model marks what it does not want sent. One never closed
-    withholds the rest. No regular expression here and below: with many marks that are not
-    closed it searches to the end for each, and holds every thread of the worker meanwhile."""
+    withholds the rest; the harness lets it stay, as `unclosed` does. No regular expression
+    here and below: with many marks that are not closed it searches to the end for each, and
+    holds every thread of the worker meanwhile."""
     kept, at = [], 0
     while (start := text.find("<internal>", at)) >= 0:
-        kept.append(text[at:start])
         end = text.find("</internal>", start)
+        if end < 0 and unclosed:
+            break
+        kept.append(text[at:start])
         if end < 0:
             return "".join(kept)
         at = end + len("</internal>")
@@ -219,3 +232,11 @@ def sent_by_harness(text: str) -> list[str]:
     """The messages the harness delivers out of a turn's text: only what is wrapped, and
     only to the one name it knows here. It does not look at `<internal>`."""
     return [body for _, _, to, body in _envelopes(text) if to == ROUTE_NAME and body]
+
+
+def reminds(text: str) -> bool:
+    """Whether the harness asks again after a turn that ended with this text: there is some,
+    by its own rule, and no envelope for the operator, not even an empty one."""
+    if any(to == ROUTE_NAME for _, _, to, _ in _envelopes(text)):
+        return False
+    return bool(without_internal(text, unclosed=True).strip())

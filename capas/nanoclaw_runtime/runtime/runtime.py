@@ -73,7 +73,16 @@ from .session_db import (
     read_messages_out,
     write_message_in,
 )
-from .transcript import Leg, read_leg, same, sent_by_harness, sizes, visible, without_internal
+from .transcript import (
+    Leg,
+    read_leg,
+    reminds,
+    same,
+    sent_by_harness,
+    sizes,
+    visible,
+    without_internal,
+)
 
 #: NEVER `__name__`. This package is called `runtime/` (the folder convention
 #: for every `runtime_adapter` plugin), so `__name__` here is `runtime.runtime`
@@ -97,9 +106,11 @@ _HEARTBEAT_STALE_S = 120.0
 #: burns the whole deadline and then reports a misleading timeout. Generous
 #: enough for an image start plus a first turn.
 _STARTUP_GRACE_S = 300.0
-#: How long a run whose turn is acked waits for a message the transcript shows. The
-#: harness writes it right after the ack, without a step in between; what can hold it up
-#: is its own `busy_timeout` of 5 s on the database, which is doubled here.
+#: How long a run whose turn is acked waits for a message the transcript shows, or for a
+#: transcript that does not show the end of the turn yet. The harness writes the message
+#: right after the ack, without a step in between; what can hold it up is its own
+#: `busy_timeout` of 5 s on the database, which is doubled here. The CLI writes its lines on
+#: its own time; up to 1.4 s after the ack have been seen.
 _DELIVERY_WAIT_S = 10.0
 #: How long, counted from the ack, a run waits for an answer the harness asked for again.
 #: That is one more turn of the model. As long as the heartbeat watchdog gives a container
@@ -370,7 +381,7 @@ def _taken(text: str) -> str | None:
 
 def _undelivered(leg: Leg, delivered: set[str]) -> str | None:
     """The answer the model wrote and nobody was sent, or None."""
-    if leg.answer is None or same(leg.answer) in delivered:
+    if leg.answer is None or same(visible(leg.answer)) in delivered:
         return None
     if not sent_by_harness(leg.answer):
         return _taken(leg.answer)
@@ -380,24 +391,53 @@ def _undelivered(leg: Leg, delivered: set[str]) -> str | None:
 
 
 def _still_coming(leg: Leg | None, delivered: set[str]) -> str | None:
-    """What an acked run has still to wait for: its "message", another "turn", one more
-    "look" at a transcript that may not be written yet -- or nothing."""
+    """What an acked run has still to wait for: its "message", another "turn", the "line"
+    of a transcript that is not written yet -- or nothing."""
     if leg is None:
-        return "look"
-    if leg.open:
+        return "line"
+    if leg.open and leg.prompts > 1:
+        return "turn"
+    if leg.open or leg.closing is None:
         # The ack says that the turn of the FIRST prompt is over, whatever the file shows:
         # its last line is late, or it ended with no content and there will never be one.
         # Only a later prompt (the reminder, a word of the operator) is a turn to wait for.
-        return "turn" if leg.prompts > 1 else "look"
-    if leg.silent or leg.answer is None:
-        return None
-    if any(same(text) not in delivered for text in sent_by_harness(leg.answer)):
+        return "line"
+    if leg.failed:
+        # Delivered as it is, without an envelope and without a reminder.
+        return None if same(leg.closing) in delivered else "message"
+    if any(same(text) not in delivered for text in sent_by_harness(leg.closing)):
         return "message"
-    if _undelivered(leg, delivered) is None:
+    if leg.asked_again or not reminds(leg.closing) or same(visible(leg.closing)) in delivered:
         return None
-    if leg.error:
-        return "message"  # delivered as it is, without an envelope and without a reminder
-    return None if leg.asked_again else "turn"
+    return "turn"
+
+
+def _outcome(leg: Leg, progress: _Progress) -> tuple[str, str] | None:
+    """How a run ends whose turn is over, by its transcript; None if that adds nothing to
+    what was delivered."""
+    late = _undelivered(leg, progress.delivered)
+    report = next((x for x in reversed(leg.by_tool) if same(x) in progress.delivered), None)
+    if leg.failed and leg.closing is not None:
+        # Asked for the same once more, the model had said it before. Any other call that
+        # fails leaves something unsaid.
+        if not leg.asked_again or (late is None and report is None):
+            return "failed", visible(leg.closing) or "the call of the model failed"
+    if late is not None:
+        if _is_gateway_error(late):
+            return "failed", visible(leg.answer or "")
+        logger.warning("run: recovered an undelivered answer from the transcript")
+    if leg.answer is None:
+        said = None
+    else:
+        sent = sent_by_harness(without_internal(leg.answer))
+        said = late or (sent or [visible(leg.answer)])[-1]
+    if said is None or _is_gateway_error(said):
+        return ("done", report) if leg.failed and report is not None else None
+    if report is None or same(report) == same(said):
+        return "done", said
+    # The report went out by tool and the turn closed with a word about it. Whoever gets
+    # the output only -- a chat, the run that asked for this one -- needs both.
+    return "done", f"{report}\n\n{said}"
 
 
 class NanoclawRuntime:
@@ -970,14 +1010,11 @@ class NanoclawRuntime:
             if leg is None:
                 logger.warning("run: no transcript to read; the ack alone ends the run")
             else:
-                # Written after everything that was delivered, so an interim message must
-                # not pass for the answer. A delivered answer is none of these.
-                late = _undelivered(leg, progress.delivered)
-                if late is not None:
-                    if _is_gateway_error(late):
-                        return "failed", visible(leg.answer or "")
-                    logger.warning("run: recovered an undelivered answer from the transcript")
-                    return "done", late
+                # What closes the leg is there, delivered or not: an interim message must
+                # not pass for the answer.
+                outcome = _outcome(leg, progress)
+                if outcome is not None:
+                    return outcome
             if not progress.last_text:
                 # "Completed with nothing said" has two causes that look
                 # identical from here, and the difference decides the verdict.
@@ -1032,7 +1069,6 @@ class NanoclawRuntime:
     def _waits(leg: Leg | None, progress: _Progress) -> bool:
         """Whether an acked run has a reason to go on polling, and time left for it."""
         now = time.monotonic()
-        looked = progress.acked_at is not None
         if progress.acked_at is None:
             progress.acked_at = now
         reason = _still_coming(leg, progress.delivered)
@@ -1040,11 +1076,15 @@ class NanoclawRuntime:
             progress.waits_for, progress.waits_since = reason, now
         if reason is None:
             return False
-        if reason == "look":
-            return not looked
-        if reason == "message" and now - progress.waits_since >= _DELIVERY_WAIT_S:
+        if reason != "turn" and now - progress.waits_since >= _DELIVERY_WAIT_S:
             return False
-        return now - progress.acked_at < _ANSWER_WAIT_S
+        if now - progress.acked_at < _ANSWER_WAIT_S:
+            return True
+        if leg is not None and leg.open:
+            logger.warning(
+                "run: ended %d s after the ack, in the middle of a later turn", _ANSWER_WAIT_S
+            )
+        return False
 
     async def _record(
         self, db: AsyncSession, *, tenant_id: uuid.UUID, agent: m.Agent, message: AgentMessage

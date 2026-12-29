@@ -356,7 +356,7 @@ HARNESS_TOOL_SURFACE = (
 #: * `send_message` DOES reach the operator here -- `write_routing` creates the
 #:   `operator` destination, and `messages.to_agent_message` turns the resulting
 #:   `chat` row into a real agent message. Offered.
-#: * `send_card` likewise: `messages._text_of` has a branch for exactly its
+#: * `send_card` likewise: `messages.text_of` has a branch for exactly its
 #:   `fallbackText`/`card.description`/`card.title` shape. Offered.
 #: * `create_agent`, `install_packages`, `add_mcp_server` all write a `system`
 #:   row and answer "you will be notified when admin approves". `system` is in

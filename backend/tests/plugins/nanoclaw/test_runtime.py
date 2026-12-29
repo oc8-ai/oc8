@@ -71,6 +71,13 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture(autouse=True)
+def _no_late_lines(monkeypatch: pytest.MonkeyPatch, _plugin_path: None) -> None:
+    """The container played here writes no transcript, and nothing of it comes late.
+    test_answer_after_the_ack.py is about the wait."""
+    monkeypatch.setattr("runtime.runtime._DELIVERY_WAIT_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _plugin_path() -> Iterator[None]:
     """Make THIS plugin's package the one that resolves, for the duration of each test.
 
@@ -1776,7 +1783,7 @@ def test_every_offered_harness_tool_has_been_judged() -> None:
         "TaskStop",  # canonical name for killing one
         "WaitForMcpServers",  # the readiness workaround the preamble instructs
         "mcp__nanoclaw__send_message",  # really does reach the operator
-        "mcp__nanoclaw__send_card",  # ditto, via messages._text_of
+        "mcp__nanoclaw__send_card",  # ditto, via messages.text_of
     }
     unjudged = set(HARNESS_TOOL_SURFACE) - set(DENIED_HARNESS_TOOLS) - kept
     assert unjudged == set(), f"offered by the harness and neither denied nor kept: {unjudged}"
