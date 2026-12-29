@@ -197,6 +197,43 @@ async def test_only_files_of_the_run_itself_are_read(
         assert await sync_run_output(db, tenant_id=tenant, run_id=other.id) == []
 
 
+async def test_what_can_not_be_read_costs_only_itself(
+    app_session: AppSessionFactory, minio_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        run = await _dept_agent_run(db, tenant)
+        root = Path(output_dir(run.id))
+        for name in ("a.txt", "shut/b.txt", "open/c.txt", "file.txt"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(name)
+        (root / "file.txt").chmod(0)
+        (root / "shut").chmod(0)
+        try:
+            synced = await sync_run_output(db, tenant_id=tenant, run_id=run.id)
+        finally:
+            (root / "shut").chmod(0o700)
+        assert sorted(f.filename for f in synced) == ["a.txt", "open/c.txt"]
+        assert "output/shut" in caplog.text and "output/file.txt" in caplog.text
+
+
+async def test_a_file_that_lies_too_deep_is_left_out_and_said(
+    app_session: AppSessionFactory, minio_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        run = await _dept_agent_run(db, tenant)
+        for depth in (7, 8):
+            folder = Path(output_dir(run.id), *"abcdefgh"[:depth])
+            os.makedirs(folder, exist_ok=True)
+            (folder / "f.txt").write_text("x" * depth)
+        synced = await sync_run_output(db, tenant_id=tenant, run_id=run.id)
+        assert [f.filename for f in synced] == ["a/b/c/d/e/f/g/f.txt"]
+        assert "lie too deep" in caplog.text
+
+
 async def test_no_more_is_read_than_a_pass_may_read(
     app_session: AppSessionFactory,
     minio_url: str,

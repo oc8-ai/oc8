@@ -132,6 +132,7 @@ def _scan_output_dir(root: str) -> list[tuple[str, bytes]]:
     is no next pass here: what is left out is logged."""
     settings = get_settings()
     out: list[tuple[str, bytes]] = []
+    unread: list[str] = []
     total = left_out = 0
     try:
         files = list_files(root, OUTPUT_SUBDIR)
@@ -149,9 +150,14 @@ def _scan_output_dir(root: str) -> list[tuple[str, bytes]]:
         try:
             raw = read_file(root, path, max_bytes=MAX_ATTACHMENT_BYTES)
         except (OSError, SandboxError):
+            unread.append(path)
             continue
         total += len(raw)
         out.append((path.removeprefix(f"{OUTPUT_SUBDIR}/"), raw))
+    if unread:
+        logger.warning(
+            "%s: %d output files could not be read, one is %r", root, len(unread), unread[0]
+        )
     if left_out:
         logger.warning("%s: %d output files are too large or too many", root, left_out)
     return out
