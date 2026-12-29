@@ -22,13 +22,23 @@ vi.mock("@/lib/hooks", () => ({
   useOpenMyPersonalDepartment: () => ({ mutate: m.open, isPending: false }),
 }));
 
+vi.mock("@/lib/hooks-copilot", () => ({
+  useCopilotProfile: () => ({ data: undefined }),
+}));
+
 vi.mock("@/lib/governance-hooks", () => ({ useMay: () => () => m.may }));
 
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => () => ({}),
-  Link: ({ children, params }: { children: ReactNode; params?: { id: string } }) => (
-    <a href={`/departments/${params?.id ?? ""}`}>{children}</a>
-  ),
+  Link: ({
+    children,
+    to,
+    params,
+  }: {
+    children: ReactNode;
+    to: string;
+    params?: { id: string };
+  }) => <a href={to.replace("$id", params?.id ?? "")}>{children}</a>,
 }));
 
 import { DepartmentsPage } from "@/routes/departments.index";
@@ -57,8 +67,12 @@ describe("the member's personal department on the departments list", () => {
     m.mine = { enabled: true, department: personal };
     render(<DepartmentsPage />);
     expect(screen.getByText("Ada Lovelace")).toBeInTheDocument();
-    expect(screen.getByText("Personal")).toBeInTheDocument();
-    expect(screen.getByRole("link")).toHaveAttribute("href", "/departments/p1");
+    // Oscar first, then the department.
+    expect(screen.getAllByText("Personal")).toHaveLength(2);
+    expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
+      "/oscar/settings",
+      "/departments/p1",
+    ]);
     expect(m.open).not.toHaveBeenCalled();
   });
 
@@ -72,6 +86,9 @@ describe("the member's personal department on the departments list", () => {
     m.mine = { enabled: false, department: null };
     render(<DepartmentsPage />);
     expect(m.open).not.toHaveBeenCalled();
+    // Oscar needs none, so the area is not empty.
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/oscar/settings");
+    expect(screen.queryByText(/no departments match/i)).toBeNull();
   });
 
   it("is not shown to someone who may not own one", () => {

@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { NotificationSettings } from "@/components/notification-settings";
 import { ApiKeysPanel } from "@/components/api-keys-panel";
+import { hintOnlyText } from "@/components/oscar/channel-choice";
 import { PersonalAssistantsPanel } from "@/components/personal-assistants-panel";
 import {
   AccountManagementLink,
@@ -949,12 +950,7 @@ function ApprovalChannelsPanel() {
       );
     }
     if (channels.find((c) => c.id === link.channel)?.carriesContent === false) {
-      notes.push(
-        t(
-          "Only a hint is sent there that something waits; the content stays in oc8.",
-          "Dorthin geht nur der Hinweis, dass etwas wartet; der Inhalt bleibt in oc8.",
-        ),
-      );
+      notes.push(hintOnlyText(t));
     }
     return notes;
   }

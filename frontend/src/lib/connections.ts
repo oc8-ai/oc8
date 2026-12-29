@@ -65,6 +65,8 @@ export interface Integration {
   permissions?: string[];
   /** Opt-in permissions a person may switch on when signing in. */
   scopeOptions?: ScopeOption[];
+  /** The administrators allow nobody's own login to it. */
+  blocked?: boolean;
 }
 
 /** Extra permissions a capa offers for its provider's sign-in, off unless

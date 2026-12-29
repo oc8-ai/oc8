@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { BackupPanel } from "@/components/backup-panel";
+import { CopilotAdminSettings } from "@/components/copilot-admin-settings";
 import { CredentialPicker } from "@/components/credential-picker";
 import { PersonalDepartmentsAdminPanel } from "@/components/personal-departments-admin";
 import { CopilotSkillsSetting } from "@/components/settings/copilot-skills-setting";
@@ -504,6 +505,7 @@ export function CopilotSettingsPanel() {
           {t("Save", "Speichern")}
         </button>
       )}
+      <CopilotAdminSettings />
       <CopilotSkillsSetting />
     </Panel>
   );

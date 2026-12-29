@@ -3,6 +3,7 @@ import { Check, ChevronRight, Copy, Loader2, Plus, Users } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Panel, roleLabel } from "@/components/app-shell";
+import { DecideByLinking } from "@/components/copilot-admin-settings";
 import { ListToolbar, type ListQueryState } from "@/components/list-toolbar";
 import {
   Dialog,
@@ -85,6 +86,8 @@ export function MembersPage() {
           {t("New user", "Neuer Benutzer")}
         </button>
       </div>
+
+      <DecideByLinking />
 
       <MembersTable />
 

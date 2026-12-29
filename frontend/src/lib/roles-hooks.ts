@@ -154,6 +154,8 @@ export interface RoleAssignee {
   roleName?: string;
   /** Sees and decides in every department, including ones created later. */
   allDepartments?: boolean;
+  /** `allDepartments` came from linking a messenger (up to 0.91.1), not from an administrator. */
+  allDepartmentsByLinking?: boolean;
   firstSeenAt?: string;
   seats?: MemberSeat[];
 }
