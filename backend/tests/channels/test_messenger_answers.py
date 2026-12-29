@@ -12,13 +12,14 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
-from oc8.channels.binding import issue_code, redeem_code
+from oc8.channels.binding import issue_code
 from oc8.channels.dispatch import process_inbound
 from oc8.chat.questions import parse_questions, render_questions_text
 from oc8.chat.service import create_session
 from oc8.data_rights.touched import AREAS_KEY
 from oc8.runtime.clarification import request_clarification
 from oc8.world.own import OWN_MARK
+from tests.channels.linking import redeem_code
 from tests.channels.test_free_text_end_to_end import CHANNEL, FakeChannel, _grant_copilot_manage
 from tests.conftest import AppSessionFactory
 

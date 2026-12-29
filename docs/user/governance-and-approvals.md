@@ -406,8 +406,9 @@ that you have to link again: request a new code under **Approval channels** and
 send it to the bot in a direct chat.
 
 **Everybody links their own account.** Whoever may talk to Oscar requests a code in their
-profile, sees there what they have linked, and can end it. Only administrators see the
-links of the whole organisation.
+profile. Only the newest code counts, and only as long as they may still talk to Oscar.
+Everybody sees in their profile what they have linked and can end it, also when they may no
+longer talk to Oscar. Only administrators see the links of the whole organisation.
 
 **Notices and approvals arrive on one messenger**, also if you have linked several: the one
 you choose in your profile, otherwise the one you last wrote from. If it cannot be reached,

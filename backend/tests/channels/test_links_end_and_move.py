@@ -19,6 +19,7 @@ from oc8.channels.notice import ChannelLink
 from oc8.copilot.profile import offboard_member
 from oc8.notifications import service
 from oc8.workspace.members import delete_member
+from tests.channels.linking import sign_in
 from tests.channels.test_webhook import CHANNEL, FakeChannel, _http
 from tests.conftest import AppSessionFactory
 
@@ -30,8 +31,10 @@ CONNECTED = "Connected. Approvals will arrive here from now on."
 
 async def _member(app_session: AppSessionFactory, tenant: uuid.UUID, name: str) -> m.OrgMember:
     async with app_session(tenant) as db:
-        member = m.OrgMember(
-            tenant_id=tenant, subject=name, display_name=name, subject_uuid=uuid.uuid4()
+        member = sign_in(
+            m.OrgMember(
+                tenant_id=tenant, subject=name, display_name=name, subject_uuid=uuid.uuid4()
+            )
         )
         db.add(member)
         await db.flush()

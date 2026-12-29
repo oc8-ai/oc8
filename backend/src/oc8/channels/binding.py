@@ -202,7 +202,7 @@ async def redeem_code(
     key = f"channel-link:{tenant_id}:{channel}"
     await db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
     match = await _find_code(db, tenant_id=tenant_id, channel=channel, code=code)
-    if match is None or not await _still_open(db, match):
+    if match is None or not await _still_open(db, match) or not await _may_link(db, match):
         raise BindingError(_NOT_VALID)
 
     # Somebody re-binding replaces their own earlier account rather than
@@ -233,6 +233,15 @@ async def redeem_code(
     await _audit(db, match, action="channel.linked", by=member)
     await db.flush()
     return match
+
+
+async def _may_link(db: AsyncSession, row: m.ApprovalChannelBinding) -> bool:
+    """Whether the person of this code may still talk to Oscar, as when they asked for it.
+    One made without a member speaks for nobody and is not asked."""
+    if row.member_id is None:
+        return True
+    member = await member_now(db, row.member_id)
+    return member is not None and (await off_request_rights(db, member)).may_chat
 
 
 async def _still_open(db: AsyncSession, row: m.ApprovalChannelBinding) -> bool:

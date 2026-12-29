@@ -63,6 +63,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+#: Looking and ending need no right: who loses the one to talk to Oscar must not be left with
+#: a link they cannot see or end.
+_OWN_LINKS_REASON = "every member sees and ends their own messenger links, and nobody else's"
+
 
 class AvailableChannelDTO(CamelModel):
     id: str
@@ -173,7 +177,7 @@ async def create_link_code(channel: str, db: DbSession, principal: CurrentPrinci
 @router.get(
     "/channels/mine",
     response_model=list[OwnLinkDTO],
-    dependencies=[Depends(require_permission(COPILOT_USE))],
+    dependencies=[Depends(unguarded(_OWN_LINKS_REASON))],
 )
 async def list_own_links(db: DbSession, principal: CurrentPrincipal) -> list[OwnLinkDTO]:
     """What the caller has linked, and nothing of anybody else's."""
@@ -200,7 +204,7 @@ async def list_own_links(db: DbSession, principal: CurrentPrincipal) -> list[Own
 @router.delete(
     "/channels/mine/{binding_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_permission(COPILOT_USE))],
+    dependencies=[Depends(unguarded(_OWN_LINKS_REASON))],
 )
 async def end_own_link(binding_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal) -> None:
     """End a link of the caller's own. Every other id is answered alike."""

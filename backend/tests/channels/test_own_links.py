@@ -196,6 +196,23 @@ async def test_without_the_right_to_talk_to_oscar_nothing_is_linked(
             assert r.status_code == 403, (method, path, r.text)
 
 
+async def test_who_may_no_longer_talk_to_oscar_still_sees_and_ends_their_link(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with _http() as http:
+        await _links(app_session, http, tenant, "anna", "phone-anna")
+        await _links(app_session, http, tenant, "ben", "phone-ben")
+        await _may(app_session, tenant, "anna", "agent:view")
+        (link,) = await _mine(http, tenant, "anna")
+        (bens,) = await _mine(http, tenant, "ben")
+        for one, answer in ((bens, 404), (link, 204)):
+            r = await http.delete(f"{API}/mine/{one['id']}", headers=_as(tenant, "anna"))
+            assert r.status_code == answer, r.text
+        assert await _mine(http, tenant, "anna") == []
+        assert len(await _mine(http, tenant, "ben")) == 1
+
+
 async def _code(http: AsyncClient, tenant: uuid.UUID, who: str) -> str:
     r = await http.post(f"{API}/{CHANNEL}/link", headers=_as(tenant, who))
     assert r.status_code == 200, r.text
@@ -212,6 +229,19 @@ async def _sends(
             db, cast(ApprovalChannel, bot), tenant_id=tenant, channel=CHANNEL, update={}
         )
     return [text for _, text in bot.said]
+
+
+async def test_a_code_is_worth_nothing_once_its_person_may_not_talk_to_oscar(
+    app_session: AppSessionFactory,
+) -> None:
+    """Answered as an invented one is."""
+    tenant = uuid.uuid4()
+    async with _http() as http:
+        code = await _code(http, tenant, "anna")
+        await _may(app_session, tenant, "anna", "agent:view")
+        refused = await _sends(app_session, tenant, code, "phone-anna")
+        assert refused == await _sends(app_session, tenant, "invented", "phone-other")
+        assert await _mine(http, tenant, "anna") == []
 
 
 async def test_a_new_code_ends_the_one_before_and_nobody_elses(

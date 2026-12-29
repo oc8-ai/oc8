@@ -17,7 +17,7 @@ import pytest
 from oc8 import models as m
 from oc8.authz.scope import subject_uuid_for
 from oc8.channels import ChannelCapabilities
-from oc8.channels.binding import issue_code, redeem_code
+from oc8.channels.binding import issue_code
 from oc8.channels.dispatch import (
     _CONTENT_WITHHELD,
     announce,
@@ -27,6 +27,7 @@ from oc8.channels.dispatch import (
     tell_sender_gated,
 )
 from oc8.channels.notice import ApprovalNotice
+from tests.channels.linking import redeem_code
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio

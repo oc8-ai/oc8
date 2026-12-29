@@ -28,10 +28,11 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.channels.binding import issue_code, redeem_code
+from oc8.channels.binding import issue_code
 from oc8.channels.dispatch import process_inbound
 from oc8.channels.notice import ChannelCapabilities, ChannelFreeText
 from oc8.tenants.activity import set_tenant_activity_gate
+from tests.channels.linking import redeem_code
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio

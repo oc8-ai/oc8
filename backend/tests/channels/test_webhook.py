@@ -93,7 +93,7 @@ async def _bind(db: Any, tenant: uuid.UUID, external_id: str) -> None:
     what these tests are about is the webhook's own behaviour around it.
     """
     from oc8.authz.scope import subject_uuid_for
-    from oc8.channels.binding import redeem_code
+    from tests.channels.linking import redeem_code
 
     member = m.OrgMember(
         tenant_id=tenant,
