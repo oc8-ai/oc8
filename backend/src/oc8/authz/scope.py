@@ -477,7 +477,7 @@ class AgentActor:
     member: OrgMember
     scope: DepartmentScope
     via: str = "copilot"
-    #: They wrote to Oscar from a messenger.
+    #: Words from a messenger are behind it (`connections.causal.words_came_by_messenger`).
     from_messenger: bool = False
 
 

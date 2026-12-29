@@ -1028,7 +1028,8 @@ async def _steer_running_turn(
     running, or the run is somebody else's)."""
     from sqlalchemy import select
 
-    from oc8.runtime.person import keeps_a_sign_in_role, whose_run
+    from oc8.connections.causal import goes_on_with_a_sign_in_role
+    from oc8.runtime.person import whose_run
     from oc8.runtime.run_inputs import (
         InputRefused,
         add_run_input,
@@ -1062,7 +1063,7 @@ async def _steer_running_turn(
         return True
     if not whose.is_steered_by(member.id):
         return False
-    if member.role_id is None and keeps_a_sign_in_role(run):
+    if member.role_id is None and await goes_on_with_a_sign_in_role(db, run):
         # It would act on their words with a role that may be gone since, and that never
         # counts here. A parked one may wait for days: a new turn, as for a question.
         if run.state == "waiting_for_approval":

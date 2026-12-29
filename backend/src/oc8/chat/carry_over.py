@@ -28,9 +28,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.causal import words_came_by_messenger
 from oc8.db.session import tenant_session
 from oc8.runtime import run_inputs
-from oc8.runtime.person import claimed_role, whose_run
+from oc8.runtime.person import SIGN_IN_ROLE_ENDED, claimed_role, whose_run
 from oc8.runtime.run_inputs import (
     CARRIED_OVER_STEP,
     ConsumedInput,
@@ -126,6 +127,7 @@ async def stage_carried_over_turn(
         # may search. Availability and restricted material are checked again
         # when it does (`web_search`).
         web_search=any(row.web and row.delivery == "next_turn" for row in rows),
+        from_messenger=await words_came_by_messenger(db, run),
     )
     now = dt.datetime.now(tz=dt.UTC)
     for row in rows:
@@ -297,6 +299,7 @@ async def _stage_turn(
     text: str,
     anchor_id: uuid.UUID | None,
     web_search: bool = False,
+    from_messenger: bool,
 ) -> uuid.UUID:
     """`send_message`'s turn, without its commit: the user message, the run
     answering it (queued, unpublished) and its announcement after commit. No
@@ -345,6 +348,8 @@ async def _stage_turn(
     if web_search:
         # As `send_message` sets it: never through `extra_context`.
         context[WEB_SEARCH_CONTEXT_KEY] = True
+    if from_messenger:
+        context[SIGN_IN_ROLE_ENDED] = True
     if session.task_id is None:
         from oc8.agent.engine import open_run_task
 

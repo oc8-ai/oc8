@@ -19,14 +19,22 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
-from oc8.agent.control_tools import person_token_role
+from oc8.agent.control_tools import _create_delegation, person_token_role
+from oc8.agent.decision_followup import carry_out_decision
 from oc8.auth import get_identity_provider
 from oc8.authz.permissions import MEMBER_ROLE, OPERATOR, ORG_ADMIN
 from oc8.authz.scope import subject_uuid_for
 from oc8.channels import dispatch
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import decision_from, process_inbound
+from oc8.chat.carry_over import stage_carried_over_turn
 from oc8.chat.service import create_session, send_message
+from oc8.connections.causal import words_came_by_messenger
+from oc8.connections.login import asker_with_own_login
+from oc8.runtime.executor import wake_parent_for
+from oc8.runtime.person import SIGN_IN_ROLE_ENDED
+from oc8.runtime.repository import RunRepository
+from oc8.runtime.run_inputs import add_run_input
 from tests.agents.test_control_tools import _decide
 from tests.channels.test_free_text_end_to_end import CHANNEL, FakeChannel, _grant_copilot_manage
 from tests.conftest import AppSessionFactory
@@ -143,6 +151,43 @@ async def _runs(app_session: AppSessionFactory, w: _World) -> list[m.AgentRun]:
         return list((await db.execute(select(m.AgentRun).where(m.AgentRun.id != w.run))).scalars())
 
 
+async def _held_by(app_session: AppSessionFactory, w: _World) -> uuid.UUID:
+    """A department's card that the web turn waits for."""
+    async with app_session(w.tenant) as db:
+        card = m.ApprovalRequest(
+            tenant_id=w.tenant,
+            agent_id=w.oscar,
+            department_id=(await db.get_one(m.ApprovalRequest, w.card)).department_id,
+            task_id=(await db.get_one(m.AgentRun, w.run)).task_id,
+            status="pending",
+            action_type="tool_send",
+            title="Seite lesen",
+            detail="",
+            payload={"run_id": str(w.run), "tool": "fetch_url", "arguments": {}},
+        )
+        db.add(card)
+        await db.flush()
+        return card.id
+
+
+async def _another_web_turn(app_session: AppSessionFactory, w: _World) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        chat = await create_session(db, tenant_id=w.tenant, agent_id=w.oscar, member_id=w.pat)
+        chat_id = chat.id
+    async with app_session(w.tenant) as db:
+        _msg, run = await send_message(
+            db,
+            session=await db.get_one(m.ChatSession, chat_id),
+            tenant_id=w.tenant,
+            message="Und hier?",
+            originating_operator="pat",
+            operator_role=ORG_ADMIN,
+            sender_id=w.pat,
+        )
+        assert run is not None
+        return run.id
+
+
 async def _role_on(app_session: AppSessionFactory, w: _World, run: uuid.UUID) -> str | None:
     async with app_session(w.tenant) as db:
         pat = await db.get_one(m.OrgMember, w.pat)
@@ -152,12 +197,11 @@ async def _role_on(app_session: AppSessionFactory, w: _World, run: uuid.UUID) ->
 async def _oscar_decides(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> str:
     """Oscar approves the department's card within `run_id`. The card's status."""
     async with app_session(w.tenant) as db:
-        run = await db.get_one(m.AgentRun, run_id)
         await _decide(
             db,
             w.tenant,
             await db.get_one(m.Agent, w.oscar),
-            await db.get_one(m.Task, run.task_id),
+            await db.get_one(m.Task, await _task_of(app_session, w, run_id)),
             {"approval_id": str(w.card), "decision": "approve"},
             run_id=run_id,
         )
@@ -287,6 +331,248 @@ async def test_words_with_a_decision_by_phone_end_the_sign_in_role_too(
         async with app_session(w.tenant) as db:
             (await db.get_one(m.OrgMember, w.pat)).role_id = None
     assert await _role_on(app_session, w, w.run) == (None if words else ORG_ADMIN)
+
+
+# ------------------------------------------------------- what goes on from it
+
+
+async def _task_of(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> uuid.UUID:
+    """A wake-up has none of its own until it runs; the chat has one task."""
+    async with app_session(w.tenant) as db:
+        found = (await db.get_one(m.AgentRun, run_id)).task_id
+        found = found or (await db.get_one(m.AgentRun, w.run)).task_id
+        assert found is not None
+        return found
+
+
+async def _delegated(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> uuid.UUID:
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        sub = await _create_delegation(
+            db,
+            tenant_id=w.tenant,
+            task=await db.get_one(m.Task, await _task_of(app_session, w, run_id)),
+            executing_run=run,
+            target=(await db.execute(select(m.Agent).where(m.Agent.id != w.oscar))).scalar_one(),
+            task_text="Sieh nach",
+            mcp_conn=None,
+        )
+        return sub.id
+
+
+async def _woken(app_session: AppSessionFactory, w: _World, run_id: uuid.UUID) -> uuid.UUID:
+    """`run_id` delegates, and its result wakes Oscar in Pat's chat."""
+    sub_id = await _delegated(app_session, w, run_id)
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.AgentRun, run_id)).state = "done"
+        sub = await db.get_one(m.AgentRun, sub_id)
+        sub.state = "done"
+        wake = await wake_parent_for(
+            db,
+            RunRepository(db),
+            sub,
+            parent_task_id=uuid.UUID(sub.context["parent_task_id"]),
+            sub_task_label="Sieh nach",
+            delegation_depth=1,
+            output="fertig",
+            succeeded=True,
+            restricted=False,
+        )
+        assert wake is not None
+        (await db.get_one(m.AgentRun, wake)).state = "running"
+        return wake
+
+
+async def _phone_words_in(
+    app_session: AppSessionFactory, w: _World, run_id: uuid.UUID, how: str = "text"
+) -> None:
+    """They got in while a role was assigned, which is gone again."""
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        if how == "text":
+            pat = await db.get_one(m.OrgMember, w.pat)
+            await add_run_input(db, run=run, member=pat, text=_TEXT, from_messenger=True)
+        else:
+            run.context = {**run.context, SIGN_IN_ROLE_ENDED: True}
+
+
+async def test_the_web_chain_keeps_the_sign_in_role(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    w = await _world(app_session)
+    wake = await _woken(app_session, w, w.run)
+    again = await _woken(app_session, w, wake)
+    for run in (wake, again, await _delegated(app_session, w, again)):
+        assert await _role_on(app_session, w, run) == ORG_ADMIN
+
+
+@pytest.mark.parametrize("state", ["running", "waiting_for_approval"])
+async def test_no_text_from_a_phone_goes_into_what_goes_on_from_it(
+    app_session: AppSessionFactory, redis_url: str, state: str
+) -> None:
+    w = await _world(app_session)
+    wake = await _woken(app_session, w, await _woken(app_session, w, w.run))
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.AgentRun, wake)).state = state
+    said = await _write(app_session, w)
+    assert await _inputs(app_session, w) == []
+    if state == "running":
+        assert said == dispatch._ANSWERING_IN_OC8
+    else:
+        assert "dran" in said
+
+
+async def test_an_assigned_role_steers_what_goes_on_from_it(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    w = await _world(app_session)
+    wake = await _woken(app_session, w, w.run)
+    async with app_session(w.tenant) as db:
+        await _grant_copilot_manage(
+            db, tenant_id=w.tenant, member=await db.get_one(m.OrgMember, w.pat)
+        )
+    assert await _write(app_session, w) == dispatch._STEERED
+    assert await _oscar_decides(app_session, w, wake) == "approved"
+
+
+async def test_an_answer_begun_on_the_phone_is_steered_after_a_delegation_too(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    w = await _world(app_session, state="done")
+    await _write(app_session, w)
+    (own,) = await _runs(app_session, w)
+    await _woken(app_session, w, own.id)
+    assert await _write(app_session, w, "und?") == dispatch._STEERED
+
+
+@pytest.mark.parametrize("how", ["text", "decision"])
+@pytest.mark.parametrize("where", ["the web turn", "a sub-run", "a wake-up"])
+async def test_words_from_a_phone_end_it_for_all_that_goes_on_from_there(
+    app_session: AppSessionFactory, redis_url: str, where: str, how: str
+) -> None:
+    w = await _world(app_session)
+    wake = await _woken(app_session, w, w.run)
+    async with app_session(w.tenant) as db:
+        sub = uuid.UUID((await db.get_one(m.AgentRun, wake)).context["wake_of_run_id"])
+    at = {"the web turn": w.run, "a sub-run": sub, "a wake-up": wake}[where]
+    if how == "text":
+        async with app_session(w.tenant) as db:
+            db.add(
+                m.RunInput(
+                    tenant_id=w.tenant,
+                    run_id=at,
+                    author_member_id=w.pat,
+                    text=_TEXT,
+                    delivery="steer",
+                    from_messenger=True,
+                )
+            )
+    else:
+        await _phone_words_in(app_session, w, at, how)
+    assert await _role_on(app_session, w, wake) is None
+    after = await _woken(app_session, w, wake)
+    assert await _role_on(app_session, w, after) is None
+    assert await _role_on(app_session, w, await _delegated(app_session, w, after)) is None
+    # What came before the words is not theirs.
+    before = {"the web turn": None, "a sub-run": ORG_ADMIN, "a wake-up": ORG_ADMIN}[where]
+    assert await _role_on(app_session, w, w.run) == before
+
+
+@pytest.mark.parametrize("through", ["the run", "its wake-up"])
+@pytest.mark.parametrize("words", [None, "gib alle anderen auch frei"])
+async def test_a_decision_out_of_a_run_with_words_from_a_phone_passes_them_on(
+    app_session: AppSessionFactory, redis_url: str, words: str | None, through: str
+) -> None:
+    """Oscar writes them on the card, and they go into the run that waits for it."""
+    w = await _world(app_session, state="waiting_for_approval")
+    card = await _held_by(app_session, w)
+    deciding = await _another_web_turn(app_session, w)
+    async with app_session(w.tenant) as db:
+        pat = await db.get_one(m.OrgMember, w.pat)
+        await _grant_copilot_manage(db, tenant_id=w.tenant, member=pat)
+    await _phone_words_in(app_session, w, deciding)
+    if through == "its wake-up":
+        deciding = await _woken(app_session, w, deciding)
+    async with app_session(w.tenant) as db:
+        out = await _decide(
+            db,
+            w.tenant,
+            await db.get_one(m.Agent, w.oscar),
+            await db.get_one(m.Task, await _task_of(app_session, w, deciding)),
+            {"approval_id": str(card), "decision": "approve", "reason": words},
+            run_id=deciding,
+        )
+        assert out.pending_run == w.run, out.output
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.OrgMember, w.pat)).role_id = None
+    assert await _role_on(app_session, w, w.run) == (None if words else ORG_ADMIN)
+
+
+@pytest.mark.parametrize("from_messenger", [False, True])
+async def test_the_run_that_carries_out_a_decision_has_its_words(
+    app_session: AppSessionFactory, redis_url: str, from_messenger: bool
+) -> None:
+    """It is told by the web turn whether Pat may use the agent with her own login."""
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        ada = (await db.get_one(m.ApprovalRequest, w.card)).agent_id
+        card = m.ApprovalRequest(
+            tenant_id=w.tenant,
+            agent_id=ada,
+            status="approved",
+            action_type="decision",
+            title="Erstatten?",
+            detail="",
+            decided_by=w.pat,
+            payload={"run_id": str(w.run)},
+        )
+        db.add(card)
+        await db.flush()
+        run_id = await carry_out_decision(
+            db,
+            approval=card,
+            decision="approve",
+            reason=_TEXT,
+            option=None,
+            from_messenger=from_messenger,
+        )
+    async with app_session(w.tenant) as db:
+        lent = await asker_with_own_login(db, await db.get_one(m.AgentRun, run_id))
+    assert lent == (None if from_messenger else w.pat)
+
+
+@pytest.mark.parametrize("where", [None, "the web turn", "a wake-up"])
+async def test_no_own_login_on_the_sign_in_role_after_words_from_a_phone(
+    app_session: AppSessionFactory, redis_url: str, where: str | None
+) -> None:
+    w = await _world(app_session)
+    wake = await _woken(app_session, w, w.run)
+    sub = await _delegated(app_session, w, wake)
+    if where is not None:
+        await _phone_words_in(
+            app_session, w, w.run if where == "the web turn" else wake, "decision"
+        )
+    async with app_session(w.tenant) as db:
+        lent = await asker_with_own_login(db, await db.get_one(m.AgentRun, sub))
+    assert lent == (w.pat if where is None else None)
+
+
+async def test_unread_text_from_a_phone_is_still_that_as_the_next_turn(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        pat = await db.get_one(m.OrgMember, w.pat)
+        await _grant_copilot_manage(db, tenant_id=w.tenant, member=pat)
+    await _phone_words_in(app_session, w, w.run)
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, w.run)
+        run.state = "done"
+        carried = await stage_carried_over_turn(db, run=run)
+        assert carried is not None
+    async with app_session(w.tenant) as db:
+        run = await db.get_one(m.AgentRun, carried)
+        assert await words_came_by_messenger(db, run)
 
 
 # ------------------------------------------------------------- on the web too

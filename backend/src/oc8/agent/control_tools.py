@@ -66,7 +66,7 @@ from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.config import get_settings
-from oc8.connections.causal import causal_ancestors
+from oc8.connections.causal import causal_ancestors, words_came_by_messenger
 from oc8.copilot.notes import member_behind_run_task
 from oc8.copilot.privacy import readable_by_run, run_member
 from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
@@ -104,6 +104,7 @@ from oc8.runtime.person import (
     named_member_sql,
     person_behind,
     run_literals,
+    took_words_from_a_messenger,
     wrote_the_turn,
 )
 from oc8.runtime.repository import RunRepository
@@ -2725,7 +2726,7 @@ async def _resolve_agent_actor(
         token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
-    from_messenger = run is not None and bool((run.context or {}).get("chat_channel"))
+    from_messenger = run is not None and await words_came_by_messenger(db, run)
     return AgentActor(member=member, scope=scope, from_messenger=from_messenger)
 
 
@@ -2789,7 +2790,8 @@ async def person_token_role(
     `wake_of_run_id` (the sub-run that finished) -> `parent_run_id` (the run
     that delegated) -> ... up to the first run that carries a claim, which must
     be that person's own web turn (by id, `claimed_role`) and at most
-    `INHERITED_ROLE_MAX_AGE` old. Nothing else in the conversation lends a
+    `INHERITED_ROLE_MAX_AGE` old. Words from a messenger in any run on the way
+    end it there: they never act with a claim. Nothing else in the conversation lends a
     claim: a follow-up, a messenger turn or any run with no causal web parent
     gets None, and the assigned role decides alone (fail closed). Never
     anything the model said.
@@ -2799,8 +2801,12 @@ async def person_token_role(
         return None
     if _carries_a_claim(start):
         return await claimed_role(db, start, person.id)
+    if await took_words_from_a_messenger(db, start):
+        return None
     async for current in causal_ancestors(db, start):
         if not _carries_a_claim(current):
+            if await took_words_from_a_messenger(db, current):
+                return None
             continue
         if current.created_at < dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE:
             return None

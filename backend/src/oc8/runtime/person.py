@@ -200,7 +200,8 @@ def may_answer_its_question(context: Mapping[str, Any], member: Any) -> bool:
 #: or from when its sender was last here. For what goes on from that run, from its start alone
 #: (`control_tools.person_token_role`).
 INHERITED_ROLE_MAX_AGE: Final = dt.timedelta(hours=24)
-#: Set on a run whose person decided a held call of it from a messenger, in their own words.
+#: Set on a run that words from a messenger went into by another way than as an input: with a
+#: decision, or as the turn it answers.
 SIGN_IN_ROLE_ENDED: Final = "sign_in_role_ended"
 
 #: The roles a web turn's run keeps: the sender's, and the chat's member's when they sent it.
@@ -213,6 +214,27 @@ def keeps_a_sign_in_role(run: Any) -> bool:
     return present(ctx.get("operator_role")) or present(ctx.get("acting_token_role"))
 
 
+async def took_words_from_a_messenger(db: AsyncSession, run: Any) -> bool:
+    """Whether `run` itself answers a messenger's turn, or words from one went into it. What
+    it goes on from is `connections.causal.words_came_by_messenger`'s to tell."""
+    from oc8 import models as m
+
+    # From the database: the session of a run may have read it long ago.
+    context = m.AgentRun.context
+    taken = await db.scalar(
+        select(
+            or_(
+                func.coalesce(context["chat_channel"].astext, "") != "",
+                func.coalesce(context[SIGN_IN_ROLE_ENDED].astext, "") == "true",
+                select(m.RunInput.id)
+                .where(m.RunInput.run_id == m.AgentRun.id, m.RunInput.from_messenger.is_(True))
+                .exists(),
+            )
+        ).where(m.AgentRun.id == run.id)
+    )
+    return taken is not False
+
+
 async def claimed_role(
     db: AsyncSession, run: Any, member_id: uuid.UUID, kept: KeptRole = "operator_role"
 ) -> str | None:
@@ -222,27 +244,25 @@ async def claimed_role(
 
     - a day after the run began, unless its sender was here within a day (`last_seen_at`);
     - once they have been here with another role, or with none;
-    - once their words went into the run from a messenger, which never uses a claim. An
-      assigned role let them in there, and may be taken away before the run ends."""
+    - once words went into the run from a messenger, which never uses a claim. An assigned
+      role let them in there, and may be taken away before the run ends.
+
+    Whoever takes a claim from a run further up asks about each run between too."""
     ctx = run.context if isinstance(run.context, Mapping) else {}
     role = ctx.get(kept)
     if run.source != "chat" or not isinstance(role, str) or not role:
         return None
-    if ctx.get(SIGN_IN_ROLE_ENDED) or not wrote_the_turn(ctx, member_id):
+    if not wrote_the_turn(ctx, member_id) or await took_words_from_a_messenger(db, run):
         return None
     from oc8 import models as m
 
-    # From the database: the session of a run may have read them long ago.
-    by_phone = select(m.RunInput.id).where(
-        m.RunInput.run_id == run.id, m.RunInput.from_messenger.is_(True)
-    )
+    # Read again, as above.
     sender = (
         await db.execute(
             select(
                 m.OrgMember.last_token_role,
                 m.OrgMember.last_token_role_at,
                 m.OrgMember.last_seen_at,
-                by_phone.exists().label("by_phone"),
             ).where(
                 m.OrgMember.id == member_id,
                 m.OrgMember.tenant_id == run.tenant_id,
@@ -250,7 +270,7 @@ async def claimed_role(
             )
         )
     ).one_or_none()
-    if sender is None or sender.by_phone:
+    if sender is None:
         return None
     began = run.created_at
     # The request that began the run stored its role first. No date: they were never here.

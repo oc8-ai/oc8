@@ -1065,6 +1065,9 @@ async def decide_approval(
     at a desk.
     """
     moves_a_run(db)
+    from_messenger = isinstance(actor, ChannelActor) or (
+        isinstance(actor, AgentActor) and actor.from_messenger
+    )
     # FIRST, and before the row's own state is looked at (`AlreadyDecided` names
     # the status and the time): may this actor decide this row at all?
     refusal = await decision_refusal(db, approval, actor=actor)
@@ -1192,7 +1195,12 @@ async def decide_approval(
         # decision becomes a NEW run that carries it out. A rejection travels
         # too -- somebody still has to tell the customer no.
         await carry_out_decision(
-            db, approval=approval, decision=decision, reason=reason or "", option=option
+            db,
+            approval=approval,
+            decision=decision,
+            reason=reason or "",
+            option=option,
+            from_messenger=from_messenger,
         )
         # enqueue_run COMMITS, and the RLS GUC is transaction-local: everything
         # below (the audit append, the DTO) would otherwise run unbound and fail
@@ -1218,8 +1226,7 @@ async def decide_approval(
             approval=approval,
             decision=decision,
             edited_arguments=edited,
-            from_messenger=isinstance(actor, ChannelActor)
-            or (isinstance(actor, AgentActor) and actor.from_messenger),
+            from_messenger=from_messenger,
         )
         if resumed_run is None:
             # Nothing to resume -- the run is gone, already moved on, or was never
