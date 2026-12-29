@@ -1168,6 +1168,21 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.2:** oc8 reads and writes the files of a nanoclaw session, and packs
+  the evidence of a finished run, without following links. Recommended for everybody who
+  runs agents with the nanoclaw runtime. No migration, no new environment variables, Helm
+  chart 0.40.2.
+  - **Update the app and the capas tree together**, and restart the workers, which load the
+    runtime from it. Part of the correction is in the nanoclaw capa 0.1.3, and the capas are
+    not in the image: with the app alone that part is missing. Never update the capas tree
+    alone, because the capa 0.1.3 does not load on an older version. A rolling update is fine.
+  - A run that is resumed and whose session folder holds a link in place of one of its
+    folders now fails instead of starting.
+  - If a worker is stopped at the very moment it writes to a session, that run may fail when
+    it is resumed ("a write to inbound.db was cut off"). Start it again.
+  - A session's database may have 16 MB and one message in it 4 MB; a run beyond that ends as
+    failed. An answer the agent wrote but never sent is only looked for in the last 8 MB of
+    its transcript, and handed in up to 1 MB.
 - **Upgrading to 0.91.1:** what Oscar sends to a messenger goes only to the account its
   member has linked at that moment, and says no more than the channel is cleared for.
   **One migration** (0202: two empty columns, no rows are changed), no new environment

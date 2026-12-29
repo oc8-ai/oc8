@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -54,6 +55,8 @@ from sqlalchemy import text as sql_text  # noqa: E402
 
 from oc8 import models as m  # noqa: E402
 from oc8.auth import get_identity_provider  # noqa: E402
+from oc8.runtime.executor import execute_run  # noqa: E402
+from oc8.runtime.queue import RunMessage  # noqa: E402
 from oc8.runtime.states import RunState  # noqa: E402
 from oc8.sandbox.types import SandboxHandle  # noqa: E402
 from tests.conftest import AppSessionFactory  # noqa: E402
@@ -860,6 +863,67 @@ async def test_the_container_is_torn_down_even_when_driving_blows_up(
             )
 
     assert driver.torn_down == 2
+
+
+class SwappingDriver(FakeDriver):
+    """A container that answers and acks, and puts a pipe in place of its database."""
+
+    def _play_container(self, session: str) -> None:
+        super()._play_container(session)
+        os.unlink(f"{session}/outbound.db")
+        os.mkfifo(f"{session}/outbound.db")
+
+
+async def test_a_run_whose_database_is_no_file_ends_failed(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Through the executor, which is what turns the refusal into the run's end."""
+    from runtime.runtime import NanoclawRuntime
+
+    driver = SwappingDriver(str(tmp_path))
+    _install(monkeypatch, driver, str(tmp_path))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        _, run_id = await _agent_and_run(db, tenant)
+        queued = await db.get(m.AgentRun, run_id)
+        assert queued is not None
+        queued.state, queued.context = RunState.QUEUED.value, {"task": "Angebot"}
+    await execute_run(
+        RunMessage(run_id=str(run_id), tenant_id=str(tenant), entry_id="0-0", redelivered=False),
+        runtime=NanoclawRuntime(),
+    )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None
+        assert run.state == RunState.FAILED.value
+        assert "'outbound.db' is not a regular file" in run.context["error"]
+        assert str(tmp_path) not in run.context["error"]
+    assert driver.torn_down == 2
+
+
+async def test_the_routing_is_not_written_on_the_event_loop(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """It waits for locks and reads what a container left, and every run shares the loop."""
+    from runtime import runtime
+
+    driver = FakeDriver(str(tmp_path))
+    _install(monkeypatch, driver, str(tmp_path))
+    threads: list[int] = []
+    real = runtime.write_routing
+
+    def writes(session: str, **kwargs: Any) -> None:
+        threads.append(threading.get_ident())
+        real(session, **kwargs)
+
+    monkeypatch.setattr(runtime, "write_routing", writes)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run_id = await _agent_and_run(db, tenant)
+        await runtime.NanoclawRuntime().execute(
+            db, agent=agent, task_text="Angebot", tenant_id=tenant, run_id=run_id
+        )
+    assert threads and threading.get_ident() not in threads
 
 
 async def test_the_agent_is_told_how_this_harness_delivers_an_answer(

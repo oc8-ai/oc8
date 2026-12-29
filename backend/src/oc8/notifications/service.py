@@ -75,6 +75,7 @@ class _Staged:
     classification: str
     messenger_text: str | None
     neutral_text: str | None
+    neutral_link: str | None
     push_body: str | None
     messenger: bool
     quiet_push: bool
@@ -95,6 +96,7 @@ async def notify(
     classification: str = "internal",
     messenger_text: str | None = None,
     neutral_text: str | None = None,
+    neutral_link: str | None = None,
     push_body: str | None = None,
     messenger: bool = True,
     quiet_push: bool = False,
@@ -106,6 +108,8 @@ async def notify(
     messenger cleared below it is sent, and push's title when the
     classification is above what push may carry (`delivery.PUSH_CEILING`):
     words that say nothing of the content. Without it, a generic notice.
+    `neutral_link` is the link push gets with them, for a `link` that somebody
+    else than oc8 worded; without it, `link`.
     `push_body` is push's body in place of the German body, when cleared.
     `messenger=False` for a kind another path already puts on messengers.
     `quiet_push`: push gets the neutral text whatever the classification, for
@@ -160,6 +164,7 @@ async def notify(
             classification=classification,
             messenger_text=messenger_text,
             neutral_text=neutral_text,
+            neutral_link=neutral_link,
             push_body=push_body,
             messenger=messenger,
             quiet_push=quiet_push,
@@ -185,6 +190,7 @@ def _start(item: _Staged) -> None:
             classification=item.classification,
             messenger_text=item.messenger_text,
             neutral_text=item.neutral_text,
+            neutral_link=item.neutral_link,
             push_body=item.push_body,
             messenger=item.messenger,
             quiet_push=item.quiet_push,

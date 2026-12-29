@@ -43,6 +43,7 @@ from oc8.sandbox.driver import SandboxDriver
 from oc8.sandbox.mounts import validate_mounts
 from oc8.sandbox.naming import container_name
 from oc8.sandbox.reaper import RUN_LABEL, TENANT_LABEL
+from oc8.sandbox.shared_files import list_files, read_file
 from oc8.sandbox.types import SandboxError, SandboxHandle, SandboxSpec
 from oc8.skills.runtime import catalog_block, load_assigned_skills
 
@@ -272,8 +273,10 @@ class _Progress:
 
 
 
-#: `<internal>…</internal>` is how a model marks thinking it does not want sent.
-_INTERNAL = re.compile(r"<internal>.*?</internal>", re.DOTALL)
+#: Of a longer transcript the end is read: the last turn is what is asked for.
+MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+#: One line is one turn. Nobody reads an answer that is longer.
+_MAX_TURN_BYTES = 1024 * 1024
 
 
 async def _work_already_done(db: AsyncSession, task_id: uuid.UUID | None) -> str | None:
@@ -318,6 +321,20 @@ async def _work_already_done(db: AsyncSession, task_id: uuid.UUID | None) -> str
 
 
 
+def _without_internal(text: str) -> str:
+    """`<internal>…</internal>` is how a model marks thinking it does not want sent. What is
+    never closed stays. Not a regular expression: with many marks that are not closed it
+    searches to the end for each, and holds every thread of the worker meanwhile."""
+    kept, at = [], 0
+    while (start := text.find("<internal>", at)) >= 0:
+        end = text.find("</internal>", start)
+        if end < 0:
+            break
+        kept.append(text[at:start])
+        at = end + len("</internal>")
+    return "".join(kept) + text[at:]
+
+
 def _unsent_answer(session: str) -> str | None:
     """The last thing the model actually wrote, if it never sent it, else None.
 
@@ -343,43 +360,50 @@ def _unsent_answer(session: str) -> str | None:
     * best-effort throughout -- this runs on a path that is already failing, so
       it must never be able to raise.
     """
-    root = os.path.join(session, "claude-home", "projects")
     try:
         files = [
-            os.path.join(parent, name)
-            for parent, _, names in os.walk(root)
-            for name in names
-            if name.endswith(".jsonl")
+            (info.st_mtime, path)
+            for path, info in list_files(session, "claude-home/projects")
+            if path.endswith(".jsonl")
         ]
         if not files:
             return None
-        newest = max(files, key=os.path.getmtime)
         last: str | None = None
-        with open(newest, encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if entry.get("type") != "assistant":
-                    continue
-                content = entry.get("message", {}).get("content")
-                if not isinstance(content, list):
-                    continue
-                texts = [
-                    part.get("text", "")
-                    for part in content
-                    if isinstance(part, dict) and part.get("type") == "text"
-                ]
-                joined = "\n".join(t for t in texts if t.strip())
-                if joined.strip():
-                    last = joined
+        transcript = read_file(session, max(files)[1], max_bytes=MAX_TRANSCRIPT_BYTES, tail=True)
+        # From the end: the last turn that says something is the one.
+        end = len(transcript)
+        while end > 0:
+            start = transcript.rfind(b"\n", 0, end) + 1
+            line, end = transcript[start:end], start - 1
+            if b'"assistant"' not in line:
+                continue
+            if len(line) > _MAX_TURN_BYTES:
+                return None
+            try:
+                entry = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(entry, dict) or entry.get("type") != "assistant":
+                continue
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            texts = [
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            ]
+            joined = "\n".join(t for t in texts if t.strip())
+            if joined.strip():
+                last = joined
+                break
     except Exception:
         logger.warning("could not read the transcript for an unsent answer", exc_info=True)
         return None
     if last is None:
         return None
-    without_internal = _INTERNAL.sub("", last).strip()
+    without_internal = _without_internal(last).strip()
     if not without_internal:
         return None
     # Marked as oc8's own doing, for the same reason _work_already_done is: an
@@ -521,7 +545,7 @@ class NanoclawRuntime:
         write_claude_settings(root, agent.id, run_id)
         # Not optional: without a destination the harness drops the model's reply
         # and acks the message anyway -- success with an empty output (Task 0, Q1).
-        write_routing(session, run_id=run_id)
+        await asyncio.to_thread(write_routing, session, run_id=run_id)
 
         # The TASK is a message, not standing instruction: it is what the harness
         # wakes on, and CLAUDE.md would make this run's instruction permanent.
@@ -951,7 +975,7 @@ class NanoclawRuntime:
                 # its work in ONE final turn (decompose an order, decide, plan)
                 # and lose it purely to the delivery convention. Read before it
                 # is called a failure.
-                unsent = _unsent_answer(session)
+                unsent = await asyncio.to_thread(_unsent_answer, session)
                 if unsent is not None and not _is_gateway_error(unsent):
                     logger.warning("run: recovered an undelivered answer from the transcript")
                     return "done", unsent

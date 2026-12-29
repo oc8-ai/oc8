@@ -41,22 +41,26 @@ silently.
 
 from __future__ import annotations
 
-import contextlib
+import asyncio
 import json
 import logging
 import os
-import sqlite3
-import tempfile
 import uuid
-from contextlib import closing
+from functools import partial
 from typing import Any
 
 from oc8.config import get_settings
 from oc8.sandbox.naming import container_name
 from oc8.sandbox.reaper import RUN_LABEL, TENANT_LABEL
+from oc8.sandbox.shared_files import (
+    NotPlainError,
+    open_folder,
+    read_file,
+    replace_file,
+)
 from oc8.sandbox.types import BindMount, SandboxSpec
 
-from .session_db import CHANNEL_TYPE, ROUTE_NAME
+from .session_db import CHANNEL_TYPE, ROUTE_NAME, change_inbound, exists
 
 #: NEVER `__name__`. This package is called `runtime/` (the folder convention
 #: for every `runtime_adapter` plugin), so `__name__` here is `runtime.session`
@@ -76,7 +80,11 @@ _BRIDGE_IN_CONTAINER = "/app/oc8-mcp-bridge.mjs"
 MCP_SERVER_NAME = "oc8"
 MCP_TOOL_PREFIX = f"mcp__{MCP_SERVER_NAME}__"
 
-def _chown_to_sandbox_user(path: str) -> None:
+#: More than any settings.json has.
+_MAX_SETTINGS_BYTES = 1024 * 1024
+
+
+def _chown_to_sandbox_user(path: str, fd: int | None = None) -> None:
     """Make a control-plane-written path readable/writable by the sandbox uid.
 
     The control plane runs as root and creates this directory or file as root
@@ -102,15 +110,25 @@ def _chown_to_sandbox_user(path: str) -> None:
     inside the container, disconnected from its cause. So it is logged
     (best-effort, like every other write in this module: one path failing to
     chown must not abort the run) rather than raised or silently ignored.
+
+    `fd` is what gets the new owner, `path` then only its name in the log: by its
+    path the container could make it another one.
     """
     user = get_settings().sandbox_user
     if not user:
         return
     uid_s, _, gid_s = user.partition(":")
     try:
-        os.chown(path, int(uid_s), int(gid_s or uid_s))
+        os.chown(path if fd is None else fd, int(uid_s), int(gid_s or uid_s))
     except OSError as exc:
         logger.warning("could not chown %s to sandbox_user %s: %s", path, user, exc)
+
+
+def _put(folder: str, name: str, text: str) -> str:
+    """Write a file of ours into a folder the container has too. 0600: it is oc8's state."""
+    path = os.path.join(folder, name)
+    replace_file(folder, name, text.encode(), prepare=partial(_chown_to_sandbox_user, path))
+    return path
 
 
 def agent_image() -> str:
@@ -463,32 +481,29 @@ def write_claude_settings(root: str, agent_id: uuid.UUID, run_id: uuid.UUID) -> 
     format: the failure will look like a model reaching a denied tool, not like
     a broken settings file.
     """
-    path = os.path.join(claude_home_dir(root, agent_id, run_id), "settings.json")
+    home = claude_home_dir(root, agent_id, run_id)
     settings: dict[str, Any] = {}
-    if os.path.exists(path):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict):
-                settings = loaded
-        except (OSError, ValueError):
-            # An unreadable settings file is the provisioner's business, not
-            # ours; overwriting it with only our own keys would hide that.
-            logger.warning("settings.json at %s is unreadable, rewriting it", path)
+    try:
+        loaded = json.loads(read_file(home, "settings.json", max_bytes=_MAX_SETTINGS_BYTES))
+        if isinstance(loaded, dict):
+            settings = loaded
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, RecursionError, NotPlainError):
+        # An unreadable settings file is the provisioner's business, not
+        # ours; overwriting it with only our own keys would hide that.
+        logger.warning("settings.json in %s is unreadable, rewriting it", home)
     perms = settings.get("permissions")
     if not isinstance(perms, dict):
         perms = {}
-    deny = [d for d in perms.get("deny", []) if isinstance(d, str)]
+    listed = perms.get("deny")
+    deny = [d for d in listed if isinstance(d, str)] if isinstance(listed, list) else []
     for tool in DENIED_HARNESS_TOOLS:
         if tool not in deny:
             deny.append(tool)
     perms["deny"] = deny
     settings["permissions"] = perms
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(settings, fh, indent=2)
-    os.chmod(path, 0o600)
-    _chown_to_sandbox_user(path)
-    return path
+    return _put(home, "settings.json", json.dumps(settings, indent=2))
 
 
 def write_container_json(
@@ -524,41 +539,23 @@ def write_container_json(
             }
         },
     }
-    path = os.path.join(group, "container.json")
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(config, fh, indent=2)
-    os.chmod(path, 0o600)
-    _chown_to_sandbox_user(path)
-    return path
+    return _put(group, "container.json", json.dumps(config, indent=2))
 
 
 def write_claude_md(group: str, *, preamble: str) -> str:
     """oc8's standing instructions become the agent's CLAUDE.md -- nanoclaw's own
     mechanism for them, so skills arrive the way the harness already expects.
 
-    Written atomically (temp file + rename) because this is rewritten on every
+    Written atomically (`replace_file`) because this is rewritten on every
     leg of a resumed run (each `execute()` call writes it again, unconditionally)
     against the SAME per-run folder: a truncated CLAUDE.md read mid-rewrite would
-    be a container running on half its instructions. `os.replace` is atomic
-    within a directory, so a reader sees either the old file or the new one --
-    true even though only one leg's container is ever live at a time, because it
-    costs nothing to hold here and a future change to that assumption should not
+    be a container running on half its instructions. A reader sees either the old file
+    or the new one -- true even though only one leg's container is ever live at a
+    time, because it costs nothing to hold here and a future change to that assumption should not
     have to rediscover it the hard way. 0600 for the same reason container.json
     is: this is host-owned state.
     """
-    path = os.path.join(group, "CLAUDE.md")
-    fd, tmp = tempfile.mkstemp(dir=group, prefix=".CLAUDE.md.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(preamble)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-        _chown_to_sandbox_user(path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-    return path
+    return _put(group, "CLAUDE.md", preamble)
 
 
 def session_mounts_for(root: str, *, agent_id: uuid.UUID, run_id: uuid.UUID) -> list[BindMount]:
@@ -646,25 +643,21 @@ def write_routing(session: str, *, run_id: uuid.UUID) -> None:
     tells the model it cannot send anything, drops its reply as scratchpad, and
     still acks the message as completed -- a run that reports success with an
     empty output. Both rows are host-owned and live in inbound.db.
-
-    Note: `sqlite3.Connection` as a context manager only commits/rolls back on
-    exit, it does not close -- `closing()` is what actually releases the file
-    descriptor, so the connect() is wrapped in that (with the `with conn:`
-    nested inside for the commit semantics).
     """
-    path = os.path.join(session, "inbound.db")
-    with closing(sqlite3.connect(path, timeout=5.0)) as conn, conn:
-        conn.execute(
+    change_inbound(
+        session,
+        (
             "INSERT OR REPLACE INTO destinations"
             " (name, display_name, type, channel_type, platform_id)"
             " VALUES (?, 'oc8 operator', 'channel', ?, ?)",
             (ROUTE_NAME, CHANNEL_TYPE, str(run_id)),
-        )
-        conn.execute(
+        ),
+        (
             "INSERT OR REPLACE INTO session_routing (id, channel_type, platform_id, thread_id)"
             " VALUES (1, ?, ?, NULL)",
             (CHANNEL_TYPE, str(run_id)),
-        )
+        ),
+    )
 
 
 async def provision_session(
@@ -692,8 +685,6 @@ async def provision_session(
     group = group_dir(root, agent_id, run_id)
     claude_home = claude_home_dir(root, agent_id, run_id)
     os.makedirs(session, exist_ok=True)
-    os.makedirs(group, exist_ok=True)
-    os.makedirs(claude_home, exist_ok=True)
     # All three dirs are created by the control plane (root); the provisioner
     # and agent containers below write into them as `settings.sandbox_user`, so
     # without this they would be root-owned directories the sandbox uid
@@ -701,17 +692,20 @@ async def provision_session(
     # ready before the FIRST leg's container starts (not just a later resume
     # leg): the Claude Agent SDK writes its transcript there from the first
     # turn onward, so a resume has something to find.
-    _chown_to_sandbox_user(session)
-    _chown_to_sandbox_user(group)
-    _chown_to_sandbox_user(claude_home)
+    # On a resume leg the last container had them too: what it made a link of would
+    # be mounted, so it is refused. Nothing of this run is running now that could
+    # still change it before the mount.
+    for path in (session, group, claude_home):
+        fd = open_folder(session, path[len(session) + 1 :], create=True)
+        try:
+            _chown_to_sandbox_user(path, fd)
+        finally:
+            os.close(fd)
 
-    inbound = os.path.join(session, "inbound.db")
-    outbound = os.path.join(session, "outbound.db")
-    # A local, cheap stat on the session folder itself (already touched via
-    # os.makedirs above, uncontested by any of this plugin's async I/O) --
-    # not the kind of blocking call asyncio.to_thread exists to protect
-    # against, same reasoning as the os.makedirs calls just above.
-    if os.path.exists(inbound) and os.path.exists(outbound):  # noqa: ASYNC240
+    # In a thread: it waits for whoever is at the file.
+    if await asyncio.to_thread(exists, session, "inbound.db") and await asyncio.to_thread(
+        exists, session, "outbound.db"
+    ):
         # A resume leg: the session already exists and CARRIES the conversation
         # (nanoclaw keeps its SDK session id in session_state). Re-running the
         # provisioner over it would waste a container at best and clobber the
