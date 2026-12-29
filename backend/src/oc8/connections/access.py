@@ -260,6 +260,8 @@ async def _oscars_access(
         raise _refused(conn, integration, "not_connected")
     own = await own_access(db, member_id=direct.member_id, conn=conn)
     if own is not None:
+        if direct.door == "followup" and not await schedule_confirmed(db, run):
+            raise _refused(conn, integration, "schedule_needs_confirmation")
         if right is None and tool == "*":
             needed: Literal["read", "modify"] = (
                 "modify" if direct.may_change and can_write(conn) else "read"

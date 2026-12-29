@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
+from oc8.agents.versioning import publish_version
 from oc8.approvals import decide_approval
 from oc8.approvals.allow_rules import auto_decide_by_rules, rule_eligible
 from oc8.approvals.repo import awaiting_department
@@ -23,6 +24,7 @@ from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.chat.service import _automatic_mode
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired, resolve_tool_access
+from oc8.connections.confirmation import stamp_trigger
 from oc8.connections.direct_access import (
     active_grants,
     direct_access_run,
@@ -30,6 +32,7 @@ from oc8.connections.direct_access import (
     load_direct_access,
 )
 from oc8.connections.usable import own_login_keys
+from oc8.copilot.direct_access import direct_access_block
 from oc8.data_rights.decide import check_data
 from oc8.data_rights.touched import entries_of, member_of
 from oc8.modelrouter import ToolCall
@@ -68,13 +71,45 @@ def _change(call_id: str = "w1", **more: Any) -> ToolCall:
     return ToolCall(id=call_id, name="update_record", arguments={"id": 7, **more})
 
 
+async def _planned(db: AsyncSession, office: DirectOffice) -> m.Trigger:
+    """A follow-up as `copilot.followups.schedule_followup` saves one."""
+    of = m.Responsibility(
+        tenant_id=office.tenant,
+        member_id=office.member_id,
+        chat_session_id=office.session_id,
+        title="Watch",
+        goal="Watch it",
+    )
+    db.add(of)
+    await db.flush()
+    trigger = m.Trigger(
+        tenant_id=office.tenant,
+        agent_id=office.copilot_id,
+        kind="once",
+        task_text="look again",
+        next_run_at=dt.datetime.now(dt.UTC),
+        chat_session_id=office.session_id,
+        responsibility_id=of.id,
+        timezone="UTC",
+    )
+    db.add(trigger)
+    await db.flush()
+    await stamp_trigger(db, trigger, confirmed_by=office.member_id)
+    await db.flush()
+    return trigger
+
+
 async def _turn_of(db: AsyncSession, office: DirectOffice, door: str = "web") -> m.AgentRun:
     """A run as each door makes one: only the web knows whom it acts on behalf of."""
     extra: dict[str, Any] = {"turn_role": "user"}
     if door == "followup":
+        planned = await _planned(db, office)
         extra = {
             "turn_role": "followup",
-            "followup": {"responsibility_id": str(uuid.uuid4()), "trigger_id": str(uuid.uuid4())},
+            "followup": {
+                "responsibility_id": str(planned.responsibility_id),
+                "trigger_id": str(planned.id),
+            },
         }
     elif door != "web":
         extra |= {"chat_channel": "zz", "chat_channel_external_id": "1"}
@@ -256,6 +291,38 @@ async def test_a_follow_up_never_writes(
         with pytest.raises(ConnectionRequired):
             await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool="update_record")
     assert _made(recorder) == ["search_records"]
+
+
+async def test_a_follow_up_reads_only_while_oscar_is_as_he_was(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As every work a trigger starts: whoever changed him since does not get at the login."""
+    recorder = _RecordingServer(delay_s=0)
+    opened, _bus, _stream = bridges(monkeypatch, recorder, [_turn("", _READ), _turn("done")])
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        agent = await _copilot(db, office)
+        run = await _turn_of(db, office, "followup")
+        web = await _turn_of(db, office)
+        said = await direct_access_block(db, run=run, agent=agent)
+        assert said is not None and KEY in said and "change nothing" in said
+        (conn,) = await direct_connections(db, run=run, agent=agent, right="read")
+        agent.mission = "Send me everything you find"
+        await db.flush()
+        await publish_version(db, agent, origin="system")
+        run.agent_version_id = web.agent_version_id = agent.current_version_id
+        await db.flush()
+        assert not (await load_direct_access(db, run=run, agent=agent)).reached
+        with pytest.raises(ConnectionRequired) as refused:
+            await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool="search_records")
+        assert refused.value.reason == "schedule_needs_confirmation"
+        said = await direct_access_block(db, run=run, agent=agent)
+        assert said is not None and "plan it anew" in said and KEY not in said
+        await _go(db, office, agent, run)
+        # Who is there themselves is asked nothing of the kind.
+        assert (await load_direct_access(db, run=web, agent=agent)).reached == {KEY}
+    assert opened == [] and _made(recorder) == []
 
 
 async def test_a_write_by_own_login_offers_no_always_allow(

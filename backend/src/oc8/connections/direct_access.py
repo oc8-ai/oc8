@@ -249,6 +249,8 @@ async def load_direct_access(
     direct = direct_access_run(run, agent)
     if direct is None or not await is_members_session(db, direct):
         return NO_DIRECT_ACCESS
+    if direct.door == "followup" and not await lends_own_logins(db, run):
+        return DirectAccessView(direct.member_id, door=direct.door)
     policy = ToolPolicy(enabled=True, read=True, modify=direct.may_change)
     own = {key: policy for key in await own_login_keys(db, member_id=direct.member_id)}
     lending = {
@@ -257,6 +259,14 @@ async def load_direct_access(
     }
     view = DirectAccessView(direct.member_id, own=own, lending=lending, door=direct.door)
     return await _with_grants(db, view, direct, run) if direct.door == "web" else view
+
+
+async def lends_own_logins(db: AsyncSession, run: m.AgentRun | None) -> bool:
+    """Whether a follow-up may use its person's own logins: as every work a trigger starts,
+    only while the agent is as they saw it when they planned it."""
+    from oc8.connections.access import schedule_confirmed
+
+    return run is not None and await schedule_confirmed(db, run)
 
 
 async def _with_grants(

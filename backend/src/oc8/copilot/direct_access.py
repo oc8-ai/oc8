@@ -37,6 +37,7 @@ from oc8.connections.direct_access import (
     DirectAccessRun,
     active_grant,
     direct_access_run,
+    lends_own_logins,
     load_direct_access,
 )
 from oc8.connections.usable import (
@@ -453,6 +454,13 @@ async def direct_access_block(
         return None
     if narrowing is None:
         narrowing = agent.narrowing
+    if direct.door == "followup" and not await lends_own_logins(db, run):
+        if not await own_login_keys(db, member_id=direct.member_id):
+            return None
+        return (
+            "You were changed since the person planned this follow-up, so it may not use "
+            "their own logins. If you need one for it, say that they have to plan it anew."
+        )
     view = await load_direct_access(db, run=run, agent=agent)
     own = [
         key
