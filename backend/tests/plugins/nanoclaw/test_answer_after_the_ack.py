@@ -27,6 +27,8 @@ from oc8 import models as m
 from tests.conftest import AppSessionFactory
 from tests.plugins.nanoclaw.test_runtime import (
     _AGENT_CONTAINER,
+    _INBOUND,
+    _OUTBOUND,
     FakeDriver,
     _agent_and_run,
     _plugin_path,  # noqa: F401 -- the autouse fixture that makes `runtime` this capa's
@@ -102,10 +104,10 @@ def text(said: str) -> dict[str, Any]:
     return {"type": "text", "text": said}
 
 
-def by_tool(said: str) -> dict[str, Any]:
+def by_tool(said: str, id_: str = "a") -> dict[str, Any]:
     call = {"to": "operator", "text": said}
     return turn(
-        {"type": "tool_use", "name": "mcp__nanoclaw__send_message", "input": call},
+        {"type": "tool_use", "id": id_, "name": "mcp__nanoclaw__send_message", "input": call},
         stop="tool_use",
     )
 
@@ -124,6 +126,15 @@ TOOL = turn({"type": "tool_use", "name": "mcp__oc8__search_records"}, stop="tool
 TOOL_RESULT = {
     "type": "user",
     "message": {"content": [{"type": "tool_result", "content": "streng geheim"}]},
+}
+#: What the harness answers to `by_tool` for a name it does not know.
+REFUSED = {
+    "type": "user",
+    "message": {
+        "content": [
+            {"type": "tool_result", "tool_use_id": "a", "is_error": True, "content": "Error: ?"}
+        ]
+    },
 }
 THOUGHT = {"type": "thinking", "thinking": "Der Kunde nervt."}
 
@@ -149,6 +160,7 @@ def play(app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_pa
         cancel_at: int | None = None,
         on_poll: Callable[[Any, uuid.UUID, int], Any] | None = None,
         before: Step | None = None,
+        leftover: Step | None = None,
     ) -> Outcome:
         world = World(str(tmp_path))
         monkeypatch.setattr("runtime.runtime.get_sandbox_driver", lambda: world)
@@ -188,6 +200,20 @@ def play(app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_pa
                     return await original(spec)
 
                 world.provision = provision  # type: ignore[method-assign]
+
+            if leftover is not None:
+                removed = world.remove_leftovers
+
+                async def remove(run_id: str, folder: str) -> None:
+                    # The first call finds no session yet; make it one of a later leg.
+                    world.session = folder
+                    os.makedirs(folder, exist_ok=True)
+                    for name, schema in (("inbound", _INBOUND), ("outbound", _OUTBOUND)):
+                        sqlite3.connect(f"{folder}/{name}.db").executescript(schema)
+                    leftover(world)
+                    await removed(run_id, folder)
+
+                world.remove_leftovers = remove  # type: ignore[method-assign]
 
             from runtime.runtime import NanoclawRuntime
 
@@ -404,6 +430,64 @@ async def test_a_cancel_and_an_approval_hold_work_during_the_wait(play: Run) -> 
     assert (got.status, got.output, got.polls) == ("waiting_for_approval", "7500", 3)
 
 
+def _asks_for_approval(at: int) -> Callable[[Any, uuid.UUID, int], Any]:
+    async def hold(db: Any, run_id: uuid.UUID, poll: int) -> None:
+        if poll == at:
+            run = await db.get(m.AgentRun, run_id)
+            run.context = {
+                **run.context,
+                "isolated_result": {"status": "waiting_for_approval", "output": "7500"},
+            }
+            await db.flush()
+
+    return hold
+
+
+ENDS = lambda w: (w.says(3, FINAL), ends_wrapped(w))  # noqa: E731
+PLAIN = lambda w: (w.writes(turn(text(FINAL))), w.acks())  # noqa: E731
+
+
+@pytest.mark.parametrize(
+    ("steps", "at"),
+    [
+        ([begins, ENDS], 2),
+        ([begins, ends_wrapped], 7),
+        ([begins, PLAIN, lambda w: w.writes(prompt(REMINDER)), ENDS], 4),
+        ([begins, lambda w: (w.writes(api_error("API Error: 502")), w.acks())], 7),
+        ([begins, lambda w: w.gone.set()], 2),
+    ],
+    ids=["same poll", "after the wait", "reminder turn", "failed call", "exit"],
+)
+async def test_an_approval_asked_for_in_the_last_poll_holds_the_run(
+    play: Run, monkeypatch: pytest.MonkeyPatch, steps: list[Step], at: int
+) -> None:
+    """The model answers the refusal of its call at once: that is not the end of the run."""
+    got = await play(*steps, on_poll=_asks_for_approval(at))
+    assert (got.status, got.output, got.polls) == ("waiting_for_approval", "7500", at)
+
+
+async def test_a_stopped_run_is_not_held(play: Run) -> None:
+    got = await play(begins, ENDS, cancel_at=2, on_poll=_asks_for_approval(2))
+    assert got.status == "interrupted"
+
+
+async def test_what_an_earlier_container_still_does_is_not_this_legs(play: Run) -> None:
+    """It is gone before the message is written that this leg waits for: it would take it."""
+    seen: list[int] = []
+
+    def leftover(w: World) -> None:
+        w.writes(prompt("x"), turn(text("Alte Antwort.")))
+        with sqlite3.connect(f"{w.session}/inbound.db") as conn:
+            seen.append(conn.execute("SELECT count(*) FROM messages_in").fetchone()[0])
+
+    got = await play(
+        lambda w: (w.writes(prompt("x"), turn(text(WRAPPED))), w.says(1, FINAL), w.acks()),
+        leftover=leftover,
+    )
+    assert seen == [0]
+    assert (got.status, got.output) == ("done", FINAL)
+
+
 async def test_a_silent_heartbeat_ends_the_wait_and_not_the_run(
     play: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -611,6 +695,48 @@ async def test_a_second_turn_that_fails_leaves_a_report_sent_by_tool(play: Run) 
         lambda w: (w.writes(api_error(ERROR)), w.says(3, ERROR)),
     )
     assert (got.status, got.output) == ("done", REPORT)
+
+
+@pytest.mark.parametrize(
+    "end",
+    [turn(text("<internal>ok</internal>")), api_error(ERROR), turn(THOUGHT)],
+    ids=["internal", "failed", "only a thought"],
+)
+async def test_a_message_the_tool_refused_does_not_replace_the_answer(
+    play: Run, end: dict[str, Any]
+) -> None:
+    got = await play(
+        lambda w: (w.writes(prompt("x"), turn(text(FINAL))), w.acks()),
+        lambda w: w.writes(prompt(REMINDER), by_tool("An den Chef."), REFUSED),
+        lambda w: w.writes(end),
+    )
+    assert (got.status, got.output) == ("done", FETCHED)
+
+
+async def test_of_two_messages_one_that_went_out_is_enough(play: Run) -> None:
+    """The refused one does not bring back what the other has replaced."""
+    got = await play(
+        lambda w: (w.writes(prompt("x"), turn(text(FINAL))), w.acks()),
+        lambda w: w.writes(prompt(REMINDER), by_tool("An den Chef.")),
+        lambda w: (w.says(1, INTERIM), w.writes(by_tool(INTERIM, "b"), REFUSED)),
+        lambda w: w.writes(turn(text("<internal>ok</internal>"))),
+    )
+    assert (got.status, got.output) == ("done", INTERIM)
+
+
+async def test_a_long_leg_waits_as_long_for_the_turn_after_the_reminder(play: Run) -> None:
+    """Its beginning is not read, so its first prompt is not seen."""
+    result = {"type": "tool_result", "content": "x" * 900_000}
+    long = [{"type": "user", "message": {"content": [result]}}] * 10
+    got = await play(
+        lambda w: (
+            w.writes(prompt("x"), *long, turn(text("Entwurf.")), prompt(REMINDER)),
+            w.acks(),
+        ),
+        *[nothing] * 9,
+        lambda w: (w.writes(turn(text(WRAPPED))), w.says(1, FINAL)),
+    )
+    assert (got.status, got.output) == ("done", FINAL)
 
 
 async def test_a_call_that_fails_on_the_operators_word_is_a_failure(play: Run) -> None:

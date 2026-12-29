@@ -786,7 +786,67 @@ class NanoclawRuntime:
         inbox_check: InboxCheck | None,
         progress: _Progress,
     ) -> tuple[str, str]:
-        """Poll the session while the harness works. Returns (status, output)."""
+        """Watch the run to its end. Returns (status, output).
+
+        However it ends, an action held for approval in this leg comes first: the model
+        answers the refusal of its call at once, so its last word and the hold are often
+        seen together. What was approved would never be carried out for a finished run.
+        """
+        status, output = await self._watch(
+            db,
+            driver=driver,
+            handle=handle,
+            session=session,
+            message_id=message_id,
+            agent=agent,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            task_id=task_id,
+            deadline_s=deadline_s,
+            cancel_check=cancel_check,
+            inbox_check=inbox_check,
+            progress=progress,
+        )
+        if status == "interrupted":
+            return status, output
+        held = await self._held_for_approval(db, run_id=run_id, tenant_id=tenant_id)
+        if held is None:
+            return status, output
+        # The gateway parked this run in its own transaction. Keeping
+        # the container alive would put the decision on a clock no
+        # human can beat: it stops touching .heartbeat while it waits,
+        # and the watchdog then kills it as unresponsive. Tearing it
+        # down is what makes the approval survivable -- the session
+        # folder stays, so the resume leg picks the conversation up.
+        logger.info("run %s parked for approval: %s", run_id, held)
+        # Best-effort, like every other line on this feed: a failed
+        # write here must not turn a legitimate park into a failed
+        # run -- the operator still sees the run's real state either
+        # way, just not this one line about it.
+        await self._record(
+            db, tenant_id=tenant_id, agent=agent,
+            message=AgentMessage(text=f"Waiting for approval: {held}", status="warning"),
+        )
+        return "waiting_for_approval", held
+
+    async def _watch(
+        self,
+        db: AsyncSession,
+        *,
+        driver: SandboxDriver,
+        handle: SandboxHandle,
+        session: str,
+        message_id: str,
+        agent: m.Agent,
+        tenant_id: uuid.UUID,
+        run_id: uuid.UUID,
+        task_id: uuid.UUID | None,
+        deadline_s: float,
+        cancel_check: CancelCheck | None,
+        inbox_check: InboxCheck | None,
+        progress: _Progress,
+    ) -> tuple[str, str]:
+        """Poll the session while the harness works, or until an action is held."""
         # Watched alongside the session files, because a container that dies on
         # startup (missing image, bad command) never writes a heartbeat -- the
         # stale-heartbeat watchdog only ever fires on a heartbeat that once
@@ -838,23 +898,6 @@ class NanoclawRuntime:
 
                 held = await self._held_for_approval(db, run_id=run_id, tenant_id=tenant_id)
                 if held is not None:
-                    # The gateway parked this run in its own transaction. Keeping
-                    # the container alive would put the decision on a clock no
-                    # human can beat: it stops touching .heartbeat while it waits,
-                    # and the watchdog then kills it as unresponsive. Tearing it
-                    # down is what makes the approval survivable -- the session
-                    # folder stays, so the resume leg picks the conversation up.
-                    logger.info("run %s parked for approval: %s", run_id, held)
-                    # Best-effort, like every other line on this feed: a failed
-                    # write here must not turn a legitimate park into a failed
-                    # run -- the operator still sees the run's real state either
-                    # way, just not this one line about it.
-                    await self._record(
-                        db, tenant_id=tenant_id, agent=agent,
-                        message=AgentMessage(
-                            text=f"Waiting for approval: {held}", status="warning"
-                        ),
-                    )
                     return "waiting_for_approval", held
 
                 if exited is not None and exited.done():

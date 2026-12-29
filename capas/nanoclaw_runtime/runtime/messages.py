@@ -43,7 +43,7 @@ def to_agent_message(row: OutRow) -> AgentMessage | None:
         return None
     try:
         content = json.loads(row.content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if not isinstance(content, dict):
         return None

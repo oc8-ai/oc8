@@ -24,7 +24,7 @@ import json
 import os
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from oc8.sandbox.shared_files import list_files, open_file
@@ -51,7 +51,7 @@ class Leg:
 
     #: The last text for the operator that a turn ended with, as written. A later turn that
     #: has nothing for them, or fails, does not take it back. None if there is none, or if
-    #: the model has sent something by tool since.
+    #: the model has sent something by tool since, and the tool took it.
     answer: str | None = None
     #: What the last turn that ended wrote last, whoever it is for; None if nothing.
     closing: str | None = None
@@ -102,11 +102,18 @@ def read_leg(session: str, since: Mapping[str, int] | None = None) -> Leg | None
             lines = fh.read(MAX_TRANSCRIPT_BYTES).split(b"\n")
     except (OSError, SandboxError):
         return None
-    return _leg(lines[1:] if cut else lines)
+    leg = _leg(lines[1:] if cut else lines)
+    if leg is not None and cut:
+        # What it began with is not among the lines. The next prompt is not its first.
+        return replace(leg, prompts=leg.prompts + 1)
+    return leg
 
 
 def _leg(lines: list[bytes]) -> Leg | None:
     answer: str | None = None
+    #: The answer before the model sent something by tool, and the calls it did that with.
+    before: str | None = None
+    sends: set[str | None] = set()
     closing: str | None = None
     last_text: str | None = None
     by_tool: list[str] = []
@@ -119,7 +126,7 @@ def _leg(lines: list[bytes]) -> Leg | None:
             known = open_ = True
             if b'"assistant"' in line:
                 # Not read, and what was said before it was not the last.
-                answer = last_text = None
+                answer = before = last_text = None
             continue
         try:
             entry = json.loads(line)
@@ -132,6 +139,9 @@ def _leg(lines: list[bytes]) -> Leg | None:
             continue
         if entry["type"] == "user":
             known = open_ = True
+            sends -= _refused(message.get("content"))
+            if answer is None and not sends:
+                answer = before
             prompt = _prompt(entry, message.get("content"))
             if prompt is not None:
                 prompts += 1
@@ -146,8 +156,11 @@ def _leg(lines: list[bytes]) -> Leg | None:
         known = True
         for part in content:
             if isinstance(part, dict) and part.get("name") in _SENDS:
-                # It went out by itself, and is later than what the model said before.
+                # It goes out by itself, and is later than what the model said before.
+                if answer is not None:
+                    before, sends = answer, set()
                 answer = None
+                sends.add(part["id"] if isinstance(part.get("id"), str) else None)
                 if isinstance(part.get("input"), dict):
                     by_tool.append(text_of(part["input"]))
         texts = [
@@ -169,6 +182,19 @@ def _leg(lines: list[bytes]) -> Leg | None:
     if not known:
         return None
     return Leg(answer, closing, failed, last_text, tuple(by_tool), open_, prompts, asked_again)
+
+
+def _refused(content: Any) -> set[str]:
+    """The calls that came back as an error."""
+    if not isinstance(content, list):
+        return set()
+    return {
+        part["tool_use_id"]
+        for part in content
+        if isinstance(part, dict)
+        and part.get("is_error") is True
+        and isinstance(part.get("tool_use_id"), str)
+    }
 
 
 def _prompt(entry: dict[str, Any], content: Any) -> str | None:
