@@ -662,6 +662,7 @@ async def save_note(
             tenant_id=agent.tenant_id,
             text=embedded_text(content, title),
             model_locality=locality,
+            run=run,
         )
         note = m.MemoryRecord
         # Word for word the same is found without an embedder too.

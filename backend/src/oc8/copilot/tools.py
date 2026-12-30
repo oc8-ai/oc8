@@ -34,7 +34,7 @@ from oc8.copilot.responsibilities import (
     update_responsibility,
 )
 from oc8.copilot.schedule import FollowupRejected, validate_followup
-from oc8.data_rights.pins import told_by_responsibility
+from oc8.data_rights.pins import told_by_responsibility, words_restricted
 from oc8.data_rights.touched import runs_mark, take_over
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
@@ -230,6 +230,10 @@ async def _dispatch(
         state = _text(args, "state")
         if state is not None and state not in ("active", "paused"):
             return ControlOutcome(output="ERROR: state must be active or paused")
+        withheld = False
+        if args.get("next_step") is None and shown is not None and shown.next_step:
+            wrote = [(shown.next_step_run_id, shown.updated_at)]
+            withheld = await words_restricted(db, shown, wrote, chat=shown.chat_session_id)
         r = await update_responsibility(
             db,
             tenant_id=tenant_id,
@@ -240,6 +244,9 @@ async def _dispatch(
             report=_flag(args, "report"),
             run_id=run_id,
         )
+        if withheld:
+            # An earlier turn's words, which this one's model may not be allowed to see.
+            return ControlOutcome(output="Updated. The next step is as it was.")
         return ControlOutcome(output=f"Updated. Next step: {r.next_step or '-'}")
     if tc.name == RESPONSIBILITY_CLOSE.name:
         close_state = _text(args, "state")

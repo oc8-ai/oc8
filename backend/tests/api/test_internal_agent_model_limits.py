@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient
 from oc8 import models as m
 from oc8.main import create_app
 from oc8.modelrouter.fallback import ProviderBudgetExceeded
+from oc8.modelrouter.router import LOCAL_MODEL_NEEDED, ClassificationViolation
 from tests.api.test_internal_agent import _agent_token, _plain_agent_run
 from tests.conftest import AppSessionFactory
 
@@ -86,6 +87,30 @@ async def test_a_turn_the_provider_will_not_serve_is_a_429_with_the_reason(
         fresh = await db.get(m.AgentRun, run_id)
         assert fresh is not None
         assert fresh.context["isolated_result"] == {"status": "failed", "output": reason}
+
+
+async def test_a_turn_no_model_may_see_is_a_403_with_the_reason(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(db, tenant)
+        agent_id, run_id = agent.id, run.id
+    monkeypatch.setattr(
+        "oc8.api.v1.internal_agent.stream_completion_with_fallback",
+        _failing_stream(ClassificationViolation("cannot dispatch")),
+    )
+
+    r = await _step(tenant, agent_id, run_id)
+
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"] == LOCAL_MODEL_NEEDED
+    async with app_session(tenant) as db:
+        fresh = await db.get_one(m.AgentRun, run_id)
+        assert fresh.context["isolated_result"] == {
+            "status": "failed",
+            "output": LOCAL_MODEL_NEEDED,
+        }
 
 
 async def test_any_other_upstream_failure_still_propagates(

@@ -40,6 +40,8 @@ _NAME_CHARS: Final = 80
 class Told:
     #: Messages told without their content.
     hidden: frozenset[uuid.UUID] = frozenset()
+    #: Messages only a local model may be told (`restricted_among`).
+    restricted: frozenset[uuid.UUID] = frozenset()
     #: By message a person wrote who is not the turn's writer: their name.
     by_others: Mapping[uuid.UUID, str] = field(default_factory=dict)
     #: By answer the parts that are shown (`shown_parts`).
@@ -205,6 +207,70 @@ async def hidden_by_a_block(
     return frozenset(message_id for message_id, run_id in behind.items() if run_id in blocked)
 
 
+async def restricted_among(
+    db: AsyncSession, messages: Iterable[m.ChatMessage]
+) -> frozenset[uuid.UUID]:
+    """Those of `messages` that hold restricted or local-only content: they say so, or the
+    run behind them does. A person's answer to a question quotes it, and was stored without
+    saying so by versions before this. One whose run is gone is as it says itself. Not by
+    the areas a run is marked with: they also name what it was only told near.
+
+    A follow-up's prompt names the run it STARTED, which says nothing of its words: it goes
+    by the plan (`data_rights.pins.followup_restricted`)."""
+    messages = list(messages)
+    said = {message.id for message in messages if message.restricted}
+    prompts = {message.id for message in messages if message.role == "followup"} - said
+    rest = {message.id for message in messages} - said - prompts
+    behind = await runs_behind(db, one_of(m.ChatMessage.id, rest)) if rest else {}
+    if behind:
+        flagged = await restricted_runs(db, behind.values())
+        said |= {message_id for message_id, run_id in behind.items() if run_id in flagged}
+    if prompts:
+        said |= await _restricted_prompts(db, prompts)
+    return frozenset(said)
+
+
+async def _restricted_prompts(db: AsyncSession, prompts: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Those of `prompts` whose words may be restricted. A turn that says how its follow-up
+    was judged when it fired is as it says; so is a notice, which is oc8's own."""
+    from oc8.chat.turn_context import NOTICE_PREFIX
+    from oc8.data_rights.pins import followup_restricted
+
+    rows = await db.execute(
+        select(m.ChatMessage, m.AgentRun.context["followup"])
+        .outerjoin(m.AgentRun, m.AgentRun.id == m.ChatMessage.run_id)
+        .where(one_of(m.ChatMessage.id, prompts))
+    )
+    judged: dict[tuple[uuid.UUID | None, uuid.UUID | None, uuid.UUID], bool] = {}
+    found = set()
+    for message, fired in rows.tuples():
+        fired = fired if isinstance(fired, dict) else {}
+        if message.content.startswith(NOTICE_PREFIX) or fired.get("restricted") == "false":
+            continue
+        ids = [uuid_or_none(fired.get(key)) for key in ("responsibility_id", "trigger_id")]
+        key = (ids[0], ids[1], message.session_id)
+        if key not in judged:
+            duty = await db.get(m.Responsibility, ids[0]) if ids[0] else None
+            trigger = await db.get(m.Trigger, ids[1]) if ids[1] else None
+            judged[key] = await followup_restricted(db, duty, trigger, chat=message.session_id)
+        if judged[key]:
+            found.add(message.id)
+    return found
+
+
+async def restricted_runs(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None]
+) -> frozenset[uuid.UUID]:
+    """Those of `run_ids` that hold restricted or local-only content, and so may what they
+    wrote."""
+    named = {run_id for run_id in run_ids if run_id is not None}
+    if not named:
+        return frozenset()
+    flag = m.AgentRun.context["contains_restricted"].astext == "true"
+    found = await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, named), flag))
+    return frozenset(found)
+
+
 async def turn_writer(
     db: AsyncSession, context: Mapping[str, Any], *, session: m.ChatSession
 ) -> uuid.UUID:
@@ -235,6 +301,7 @@ async def told_to(
             names[member_id] = member.display_name or member.subject
     return Told(
         hidden=await hidden_messages(db, path, member_id=writer),
+        restricted=await restricted_among(db, path),
         parts=await shown_parts(db, path, member_id=writer),
         by_others={
             message_id: names.get(author or owner, "a colleague")

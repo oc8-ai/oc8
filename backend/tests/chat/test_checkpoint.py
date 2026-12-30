@@ -20,9 +20,10 @@ from oc8.agent.harness.prompts import compaction_instruction
 from oc8.agent.preamble import build_run_preamble
 from oc8.chat import checkpoint
 from oc8.chat.replay import RESTRICTED_PLACEHOLDER, ChatReplay, replay_messages
-from oc8.chat.service import create_session
+from oc8.chat.service import create_session, record_answer_turn
 from oc8.config import get_settings
 from oc8.modelrouter.types import CompletionResult, NeutralMessage, Usage
+from oc8.runtime.run_context import merge_context
 from tests.chat.test_message_tree import _reply, _send, _session
 from tests.chat.test_replay import _chain, _RecordingRouter
 from tests.conftest import AppSessionFactory
@@ -426,6 +427,105 @@ async def test_a_restricted_checkpoint_is_never_replayed_to_a_cloud_model(
     assert "LOCAL SUMMARY" in str(local[0].content)
     assert not any("LOCAL SUMMARY" in str(t.content) for t in cloud)
     assert not any("SECRET-XYZ" in str(t.content) for t in cloud)
+
+
+async def test_a_summary_with_the_answer_to_a_restricted_question_is_restricted(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also one from before the answer was: by its run it is seen to hold that."""
+    complete = _FakeComplete("NEW SUMMARY")
+    monkeypatch.setattr("oc8.chat.checkpoint.complete_with_fallback", complete)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        asking = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=session.agent_id,
+            source="chat",
+            state="done",
+            context={"contains_restricted": True},
+        )
+        db.add(asking)
+        await db.flush()
+        parts = [{"type": "answers", "runId": str(asking.id)}]
+        rows = await _chain(
+            db,
+            session,
+            [("user", "SECRET-XYZ " + "q" * 200, {"parts": parts}), *_alternating(9, 200)],
+        )
+        replay = ChatReplay(session.id, rows[-1].id)
+        db.add(_checkpoint_row(session, rows[1], "OLD SECRET SUMMARY"))
+        await db.flush()
+        cloud = await replay_messages(db, replay=replay, model_locality="cloud", window=1000)
+        assert not any("SECRET" in str(turn.content) for turn in cloud)
+        assert not any("SECRET" in str(one.content) for call in complete.calls for one in call)
+        made = await checkpoint.make_checkpoint(
+            db, session=session, path=rows, window=1000, model_locality="local"
+        )
+        assert made is not None and made.restricted is True
+        cloud = await replay_messages(db, replay=replay, model_locality="cloud", window=100_000)
+        assert not any("SUMMARY" in str(turn.content) for turn in cloud)
+
+
+async def test_a_summary_from_before_the_run_was_restricted_becomes_so_with_its_answer(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """The run read it only after it had asked, and after the chat was summarised."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        before, asking = await _send(db, session, "How is Anna?")
+        answer = await record_answer_turn(
+            db,
+            run=asking,
+            question="Which one?",
+            pending=None,
+            structured=None,
+            text="yes",
+            author_member_id=session.member_id,
+        )
+        assert answer is not None
+        earlier = _checkpoint_row(session, before, "EARLIER")
+        covering = _checkpoint_row(session, answer, "SUMMARY WITH THE ANSWER")
+        db.add_all([earlier, covering])
+        await db.flush()
+        await merge_context(db, asking, {"contains_restricted": True})
+        reply = await _reply(db, asking, "She is ill.")
+        for row in (earlier, covering, answer):
+            await db.refresh(row)
+        assert (earlier.restricted, covering.restricted, answer.restricted) == (False, True, True)
+        cloud = await replay_messages(
+            db, replay=ChatReplay(session.id, reply.id), model_locality="cloud", window=100_000
+        )
+        assert not any("WITH THE ANSWER" in str(turn.content) for turn in cloud)
+
+
+async def test_a_summary_is_restricted_when_a_run_became_so_while_it_was_made(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        asking = m.AgentRun(
+            tenant_id=tenant, agent_id=session.agent_id, source="chat", state="running", context={}
+        )
+        db.add(asking)
+        await db.flush()
+        parts = [{"type": "answers", "runId": str(asking.id)}]
+        rows = await _chain(
+            db, session, [("user", "q" * 200, {"parts": parts}), *_alternating(9, 200)]
+        )
+
+        class _Meanwhile(_FakeComplete):
+            async def __call__(self, *a: Any, **kw: Any) -> CompletionResult:
+                await merge_context(db, asking, {"contains_restricted": True})
+                return await super().__call__(*a, **kw)
+
+        monkeypatch.setattr("oc8.chat.checkpoint.complete_with_fallback", _Meanwhile())
+        made = await checkpoint.make_checkpoint(
+            db, session=session, path=rows, window=1000, model_locality="cloud"
+        )
+        assert made is not None and made.restricted is True
 
 
 async def test_the_background_job_checkpoints_the_reply_path_once(

@@ -23,16 +23,21 @@ from oc8.authz.permissions import COPILOT_USE
 from oc8.copilot.profile import get_or_create_profile
 from oc8.copilot.responsibilities import get_owned
 from oc8.copilot.schedule import MAX_ACTIVE_FOLLOWUPS, FollowupRejected, FollowupSpec, next_fire
+from oc8.data_rights.pins import followup_restricted, words_restricted
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_manual_only_compatible,
 )
+from oc8.models.triggers import HOLDS_RESTRICTED_KEY, TOLD_LOCAL_MODEL_KEY
 from oc8.runtime.person import wrote_the_turn
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TENANT_INACTIVE_KIND, TenantInactive, tenant_may_run
 
 logger = logging.getLogger(__name__)
+
+#: Why a follow-up with restricted words did not run (`last_skip_reason`).
+LOCAL_MODEL_NEEDED = "local_model_needed"
 
 
 async def max_active_followups(db: AsyncSession, *, tenant_id: uuid.UUID) -> int:
@@ -135,6 +140,8 @@ async def schedule_followup(
     if await _active_count(db, tenant_id=tenant_id, member_id=member_id) >= cap:
         raise FollowupRejected(f"you already have {cap} active follow-ups -- end one first")
     now = dt.datetime.now(tz=dt.UTC)
+    wrote = [(r.created_by_run_id, r.created_at), (run_id, now)]
+    holds = await words_restricted(db, r, wrote, chat=r.chat_session_id)
     trigger = m.Trigger(
         tenant_id=tenant_id,
         agent_id=assistant_id,
@@ -147,6 +154,7 @@ async def schedule_followup(
         chat_session_id=r.chat_session_id,
         responsibility_id=r.id,
         written_by_run_id=run_id,
+        event_config={HOLDS_RESTRICTED_KEY: holds},
         timezone=spec.timezone,
         ends_at=spec.ends_at,
     )
@@ -253,6 +261,19 @@ def _advance(trigger: m.Trigger, now: dt.datetime) -> None:
     trigger.next_run_at = nxt
 
 
+async def _restricted_model(
+    db: AsyncSession, *, session: m.ChatSession, agent: m.Agent | None
+) -> bool:
+    """Whether the chat's model may answer a turn with restricted content."""
+    from oc8.chat.model_choice import session_model_config
+    from oc8.modelrouter.auto_router import may_get_restricted
+
+    if agent is None:
+        return False
+    config, provider, _model = await session_model_config(db, session=session, agent=agent)
+    return await may_get_restricted(db, config, provider, tenant_id=session.tenant_id)
+
+
 async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid.UUID) -> str:
     """Fire one follow-up. Every non-"fired" outcome advances the schedule and
     records why, so a skipped follow-up never fires every tick."""
@@ -278,6 +299,7 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
         return "no_member"
     outcome: str | None = None
     r: m.Responsibility | None = None
+    restricted = no_model = False
     if not await tenant_may_run(tenant_id):
         # Checked before anything is written: the intake would refuse the turn
         # anyway, and a refusal there leaves a half-written turn to undo.
@@ -307,13 +329,18 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
             outcome = "not_active"
         elif await _session_busy(db, tenant_id=tenant_id, session_id=session.id):
             outcome = "busy"
+        else:
+            restricted = await followup_restricted(db, r, trigger, chat=session.id)
+            no_model = restricted and not await _restricted_model(db, session=session, agent=agent)
+            if no_model and (trigger.event_config or {}).get(TOLD_LOCAL_MODEL_KEY):
+                outcome = LOCAL_MODEL_NEEDED
     if outcome is not None:
         trigger.last_skip_reason = outcome
         # A one-shot stays scheduled and is re-checked next tick; only a
         # recurring schedule moves on (spec: skipped with a recorded reason).
         # A paused agent's one-shot is spent, as a schedule's fire would be:
         # it does not fire straight after the resume.
-        if trigger.kind != "once" or outcome == AGENT_PAUSED:
+        if trigger.kind != "once" or outcome in (AGENT_PAUSED, LOCAL_MODEL_NEEDED):
             _advance(trigger, now)
         logger.info("follow-up %s skipped: %s", trigger.id, outcome)
         await db.commit()
@@ -330,7 +357,11 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
         channel = r.origin_channel if external_id else None
         if external_id is None:
             logger.info("follow-up %s: no live %s binding, web only", trigger.id, r.origin_channel)
-    trigger.last_skip_reason = None
+    # Without a local model the turn is refused, and that is what tells the person: once.
+    # Then it is skipped until there is one. A single one is spent and says why.
+    trigger.last_skip_reason = LOCAL_MODEL_NEEDED if no_model else None
+    config = {k: v for k, v in (trigger.event_config or {}).items() if k != TOLD_LOCAL_MODEL_KEY}
+    trigger.event_config = {**config, TOLD_LOCAL_MODEL_KEY: True} if no_model else config
     _advance(trigger, now)
     from oc8.chat.service import send_message
 
@@ -347,7 +378,12 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
             chat_channel=channel,
             chat_channel_external_id=external_id,
             role="followup",
-            followup={"responsibility_id": str(r.id), "trigger_id": str(trigger.id)},
+            followup={
+                "responsibility_id": str(r.id),
+                "trigger_id": str(trigger.id),
+                "restricted": str(restricted).lower(),
+            },
+            restricted=restricted,
         )  # commits via enqueue_run
     except TenantInactive:
         # The organisation stopped being allowed to run between the check

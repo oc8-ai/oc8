@@ -25,7 +25,7 @@ from oc8.chat.service import (
     send_message,
 )
 from oc8.chat.tree import MessageGone, add_edited_message, remove_message, visible_path
-from oc8.chat.turn_context import flattened_task_text
+from oc8.chat.turn_context import flattened_task_text_for_model
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -89,6 +89,11 @@ async def _reply(db: object, run: m.AgentRun, output: str) -> m.ChatMessage:
     ).scalar_one()
 
 
+async def _flattened(db: AsyncSession, run: m.AgentRun) -> str:
+    """The run's task as a runtime outside the process gets it, on a local model."""
+    return (await flattened_task_text_for_model(db, run, model_locality="local"))[0]
+
+
 async def _leaf(db: object, session: m.ChatSession) -> uuid.UUID | None:
     return (
         await db.execute(  # type: ignore[attr-defined]
@@ -140,7 +145,7 @@ async def test_transcript_after_regenerate_has_only_active_variant(
         assert await _parent(db, r1b.id) == await _parent(db, r1.id) == u1.id
         assert await _leaf(db, session) == r1b.id
         _u2, run2 = await _send(db, session, "follow on")
-        task = await flattened_task_text(db, run2)
+        task = await _flattened(db, run2)
     assert "NEW-VARIANT" in task
     assert "OLD-VARIANT" not in task, "a hidden variant must not reach the next turn"
 
@@ -200,7 +205,7 @@ async def test_late_reply_does_not_move_leaf(
         assert await _leaf(db, session) == edited.id, "the person stays on their branch"
         u3, run3 = await _send(db, session, "three")
         assert await _parent(db, u3.id) == edited.id
-        assert "LATE answer two" not in await flattened_task_text(db, run3)
+        assert "LATE answer two" not in await _flattened(db, run3)
 
 
 async def test_followup_appends_to_current_leaf(
@@ -292,7 +297,7 @@ async def test_live_session_stays_linear(app_session: AppSessionFactory, redis_u
         for msg in (u1, r1, u2):
             assert await _parent(db, msg.id) is None
         assert await _leaf(db, session) is None
-        task = await flattened_task_text(db, run2)
+        task = await _flattened(db, run2)
     assert "LIVE-ONE" in task and "LIVE-ANSWER" in task
 
 
@@ -361,7 +366,7 @@ async def test_regenerate_transcript_ends_at_the_answered_question(
         )
         again = await _reply(db, run_regen, "SECOND-BOOKING")
         assert await _parent(db, again.id) == answer.id
-        task = await flattened_task_text(db, run_regen)
+        task = await _flattened(db, run_regen)
     assert "BOOK-A-ROOM" in task
     assert task.index("BOOK-A-ROOM") < task.index("THE-THIRD-FLOOR")
     assert "FIRST-BOOKING" not in task

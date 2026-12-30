@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -423,6 +424,56 @@ async def test_ask_user_refused_on_a_messenger_door(app_session: AppSessionFacto
                 assert out.output.startswith("ERROR: you cannot ask a question")
                 # The model must still be able to tell the person what is missing.
                 assert "which?" in out.output
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_an_update_does_not_repeat_a_restricted_next_step(
+    app_session: AppSessionFactory, restricted: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cop, seat, task, wrote = await _setup(db, tenant, door="web")
+        await _call(db, tenant, cop, task, wrote, "responsibility_open", title="a", goal="g")
+        duty = (await db.execute(select(m.Responsibility))).scalar_one()
+        step = {"responsibility_id": str(duty.id), "next_step": "ask how Anna is"}
+        await _call(db, tenant, cop, task, wrote, "responsibility_update", **step)
+        wrote.context = {**wrote.context, "contains_restricted": restricted}
+        await db.flush()
+        later = await _chat_run(db, tenant, cop, seat, door="web")
+        said = await _call(
+            db, tenant, cop, task, later, "responsibility_update", responsibility_id=str(duty.id)
+        )
+        assert said is not None and said.output.startswith("Updated.")
+        assert ("Anna" in said.output) is not restricted
+
+
+async def test_an_update_does_not_repeat_a_next_step_of_a_deleted_restricted_run(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cop, seat, task, wrote = await _setup(db, tenant, door="web")
+        await _call(db, tenant, cop, task, wrote, "responsibility_open", title="a", goal="g")
+        duty = (await db.execute(select(m.Responsibility))).scalar_one()
+        step = {"responsibility_id": str(duty.id), "next_step": "ask how Anna is"}
+        await _call(db, tenant, cop, task, wrote, "responsibility_update", **step)
+        duty.next_step_run_id = uuid.uuid4()
+        db.add(
+            m.ChatMessage(
+                tenant_id=tenant,
+                session_id=duty.chat_session_id,
+                role="assistant",
+                content="She is ill.",
+                restricted=True,
+            )
+        )
+        await db.flush()
+        later = await _chat_run(db, tenant, cop, seat, door="web")
+        said = await _call(
+            db, tenant, cop, task, later, "responsibility_update", responsibility_id=str(duty.id)
+        )
+        assert said is not None and said.output.startswith("Updated.")
+        assert "Anna" not in said.output
 
 
 async def test_followup_door_siblings_are_confined_to_its_responsibility(

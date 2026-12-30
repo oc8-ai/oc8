@@ -16,7 +16,7 @@ from oc8.agent.assistant import get_or_create_assistant
 from oc8.agent.control_tools import READ_RUN_FILE
 from oc8.chat.port import get_messages
 from oc8.chat.service import regenerate_reply, send_message
-from oc8.chat.turn_context import flattened_task_text
+from oc8.chat.turn_context import flattened_task_text_for_model
 from oc8.data_rights.touched import (
     CONFIDENTIAL_KNOWLEDGE,
     PRIVATE_WORDS,
@@ -119,7 +119,11 @@ class Chat:
     async def told_outside(self, run_id: uuid.UUID) -> str:
         """The one text every other runtime is given."""
         async with self.db as db:
-            return await flattened_task_text(db, await db.get_one(m.AgentRun, run_id))
+            return (
+                await flattened_task_text_for_model(
+                    db, await db.get_one(m.AgentRun, run_id), model_locality="local"
+                )
+            )[0]
 
 
 @pytest.fixture

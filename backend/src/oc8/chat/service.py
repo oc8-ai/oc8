@@ -71,7 +71,7 @@ from oc8.chat.questions import (
 )
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.chat.titles import schedule_auto_title
-from oc8.chat.told import told_to
+from oc8.chat.told import restricted_among, told_to
 from oc8.chat.turn_context import turn_keys
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.copilot.agent_match import agent_fit_text, matching_agents
@@ -629,7 +629,9 @@ def _build_turn_context(
     return context
 
 
-def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str) -> str | None:
+async def _title_seed(
+    db: AsyncSession, session: m.ChatSession, history: list[m.ChatMessage], body: str
+) -> str | None:
     """The text a chat with no name yet is named after: its first user message
     with any words in it (this one, in a new chat), or None when the chat is
     named already -- by the member or by an earlier title -- or is not an
@@ -643,7 +645,10 @@ def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str)
         or session.title_source is not None
     ):
         return None
-    for text_ in [msg.content for msg in history if msg.role == "user"] + [body]:
+    # Whatever model names chats is not asked about an answer to a restricted question.
+    restricted = await restricted_among(db, history)
+    said = [msg.content for msg in history if msg.role == "user" and msg.id not in restricted]
+    for text_ in [*said, body]:
         if text_ and text_.strip():
             return text_
     return None
@@ -682,6 +687,7 @@ async def fitting_agents_for_turn(
     token_role: str | None,
     chat_channel: str | None = None,
     for_person: str | None = None,
+    restricted: bool = False,
 ) -> str:
     """The "agents that fit" block for one Copilot user turn, or "" -- for
     another agent's chat, no person, no match, or any failure: matching never
@@ -718,6 +724,7 @@ async def fitting_agents_for_turn(
                 request=text[:_FIT_REQUEST_LIMIT],
                 copilot=copilot,
                 token_role=token_role,
+                restricted=restricted,
             )
         return agent_fit_text(matches)
     except Exception:
@@ -809,8 +816,12 @@ async def send_message(
     notice: Mapping[str, object] | None = None,
     edit_of: m.ChatMessage | None = None,
     web_search: bool = False,
+    restricted: bool = False,
 ) -> tuple[m.ChatMessage, m.AgentRun | None]:
     """Record the user's turn and enqueue the run that answers it.
+
+    `restricted`: the message holds restricted words (a follow-up a restricted run
+    planned), so it and its run count as restricted from the start.
 
     `web_search` is the person's "Web" switch for this turn: the run may then
     search the web (`oc8.websearch`), if the tenant has a provider.
@@ -986,6 +997,7 @@ async def send_message(
         mode=mode.key if mode is not None else None,
         context_refs=resolved_refs,
         author_member_id=author_member_id if role == "user" else None,
+        restricted=restricted,
     )
     # Flushed now for its id (the attachments below point at it); placed in
     # the tree only shortly before the commit -- see `chat.tree`'s locks.
@@ -1158,6 +1170,9 @@ async def send_message(
         followup=followup,
         notice=notice,
     )
+    if restricted:
+        # Told as the turn itself, which no replay withholds from a model elsewhere.
+        context["contains_restricted"] = True
     task_text = str(context["task"])
     if web_search:
         # Set here, never through `extra_context`: only the person's own switch
@@ -1196,7 +1211,7 @@ async def send_message(
 
     # Read before `enqueue_run` commits: what the chat should be named after,
     # if it has no name yet -- its first message with any words in it.
-    title_seed = _title_seed(session, history, body) if role == "user" else None
+    title_seed = await _title_seed(db, session, history, body) if role == "user" else None
     # And the run whose answer this message may correct: a person's own
     # message (not an edit, not an oc8 notice) right after an answer, that
     # reads like a correction. Checked in the background once committed.
@@ -1448,6 +1463,7 @@ async def regenerate_reply(
         acting_member=acting_member,
         text=user_message.content,
         token_role=operator_role,
+        restricted=bool(await restricted_among(db, [user_message, last])),
     )
     attachments = list(
         (
@@ -1500,6 +1516,9 @@ async def regenerate_reply(
     if first_variant_parent is not None:
         # Set here, not through `extra_context`: its allow-list stays closed.
         context["regenerate_of"] = str(first_variant_parent)
+    if last.id in told.restricted:
+        # Told as the turn itself, which no replay withholds from a model elsewhere.
+        context["contains_restricted"] = True
     if web_search:
         context[WEB_SEARCH_CONTEXT_KEY] = True
     _apply_acting_person(context, acting)
@@ -1578,6 +1597,23 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     # Audit lock, then the session row, before anything below touches the
     # row (`chat.tree` on lock order).
     await tree.lock_session(db, session=session)
+    if (run.context or {}).get("contains_restricted"):
+        # Also what it was answered before it read any of that: by the message itself a
+        # chat's summaries can tell which of them hold it (`chat.checkpoint._unsaid`).
+        marked = await db.scalars(
+            update(m.ChatMessage)
+            .where(
+                m.ChatMessage.session_id == session.id,
+                m.ChatMessage.parts.contains([{"type": "answers", ASKED_BY_RUN: str(run.id)}]),
+                m.ChatMessage.restricted.is_(False),
+            )
+            .values(restricted=True)
+            .returning(m.ChatMessage.id)
+        )
+        if marked_ids := set(marked):
+            from oc8.chat.checkpoint import restrict_checkpoints_over
+
+            await restrict_checkpoints_over(db, session=session, message_ids=marked_ids)
     # Redundant since `send_message` opens the task up front, and kept: a run
     # that reached here without one (a session row written before that change,
     # or a caller that enqueued a chat run some other way) still gets its
@@ -1866,6 +1902,8 @@ async def record_answer_turn(
         session_id=session.id,
         role="user",
         content=render_answers_text(questions_from_json(questions_json), answer_map),
+        # It quotes the question.
+        restricted=bool((run.context or {}).get("contains_restricted")),
         author_member_id=author_member_id,
         parts=[
             {

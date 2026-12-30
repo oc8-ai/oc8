@@ -769,6 +769,29 @@ async def _load_capable(
     return capable
 
 
+async def may_get_restricted(
+    db: AsyncSession, config: m.ModelConfig | None, provider: str, *, tenant_id: uuid.UUID
+) -> bool:
+    """Whether a turn with restricted content can go to this model: the router lets it
+    reach Ollama only (`ModelRouter._guard_and_resolve`), and an Auto config picks a local
+    tier for it. The primary decides, since a refusal never goes on to a fallback."""
+    from oc8.modelrouter.keys import resolve_model_key
+    from oc8.modelrouter.router import get_model_router
+
+    if config is not None and is_auto_config(config):
+        config = await cheapest_connected_tier(db, config, tenant_id=tenant_id, require_local=True)
+        if config is None:
+            return False
+        provider = config.provider
+    key = await resolve_model_key(
+        db,
+        tenant_id=tenant_id,
+        provider=provider,
+        credential_id=config.credential_id if config is not None else None,
+    )
+    return get_model_router().resolve(provider, "", key)[0] == "ollama"
+
+
 async def cheapest_connected_tier(
     db: AsyncSession,
     auto_cfg: m.ModelConfig,

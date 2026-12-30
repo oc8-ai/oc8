@@ -124,7 +124,7 @@ async def test_a_message_does_not_name_it(app_session: AppSessionFactory) -> Non
     async with app_session(tenant) as db:
         office = await direct_office(db, tenant)
         row = await _main(db, office)
-        assert _title_seed(row, [], "Where is my parcel?") is None
+        assert await _title_seed(db, row, [], "Where is my parcel?") is None
 
 
 async def test_it_follows_the_tenants_assistant(app_session: AppSessionFactory) -> None:

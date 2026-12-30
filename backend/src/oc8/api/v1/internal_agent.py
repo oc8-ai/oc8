@@ -234,6 +234,7 @@ from oc8.modelrouter.accumulate import StreamTiming, accumulate_stream
 from oc8.modelrouter.auto_router import AutoRouterError
 from oc8.modelrouter.fallback import limit_reason
 from oc8.modelrouter.keys import resolve_model_base_url
+from oc8.modelrouter.router import LOCAL_MODEL_NEEDED, ClassificationViolation
 from oc8.modelrouter.sampling import (
     budget_exhausted_message,
     bumped_for_length_retry,
@@ -2285,12 +2286,15 @@ async def step(
         result.files = placed
         return result
     except Exception as exc:
-        reason = limit_reason(exc)
+        reason, code = limit_reason(exc), status.HTTP_429_TOO_MANY_REQUESTS
+        if isinstance(exc, ClassificationViolation):
+            reason, code = LOCAL_MODEL_NEEDED, status.HTTP_403_FORBIDDEN
         if reason is None:
             raise
         # A spent quota or a throttling provider is a limit, not a fault: the
         # shell gets a 429 that says which one, and the run gets the same
-        # sentence as its failed verdict. The shell dies on the 429 and never
+        # sentence as its failed verdict -- likewise restricted content no model
+        # of the run may see, a 403. The shell dies on either and never
         # reaches /finish, so without this the run would end with nothing but
         # a non-zero container exit for an operator to go on.
         logger.warning("run %s: model turn refused: %s", run_id, exc)
@@ -2299,7 +2303,7 @@ async def step(
             "isolated_result": {"status": "failed", "output": reason},
         }
         await db.commit()
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, reason) from exc
+        raise HTTPException(code, reason) from exc
 
 
 #: Said in place of viewed images no model of the run can see.

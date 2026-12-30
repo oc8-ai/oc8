@@ -129,6 +129,11 @@ function skipReasonLabel(t: ReturnType<typeof useT>, reason: string): string {
       return t("Skipped: the chat session is gone", "Übersprungen: Chat-Sitzung fehlt");
     case "ended":
       return t("The schedule has ended", "Der Zeitplan ist beendet");
+    case "local_model_needed":
+      return t(
+        "Not done: this holds restricted content and needs a local model",
+        "Nicht erledigt: enthält eingeschränkte Inhalte und braucht ein lokales Modell",
+      );
     case "tenant_inactive":
       return t("Skipped: the organisation is not active", "Übersprungen: Organisation nicht aktiv");
     default:
@@ -291,7 +296,7 @@ function FollowupRow({ f }: { f: FollowupDTO }) {
           {t("Ends", "Endet")}: {ends}
         </div>
       )}
-      {!f.enabled && f.lastSkipReason && (
+      {f.lastSkipReason && (!f.enabled || f.lastSkipReason === "local_model_needed") && (
         <div className="text-xs text-muted-foreground">{skipReasonLabel(t, f.lastSkipReason)}</div>
       )}
       <Button size="sm" variant="outline" onClick={() => end.mutate(f.id)}>

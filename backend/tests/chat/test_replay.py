@@ -4,6 +4,7 @@ where two neighbours share a role."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -14,14 +15,17 @@ from oc8.agent.engine import run_agent
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.preamble import build_run_preamble
 from oc8.chat.replay import (
+    RESTRICTED_FOLLOWUP_PLACEHOLDER,
     RESTRICTED_PLACEHOLDER,
     ChatReplay,
     chat_replay_of,
     replay_messages,
 )
-from oc8.chat.service import regenerate_reply
-from oc8.chat.turn_context import NOTICE_PREFIX, flattened_task_text
+from oc8.chat.service import _title_seed, record_answer_turn, regenerate_reply
+from oc8.chat.told import restricted_among
+from oc8.chat.turn_context import NOTICE_PREFIX, flattened_task_text_for_model
 from oc8.modelrouter import CompletionResult, Usage, chunk_from_result
+from oc8.runtime.run_context import merge_context
 from tests.chat.test_message_tree import _commit, _reply, _send, _session
 from tests.conftest import AppSessionFactory
 
@@ -225,6 +229,241 @@ async def test_a_restricted_turn_is_withheld_after_switching_to_a_cloud_model(
     assert local[-1].content == "Anna earns 5000.\n\n[Work done in this turn]\nhr_lookup → ok"
 
 
+async def _answered(
+    db: Any, session: m.ChatSession, *, asks: str, restricted: bool
+) -> tuple[m.ChatMessage, m.AgentRun, m.ChatMessage]:
+    """A question of a run's and the person's answer, which quotes it."""
+    message, run = await _send(db, session, "How is Anna?")
+    await merge_context(db, run, {"contains_restricted": True} if restricted else {})
+    answer = await record_answer_turn(
+        db,
+        run=run,
+        question=asks,
+        pending=None,
+        structured=None,
+        text="yes",
+        author_member_id=session.member_id,
+    )
+    assert answer is not None
+    return message, run, answer
+
+
+@pytest.mark.parametrize("stored", ["now", "before"])
+async def test_the_answer_to_a_restricted_question_is_withheld_too(
+    app_session: AppSessionFactory, redis_url: str, stored: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, _run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=True)
+        assert answer.restricted
+        if stored == "before":
+            # By a version that did not take the run's flag over.
+            answer.restricted = False
+            await db.flush()
+        replay = ChatReplay(session.id, answer.id)
+        agent = await db.get_one(m.Agent, session.agent_id)
+        text = {}
+        for locality in ("cloud", "local"):
+            preamble = await build_run_preamble(
+                db,
+                agent=agent,
+                tenant_id=tenant,
+                task_text="User: and now?",
+                frame={},
+                model_locality=locality,
+                caps=ModelCaps(),
+                max_steps=40,
+                replay=replay,
+            )
+            text[locality] = "\n".join(str(one.content) for one in preamble.messages)
+            assert preamble.contains_restricted is (locality == "local")
+    assert "Is Anna ill?" in text["local"] and "Is Anna ill?" not in text["cloud"]
+    assert "How is Anna?" in text["cloud"]
+
+
+async def test_the_answer_to_an_ordinary_question_is_replayed_unmarked(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, _run, answer = await _answered(db, session, asks="Is Anna in?", restricted=False)
+        assert not answer.restricted
+        turns = await replay_messages(
+            db, replay=ChatReplay(session.id, answer.id), model_locality="cloud"
+        )
+    assert "Is Anna in?" in str(turns[-1].content)
+
+
+async def test_the_flattened_fallback_withholds_the_answer_to_a_restricted_question(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, _run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=True)
+        answer.restricted = False
+        await db.flush()
+        await _commit(db, tenant)
+        _u, run = await _send(db, session, "and now?")
+        cloud = await flattened_task_text_for_model(db, run, model_locality="cloud")
+        local = await flattened_task_text_for_model(db, run, model_locality="local")
+    assert "Is Anna ill?" not in cloud[0] and cloud[1] is False
+    assert "Is Anna ill?" in local[0] and local[1] is True
+
+
+async def _prompted(
+    db: Any, session: m.ChatSession, *, planned: bool, started: bool
+) -> tuple[m.ChatMessage, m.AgentRun]:
+    """An older follow-up prompt, which says nothing itself: whether the run that planned
+    it, and the one it started, held restricted content."""
+    planning = m.AgentRun(
+        tenant_id=session.tenant_id,
+        agent_id=session.agent_id,
+        source="chat",
+        state="done",
+        context={"contains_restricted": True} if planned else {},
+    )
+    db.add(planning)
+    await db.flush()
+    duty = m.Responsibility(
+        tenant_id=session.tenant_id,
+        member_id=session.member_id,
+        chat_session_id=session.id,
+        title="Anna",
+        goal="Ask how she is",
+        created_by_run_id=planning.id,
+    )
+    db.add(duty)
+    await db.flush()
+    trigger = m.Trigger(
+        tenant_id=session.tenant_id,
+        agent_id=session.agent_id,
+        kind="once",
+        next_run_at=dt.datetime.now(dt.UTC),
+        task_text="ask how Anna is",
+        written_by_run_id=planning.id,
+    )
+    db.add(trigger)
+    await db.flush()
+    prompt, run = await _send(
+        db,
+        session,
+        "Follow-up: ask how Anna is",
+        role="followup",
+        followup={"responsibility_id": str(duty.id), "trigger_id": str(trigger.id)},
+    )
+    await merge_context(db, run, {"contains_restricted": True} if started else {})
+    return prompt, run
+
+
+@pytest.mark.parametrize(
+    ("planned", "started"), [(True, False), (False, True), (False, False), (True, True)]
+)
+async def test_a_follow_up_prompt_is_judged_by_the_run_that_planned_it(
+    app_session: AppSessionFactory, redis_url: str, planned: bool, started: bool
+) -> None:
+    """Not by the one it started, which read what it read only after."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        prompt, run = await _prompted(db, session, planned=planned, started=started)
+        assert (await restricted_among(db, [prompt])) == ({prompt.id} if planned else set())
+        await _reply(db, run, "Done.")
+        text = {}
+        for locality in ("cloud", "local"):
+            turns = await replay_messages(
+                db, replay=ChatReplay(session.id, prompt.id), model_locality=locality
+            )
+            text[locality] = str(turns[-1].content)
+        _u, now = await _send(db, session, "and now?")
+        flat, _ = await flattened_task_text_for_model(db, now, model_locality="cloud")
+    assert "how Anna is" in text["local"]
+    assert ("how Anna is" in text["cloud"]) is not planned
+    assert ("how Anna is" in flat) is not planned
+    if planned:
+        assert RESTRICTED_FOLLOWUP_PLACEHOLDER in text["cloud"]
+        assert RESTRICTED_FOLLOWUP_PLACEHOLDER in flat
+
+
+@pytest.mark.parametrize("near", [True, False])
+async def test_an_older_prompt_of_unknown_origin_goes_by_what_the_chat_held(
+    app_session: AppSessionFactory, redis_url: str, near: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, first = await _send(db, session, "How is Anna?")
+        await merge_context(db, first, {"contains_restricted": near})
+        await _reply(db, first, "Fine.")
+        prompt, run = await _prompted(db, session, planned=False, started=False)
+        trigger = await db.get_one(m.Trigger, uuid.UUID(run.context["followup"]["trigger_id"]))
+        trigger.written_by_run_id = None
+        await db.flush()
+        assert await restricted_among(db, [prompt]) == ({prompt.id} if near else set())
+
+
+async def test_the_answers_a_run_got_say_that_it_became_restricted(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """It read that only after it had asked."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        first, asking, answer = await _answered(db, session, asks="Which one?", restricted=False)
+        await merge_context(db, asking, {"contains_restricted": True})
+        await _reply(db, asking, "Anna.")
+        _u, _run, other = await _answered(db, session, asks="And who else?", restricted=False)
+        for message in (first, answer, other):
+            await db.refresh(message)
+        assert (first.restricted, answer.restricted, other.restricted) == (False, True, False)
+
+
+@pytest.mark.parametrize("stored", ["now", "before", "ordinary"])
+async def test_no_chat_is_named_after_the_answer_to_a_restricted_question(
+    app_session: AppSessionFactory, redis_url: str, stored: str
+) -> None:
+    """Whatever model names it, that may be one elsewhere."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        user, _run, answer = await _answered(
+            db, session, asks="Is Anna ill?", restricted=stored != "ordinary"
+        )
+        user.content = ""  # a picture alone
+        session.title, session.title_source = "", None
+        if stored == "before":
+            answer.restricted = False
+        await db.flush()
+        seed = await _title_seed(db, session, [user, answer], "and now?")
+    assert seed == (answer.content if stored == "ordinary" else "and now?")
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_another_reply_to_a_restricted_question_stays_restricted(
+    app_session: AppSessionFactory, redis_url: str, restricted: bool
+) -> None:
+    """There the answer is told as the newest turn, which no replay withholds."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        user, run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=restricted)
+        answer.restricted = False
+        await db.flush()
+        await _reply(db, run, "She is.")
+        again = await regenerate_reply(
+            db,
+            session=session,
+            tenant_id=tenant,
+            user_message=user,
+            originating_operator="op",
+            operator_role=None,
+        )
+    assert "Is Anna ill?" in again.context["task"]
+    assert bool(again.context.get("contains_restricted")) is restricted
+
+
 async def test_regenerate_replays_the_path_to_its_parent_not_the_leaf(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
@@ -271,7 +510,7 @@ async def test_replay_failure_falls_back_to_flattened_text(
         await _reply(db, run1, "earlier answer")
         _u, run = await _send(db, session, "new question")
         agent = await db.get(m.Agent, session.agent_id)
-        expected = await flattened_task_text(db, run)
+        expected, _ = await flattened_task_text_for_model(db, run, model_locality="cloud")
         pre = await build_run_preamble(
             db,
             agent=agent,

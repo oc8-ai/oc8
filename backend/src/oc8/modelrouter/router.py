@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
@@ -121,6 +121,14 @@ class EmbeddingUnavailable(RuntimeError):
 class EmbeddingMustStayLocal(EmbeddingUnavailable):
     """The content may only reach a local model, and the embedding model is a
     cloud one: the caller can say why a knowledge base gave nothing."""
+
+
+#: What the person reads when a request was refused with a `ClassificationViolation`.
+LOCAL_MODEL_NEEDED: Final = (
+    "I could not answer this: it involves restricted content that only a local model may "
+    "read, and none was available. Choose a local model for this chat in oc8, or ask your "
+    "administrator. You can go on with other questions here."
+)
 
 
 class ClassificationViolation(RuntimeError):

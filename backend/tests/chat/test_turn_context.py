@@ -15,7 +15,7 @@ from oc8.chat import tree
 from oc8.chat.carry_over import _Door, _stage_turn
 from oc8.chat.modes import MODES, mode_directive
 from oc8.chat.service import regenerate_reply
-from oc8.chat.turn_context import NOTICE_PREFIX, flattened_task_text
+from oc8.chat.turn_context import NOTICE_PREFIX
 from oc8.copilot.direct_access import direct_access_resume_text
 from oc8.runtime.adapter import EchoRuntimeStub, Oc8AgentRuntime, runs_in_process
 from oc8.runtime.clarification import resolve_clarification
@@ -25,7 +25,7 @@ from oc8.runtime.queue import RunMessage
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
 from oc8.runtime.states import RunState
-from tests.chat.test_message_tree import _commit, _parent, _reply, _send, _session
+from tests.chat.test_message_tree import _commit, _flattened, _parent, _reply, _send, _session
 from tests.conftest import AppSessionFactory
 from tests.runtime.test_isolated_runtime import _FakeDriver
 
@@ -91,7 +91,7 @@ async def test_task_text_is_byte_identical_for_an_external_runtime(
             + "\n\n"
             + mode_directive(MODES["plan"])
         )
-        assert await flattened_task_text(db, run) == old
+        assert await _flattened(db, run) == old
 
 
 async def test_the_run_context_holds_no_transcript(
@@ -135,7 +135,7 @@ async def test_regenerate_points_transcript_until_at_the_answered_turns_parent(
         assert run.context["transcript_until"] == str(await _parent(db, u2.id)) == str(r1.id)
         assert run.context["turn_role"] == "user"
         assert "answer one" not in run.context["task"]
-        assert await flattened_task_text(db, run) == _old_build_task_text(before, "two")
+        assert await _flattened(db, run) == _old_build_task_text(before, "two")
 
 
 async def test_carried_over_turn_sets_transcript_until(
@@ -169,7 +169,7 @@ async def test_carried_over_turn_sets_transcript_until(
         assert run.context["transcript_until"] == str(r1.id)
         assert run.context["task"] == "User: and also this"
         before = await tree.path_to(db, session=session, message_id=r1.id)
-        assert await flattened_task_text(db, run) == _old_build_task_text(before, "and also this")
+        assert await _flattened(db, run) == _old_build_task_text(before, "and also this")
 
 
 async def test_a_non_chat_run_is_untouched(app_session: AppSessionFactory, redis_url: str) -> None:
@@ -187,8 +187,8 @@ async def test_a_non_chat_run_is_untouched(app_session: AppSessionFactory, redis
         )
         db.add_all([trigger_run, wake])
         await db.flush()
-        assert await flattened_task_text(db, trigger_run) == "Check the inbox."
-        assert await flattened_task_text(db, wake) == "Sub-task done: 3 rows"
+        assert await _flattened(db, trigger_run) == "Check the inbox."
+        assert await _flattened(db, wake) == "Sub-task done: 3 rows"
 
 
 def test_only_the_in_process_engine_runs_in_process() -> None:
@@ -226,7 +226,7 @@ async def test_the_executor_flattens_the_chat_only_for_an_external_runtime(
         _u1, run1 = await _send(db, session, "one")
         await _reply(db, run1, "answer one")
         _u2, run2 = await _send(db, session, "two")
-        flattened = await flattened_task_text(db, run2)
+        flattened = await _flattened(db, run2)
         own = str(run2.context["task"])
         task_id = session.task_id
         await _commit(db, tenant)

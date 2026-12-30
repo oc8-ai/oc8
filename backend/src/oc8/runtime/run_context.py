@@ -24,7 +24,7 @@ import json
 import re
 import weakref
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import Text, bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -66,6 +66,12 @@ _APPEND_TOOL_CALL = text(
     "  coalesce(context->'toolCalls', '[]'::jsonb) || :entry"
     ") WHERE id = :id RETURNING context"
 ).bindparams(bindparam("entry", type_=JSONB))
+
+
+#: On a run's context: a model call of it was refused because of restricted content
+#: (`modelrouter.router.LOCAL_MODEL_NEEDED`). A container makes its own words of the
+#: refusal, so the gateway notes it for whoever answers the chat.
+LOCAL_MODEL_NEEDED_KEY: Final = "local_model_needed"
 
 
 def _adopt(run: AgentRun, context: dict[str, Any]) -> dict[str, Any]:

@@ -51,6 +51,7 @@ from oc8.connections.usable import (
 )
 from oc8.copilot.agent_match import AgentMatch, matching_agents, member_may_run_agent
 from oc8.copilot.tools import uuid_or_none
+from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.modelrouter import ToolCall
 from oc8.runtime.fencing import one_line
 from oc8.runtime.repository import RunRepository
@@ -214,7 +215,7 @@ async def _fitting_agents(
     member: m.OrgMember,
     tool_key: str,
     request: str,
-    run_id: uuid.UUID,
+    run: m.AgentRun,
 ) -> list[AgentMatch]:
     """The agents to offer instead (Copilot: existing agent first). Never
     fails the offer: anything going wrong here costs the matches only, in a
@@ -228,8 +229,9 @@ async def _fitting_agents(
                 request=request,
                 copilot=copilot,
                 token_role=await person_token_role(
-                    db, tenant_id=copilot.tenant_id, run_id=run_id, person=member
+                    db, tenant_id=copilot.tenant_id, run_id=run.id, person=member
                 ),
+                restricted=await holds_restricted(db, run),
             )
     except Exception:
         logger.warning("no agent match for a direct-access offer", exc_info=True)
@@ -355,7 +357,7 @@ async def execute_direct_access_tool(
             member=member,
             tool_key=key,
             request=_request_text(purpose, request),
-            run_id=run.id,
+            run=run,
         )
         if request and member is not None
         else []

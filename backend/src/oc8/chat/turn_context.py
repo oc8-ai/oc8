@@ -3,9 +3,9 @@
 A chat run's context carries the new turn only (`turn_text`, `turn_role`) and
 where in the tree it follows (`transcript_until`), never a copy of the
 transcript: the conversation is read from the database when the run starts.
-The in-process engine replays it as messages; every other runtime still gets
-one flattened text, rebuilt here byte for byte as it was built before
-(`flattened_task_text`).
+The in-process engine replays it as messages; every other runtime gets one
+flattened text (`flattened_task_text_for_model`). Restricted content reaches a
+local model only, either way.
 """
 
 from __future__ import annotations
@@ -41,22 +41,17 @@ def _speaker(role: str, content: str = "") -> str:
     return "You (assistant)"
 
 
-def transcript_lines(
-    history: list[m.ChatMessage], *, told: Told, model_locality: str | None = None
-) -> list[str]:
+def transcript_lines(history: list[m.ChatMessage], *, told: Told, model_locality: str) -> list[str]:
     """The last `_TRANSCRIPT_TURNS` messages of `history`, plain-labelled, one
-    line each. With `model_locality` (the in-process engine's fallback, which
-    knows its model), a restricted answer a non-local model may not see is
-    withheld as the native replay withholds it; without it, every message as
-    stored -- what the external runtimes have always been given. `told`: for
-    whom (`chat.told`)."""
-    from oc8.chat.replay import RESTRICTED_PLACEHOLDER, withheld
+    line each. A restricted message a non-local model may not see is withheld
+    as the native replay withholds it. `told`: for whom (`chat.told`)."""
+    from oc8.chat.replay import withheld, withheld_text
 
     lines = []
     for msg in history[-_TRANSCRIPT_TURNS:]:
         content = told.answer(msg)
-        if model_locality is not None and withheld(msg, model_locality=model_locality):
-            content = RESTRICTED_PLACEHOLDER
+        if withheld(msg, model_locality=model_locality, told=told):
+            content = withheld_text(msg)
         if msg.id in told.hidden:
             content = HIDDEN_PLACEHOLDER
         if msg.id in told.by_others:
@@ -94,41 +89,24 @@ async def _transcript_path(db: AsyncSession, context: dict[str, Any]) -> list[m.
     return await tree.path_to(db, session=session, message_id=uuid.UUID(str(until)))
 
 
-async def flattened_task_text(db: AsyncSession, run: m.AgentRun) -> str:
-    """The run's task as one text: for a chat turn the transcript up to
-    `transcript_until`, plain-labelled, ending in the turn -- what `run_agent`
-    and the external runtimes know nothing of "chat" beyond. Any other run's
-    `task` unchanged."""
-    context = run.context or {}
-    task = str(context.get("task", ""))
-    if "transcript_until" not in context:
-        return task
-    path = await _transcript_path(db, context)
-    told = await told_in_run(db, run, path)
-    return "\n".join([*transcript_lines(path, told=told), task])
-
-
 async def flattened_task_text_for_model(
     db: AsyncSession, run: m.AgentRun, *, model_locality: str
 ) -> tuple[str, bool]:
-    """`flattened_task_text` for the in-process engine when its native replay
-    failed: a restricted answer is withheld from a non-local model, exactly
-    as the replay withholds it. Also says whether a restricted answer went in
-    whole (a local model), which makes the run restricted."""
+    """The run's task as one text: for a chat turn the transcript up to
+    `transcript_until`, plain-labelled, ending in the turn; any other run's
+    `task` unchanged. For the runtimes outside the process, and for the engine
+    in it when its native replay failed. A restricted message is withheld from
+    a non-local model, exactly as the replay withholds it. Also says whether
+    one went in whole (a local model), which makes the run restricted."""
     context = run.context or {}
     task = str(context.get("task", ""))
     if "transcript_until" not in context:
         return task, False
-    from oc8.chat.replay import withheld
+    from oc8.chat.replay import tells_restricted
 
     path = await _transcript_path(db, context)
     told = await told_in_run(db, run, path)
     shown = path[-_TRANSCRIPT_TURNS:]
-    restricted = any(
-        msg.restricted
-        and msg.id not in told.hidden
-        and not withheld(msg, model_locality=model_locality)
-        for msg in shown
-    )
+    restricted = tells_restricted(shown, model_locality=model_locality, told=told)
     lines = transcript_lines(path, told=told, model_locality=model_locality)
     return "\n".join([*lines, task]), restricted

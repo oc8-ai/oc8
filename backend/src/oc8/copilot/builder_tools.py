@@ -72,6 +72,7 @@ from oc8.copilot.template_match import candidate_dict, matching_templates
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
+from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.modelrouter import ToolCall
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -895,6 +896,7 @@ async def _find_templates(
         copilot=copilot,
         # The need's English key terms (optional): only a string counts.
         keywords=keywords.strip()[:500] if isinstance(keywords, str) else "",
+        restricted=await holds_restricted(db, run),
     )
     if not matches:
         if context.get("template_suggestion"):
