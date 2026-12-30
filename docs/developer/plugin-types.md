@@ -137,7 +137,7 @@ offers the approve button only when its capa does all of this
   `button_options(notice.options)` from `oc8.channels.shown` returns may be a button: it leaves
   out an answer that reads like your button to reject, or like another answer. Put
   `button_title(number, option)` on it, whole or not at all, with the number the option has in
-  your text, and the line `EACH_APPROVES` above the options there: a label is text from outside
+  your text, and the line `EACH_APPROVES` above the options there if `may_approve`: a label is text from outside
   and must not be what tells approving from rejecting. Where a key is
   too long for a button, hand back `option_index` instead of `option_key`, never without the mark.
 - **Obey `may_approve`.** When it is `False`, show the button to reject and `notice.open_url`,

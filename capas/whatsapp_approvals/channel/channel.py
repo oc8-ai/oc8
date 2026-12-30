@@ -128,7 +128,7 @@ def render(notice: ApprovalNotice) -> str:
     for field in notice.fields:
         # The bar at every line of a value: no line of it looks like another field.
         lines += ["", f"{_plain(field.label)}:", *_behind_a_bar(field.value)]
-    if notice.options:
+    if notice.options and notice.may_approve:
         lines += ["", EACH_APPROVES]
     for number, option in enumerate(notice.options, 1):
         # In full, as a button holds twenty characters.

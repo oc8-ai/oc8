@@ -133,9 +133,12 @@ def _behind_a_bar(text: str) -> list[dict[str, Any]]:
     return [_line(f"│ {line}") for line in text.split("\n")]
 
 
-def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[str, Any]]:
-    """`closed`: it is decided, and nobody is asked to do anything any more."""
+def render_body(notice: ApprovalNotice, *, decided: str | None = None) -> list[dict[str, Any]]:
+    """`decided`: how, once it is; nobody is asked to do anything any more."""
+    closed = decided is not None
     blocks = _lines(notice.title, weight="Bolder", size="Medium")
+    if decided is not None:
+        blocks.append(_line(f"Decided: {decided}", isSubtle=True))
     if notice.content_withheld:
         blocks.append(
             _line(
@@ -151,7 +154,7 @@ def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[st
         # The bar at every line of a value: no line of it looks like another field.
         blocks += _lines(f"{field.label}:", weight="Bolder")
         blocks += _behind_a_bar(field.value)
-    if notice.options and not closed:
+    if notice.options and notice.may_approve and not closed:
         blocks.append(_line(EACH_APPROVES))
     for number, option in enumerate(notice.options, 1):
         # In full, as a phone may shorten a button.
@@ -272,7 +275,7 @@ def render_outcome_card(notice: ApprovalNotice, *, outcome: str) -> dict[str, An
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
-        "body": [*render_body(notice, closed=True), _line(f"Decided: {said}", isSubtle=True)],
+        "body": render_body(notice, decided=said),
     }
 
 

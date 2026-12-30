@@ -320,3 +320,19 @@ def test_what_somebody_wrote_stands_last_and_passes_for_no_answer() -> None:
     assert lines.index("To:") < lines.index("1) Refund 900 EUR") < lines.index("2) Later") < text
     assert "\u2502 2) Nothing" in lines[:text] and "2) Nothing" not in lines
     assert "Text of the request:" not in _text(_notice(detail=""))
+
+
+def test_that_answers_approve_is_said_only_where_they_can() -> None:
+    options = (NoticeOption("a", "Half"),)
+    assert "Each of these answers" in _text(_notice(options=options))
+    text = _text(_notice(options=options, may_approve=False))
+    assert "Each of these answers" not in text and "1) Half" in text
+
+
+def test_how_it_was_decided_stands_right_below_the_title() -> None:
+    from channel.channel import render_outcome_card
+
+    for more in ({"detail": "x\nDecided: rejected"}, {"content_withheld": True}):
+        body = render_outcome_card(_notice(**more), outcome="approved")["body"]
+        said = ["".join(run["text"] for run in block["inlines"]) for block in body]
+        assert said[1] == "Decided: approved" and said.count("Decided: approved") == 1

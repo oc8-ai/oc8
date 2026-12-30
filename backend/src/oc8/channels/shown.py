@@ -342,7 +342,7 @@ def _twin(label: str) -> str:
 _APPROVES = "\u2705"
 _LIKE_OURS = re.compile(
     r"\W*(?:[\u2705\u2713\u2714\u2611\U0001f5f8\u2715\u2716\u274c]"
-    r"|\d+\s*(?:\ufe0f?\u20e3|[^\w\s\u20a0-\u20bf$%+\u00b0(](?!\d)))"
+    r"|\d+\s*(?:\ufe0f?\u20e3|\u00b7))"
 )
 #: The line of a message above its answers, and the one above what somebody wrote. The latter
 #: stands last on every channel: nothing below it is said by oc8.

@@ -281,6 +281,9 @@ def test_no_letter_passes_for_another(label: str) -> None:
         "\U0001f1e9\U0001f1ea Deutsch, 2x, 5 \u20ac",  # a whole flag
         "5 \u20ac now",  # a number that is none of ours
         "3.5 percent",
+        "3-day pause",
+        "1. Mai",
+        "2) Later",
         "5 (five) items",
         "\u00c6ndre, G\u00f8r det",  # Danish
         "Stra\u00dfe, \u0153uvre",
@@ -320,12 +323,9 @@ def test_our_words_are_known_in_every_language_that_ships() -> None:
         "  \u2714\ufe0f Later",
         "\u2716\ufe0f Later",
         "2 \u00b7 Later",
-        "2) Later",
-        "(2) Later",
-        "2. Later",
-        "2: Later",
         "2\ufe0f\u20e3 Later",
-        "\u200b2 - Later",
+        "\u200b2\u00b7Later",
+        "\u274c Later",
     ],
 )
 def test_no_label_imitates_what_a_button_begins_with(label: str) -> None:

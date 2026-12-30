@@ -123,11 +123,14 @@ def _plain(text: str) -> str:
     return _escape(_LIVE.sub(lambda found: found.group(0) + "\u200d", text))
 
 
-def render(notice: ApprovalNotice, *, closed: bool = False) -> str:
+def render(notice: ApprovalNotice, *, decided: str | None = None) -> str:
     """The message body. Readable on a phone, in the reader's own language --
     which means the text core supplied, untranslated and unsummarised.
-    `closed`: it is decided, and nobody is asked to do anything any more."""
+    `decided`: how, once it is; nobody is asked to do anything any more."""
+    closed = decided is not None
     lines = [f"<b>{_plain(notice.title)}</b>"]
+    if decided is not None:
+        lines.append(f"<i>Decided: {_escape(decided)}</i>")
     if notice.content_withheld:
         lines += [
             "",
@@ -141,9 +144,11 @@ def render(notice: ApprovalNotice, *, closed: bool = False) -> str:
         lines.append(f"<b>{_plain(notice.amount_text)}</b>")
     # What is true stands before what somebody says about it, which is the end of the message.
     for field in notice.fields:
-        # Telegram makes nothing of what stands in `<code>`.
-        lines += ["", f"<b>{_plain(field.label)}:</b>", f"<code>{_escape(field.value)}</code>"]
-    if notice.options and not closed:
+        # Telegram makes nothing of what stands in `<code>`. The bar at every line of a
+        # value: no line of it looks like one of ours.
+        value = "\n".join(f"│ {line}" for line in _escape(field.value).split("\n"))
+        lines += ["", f"<b>{_plain(field.label)}:</b>", f"<code>{value}</code>"]
+    if notice.options and notice.may_approve and not closed:
         lines += ["", EACH_APPROVES]
     for number, option in enumerate(notice.options, 1):
         # In full, as a phone may shorten a button.
@@ -664,13 +669,12 @@ class TelegramChannel:
         if handle is None or not self.is_direct(external_id):
             return
         said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
-        text = render(_fitting(notice), closed=True)
         await self._post(
             "editMessageText",
             {
                 "chat_id": external_id,
                 "message_id": handle,
-                "text": f"{text}\n\n<i>Decided: {_escape(said)}</i>",
+                "text": render(_fitting(notice), decided=said),
                 "parse_mode": "HTML",
                 "link_preview_options": {"is_disabled": True},
             },
