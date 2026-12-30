@@ -11,8 +11,11 @@ from sqlalchemy import event
 
 from oc8 import models as m
 from oc8.approvals.content import kept_from
+from oc8.approvals.repo import RULE_LIMIT_KEY, RULE_LIMIT_TEXT
 from oc8.authz.scope import AgentActor, scope_for_member
-from oc8.channels.dispatch import BLOCKED_WAITS, _may_not_read
+from oc8.channels.content import for_channel
+from oc8.channels.dispatch import BLOCKED_WAITS, _may_not_read, notice_for
+from oc8.channels.notice import ChannelCapabilities
 from oc8.data_rights.touched import FLOW_AREAS_KEY
 from oc8.notifications.events import on_approval_created
 from tests.conftest import AppSessionFactory
@@ -145,6 +148,24 @@ async def test_a_messenger_says_that_it_is_blocked(app_session: AppSessionFactor
     async with one.app_session(one.tenant) as db:
         row = await db.get_one(m.ApprovalRequest, card)
         assert (await _may_not_read(db, row, [admin, lead]))[lead.id] == BLOCKED_WAITS
+
+
+async def test_nor_that_a_rule_stopped_answering_it(app_session: AppSessionFactory) -> None:
+    one = await closed_words(app_session)
+    card = await _card(one, owned=True, **{RULE_LIMIT_KEY: True})
+    async with one.client() as http:
+        [open_] = [c for c in (await http.get("/approvals")).json() if c["id"] == str(card)]
+        assert open_["ruleLimitReached"] is True
+        await one.block()
+        [shown] = [c for c in (await http.get("/approvals")).json() if c["id"] == str(card)]
+        assert (shown["hiddenBecause"], shown["ruleLimitReached"]) == ("blocked", False)
+    async with one.app_session(one.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        notice = notice_for(row, classification="internal")
+        assert RULE_LIMIT_TEXT in notice.detail
+        said = for_channel(notice, ChannelCapabilities(), unread=BLOCKED_WAITS)
+        assert said.title == BLOCKED_WAITS
+        assert RULE_LIMIT_TEXT not in repr(said)
 
 
 async def test_the_block_is_asked_about_once_for_all_cards(app_session: AppSessionFactory) -> None:
