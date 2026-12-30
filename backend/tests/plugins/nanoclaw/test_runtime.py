@@ -1233,7 +1233,7 @@ async def test_a_rejected_action_is_named_as_rejected(
     assert any("REJECTED" in t for t in texts)
 
 
-async def test_a_resume_leg_is_not_told_an_approval_that_was_used(
+async def test_a_resume_leg_is_not_told_to_carry_out_an_approval_that_was_used(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from runtime.runtime import NanoclawRuntime
@@ -1260,7 +1260,7 @@ async def test_a_resume_leg_is_not_told_an_approval_that_was_used(
         }
         await db.flush()
         await NanoclawRuntime().execute(
-            db, agent=agent, task_text="Lege Angebote an", tenant_id=tenant, run_id=run_id
+            db, agent=agent, task_text=_told(run), tenant_id=tenant, run_id=run_id
         )
 
     session = session_dir(str(tmp_path), agent.id, run_id)
@@ -1268,7 +1268,10 @@ async def test_a_resume_leg_is_not_told_an_approval_that_was_used(
         told = "".join(
             json.loads(r[0])["text"] for r in conn.execute("SELECT content FROM messages_in")
         )
-    assert '{"name": "open"}' in told and '{"name": "used"}' not in told
+    [order] = [line for line in told.splitlines() if line.startswith("APPROVED")]
+    assert '{"name": "open"}' in order and '{"name": "used"}' not in order
+    [ran] = [line for line in told.splitlines() if '{"name": "used"}' in line]
+    assert "do NOT repeat this action" in ran
 
 
 async def test_a_resume_leg_does_not_re_park_on_the_previous_legs_stale_marker(
