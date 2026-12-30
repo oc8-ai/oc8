@@ -161,7 +161,8 @@ def _is_carried_over(said: _Wording, now: _Wording) -> bool:
     """Whether nearly all of what Oscar `said` is in the text of another department. A name
     alone does not tell: two departments of a company have those in common."""
     return bool(said.words) and (
-        len(said.words & now.words) >= _CARRIED_OVER * len(said.words)
+        now.too_long
+        or len(said.words & now.words) >= _CARRIED_OVER * len(said.words)
         or len(said.runs & now.runs) >= _CARRIED_OVER * len(said.runs)
     )
 

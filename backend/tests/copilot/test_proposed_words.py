@@ -389,10 +389,11 @@ async def test_another_departments_goal_only_brings_what_was_taken_over(
     await words.db.flush()
     words.department = other
     assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
-    for goal in (GOAL + ".", "Our first duty is to answer quickly. " + GOAL):
+    for goal in (GOAL + ".", "Our first duty is to answer quickly. " + GOAL, "x" * 60_000):
         other.goal = goal
         await words.db.flush()
-        assert entries_of((await words.read("goal")).context) == {"odoo:sales"}
+        run = await words.read("goal", says=goal[-20:])
+        assert entries_of(run.context) == {"odoo:sales"}
     for goal in ("Win the Heron tender", "Heron"):
         other.goal = goal
         await words.db.flush()
