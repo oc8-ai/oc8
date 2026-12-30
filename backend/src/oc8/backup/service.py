@@ -33,7 +33,7 @@ from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
 from oc8.backup.at_rest import AtRest
 from oc8.backup.directory import ADDED_TO, as_kept, was_fetched
 from oc8.backup.errors import BackupError
-from oc8.backup.given_up import LINKS, given_up, remove_logins
+from oc8.backup.given_up import given_up, remove_logins
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
@@ -194,14 +194,12 @@ async def restore_from_archive(
                     directory_left_out += 1
                     continue
                 row = kept
-            elif name == "org_member" and str(row["id"]) in ended.marks:
-                row["all_departments"] = False
             elif ended.leaves_out(name, row):
                 continue
+            row.update(ended.of_today(name, row))
             at_rest.end(name, row)
             payload.append(row)
-        if name == LINKS:
-            payload.extend(ended.kept_links)
+        payload.extend(ended.kept.get(name, ()))
         # A number the database gives out (`run_input.seq`) cannot be set: the
         # rows get new ones, in the order of their old ones.
         for column in (c.name for c in table.columns if c.identity is not None):

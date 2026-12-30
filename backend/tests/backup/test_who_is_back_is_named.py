@@ -63,16 +63,16 @@ async def test_the_result_names_who_is_back(app_session: AppSessionFactory) -> N
             if one.display_name != "Dora":
                 one.deleted_at = dt.datetime.now(dt.UTC)
         await db.flush()
-        # Invited again since: she was there before the restore.
+        # Invited again since: another member, as far as anybody can tell.
         db.add(_member(tenant, "carla@example.com", "Carla"))
-    assert await _restore(app_session, tenant, archive) == ["Anna", "ben@example.com"]
+    assert await _restore(app_session, tenant, archive) == ["Anna", "ben@example.com", "Carla"]
     async with app_session(tenant) as db:
         here = await db.scalars(select(m.OrgMember.subject).where(m.OrgMember.deleted_at.is_(None)))
         assert {one.split("@")[0] for one in here} == {"anna", "ben", "carla", "dora"}
         event = (
             await db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "restore"))
         ).one()
-        assert len(event.resource["members_back"]) == 2
+        assert len(event.resource["members_back"]) == 3
 
 
 async def test_nobody_when_nobody_was_removed(app_session: AppSessionFactory) -> None:
