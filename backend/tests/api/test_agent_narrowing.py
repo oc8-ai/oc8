@@ -347,6 +347,15 @@ async def test_hiring_with_a_new_tighter_threshold_nothing_can_enforce_is_refuse
     assert "value_spec_not_supported" in text
 
 
+async def _odoo_connection(app_session: AppSessionFactory) -> str:
+    tenant = uuid.UUID(str(ACME_TENANT_ID))
+    async with app_session(tenant) as db:
+        conn = m.McpConnection(tenant_id=tenant, name="Odoo", server_url="", transport="stdio")
+        db.add(conn)
+        await db.flush()
+        return str(conn.id)
+
+
 async def _pin_login(
     app_session: AppSessionFactory, *, frame_login: str | None, own_login: str
 ) -> list[str]:
@@ -399,14 +408,14 @@ async def test_pinning_another_login_than_the_department_is_an_override(
     """Security review of N6: a login is the agent's own choice. Not marked
     overridden, a department change would rewrite the key and swap the
     account the agent acts through."""
-    login = str(uuid.uuid4())
+    login = await _odoo_connection(app_session)
     assert await _pin_login(app_session, frame_login=None, own_login=login) == ["Odoo"]
-    other = str(uuid.uuid4())
+    other = await _odoo_connection(app_session)
     assert await _pin_login(app_session, frame_login=other, own_login=login) == ["Odoo"]
 
 
 async def test_the_department_default_login_is_no_override(
     app_session: AppSessionFactory,
 ) -> None:
-    login = str(uuid.uuid4())
+    login = await _odoo_connection(app_session)
     assert await _pin_login(app_session, frame_login=login, own_login=login) == []

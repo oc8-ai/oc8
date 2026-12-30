@@ -41,6 +41,8 @@ from oc8.agents.versioning import (
 from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz import pdp
+from oc8.authz.authority import resolve_authority
+from oc8.authz.permissions import INTEGRATION, MANAGE, perm
 from oc8.automation.catalogue import list_installed_automation_events
 from oc8.boards.lifecycle import (
     archive_department_boards,
@@ -1166,7 +1168,15 @@ async def apply_operation(
         had_no_draft = await _has_no_draft(db, agent)
         try:
             await enforce_narrowing_logins(
-                db, tenant_id=tenant_id, agent=agent, narrowing=narrowing, frame=frame
+                db,
+                tenant_id=tenant_id,
+                agent=agent,
+                narrowing=narrowing,
+                frame=frame,
+                # No principal, nobody known who may.
+                may_manage=principal is not None
+                and perm(INTEGRATION, MANAGE)
+                in (await resolve_authority(db, principal)).tenant_wide,
             )
         except HTTPException as exc:
             raise InvalidOperation("system_login_needed") from exc

@@ -44,6 +44,7 @@ from oc8.departments.personal import (
     ensure_personal_capacity,
 )
 from oc8.departments.repo import live_department
+from oc8.guardrails.assignment import without_logins
 from oc8.guardrails.model import GuardrailSet
 from oc8.guardrails.save import copy_rules, start_template_rules
 from oc8.models import (
@@ -547,6 +548,12 @@ async def _create_trigger_if_present(
         raise PluginError(f"invalid trigger in template: {exc}") from exc
 
 
+def _without_logins(grants: dict[str, Any]) -> dict[str, Any]:
+    """A template's narrowing or frame without the logins its tools name."""
+    tools = grants.get("tools")
+    return {**grants, "tools": without_logins(tools)} if isinstance(tools, Mapping) else grants
+
+
 async def _checked_template_narrowing(
     db: AsyncSession,
     *,
@@ -558,9 +565,10 @@ async def _checked_template_narrowing(
     """A template agent's narrowing, through the one check every writer of
     an agent's narrowing goes through (`check_agent_narrowing`): refused
     when it goes beyond the department or sets a threshold that would never
-    hold."""
+    hold. A login it names is left out: it cannot be one of this tenant's."""
     from oc8.connections.value_spec import check_agent_narrowing
 
+    narrowing = _without_logins(narrowing)
     try:
         checked = await check_agent_narrowing(
             db, tenant_id=tenant_id, frame=frame, narrowing=narrowing, stored=None
@@ -1251,14 +1259,15 @@ async def instantiate_department(
         if rt is not None and rt not in nameset:
             raise PluginError(f"reports_to references an unknown agent: {rt!r}")
 
+    template_frame = _without_logins(dict(spec.get("frame", {})))
     dept = Department(
         tenant_id=tenant_id,
         name=name or mf.get("name", "Department"),
         # Typed: a template's `write`/`send` means "may change" (`modify`).
-        frame=typed_frame(dict(spec.get("frame", {})), grant_legacy=True),
+        frame=typed_frame(template_frame, grant_legacy=True),
         # Captured once, here, and never refreshed by a later template
         # upgrade -- see the column's own docstring (models/core.py) for why.
-        frame_capa_defaults=typed_frame(dict(spec.get("frame", {})), grant_legacy=True),
+        frame_capa_defaults=typed_frame(template_frame, grant_legacy=True),
     )
     db.add(dept)
     await db.flush()

@@ -31,6 +31,15 @@ class OwnedWorld:
     credential_id: uuid.UUID | None = None
 
 
+async def connection_row(app_session: AppSessionFactory, tenant: uuid.UUID, name: str) -> str:
+    """The id of a new shared connection of the system `name`."""
+    async with app_session(tenant) as db:
+        row = m.McpConnection(tenant_id=tenant, name=name, server_url="", transport="stdio")
+        db.add(row)
+        await db.flush()
+        return str(row.id)
+
+
 async def owned_world(
     app_session: AppSessionFactory,
     *,

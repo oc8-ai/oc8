@@ -161,6 +161,10 @@ ALLOWED: dict[str, str] = {
         "the one-time fold of a tenant's tool setups (worker start, CLI): rewrites "
         "every agent's and department's pins; no human caller, nothing shown"
     ),
+    "connections/pins.py": (
+        "the list of agents and departments set to another department's connection, for the "
+        "operator (worker log, CLI); no API reads it, and the check on saving loads neither"
+    ),
     "api/v1/contracts.py": "department-name resolution for the contract screen",
     "api/v1/handoffs.py": "department-name resolution for both sides of a handoff",
     "api/v1/members.py": "checks a department exists before a seat is written into it",
