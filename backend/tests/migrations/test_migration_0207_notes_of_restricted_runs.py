@@ -68,6 +68,9 @@ def test_notes_of_restricted_runs_get_the_mark_and_no_others(pg_url: str) -> Non
             def of_task(task: object) -> str:
                 return f'{{"task_id": "{task}", "kept": 1}}'
 
+            def replaces(name: str) -> str:
+                return f'{{"previous_record_id": "{notes[name]}"}}'
+
             def stored() -> dict[str, Any]:
                 rows = conn.execute(
                     "SELECT id, metadata, embedding IS NOT NULL FROM memory_record "
@@ -86,6 +89,31 @@ def test_notes_of_restricted_runs_get_the_mark_and_no_others(pg_url: str) -> Non
             note("odd metadata", "[1]", run=secret)
             for n in range(120):  # More than a batch.
                 note(f"many {n}", of_task(secret_task))
+            # What replaced one of them may have its words, however often it was replaced.
+            note("by an ordinary run", replaces("by run"), run=plain)
+            note("reworded lesson", replaces("lesson"), run=plain, origin="learned")
+            note("by the person", replaces("by task"), origin="manual")
+            note("replaced twice", replaces("by the person"), origin="manual")
+            note("in a circle", run=secret)
+            note("back to it", replaces("in a circle"))
+            conn.execute(
+                "UPDATE memory_record SET metadata = %s::jsonb WHERE id = %s",
+                (replaces("back to it"), notes["in a circle"]),
+            )
+            conn.execute(
+                _NOTE,
+                (
+                    known := uuid.uuid4(),
+                    tenant,
+                    stores["agent"],
+                    _VECTOR,
+                    agent,
+                    '{"local_only": true}',
+                    "agent",
+                    None,
+                ),
+            )
+            note("replaced one marked before", f'{{"previous_record_id": "{known}"}}')
             expected = set(notes)
             note("marked before", '{"local_only": true}', run=secret)
             # Its own run says what it holds, whatever another of the task does.
@@ -96,6 +124,9 @@ def test_notes_of_restricted_runs_get_the_mark_and_no_others(pg_url: str) -> Non
             note("odd task", of_task("no id"))
             note("by hand", origin="manual")
             note("another organisation", of_task(secret_task), of=stranger)
+            note("another organisation's successor", replaces("by run"), of=stranger)
+            note("replaced a harmless one", replaces("harmless task"))
+            note("odd predecessor", '{"previous_record_id": "no id"}')
             before = stored()
 
             for _ in range(2):  # Again after going back, as the marks stay.

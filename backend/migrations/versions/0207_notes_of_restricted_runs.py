@@ -9,7 +9,11 @@ get the same mark, in whichever store they are, the lessons among them too:
   task may have had several runs, so this may mark one too many: that is not recalled where it
   could have been, while one too few would be told to a cloud model.
 
-A note whose run or task has no run left stays as it is, nobody can tell. Nothing else changes:
+- one that replaced a marked note (`previous_record_id`), and what replaced that: it may have
+  its words, and is the one in use.
+
+What nobody can tell stays as it is: a note whose run or task has no run left, and one that
+took the place of several at once, which does not say of which. Nothing else changes:
 a vector that was made stays.
 
 A few notes at a time, each batch in a transaction of its own, as in 0201. Notes that somebody
@@ -26,6 +30,7 @@ Revises: 0206
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -54,6 +59,13 @@ _NOTES = sa.text(f"""
         THEN CAST(n.metadata->>'task_id' AS uuid) END
     WHERE n.source_run_id IS NULL AND {_UNMARKED} AND {_RESTRICTED}
 """)
+#: Marked before or by this migration. Only unmarked ones are found, so a circle ends too.
+_SUCCESSORS = sa.text(f"""
+    SELECT n.id FROM memory_record n
+    JOIN memory_record p ON p.tenant_id = n.tenant_id
+        AND p.id::text = lower(n.metadata->>'previous_record_id')
+    WHERE {_UNMARKED} AND p.metadata->>'local_only' = 'true'
+""")
 #: Metadata of another shape is kept beside the mark, as in 0201.
 _MARK = sa.text(f"""
     UPDATE memory_record SET metadata = CASE jsonb_typeof(metadata)
@@ -68,7 +80,13 @@ _LEFT = sa.text(f"SELECT n.id FROM memory_record n WHERE n.id = ANY(:ids) AND {_
 
 def _mark_notes() -> None:
     bind = op.get_bind()
-    ids = list(bind.execute(_NOTES).scalars())
+    _mark(list(bind.execute(_NOTES).scalars()))
+    while successors := list(bind.execute(_SUCCESSORS).scalars()):
+        _mark(successors)
+
+
+def _mark(ids: list[uuid.UUID]) -> None:
+    bind = op.get_bind()
     until = time.monotonic() + _PATIENCE
     while ids:
         for start in range(0, len(ids), _BATCH):
