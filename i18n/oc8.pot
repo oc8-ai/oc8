@@ -11819,6 +11819,9 @@ msgstr ""
 msgid "This chat no longer exists. Start a new one."
 msgstr ""
 
+msgid "This comes from a system your administrators have blocked, so nothing was done. It is possible again when the block ends."
+msgstr ""
+
 msgid "This comes from your own login. There may be more than is shown."
 msgstr ""
 
@@ -12684,6 +12687,9 @@ msgid "Until it is settled, {system} needs approval for everything"
 msgstr ""
 
 msgid "Until people were read from Microsoft, everybody with access to oc8 is listed by name."
+msgstr ""
+
+msgid "Until then you can only reject it, and say why."
 msgstr ""
 
 msgid "Until you open it again, people also no longer see Oscar's earlier answers and notes from it. Answers that drew on several systems and a second connection of the same capa are hidden too."
