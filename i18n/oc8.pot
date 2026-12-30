@@ -347,6 +347,9 @@ msgstr ""
 msgid "1 person"
 msgstr ""
 
+msgid "1 proposal waits for you."
+msgstr ""
+
 msgid "1 record"
 msgstr ""
 
@@ -396,6 +399,9 @@ msgid "A Basic username cannot contain a colon."
 msgstr ""
 
 msgid "A batch run has ended. Open the bell for the result."
+msgstr ""
+
+msgid "A blocked system is open to nobody's own login, and not to Oscar."
 msgstr ""
 
 msgid "A capa installed under an earlier name could not be disabled. Disable it on the Capas page."
@@ -555,6 +561,9 @@ msgid "A newer shipped version is available. Your changes stay until you reset t
 msgstr ""
 
 msgid "A newer version was published after the test."
+msgstr ""
+
+msgid "A note can't hold a password, a key or other credentials."
 msgstr ""
 
 msgid "A person signs in to connect it, under Connections."
@@ -1166,6 +1175,9 @@ msgstr ""
 msgid "Always allow web search"
 msgstr ""
 
+msgid "Always present"
+msgstr ""
+
 msgid "Always with approval"
 msgstr ""
 
@@ -1182,6 +1194,9 @@ msgid "An admin has to install this template."
 msgstr ""
 
 msgid "An administrator can release data to your department. If you have your own login to a system, add it under Connections."
+msgstr ""
+
+msgid "An administrator decides that in the messenger's setup."
 msgstr ""
 
 msgid "an agent"
@@ -1532,6 +1547,9 @@ msgstr ""
 msgid "as the starting point"
 msgstr ""
 
+msgid "As yet your organisation's"
+msgstr ""
+
 msgid "Ask an admin"
 msgstr ""
 
@@ -1662,6 +1680,9 @@ msgid "at most {n} per hour"
 msgstr ""
 
 msgid "At most {n} per hour"
+msgstr ""
+
+msgid "At most 20 notes and 2,000 characters can always be present. Shorten or merge some, or have this one looked up."
 msgstr ""
 
 msgid "At most this many calls of the listed functions together, per UTC day or hour. A call counts once it reached the tool, even if it reported an error. The next call is refused until the count resets."
@@ -1847,6 +1868,12 @@ msgstr ""
 msgid "before"
 msgstr ""
 
+msgid "Before version 0.92.0, linking a messenger gave this right. It no longer does, but these people still have it."
+msgstr ""
+
+msgid "Before version 0.92.0, linking a messenger gave this right. It no longer does, but whoever got it still has it."
+msgstr ""
+
 msgid "being checked …"
 msgstr ""
 
@@ -1889,9 +1916,6 @@ msgstr ""
 msgid "Between 1 and 1000. Lowering it keeps existing agents but blocks new ones above the limit."
 msgstr ""
 
-msgid "Binding revoked"
-msgstr ""
-
 msgid "Blank fields inherit this agent's assigned model's own setting."
 msgstr ""
 
@@ -1911,6 +1935,12 @@ msgid "Block publishing"
 msgstr ""
 
 msgid "blocked"
+msgstr ""
+
+msgid "Blocked by your administrators: Oscar does not use it."
+msgstr ""
+
+msgid "Blocked systems"
 msgstr ""
 
 msgid "Blocked without a decision on"
@@ -2079,6 +2109,9 @@ msgid "Change email or password"
 msgstr ""
 
 msgid "Change index type"
+msgstr ""
+
+msgid "Change it in the setup of a messenger"
 msgstr ""
 
 msgid "Change key"
@@ -3185,6 +3218,9 @@ msgstr ""
 msgid "Couldn't remove skill"
 msgstr ""
 
+msgid "Couldn't remove the link"
+msgstr ""
+
 msgid "Couldn't remove the share"
 msgstr ""
 
@@ -3507,6 +3543,9 @@ msgid "day"
 msgstr ""
 
 msgid "Day"
+msgstr ""
+
+msgid "Decide in every department since linking a messenger"
 msgstr ""
 
 msgid "Decide it"
@@ -4712,6 +4751,9 @@ msgstr ""
 msgid "From Microsoft"
 msgstr ""
 
+msgid "From now on Oscar may read through this access for you, and he changes nothing without your yes."
+msgstr ""
+
 msgid "From scratch"
 msgstr ""
 
@@ -4952,6 +4994,12 @@ msgstr ""
 msgid "Hidden person, name not kept"
 msgstr ""
 
+msgid "Hidden: this comes from a system your administrators have blocked for personal logins at the moment. It comes back when the block ends."
+msgstr ""
+
+msgid "Hidden: this note is from a system your administrators have blocked for personal logins. It comes back when the block ends."
+msgstr ""
+
 msgid "hide"
 msgstr ""
 
@@ -5121,6 +5169,9 @@ msgid "Import from source"
 msgstr ""
 
 msgid "Importing…"
+msgstr ""
+
+msgid "In a follow-up he only reads in your systems."
 msgstr ""
 
 msgid "In a personal department the owner confirms changes on their card: in the profile, under personal assistants."
@@ -5633,10 +5684,16 @@ msgstr ""
 msgid "link instead of file"
 msgstr ""
 
-msgid "Link your own Telegram or WhatsApp so approvals reach you there. This is separate from a capa's admin setup (bot token) — this step binds YOUR chat."
+msgid "Link or remove a messenger"
 msgstr ""
 
-msgid "Linked in this tenant"
+msgid "Link removed"
+msgstr ""
+
+msgid "Link your own messenger account to write to Oscar there and to get your approvals."
+msgstr ""
+
+msgid "Linked in the whole organisation"
 msgstr ""
 
 msgid "Linked to this entry: {what}"
@@ -5819,6 +5876,9 @@ msgstr ""
 msgid "Looked in your appointments, mails and chats"
 msgstr ""
 
+msgid "Looked in your earlier conversations"
+msgstr ""
+
 msgid "Looked through its notes"
 msgstr ""
 
@@ -5835,6 +5895,9 @@ msgid "Looking for the record's fields …"
 msgstr ""
 
 msgid "Looking in your appointments, mails and chats"
+msgstr ""
+
+msgid "Looking in your earlier conversations"
 msgstr ""
 
 msgid "Looking through its notes"
@@ -5880,6 +5943,9 @@ msgid "Mails"
 msgstr ""
 
 msgid "Mails, chats and past appointments"
+msgstr ""
+
+msgid "Main conversation"
 msgstr ""
 
 msgid "Make available"
@@ -6006,6 +6072,9 @@ msgid "Messages to this run"
 msgstr ""
 
 msgid "Messenger"
+msgstr ""
+
+msgid "Messenger for notices and approvals"
 msgstr ""
 
 msgid "metered by the platform"
@@ -6803,6 +6872,9 @@ msgstr ""
 msgid "No speech was recognized."
 msgstr ""
 
+msgid "No system is connected yet."
+msgstr ""
+
 msgid "No system matches."
 msgstr ""
 
@@ -6866,6 +6938,9 @@ msgstr ""
 msgid "Nobody"
 msgstr ""
 
+msgid "Nobody can use their own logins to it any more, and Oscar does not use it at all. Agents go on with the organisation's login."
+msgstr ""
+
 msgid "Nobody decided it before the run ended."
 msgstr ""
 
@@ -6914,6 +6989,9 @@ msgstr ""
 msgid "None of the selected parts can be created."
 msgstr ""
 
+msgid "None of them has it."
+msgstr ""
+
 msgid "None of this flow's agents has a login for this capa. Give one of them a login for its tools first."
 msgstr ""
 
@@ -6954,6 +7032,9 @@ msgid "Not created"
 msgstr ""
 
 msgid "Not delivered: this run now acts for someone else"
+msgstr ""
+
+msgid "Not done: this follow-up holds restricted content and needs a local model. Choose one for the chat, or have it planned anew without that content."
 msgstr ""
 
 msgid "Not enabled"
@@ -7053,6 +7134,9 @@ msgid "Notes"
 msgstr ""
 
 msgid "Notes Oscar keeps about you, and what it learned from your feedback. Only you can see them."
+msgstr ""
+
+msgid "Nothing arrives on a messenger at the moment: none of your links can be used."
 msgstr ""
 
 msgid "Nothing can be released for this system."
@@ -7358,6 +7442,9 @@ msgstr ""
 msgid "only a for-each stage's instruction can read the current item ({{item}})."
 msgstr ""
 
+msgid "Only a hint is sent there that something waits; the content stays in oc8."
+msgstr ""
+
 msgid "Only an administrator can connect a new organisation login. Ask one to connect it and enable it for this department."
 msgstr ""
 
@@ -7448,6 +7535,9 @@ msgstr ""
 msgid "Only those that were open until then. What closes one counts too."
 msgstr ""
 
+msgid "Only used with a local model, because it may hold restricted content."
+msgstr ""
+
 msgid "Only visible to you"
 msgstr ""
 
@@ -7535,6 +7625,9 @@ msgstr ""
 msgid "Open the agent"
 msgstr ""
 
+msgid "Open the conversation"
+msgstr ""
+
 msgid "Open the full page"
 msgstr ""
 
@@ -7542,6 +7635,9 @@ msgid "Open the record"
 msgstr ""
 
 msgid "Open the tool settings"
+msgstr ""
+
+msgid "Open your notes"
 msgstr ""
 
 msgid "Opening a file"
@@ -7625,7 +7721,13 @@ msgstr ""
 msgid "Oscar draft or your unsaved changes?"
 msgstr ""
 
+msgid "Oscar has it in full in every conversation. Of the others he sees the title and looks them up."
+msgstr ""
+
 msgid "Oscar hasn't noted anything about you yet."
+msgstr ""
+
+msgid "Oscar is changing this note right now. Try again in a moment."
 msgstr ""
 
 msgid "Oscar is still answering. Try again when it's done."
@@ -7637,10 +7739,22 @@ msgstr ""
 msgid "Oscar on behalf of"
 msgstr ""
 
+msgid "Oscar on messengers"
+msgstr ""
+
+msgid "Oscar reads and prepares on his own. He sends and changes something only with your yes."
+msgstr ""
+
+msgid "Oscar reads this only when it is needed, because it comes from protected knowledge."
+msgstr ""
+
 msgid "Oscar returned no answer. Try again or rephrase."
 msgstr ""
 
 msgid "Oscar settings updated"
+msgstr ""
+
+msgid "Oscar's settings"
 msgstr ""
 
 msgid "other"
@@ -8642,6 +8756,9 @@ msgstr ""
 msgid "Repeat your password"
 msgstr ""
 
+msgid "Replace"
+msgstr ""
+
 msgid "Replaced by a newer proposal"
 msgstr ""
 
@@ -8649,6 +8766,9 @@ msgid "Replaced by a newer proposal meanwhile."
 msgstr ""
 
 msgid "Replaces: {text}"
+msgstr ""
+
+msgid "Report by"
 msgstr ""
 
 msgid "Report exported"
@@ -9248,6 +9368,9 @@ msgstr ""
 msgid "Security"
 msgstr ""
 
+msgid "See 1 note"
+msgstr ""
+
 msgid "See who is hidden"
 msgstr ""
 
@@ -9324,6 +9447,12 @@ msgid "Send while it answers"
 msgstr ""
 
 msgid "Sending…"
+msgstr ""
+
+msgid "Sends only a hint that something waits"
+msgstr ""
+
+msgid "Sends text, up to the level set in its setup"
 msgstr ""
 
 msgid "Sensitivity"
@@ -10220,6 +10349,9 @@ msgstr ""
 msgid "Take this correction back?"
 msgstr ""
 
+msgid "Taken from the browser you opened oc8 in last. Oscar goes by it for times and days."
+msgstr ""
+
 msgid "Takes effect now"
 msgstr ""
 
@@ -10397,6 +10529,9 @@ msgstr ""
 msgid "That chat doesn't exist or isn't yours."
 msgstr ""
 
+msgid "That day is too far away."
+msgstr ""
+
 msgid "That department no longer exists."
 msgstr ""
 
@@ -10404,6 +10539,9 @@ msgid "That did not work. Please try again."
 msgstr ""
 
 msgid "That earlier version of the dashboard does not exist."
+msgstr ""
+
+msgid "That is too long for something Oscar learned. Shorten it."
 msgstr ""
 
 msgid "That it is open can no longer be a condition. Untick it to go on."
@@ -10446,6 +10584,9 @@ msgid "That would make a loop: the stage already runs before this one. Use a rep
 msgstr ""
 
 msgid "The access could not be saved. Please try again."
+msgstr ""
+
+msgid "The access for this change was revoked, so it can't be made. Reject it; Oscar can ask again."
 msgstr ""
 
 msgid "The account could not be determined."
@@ -10790,6 +10931,9 @@ msgstr ""
 msgid "The finished run's result arrives as {{event.…}}."
 msgstr ""
 
+msgid "The first line"
+msgstr ""
+
 msgid "The first test of this login failed. You can still choose it; check its values under Connections."
 msgstr ""
 
@@ -10832,6 +10976,9 @@ msgstr ""
 msgid "the ladder"
 msgstr ""
 
+msgid "The last day is in the past."
+msgstr ""
+
 msgid "The last reading found nobody, {people} are known. So nothing was changed."
 msgstr ""
 
@@ -10865,6 +11012,9 @@ msgstr ""
 msgid "The login works, but no area is chosen yet that agents can use. Choose at least one area."
 msgstr ""
 
+msgid "The messengers could not be loaded."
+msgstr ""
+
 msgid "The mode could not be changed."
 msgstr ""
 
@@ -10895,10 +11045,16 @@ msgstr ""
 msgid "The note is kept at {record}. Whoever may see that can read it."
 msgstr ""
 
+msgid "The note was changed in the meantime. Reload the page."
+msgstr ""
+
 msgid "The object was not pinned. Try pinning it from the + menu."
 msgstr ""
 
 msgid "The office floor is for administrators. What is waiting on you — decisions and questions from your department's agents — is on your own page."
+msgstr ""
+
+msgid "The one I used last"
 msgstr ""
 
 msgid "The org_admin role is not set up for this tenant."
@@ -11138,6 +11294,9 @@ msgstr ""
 msgid "The system's answer was not complete."
 msgstr ""
 
+msgid "The systems could not be loaded."
+msgstr ""
+
 msgid "The task board could not be loaded"
 msgstr ""
 
@@ -11186,6 +11345,9 @@ msgstr ""
 msgid "The username or API key is not correct."
 msgstr ""
 
+msgid "The users could not be loaded."
+msgstr ""
+
 msgid "The usual choice"
 msgstr ""
 
@@ -11217,6 +11379,12 @@ msgid "Then try again."
 msgstr ""
 
 msgid "Then two repeats would run the same stage again; repeats must not share stages."
+msgstr ""
+
+msgid "There is a newer version of this note, from a system your administrators have blocked for personal logins. You can bring this one back when the block ends."
+msgstr ""
+
+msgid "There is a similar note. Nothing is saved yet."
 msgstr ""
 
 msgid "There is no agent left that a watch may start. Choose “tell me” instead."
@@ -11304,6 +11472,9 @@ msgid "They belong to departments or agents that you may not see."
 msgstr ""
 
 msgid "They take effect once you publish this version."
+msgstr ""
+
+msgid "They then see and decide only what their role and their departments give them, on the web and on a messenger. The link itself stays."
 msgstr ""
 
 msgid "They will disappear from the users list and will not be able to sign in. Unused invite and reset links are spent so they cannot come back through an old mail."
@@ -11543,6 +11714,9 @@ msgstr ""
 msgid "This could not be loaded."
 msgstr ""
 
+msgid "This could not be loaded. Reload the page to try again."
+msgstr ""
+
 msgid "This could not be read again and may be out of date."
 msgstr ""
 
@@ -11730,6 +11904,9 @@ msgid "This name is not in the list yet. Choose “Add” to include it."
 msgstr ""
 
 msgid "This note cannot be saved. It may hold no password, key or access code, because others read it."
+msgstr ""
+
+msgid "This note is from a system your administrators have blocked for personal logins. Until the block ends you can only delete it."
 msgstr ""
 
 msgid "This one call changes 1 record."
@@ -11967,6 +12144,9 @@ msgid "Time limit (minutes)"
 msgstr ""
 
 msgid "Time scheduled"
+msgstr ""
+
+msgid "Time zone"
 msgstr ""
 
 msgid "Times in"
@@ -12347,6 +12527,9 @@ msgstr ""
 msgid "Until people were read from Microsoft, everybody with access to oc8 is listed by name."
 msgstr ""
 
+msgid "Until you open it again, people also no longer see Oscar's earlier answers and notes from it. Answers that drew on several systems and a second connection of the same capa are hidden too."
+msgstr ""
+
 msgid "up to"
 msgstr ""
 
@@ -12558,6 +12741,9 @@ msgid "Using the organisation account"
 msgstr ""
 
 msgid "Using your own login"
+msgstr ""
+
+msgid "Valid until"
 msgstr ""
 
 msgid "value"
@@ -12878,7 +13064,16 @@ msgstr ""
 msgid "What oc8 stored of it is deleted. Nothing changes in the account itself, and it stays connected."
 msgstr ""
 
+msgid "What Oscar may do"
+msgstr ""
+
 msgid "What Oscar noted in its memory stays until you delete it: in Oscar, under Notes."
+msgstr ""
+
+msgid "What Oscar remembers"
+msgstr ""
+
+msgid "What Oscar told from the company overview, or from a person's own mails, appointments and chats, stays in their chat."
 msgstr ""
 
 msgid "What powers this agent?"
@@ -12972,6 +13167,9 @@ msgid "Where this person stands, and at which level."
 msgstr ""
 
 msgid "Whether an agent can be started could not be loaded."
+msgstr ""
+
+msgid "Whether text or only a hint arrives there could not be loaded."
 msgstr ""
 
 msgid "Which account should it use?"
@@ -13163,6 +13361,9 @@ msgstr ""
 msgid "would need a connected account"
 msgstr ""
 
+msgid "Write a note"
+msgstr ""
+
 msgid "write the instruction."
 msgstr ""
 
@@ -13328,13 +13529,22 @@ msgstr ""
 msgid "You get a secret URL; anyone who has it can start the flow. It is shown once."
 msgstr ""
 
+msgid "You have connected no login of your own yet. With one, Oscar can read there for you."
+msgstr ""
+
 msgid "You have no access to this dashboard"
 msgstr ""
 
 msgid "You have no access to this Oscar draft."
 msgstr ""
 
+msgid "You have no messenger linked. What Oscar has for you waits in oc8."
+msgstr ""
+
 msgid "You have no personal assistants yet."
+msgstr ""
+
+msgid "You have not linked an account yet."
 msgstr ""
 
 msgid "You have not shared anything."
@@ -13409,7 +13619,13 @@ msgstr ""
 msgid "Your account is still being read. More will appear here."
 msgstr ""
 
+msgid "Your accounts"
+msgstr ""
+
 msgid "Your accounts and the organisation's accesses that agents work with."
+msgstr ""
+
+msgid "Your administrators have blocked this system, so this change can't be made. Reject it."
 msgstr ""
 
 msgid "Your answer"
@@ -13440,6 +13656,9 @@ msgid "Your company"
 msgstr ""
 
 msgid "Your company as a living floor — each department a room."
+msgstr ""
+
+msgid "Your conversation with Oscar could not be loaded. Until then nothing is sent; you can also start a new chat."
 msgstr ""
 
 msgid "Your dashboard could not be loaded."
@@ -13484,10 +13703,16 @@ msgstr ""
 msgid "Your name"
 msgstr ""
 
+msgid "Your notices and approvals arrive here."
+msgstr ""
+
 msgid "Your notifications and the latest agent activity"
 msgstr ""
 
 msgid "Your office is open!"
+msgstr ""
+
+msgid "Your one lasting conversation with Oscar, here and on your messenger. A pause stops what he is doing and his follow-ups; you can still write to him."
 msgstr ""
 
 msgid "Your organisation asks for a second factor. Choose how you want to confirm it is you."
@@ -13512,6 +13737,9 @@ msgid "Your own accounts that are no longer read"
 msgstr ""
 
 msgid "Your own answer replaces the ticked options."
+msgstr ""
+
+msgid "Your own assistant: what he reaches, where he reports and what he remembers."
 msgstr ""
 
 msgid "Your own login may be used for this while you are away."
@@ -13556,10 +13784,16 @@ msgstr ""
 msgid "Your role does not include role:view, so which roles this company has invented and who holds them is not shown to you. What you yourself may do is at the top of this page and needs no permission at all."
 msgstr ""
 
+msgid "Your role does not include talking to Oscar. Ask your administrator for access."
+msgstr ""
+
 msgid "Your seats"
 msgstr ""
 
 msgid "Your sentence"
+msgstr ""
+
+msgid "Your systems"
 msgstr ""
 
 msgid "Your work is next door"
