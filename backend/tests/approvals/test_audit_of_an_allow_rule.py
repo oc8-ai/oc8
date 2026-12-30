@@ -1,5 +1,6 @@
 """What the audit log tells an administrator of a colleague's always-allow rule: that there is
-one, for which tool, and that it answered. Not the web host they had asked Oscar, or an agent of their own, to read."""
+one, for which tool, and that it answered. Not the web host they had
+asked Oscar, or an agent of their own, to read."""
 
 from __future__ import annotations
 

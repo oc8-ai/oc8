@@ -13,7 +13,8 @@ from alembic.config import Config
 _INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 _AS_BEFORE = (
     "INSERT INTO member_notification "
-    "(id, tenant_id, member_id, kind, subject_id, title, body, link) VALUES (%s, %s, %s, 'agent.message', gen_random_uuid(), '{}', '{}', '/')"
+    "(id, tenant_id, member_id, kind, subject_id, title, body, link) "
+    "VALUES (%s, %s, %s, 'agent.message', gen_random_uuid(), '{}', '{}', '/')"
 )
 
 
