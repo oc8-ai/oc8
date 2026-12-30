@@ -37,7 +37,7 @@ from oc8.agent.preamble import roster_block, run_context, system_prompt
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
 from oc8.realtime.emit import record_activity
-from oc8.runtime.approval_resume import not_carried_out, resume_instruction
+from oc8.runtime.approval_resume import live_decisions, not_carried_out, resume_instruction
 from oc8.sandbox import get_sandbox_driver
 from oc8.sandbox.driver import SandboxDriver
 from oc8.sandbox.mounts import validate_mounts
@@ -586,11 +586,16 @@ class NanoclawRuntime:
         # that call rather than re-derive it -- different arguments would be a
         # different signature, and the pre-decision would refuse them.
         decided = run_row.context if run_row is not None else {}
+        to_carry_out: list[dict[str, Any]] = []
+        if decided.get("resolved_tool_approvals"):
+            to_carry_out = not_carried_out(
+                await live_decisions(db, context=decided, tenant_id=tenant_id, task_id=task.id)
+            )
         wake_text = (
             context
             + "\n\n"
             + (
-                resume_instruction(not_carried_out(decided))
+                resume_instruction(to_carry_out)
                 if decided.get("resolved_tool_approvals")
                 else task_text
             )
