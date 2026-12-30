@@ -23,6 +23,7 @@ from docker.models.containers import Container
 from docker.types import DriverConfig, Mount
 
 from oc8.config import get_settings
+from oc8.sandbox.docker_client import SandboxDockerClient
 from oc8.sandbox.linger import (
     MARKER_DIR,
     READ_EXIT_COMMAND,
@@ -314,7 +315,7 @@ def _force_remove(container: Container) -> None:
 
 class DockerSandboxDriver:
     def __init__(self, client: docker.DockerClient | None = None) -> None:  # type: ignore[name-defined]
-        self._client = client or docker.from_env()  # type: ignore[attr-defined]
+        self._client = client or SandboxDockerClient.from_env()
         # Whether this daemon can size a volume. None until the first sized
         # scratch dir asks; then remembered so later provisions do not pay a
         # refused create each.
