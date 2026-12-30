@@ -37,6 +37,8 @@ from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
+from oc8.connections.blocked import after_restore, before_restore
+from oc8.connections.names import LONGEST_NAME, plain_name
 from oc8.directory.hiding import one_at_a_time, settle
 from oc8.directory.source import fetched_people, forget, note_change_over
 from oc8.secrets.service import store_secret
@@ -130,6 +132,7 @@ async def restore_from_archive(
     # is already out of `exported_tables()` (see EXCLUDED_TABLES), because a
     # table the app may not DELETE cannot be replaced, only merged into.
     await one_at_a_time(db, tenant_id)
+    systems_before = await before_restore(db, tenant_id)
     fetched_before = await fetched_people(db, tenant_id)
     for name in reversed(order):
         if name == ADDED_TO:
@@ -160,6 +163,9 @@ async def restore_from_archive(
                 # Only the upgrade gives agents a review, never an archive: a
                 # date from it would lift the data rights here.
                 row["data_rights_review_until"] = None
+            elif name == "mcp_connection":
+                # As every other way that sets one; it may be from before that was checked.
+                row["name"] = plain_name(row["name"])[:LONGEST_NAME].strip() or "Connection"
             elif name == "directory_person":
                 if was_fetched(row):
                     continue
@@ -195,6 +201,9 @@ async def restore_from_archive(
         raise BackupError(f"no organization found for tenant {tenant_id}")
     organization.name = parsed.manifest["source"]["name"]
     organization.region = parsed.manifest["source"]["region"]
+
+    await db.flush()
+    await after_restore(db, tenant_id, systems_before)
 
     # They went with the connections, and are made from the restored runs again.
     await forget_backfill(db, tenant_id)

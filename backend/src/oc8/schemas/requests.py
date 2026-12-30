@@ -27,6 +27,7 @@ from pydantic import (
 
 from oc8.capas.manifest import SCOPE_OPTION_KEY_PATTERN
 from oc8.chat.context.manifest import MAX_MESSAGE_REFS, MAX_PINNED_REFS
+from oc8.connections.names import SystemName
 from oc8.directory.texts import has_address, one_line
 from oc8.guardrails.model import ENTITY_PATTERN
 from oc8.modelrouter.types import ReasoningLevel
@@ -611,7 +612,7 @@ class CreateMcpLoginRequest(CamelModel):
 
 
 class CreateMcpConnectionRequest(CamelModel):
-    name: str
+    name: SystemName
     transport: str = "stdio"  # stdio | sse | http
     server_url: str = ""
     command: str = ""
@@ -635,7 +636,7 @@ class UpdateMcpConnectionRequest(CamelModel):
     later complete it in a guided setup without creating a duplicate.
     """
 
-    name: str | None = None
+    name: SystemName | None = None
     command: str | None = None
     args: list[str] | None = None
     department_id: uuid.UUID | None = None

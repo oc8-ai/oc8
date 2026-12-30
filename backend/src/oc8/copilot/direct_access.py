@@ -34,7 +34,7 @@ from oc8.connections.access import (
     resolve_direct_access,
     under,
 )
-from oc8.connections.blocked import blocked_keys
+from oc8.connections.blocked import blocked_by, blocked_keys
 from oc8.connections.direct_access import (
     DirectAccessRun,
     active_grant,
@@ -330,6 +330,12 @@ async def execute_direct_access_tool(
     )
     if conn is None:
         return ControlOutcome(output=f"ERROR: {key} is not connected")
+    # Another one of the name is open, or the key had been refused.
+    if names := await blocked_by(db, conn):
+        return ControlOutcome(
+            output=f"ERROR: an administrator does not allow {key} here{under(names - {key})}; "
+            "do not offer it"
+        )
     if not await copilot_may_read(
         db,
         direct=direct,
@@ -678,6 +684,16 @@ async def resolve_direct_access_approval(
                 raise EffectRefused("direct_access_blocked")
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")
+            taken = await direct_connection(
+                db,
+                tenant_id=approval.tenant_id,
+                tool_key=key,
+                departments=await member_departments_for(db, member_id=member_id, tool_key=key),
+                right="read",
+                store=False,
+            )
+            if taken is not None and await blocked_by(db, taken):
+                raise EffectRefused("direct_access_blocked")
             if await active_grant(db, session_id=session.id, tool_key=key) is None:
                 # One that ended by itself still holds the unique index; so does one
                 # without an end that does not count (`grant_counts`).

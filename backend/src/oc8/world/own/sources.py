@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.connections.blocked import blocked_systems, integration_blocked_by
+from oc8.connections.blocked import load_blocks
 from oc8.db.base import uuid7
 from oc8.db.lists import one_of
 from oc8.db.session import bind_member
@@ -55,6 +55,7 @@ async def _registered(db: AsyncSession, tenant_id: uuid.UUID) -> list[tuple[str,
         .order_by(m.Capa.name)
     )
     found: list[tuple[str, RegisteredFeed]] = []
+    blocks = await load_blocks(db, tenant_id)
     for name in names.all():
         plugin = find_plugin(name)
         if plugin is None or plugin.manifest is None or not load_plugin(plugin):
@@ -63,7 +64,7 @@ async def _registered(db: AsyncSession, tenant_id: uuid.UUID) -> list[tuple[str,
         if not feeds:
             continue
         integration = _integration(plugin.manifest)
-        if integration is None or await integration_blocked_by(db, tenant_id, integration):
+        if integration is None or blocks.of_integration(integration):
             continue
         signs_in = (integration.provider, integration.credential_type)
         found += [
@@ -80,7 +81,8 @@ async def not_blocked(db: AsyncSession, tenant_id: uuid.UUID) -> ColumnElement[b
     the feeds of the open ones stay. Whether a capa is switched on makes no difference."""
     from oc8.capas.discovery import find_plugin
 
-    if not await blocked_systems(db, tenant_id):
+    blocks = await load_blocks(db, tenant_id)
+    if not blocks.names:
         return true()
     installed = await db.execute(
         select(m.Capa.name, m.CapaVersion.manifest).outerjoin(
@@ -91,9 +93,7 @@ async def not_blocked(db: AsyncSession, tenant_id: uuid.UUID) -> ColumnElement[b
     for name, stored in installed.all():
         plugin = find_plugin(name)
         integration = _integration(plugin.manifest if plugin and plugin.manifest else stored)
-        if integration is None:
-            continue
-        if await integration_blocked_by(db, tenant_id, integration):
+        if integration is not None and blocks.of_integration(integration):
             providers.add(integration.provider)
             types.add(integration.credential_type)
     source, oauth, credential = m.WorldOwnSource, m.OAuthConnection, m.Credential

@@ -3,8 +3,10 @@ hidden when its connection is deleted or its capa is gone, and comes back with t
 
 from __future__ import annotations
 
+import copy
 import random
 import shutil
+import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Collection, Iterator
 from dataclasses import dataclass
@@ -15,11 +17,18 @@ import pytest
 import pytest_asyncio
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
+from sqlalchemy.engine import Engine
 
 from oc8 import models as m
+from oc8.approvals import EffectRefused, decide_approval
 from oc8.auth import get_identity_provider
+from oc8.auth.principal import Principal
+from oc8.authz.scope import HumanActor, scope_for_principal
+from oc8.backup.archive import export_archive
+from oc8.backup.service import restore_from_archive
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
+from oc8.capas.manifest import ManifestError, check_manifest_limits, parse_manifest
 from oc8.capas.materialise import tool_pack_row
 from oc8.capas.service import install_plugin
 from oc8.config import get_settings
@@ -33,16 +42,20 @@ from oc8.connections.blocked import (
     is_blocked,
 )
 from oc8.connections.consolidate import RETIRED_KEY, consolidate_tenant
+from oc8.connections.direct_access import direct_connections, load_direct_access
 from oc8.connections.integrations import enabled_tool_pack_connection, installed_integrations
 from oc8.connections.usable import own_login_keys
+from oc8.copilot.direct_access import execute_direct_access_tool
 from oc8.data_rights.touched import system_key
 from oc8.main import create_app
+from oc8.modelrouter import ToolCall
 from oc8.tenants.settings import change_settings
 from tests.agent.test_engine_direct_access import _copilot
 from tests.conftest import AppSessionFactory
-from tests.connections.own_login import KEY, block, own_office, ship
+from tests.connections.own_login import KEY, block, own_office, seat, ship
 from tests.connections.test_blocked_reading import _answered, _shown
 from tests.connections.test_own_login_rule import _turn_of
+from tests.copilot.direct_access_helpers import READ_WRITE, approved_offer, grant
 
 pytestmark = pytest.mark.asyncio
 
@@ -437,17 +450,14 @@ async def test_a_capa_that_calls_its_system_by_another_name(acme: Office, pack: 
 # ------------------------------------------------- closed for sight is closed for use
 
 
-@pytest.mark.parametrize("first", ["deleted", "made", "moved"])
+@pytest.mark.parametrize("first", ["deleted", "made"])
 async def test_the_same_server_under_a_free_name(acme: Office, first: str) -> None:
-    """Added once more before or after the blocked one goes, or led there by an edit."""
+    """Added once more before or after the blocked one goes."""
     old = await acme.by_hand()
     await acme.block(NAME)
     if first == "deleted":
         await acme.delete(old)
-    again = await acme.made("Free", env={"A": "1"} if first == "moved" else {})
-    if first == "moved":
-        assert not await acme.barred(again)
-        await acme.call("PATCH", f"/mcp/connections/{again}", {"env": {}})
+    again = await acme.made("Free")
     assert await acme.barred(again)
     if first == "made":
         await acme.delete(old)
@@ -458,6 +468,57 @@ async def test_the_same_server_under_a_free_name(acme: Office, first: str) -> No
     assert await acme.barred(again)
     await acme.block(NAME, False)
     assert not await acme.barred(again)
+
+
+@pytest.mark.parametrize("there", [True, False])
+async def test_an_address_is_one_server_whatever_else_is_set(acme: Office, there: bool) -> None:
+    """Nor does its spelling make it another; another host, port or path does."""
+    old = await acme.by_hand(url="https://a.test/v1/mcp")
+    await acme.block(NAME)
+    if not there:
+        await acme.delete(old)
+    same = [
+        await acme.made("Header", "https://a.test/v1/mcp", {"X-Token": "1"}),
+        await acme.made("Spelt", "HTTPS://A.test:443/v1/x/../%6Dcp/"),
+        await acme.made("Asked", "https://a.test/v1/mcp?key=1"),
+    ]
+    other = [
+        await acme.made("Path", "https://a.test/v2/mcp"),
+        await acme.made("Case", "https://a.test/v1/MCP"),
+        await acme.made("Host", "https://b.test/v1/mcp"),
+        await acme.made("Port", "https://a.test:8443/v1/mcp"),
+    ]
+    assert [await acme.barred(one) for one in same] == [True] * 3
+    assert [await acme.barred(one) for one in other] == [False] * 4
+    await acme.block(NAME, False)
+    assert [await acme.barred(one) for one in same] == [False] * 3
+
+
+async def test_a_rename_takes_the_address_along(acme: Office) -> None:
+    old = await acme.by_hand()
+    await acme.block(NAME)
+    await acme.call("PATCH", f"/mcp/connections/{old}", {"name": "Third"})
+    assert await acme.names() == {"Third"}
+    await acme.delete(old)
+    assert await acme.barred(await acme.made("Free", env={"A": "1"}))
+
+
+async def test_a_command_is_another_server_with_other_settings(acme: Office) -> None:
+    """The same program may lead to two systems, by what it is told."""
+
+    async def started(name: str, url: str) -> uuid.UUID:
+        body = {"name": name, "transport": "stdio", "command": "serve", "args": ["mcp"]}
+        body |= {"serverUrl": "", "scopes": [], "env": {"URL": url}}
+        return uuid.UUID((await acme.call("POST", "/mcp/connections", body))["id"])
+
+    old = await started(NAME, "https://one.test")
+    await acme.block(NAME)
+    await acme.delete(old)
+    other = await started("Other", "https://two.test")
+    assert not await acme.barred(other)
+    assert await acme.barred(await started("Free", "https://one.test"))
+    await acme.call("PATCH", f"/mcp/connections/{other}", {"env": {"URL": "https://one.test"}})
+    assert await acme.barred(other)
 
 
 async def test_what_is_only_like_a_blocked_one_stays_open(acme: Office) -> None:
@@ -560,11 +621,259 @@ async def test_an_installed_update_keeps_the_name_it_declares(acme: Office, pack
     assert await acme.closed(f"{KEY}/primary") == {f"{KEY}/primary"}
 
 
+# --------------------------------------------- the ways past it that a review found
+
+
+@pytest.mark.parametrize("name", [f"{NAME} ", " Other", "\tOther\n", "Cafe\u0301"])
+async def test_a_name_with_a_blank_ends_no_block(acme: Office, name: str) -> None:
+    """Nor one that is only written in another way."""
+    conn = await acme.made(NAME)
+    await acme.block(NAME)
+    await acme.call("PATCH", f"/mcp/connections/{conn}", {"name": name})
+    assert await acme.barred(conn)
+    plain = unicodedata.normalize("NFC", name.strip())
+    assert await acme.names() == {plain}
+    # One stored so before the names were checked, and typed so on the page.
+    async with acme.sessions(acme.tenant) as db:
+        (await db.get_one(m.McpConnection, conn)).name = f" {name}"
+    assert await acme.barred(conn)
+    assert (await acme.listed())[plain] == (True, [])
+    await acme.block(f" {name}", False)
+    assert not await acme.barred(conn) and await acme.names() == frozenset()
+
+
+@pytest.mark.parametrize("name", ["", "  ", "x" * 201])
+async def test_a_connection_has_a_name_of_a_sound_length(acme: Office, name: str) -> None:
+    conn = await acme.made(NAME)
+    for method, path in (("PATCH", f"/mcp/connections/{conn}"), ("POST", "/mcp/connections")):
+        with pytest.raises(AssertionError, match="name"):
+            await acme.call(method, path, {"name": name})
+    found = find_plugin(KEY)
+    assert found is not None and found.manifest is not None
+    for where in ("connections", "setup"):
+        manifest = copy.deepcopy(found.manifest)
+        if where == "connections":
+            manifest["tool_pack"]["connections"][0]["name"] = name
+        else:
+            manifest["setup"] = {
+                "title": "Set up",
+                "mcp": {"connection_key": "primary", "name": name},
+            }
+        with pytest.raises(ManifestError, match="200 characters"):
+            check_manifest_limits(parse_manifest(manifest))
+
+
+async def test_a_long_name_that_is_stored_comes_off_the_list(acme: Office) -> None:
+    conn, name = await acme.by_hand("x" * 300), "x" * 300
+    await acme.block(name)
+    assert await acme.barred(conn)
+    await acme.block(name, False)
+    assert not await acme.barred(conn)
+
+
+async def _restored(acme: Office, archive: bytes) -> None:
+    async with acme.sessions(acme.tenant) as db:
+        await restore_from_archive(
+            db,
+            tenant_id=acme.tenant,
+            archive_bytes=archive,
+            passphrase=None,
+            actor_type="human",
+            actor_id=uuid.uuid4(),
+        )
+
+
+async def _backup(acme: Office) -> bytes:
+    async with acme.sessions(acme.tenant) as db:
+        return (await export_archive(db, tenant_id=acme.tenant, passphrase=None))[1]
+
+
+@pytest.mark.parametrize("whose", ["capa", "hand", "added since"])
+async def test_a_restore_ends_no_block(acme: Office, whose: str) -> None:
+    """The backup is from before the block, and calls the system by an earlier name. The list
+    is not in it: the one of today stays."""
+    if whose == "added since":
+        archive = await _backup(acme)
+    conn = await (acme.of_the_capa("Old") if whose == "capa" else acme.by_hand("Old"))
+    if whose != "added since":
+        archive = await _backup(acme)
+    await acme.call("PATCH", f"/mcp/connections/{conn}", {"name": "Office"})
+    await acme.block("Office")
+    systems = {await acme.key_of(conn)}
+    if whose != "capa":
+        await acme.call("PATCH", f"/mcp/connections/{conn}", {"env": {"A": "1"}})
+        systems.add(await acme.key_of(conn))
+    await _restored(acme, archive)
+    assert await acme.names() == {"Office"}
+    assert await acme.closed(*systems) == systems
+    if whose == "capa":
+        assert await acme.own_keys() == []
+    if whose == "added since":
+        conn = await acme.made("Free", env={"B": "1"})
+    assert await acme.barred(conn)
+    await acme.block("Office", False)
+    assert await acme.closed(*systems) == frozenset() and not await acme.barred(conn)
+
+
+async def test_a_restore_blocks_nothing_that_stood_open(acme: Office) -> None:
+    old, twin = await acme.by_hand(), await acme.by_hand("Twin")
+    other = await acme.by_hand("Other", "https://b.test/mcp")
+    archive = await _backup(acme)
+    await acme.block(NAME)
+    await _restored(acme, archive)
+    assert [await acme.barred(one) for one in (old, twin, other)] == [True, False, False]
+
+
+async def _of_one_name(acme: Office) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A blocked and an open server, both called "Shared", and a department that may read them."""
+    first = await acme.made(NAME)
+    await acme.block(NAME)
+    await acme.delete(first)
+    shut = await acme.made("Shared")
+    open_ = await acme.by_hand("Shared", "https://z.test/mcp")
+    async with acme.sessions(acme.tenant) as db:
+        team = await seat(db, acme.office, None)
+        team.frame = {"tools": {"Shared": READ_WRITE}}
+        for conn in (shut, open_):
+            (await db.get_one(m.McpConnection, conn)).connected = True
+        return shut, open_, team.id
+
+
+@pytest.mark.parametrize("taken", ["blocked", "open"])
+async def test_of_two_of_one_name_only_the_open_one_is_used(acme: Office, taken: str) -> None:
+    shut, open_, _team = await _of_one_name(acme)
+    assert await acme.barred(shut) and not await acme.barred(open_)
+    assert (await acme.listed())["Shared"] == (False, [NAME])
+    async with acme.sessions(acme.tenant) as db:
+        # The one a call takes is the connected one.
+        (await db.get_one(m.McpConnection, open_ if taken == "blocked" else shut)).connected = False
+    async with acme.sessions(acme.tenant) as db:
+        agent, run = await _copilot(db, acme.office), await _turn_of(db, acme.office)
+        await grant(db, acme.office, tool_key="Shared")
+        conns = await direct_connections(db, run=run, agent=agent, right="read")
+        assert [one.id for one in conns if one.name == "Shared"] == (
+            [] if taken == "blocked" else [open_]
+        )
+
+
+@pytest.mark.parametrize("taken", ["blocked", "open"])
+async def test_nothing_is_offered_allowed_or_sent_on_the_blocked_one_of_a_name(
+    acme: Office, taken: str
+) -> None:
+    """The name alone is open, as its other system is: the connection taken says it."""
+    shut, open_, _team = await _of_one_name(acme)
+    used, unused = (shut, open_) if taken == "blocked" else (open_, shut)
+    async with acme.sessions(acme.tenant) as db:
+        (await db.get_one(m.McpConnection, unused)).connected = False
+
+    async with acme.sessions(acme.tenant) as db:
+        agent, run = await _copilot(db, acme.office), await _turn_of(db, acme.office)
+        said = await execute_direct_access_tool(
+            db,
+            tenant_id=acme.tenant,
+            agent=agent,
+            task=await db.get_one(m.Task, acme.office.task_id),
+            tc=ToolCall(
+                id="c",
+                name="offer_direct_access",
+                arguments={"connection": "Shared", "purpose": "look it up"},
+            ),
+            run_id=run.id,
+        )
+        assert said is not None
+        if taken == "blocked":
+            assert said.suspend is None and "administrator does not allow Shared" in said.output
+        else:
+            assert said.suspend == "waiting_for_approval", said.output
+        await db.rollback()
+
+    async def approved(kind: str) -> str:
+        async with acme.sessions(acme.tenant) as db:
+            run = await _turn_of(db, acme.office)
+            if kind == "tool_send":
+                await grant(db, acme.office, tool_key="Shared")
+            card = await approved_offer(db, acme.office, tool_key="Shared", status="pending")
+            card.action_type = kind
+            card.payload = {
+                **card.payload,
+                "run_id": str(run.id),
+                "connection_id": str(used),
+                "tool": "update_record",
+                "arguments": {"id": 7},
+            }
+            run.state = "waiting_for_approval"
+            await db.flush()
+            who = Principal(subject=acme.office.subject, tenant_id=acme.tenant, role="member")
+            member, scope = await scope_for_principal(db, who, upsert=True)
+            assert member is not None
+            try:
+                await decide_approval(
+                    db,
+                    card,
+                    decision="approve",
+                    tenant_id=acme.tenant,
+                    actor=HumanActor(principal=who, member=member, scope=scope),
+                )
+            except EffectRefused as refused:
+                return refused.code
+            finally:
+                await db.rollback()
+            return "allowed"
+
+    expected = "direct_access_blocked" if taken == "blocked" else "allowed"
+    assert [await approved(kind) for kind in ("direct_access", "tool_send")] == [expected] * 2
+
+
+async def test_the_end_of_a_block_takes_what_was_kept_for_it(acme: Office) -> None:
+    """And nothing else: another name that closes the same goes on."""
+    conn, other = await acme.by_hand(), await acme.by_hand("Second", "https://b.test/mcp")
+    systems = [await acme.key_of(conn), await acme.key_of(other)]
+    await acme.block(NAME)
+    await acme.block("Second")
+    await acme.delete(conn)
+    await acme.delete(other)
+
+    async def kept() -> set[str]:
+        async with acme.sessions(acme.tenant) as db:
+            settings = (await db.get_one(m.Organization, acme.tenant)).settings
+            return set(settings[GONE_SETTING])
+
+    assert {NAME, "Second"} <= await kept()
+    await acme.block(NAME, False)
+    assert NAME not in await kept() and "Second" in await kept()
+    assert await acme.closed(*systems) == {systems[1]}
+
+
+async def test_a_check_reads_the_list_once(acme: Office) -> None:
+    """However many systems there are; and again with the next one, as a block bites then."""
+    said: list[str] = []
+
+    def note(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        said.append(statement)
+
+    async def asked() -> int:
+        async with acme.sessions(acme.tenant) as db:
+            agent, run = await _copilot(db, acme.office), await _turn_of(db, acme.office)
+            said.clear()
+            event.listen(Engine, "before_cursor_execute", note)
+            try:
+                await load_direct_access(db, run=run, agent=agent)
+            finally:
+                event.remove(Engine, "before_cursor_execute", note)
+        return sum("organization.settings" in one for one in said)
+
+    assert await asked() == 1
+    await acme.block(KEY)
+    assert await asked() == 1
+
+
 @pytest.mark.parametrize("seed", range(8))
 async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, seed: int) -> None:
     """Whatever else is done to connections and capas, nothing that is closed opens."""
     chance = random.Random(seed)
     names = [NAME, "Second", "Third", KEY]
+    spelt = [*names, f"{NAME} ", " Second"]
+    archives: list[bytes] = []
     urls = [f"https://{one}.test/mcp" for one in "ab"]
     declared, whole = pack / "tool_pack.toml", (pack / "tool_pack.toml").read_text()
     hidden = pack.parent.parent / "aside"
@@ -597,7 +906,7 @@ async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, se
         do = chance.choice(
             ["rename", "rename", "move", "delete", "delete", "make", "make", "capa", "capa"]
             if step % 2
-            else ["block", "block", "consolidate", "disk", "update", "open", "rename", "delete"]
+            else ["block", "block", "consolidate", "disk", "update", "open", "backup", "restore"]
         )
         said = do
         if do in ("rename", "move", "delete") and live:
@@ -605,7 +914,7 @@ async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, se
             if do == "delete":
                 await acme.delete(conn)
             else:
-                body: dict[str, Any] = {"name": chance.choice(names)} if do == "rename" else {}
+                body: dict[str, Any] = {"name": chance.choice(spelt)} if do == "rename" else {}
                 if do == "move" or chance.random() < 0.3:
                     body["env"] = {"A": str(step)}
                 await acme.call("PATCH", f"/mcp/connections/{conn}", body)
@@ -631,6 +940,10 @@ async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, se
             name = chance.choice([KEY, "zz_new"])
             declared.write_text(whole.replace(f'name = "{KEY}"', f'name = "{name}"'))
             await started()
+        elif do == "backup":
+            archives.append(await _backup(acme))
+        elif do == "restore" and archives:
+            await _restored(acme, chance.choice(archives))
         elif do in ("block", "open"):
             listed = await acme.call("GET", "/settings/copilot/systems")
             known = [one["toolKey"] for one in listed if one["blocked"] == (do == "open")]

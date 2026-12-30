@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from oc8.authz.pdp import UsageLimit
+from oc8.connections.names import LONGEST_NAME, PlainName
 from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
 from oc8.data_rights.areas import Area
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
@@ -804,7 +805,7 @@ class ToolPackConnection(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     key: str = "default"
-    name: str
+    name: PlainName
     server_url: str
     transport: str = "stdio"
     # Either a flat list, or the classification dict {"read":[...], "write":[...],
@@ -1482,7 +1483,7 @@ class SetupMcpSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     connection_key: str = "default"
-    name: str
+    name: PlainName
     # Empty for a remote-MCP or manual-HTTP connection -- `configure_plugin`
     # (api/v1/capas.py) still writes this verbatim into the connection's
     # `config["command"]`, but nothing reads that key for a non-stdio
@@ -2206,7 +2207,13 @@ def server_address_problem(manifest: Manifest) -> str | None:
 
 def check_manifest_limits(manifest: Manifest) -> None:
     """Install- and discovery-time check of the usage limits in a manifest's
-    untyped template frames and narrowings. Raises `ManifestError`."""
+    untyped template frames and narrowings, and of how its connections are
+    called. Raises `ManifestError`."""
+    named = [conn.name for conn in manifest.tool_pack.connections] if manifest.tool_pack else []
+    if manifest.setup is not None and manifest.setup.mcp is not None:
+        named.append(manifest.setup.mcp.name)
+    if any(not 1 <= len(name) <= LONGEST_NAME for name in named):
+        raise ManifestError(f"a connection's name must have 1 to {LONGEST_NAME} characters")
     policies: list[dict[str, Any]] = []
     if manifest.agent_template is not None:
         policies.append(manifest.agent_template.narrowing)

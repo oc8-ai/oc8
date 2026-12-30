@@ -47,7 +47,7 @@ from oc8.connections.access import (
     single_organisation_credential,
 )
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, ActingPerson, resolve_acting_person
-from oc8.connections.blocked import integration_blocked_by
+from oc8.connections.blocked import Blocks, load_blocks
 from oc8.connections.integrations import Integration
 from oc8.credentials.enablement import (
     chosen_credentials,
@@ -179,12 +179,22 @@ async def live_member_for(db: AsyncSession, run: m.AgentRun | None) -> uuid.UUID
 
 
 async def own_login(
-    db: AsyncSession, integration: Integration, member_id: uuid.UUID
+    db: AsyncSession,
+    integration: Integration,
+    member_id: uuid.UUID,
+    *,
+    blocks: Blocks | None = None,
 ) -> LoginChoice | None:
     """The member's own newest login of the type (or active sign-in), if any. None as well
-    while an administrator blocks the system for people's own logins."""
-    tenant_id = await db.scalar(select(m.OrgMember.tenant_id).where(m.OrgMember.id == member_id))
-    if tenant_id is None or await integration_blocked_by(db, tenant_id, integration):
+    while an administrator blocks the system for people's own logins. `blocks`: read already
+    for this very check."""
+    if blocks is None:
+        member = m.OrgMember
+        tenant_id = await db.scalar(select(member.tenant_id).where(member.id == member_id))
+        if tenant_id is None:
+            return None
+        blocks = await load_blocks(db, tenant_id)
+    if blocks.of_integration(integration):
         return None
     if integration.kind == "oauth":
         active = await db.scalar(

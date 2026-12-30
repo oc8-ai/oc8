@@ -496,6 +496,7 @@ async def _direct_connections(
 ) -> list[m.McpConnection]:
     """The connections Oscar can use for the person: those of their own logins, and
     what he can ask them to let him use. Never by his own department."""
+    from oc8.connections.blocked import load_blocks
     from oc8.connections.direct_access import DirectAccessRun
     from oc8.connections.usable import (
         direct_connection,
@@ -508,7 +509,8 @@ async def _direct_connections(
     narrowing = (await resolve_version(db, None, oscar))["narrowing"] or {}
     # He may offer it in any conversation of theirs; no stored one is looked at.
     direct = DirectAccessRun(member_id=person.id, session_id=uuid.uuid4(), door="web")
-    own = await own_login_keys(db, member_id=person.id)
+    blocks = await load_blocks(db, person.tenant_id)
+    own = await own_login_keys(db, member_id=person.id, blocks=blocks)
     found = []
     for key in systems:
         conn = (
@@ -526,6 +528,7 @@ async def _direct_connections(
         if (
             conn is not None
             and is_data_system(conn)
+            and not blocks.of(conn)
             and await copilot_may_read(
                 db,
                 direct=direct,

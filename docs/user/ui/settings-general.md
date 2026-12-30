@@ -87,7 +87,12 @@ You see switches here, never anybody's chats or notes.
   until you switch the block off.
 - **The same system under another name** stays blocked too: the same server added again, or a
   capa that names its system differently after an update. It says here which entry blocks it.
-  A server that leads elsewhere, or is set up differently, is another system.
+  A server at another address is another system. One that oc8 starts by a command counts as
+  another as soon as its command or settings differ, as they may lead it to another system.
+- **A backup does not end a block.** The list is not part of a backup: when you restore an older
+  one, today's list stays, and what it blocks stays blocked, whatever the backup calls it.
+- **Two systems of one name:** Oscar uses only the one that is open. The entry says here that
+  one of them is blocked, and by which entry.
 - **Not covered:** oc8 still asks the system who may see a document of the company.
 
 ## Oscar on messengers
