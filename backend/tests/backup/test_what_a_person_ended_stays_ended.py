@@ -197,6 +197,54 @@ async def test_a_link_somebody_else_has_today_stays_with_them(
         assert (kept.external_id, kept.member_id) == ("chat-anna", company.ben)
 
 
+async def test_an_account_connected_again_keeps_the_login_of_today(
+    app_session: AppSessionFactory, company: Company
+) -> None:
+    archive = await _set_up(app_session, company)
+    await _anna_ends_hers(app_session, company)
+    tenant, anna = company.tenant, company.anna
+    entered, account, other = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    refs = {one: f"credential/{one}/token" for one in (entered, other)}
+    token = f"oauth/{account}/access"
+    async with app_session(tenant) as db:
+        for ref in (*refs.values(), token):
+            await store_secret(db, tenant_id=tenant, name=ref, value="new")
+        for one, name in ((entered, "Shop"), (other, "Lager")):
+            db.add(
+                m.Credential(
+                    id=one,
+                    tenant_id=tenant,
+                    name=name,
+                    credential_type="shop",
+                    secret_refs={"token": refs[one]},
+                    owner_member_id=anna,
+                )
+            )
+        db.add(
+            m.OAuthConnection(
+                id=account,
+                tenant_id=tenant,
+                provider="google",
+                account_label="anna",
+                access_secret_ref=token,
+                client_source="tenant",
+                owner_member_id=anna,
+            )
+        )
+    told, left_out = await _restore(app_session, tenant, archive)
+    assert left_out == (told.links_left_out, told.logins_left_out) == (1, 0)
+    hers = {company.links[anna], company.logins[anna], company.accounts[anna]}
+    there = await _there(app_session, tenant)
+    assert there == (_all(company) - hers) | {entered, account}
+    async with app_session(tenant) as db:
+        for ref in (refs[entered], token):
+            assert await resolve_secret(db, tenant_id=tenant, ref=ref) == "new"
+        # One that came after the backup goes with the restore, and its secret with it.
+        for ref in (refs[other], company.ref(anna)):
+            with pytest.raises(SecretNotFound):
+                await resolve_secret(db, tenant_id=tenant, ref=ref)
+
+
 async def test_all_of_it_comes_along_to_a_new_installation(
     app_session: AppSessionFactory,
     other_instance: AppSessionFactory,  # noqa: F811

@@ -52,9 +52,10 @@ class RestorePreview:
     table_counts: dict[str, dict[str, int]]
     has_secrets: bool
     problems: list[str]
-    #: Messenger links and own logins their member ended since (`backup.given_up`).
+    #: Messenger links, own logins and standing permissions ended since (`backup.given_up`).
     links_left_out: int
     logins_left_out: int
+    permissions_left_out: int
 
 
 async def preview_restore(
@@ -83,14 +84,16 @@ async def preview_restore(
     told = {name: of for name, of in parsed.manifest.get("tables", {}).items() if name != ADDED_TO}
     # Where a server led is told to nobody.
     shown = {key: value for key, value in parsed.manifest.items() if key != GONE_SETTING}
-    ended = await given_up(db, tenant_id, parsed.tables)
+    # One that cannot be restored may lack what is asked of its rows.
+    ended = await given_up(db, tenant_id, {} if problems else parsed.tables)
     return RestorePreview(
         manifest={**shown, "tables": told},
         table_counts=counts,
         has_secrets=parsed.secrets_ciphertext is not None,
         problems=problems,
         links_left_out=len(ended.links),
-        logins_left_out=len(ended.logins),
+        logins_left_out=ended.logins_left_out,
+        permissions_left_out=ended.permissions_left_out,
     )
 
 
@@ -101,9 +104,12 @@ class RestoreResult:
     excluded: list[str]
     #: Entries typed into the directory whose name nobody could be told by.
     directory_left_out: int
-    #: Messenger links and own logins their member ended since (`backup.given_up`).
+    #: Messenger links, own logins and standing permissions ended since (`backup.given_up`).
     links_left_out: int
     logins_left_out: int
+    permissions_left_out: int
+    #: Names of those who are in the organisation again and were not before.
+    members_back: list[str]
     #: What was under way and came back as ended (`backup.at_rest`).
     requests_expired: int
     runs_ended: int
@@ -188,7 +194,9 @@ async def restore_from_archive(
                     directory_left_out += 1
                     continue
                 row = kept
-            elif name == LINKS and str(row["id"]) in ended.links | ended.codes:
+            elif name == "org_member" and str(row["id"]) in ended.marks:
+                row["all_departments"] = False
+            elif ended.leaves_out(name, row):
                 continue
             at_rest.end(name, row)
             payload.append(row)
@@ -260,7 +268,9 @@ async def restore_from_archive(
             "tables": rows_written,
             "secrets_restored": secrets_restored,
             "links_left_out": len(ended.links),
-            "logins_left_out": len(ended.logins),
+            "logins_left_out": ended.logins_left_out,
+            "permissions_left_out": ended.permissions_left_out,
+            "members_back": sorted(ended.back),
             "requests_expired": at_rest.requests,
             "runs_ended": at_rest.runs,
             # Those the archive blocks and the list of today did not.
@@ -288,7 +298,9 @@ async def restore_from_archive(
         excluded=excluded,
         directory_left_out=directory_left_out,
         links_left_out=len(ended.links),
-        logins_left_out=len(ended.logins),
+        logins_left_out=ended.logins_left_out,
+        permissions_left_out=ended.permissions_left_out,
+        members_back=sorted(ended.back.values(), key=str.casefold),
         requests_expired=at_rest.requests,
         runs_ended=at_rest.runs,
     )

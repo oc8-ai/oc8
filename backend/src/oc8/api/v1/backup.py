@@ -43,6 +43,7 @@ class BackupPreviewDTO(BaseModel):
     problems: list[str]
     links_left_out: int
     logins_left_out: int
+    permissions_left_out: int
 
 
 class BackupRestoreResultDTO(BaseModel):
@@ -52,6 +53,8 @@ class BackupRestoreResultDTO(BaseModel):
     directory_left_out: int
     links_left_out: int
     logins_left_out: int
+    permissions_left_out: int
+    members_back: list[str]
     requests_expired: int
     runs_ended: int
 
@@ -93,6 +96,7 @@ async def preview_backup(
         problems=preview.problems,
         links_left_out=preview.links_left_out,
         logins_left_out=preview.logins_left_out,
+        permissions_left_out=preview.permissions_left_out,
     )
 
 
@@ -138,6 +142,8 @@ async def restore_backup(
         directory_left_out=result.directory_left_out,
         links_left_out=result.links_left_out,
         logins_left_out=result.logins_left_out,
+        permissions_left_out=result.permissions_left_out,
+        members_back=result.members_back,
         requests_expired=result.requests_expired,
         runs_ended=result.runs_ended,
     )

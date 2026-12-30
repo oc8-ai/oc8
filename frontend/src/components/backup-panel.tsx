@@ -30,23 +30,27 @@ const tablesOf = (excluded: string[]) => excluded.filter((one) => !SAID_IN_WORDS
 function LeftOut({
   links,
   logins,
+  permissions,
   className,
 }: {
   links: number;
   logins: number;
+  permissions: number;
   className: string;
 }) {
   const t = useT();
-  if (links + logins === 0) return null;
+  if (links + logins + permissions === 0) return null;
   return (
     <p className={`${className} text-muted-foreground`}>
       {t(
-        "Not restored, as members have ended them since the backup. Messenger links:",
-        "Nicht wiederhergestellt, weil Mitglieder sie seit der Sicherung beendet haben. Messenger-Verknüpfungen:",
+        "Not restored, as people have ended them since the backup. Messenger links:",
+        "Nicht wiederhergestellt, weil sie seit der Sicherung jemand beendet hat. Messenger-Verknüpfungen:",
       )}{" "}
       {links}
       {", "}
       {t("own logins:", "eigene Logins:")} {logins}
+      {", "}
+      {t("permissions taken back:", "zurückgenommene Erlaubnisse:")} {permissions}
     </p>
   );
 }
@@ -344,9 +348,18 @@ export function BackupPanel() {
                 )}
               </Warning>
             </div>
+            <div className="mt-2">
+              <Warning>
+                {t(
+                  "Members removed since the backup are in the organisation again afterwards, and everybody has the role and the departments they had then. The result names who came back.",
+                  "Wer seit der Sicherung entfernt wurde, ist danach wieder in der Organisation, und alle haben die Rolle und die Abteilungen von damals. Das Ergebnis nennt, wer zurückgekommen ist.",
+                )}
+              </Warning>
+            </div>
             <LeftOut
               links={preview.data.links_left_out}
               logins={preview.data.logins_left_out}
+              permissions={preview.data.permissions_left_out}
               className="mt-2"
             />
             {tablesOf(manifestExcluded(preview.data.manifest)).length > 0 && (
@@ -462,6 +475,17 @@ export function BackupPanel() {
                 {t("Dismiss", "Schließen")}
               </button>
             </div>
+            {restore.data.members_back.length > 0 && (
+              <div className="mt-2">
+                <Warning>
+                  {t(
+                    "In the organisation again, with the access they had. Remove whoever should not be:",
+                    "Wieder in der Organisation, mit dem Zugang von damals. Entferne, wer es nicht sein soll:",
+                  )}{" "}
+                  {restore.data.members_back.join(", ")}
+                </Warning>
+              </div>
+            )}
             <ul className="mt-2 space-y-0.5">
               {Object.entries(restore.data.tables).map(([table, count]) => (
                 <li key={table} className="flex justify-between font-mono text-[11px]">
@@ -486,6 +510,7 @@ export function BackupPanel() {
             <LeftOut
               links={restore.data.links_left_out}
               logins={restore.data.logins_left_out}
+              permissions={restore.data.permissions_left_out}
               className="mt-1"
             />
             {restore.data.requests_expired + restore.data.runs_ended > 0 && (

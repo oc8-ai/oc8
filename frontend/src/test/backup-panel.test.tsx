@@ -39,6 +39,7 @@ const CLEAN_PREVIEW: BackupPreviewDTO = {
   problems: [],
   links_left_out: 0,
   logins_left_out: 0,
+  permissions_left_out: 0,
 };
 
 const PROBLEM_PREVIEW: BackupPreviewDTO = {
@@ -48,6 +49,7 @@ const PROBLEM_PREVIEW: BackupPreviewDTO = {
   problems: ["schema version 7 is newer than this server supports"],
   links_left_out: 0,
   logins_left_out: 0,
+  permissions_left_out: 0,
 };
 
 const RESTORE_RESULT: BackupRestoreResultDTO = {
@@ -57,6 +59,8 @@ const RESTORE_RESULT: BackupRestoreResultDTO = {
   directory_left_out: 0,
   links_left_out: 0,
   logins_left_out: 0,
+  permissions_left_out: 0,
+  members_back: [],
   requests_expired: 0,
   runs_ended: 0,
 };
@@ -277,7 +281,7 @@ describe("BackupPanel", () => {
 
   it("counts what members ended since, before and after, and what came back as ended", async () => {
     getOrg.mockResolvedValue(ORG);
-    const left = { links_left_out: 1, logins_left_out: 2 };
+    const left = { links_left_out: 1, logins_left_out: 2, permissions_left_out: 5 };
     previewBackup.mockResolvedValue({ ...CLEAN_PREVIEW, ...left });
     restoreBackup.mockResolvedValue({
       ...RESTORE_RESULT,
@@ -289,7 +293,7 @@ describe("BackupPanel", () => {
     await downloadAFreshExport();
     selectArchiveFile();
     expect(await screen.findByText(/open requests come back as expired/i)).toBeInTheDocument();
-    const said = /members have ended them.*links: 1, own logins: 2$/i;
+    const said = /people have ended them.*links: 1, own logins: 2, permissions taken back: 5$/i;
     expect(screen.getByText(said)).toBeInTheDocument();
     fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
       target: { value: ORG.name },
@@ -299,6 +303,27 @@ describe("BackupPanel", () => {
     expect(screen.getAllByText(said)).toHaveLength(2);
     expect(screen.getByText(/ask for it again.*requests: 3, runs: 4$/i)).toBeInTheDocument();
   });
+
+  it.each([[[]], [["Anna Meier", "ben@example.com"]]])(
+    "says that removed members come back, and names them (%j)",
+    async (names) => {
+      getOrg.mockResolvedValue(ORG);
+      previewBackup.mockResolvedValue(CLEAN_PREVIEW);
+      restoreBackup.mockResolvedValue({ ...RESTORE_RESULT, members_back: names });
+      renderPanel();
+      await downloadAFreshExport();
+      selectArchiveFile();
+      expect(await screen.findByText(/members removed since the backup/i)).toBeInTheDocument();
+      fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+        target: { value: ORG.name },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+      await screen.findByText("Restore complete.");
+      const said = screen.queryByText(/in the organisation again, with the access/i);
+      if (names.length === 0) expect(said).toBeNull();
+      else expect(said).toHaveTextContent(/should not be: Anna Meier, ben@example.com$/);
+    },
+  );
 
   it("does not claim it for an archive that still has them", async () => {
     getOrg.mockResolvedValue(ORG);

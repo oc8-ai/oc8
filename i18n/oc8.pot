@@ -5267,6 +5267,9 @@ msgstr ""
 msgid "In Progress"
 msgstr ""
 
+msgid "In the organisation again, with the access they had. Remove whoever should not be:"
+msgstr ""
+
 msgid "In the system"
 msgstr ""
 
@@ -6123,6 +6126,9 @@ msgid "MCP Connections"
 msgstr ""
 
 msgid "Member without a display name"
+msgstr ""
+
+msgid "Members removed since the backup are in the organisation again afterwards, and everybody has the role and the departments they had then. The result names who came back."
 msgstr ""
 
 msgid "Members who set up a second factor are asked for it at sign-in."
@@ -7175,7 +7181,7 @@ msgstr ""
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr ""
 
-msgid "Not restored, as members have ended them since the backup. Messenger links:"
+msgid "Not restored, as people have ended them since the backup. Messenger links:"
 msgstr ""
 
 msgid "Not restored:"
@@ -8142,6 +8148,9 @@ msgid "Permission"
 msgstr ""
 
 msgid "Permissions"
+msgstr ""
+
+msgid "permissions taken back:"
 msgstr ""
 
 msgid "permissions unreadable"

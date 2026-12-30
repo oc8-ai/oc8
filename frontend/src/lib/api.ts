@@ -850,6 +850,8 @@ export interface BackupPreviewDTO {
   /** Messenger links and own logins their member ended since the backup. */
   links_left_out: number;
   logins_left_out: number;
+  /** Standing permissions somebody took back since. */
+  permissions_left_out: number;
 }
 
 export interface BackupRestoreResultDTO {
@@ -859,6 +861,10 @@ export interface BackupRestoreResultDTO {
   directory_left_out: number;
   links_left_out: number;
   logins_left_out: number;
+  /** Standing permissions somebody took back since. */
+  permissions_left_out: number;
+  /** Names of those who are in the organisation again and were not before. */
+  members_back: string[];
   /** What was under way at the backup and came back as ended. */
   requests_expired: number;
   runs_ended: number;
