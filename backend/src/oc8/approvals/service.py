@@ -927,7 +927,7 @@ async def _abandon_unresumable(db: AsyncSession, *, approval: m.ApprovalRequest)
 
 
 #: Payload keys a department stage never inherits from the person's card.
-_PER_CARD_KEYS: Final = frozenset({"channel_handles"})
+_PER_CARD_KEYS: Final = frozenset({"channel_handles", "shown_again"})
 
 
 async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest) -> None:
@@ -1114,7 +1114,7 @@ async def decide_approval(
     await db.refresh(
         approval,
         attribute_names=[
-            *("status", "decided_at", "payload"),
+            *("status", "decided_at", "payload", "expires_at"),
             # With the payload, what a yes from a messenger is compared with.
             *("title", "detail", "amount_text", "record_url"),
         ],
@@ -1122,6 +1122,10 @@ async def decide_approval(
     )
     if approval.status != "pending":
         raise AlreadyDecided(approval.status, approval.decided_at)
+    due = approval.expires_at
+    if decision == "approve" and due is not None and due <= dt.datetime.now(tz=dt.UTC):
+        # Whatever door it comes through. "No" stays possible: it clears the card away.
+        raise EffectRefused("expired")
     if isinstance(actor, ChannelActor) and decision == "approve":
         from oc8.channels.content import answer_shown
 

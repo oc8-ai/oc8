@@ -456,13 +456,15 @@ get a card of their own, at the same level or higher, that says whose login it i
 cannot be told what an agent had read, its card counts as restricted. Above the channel's
 setting you get a hint with a link, without buttons.
 
-**You approve on the phone exactly what the message shows.** It names the system, the tool
-and every value in full, a web address and search words too. If something of it cannot be
-shown there, because it is too long or may contain a password or an access code, you can only
-reject there and approve in oc8. A secret in a field with a harmless name is shown,
+**You approve on the phone exactly what the message shows.** It names the system, the tool,
+the files and every value in full, a web address and search words too. If something of it
+cannot be shown there, because it is too long, may contain a password or an access code, or
+because oc8 cannot tell which system or file is meant, you can only reject there and approve
+in oc8. A run that was stopped because it changed too many records goes on only from oc8 too. A secret in a field with a harmless name is shown,
 so what really protects is how sensitive the things are that a channel may show. If the
 request has changed since the message, or the message is from before 0.92.0, an old button
-approves nothing: you get the request again as it is now. Writing "yes, approve it" to Oscar
+approves nothing: you get the request again as it is now, at most once a minute.
+A request whose time is over can only be rejected, on the phone and in oc8. Writing "yes, approve it" to Oscar
 decides nothing there either; use the button. A request to use a login of the organisation in
 a chat is only sent to you in oc8.
 

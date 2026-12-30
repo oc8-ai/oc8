@@ -6,6 +6,7 @@ channel and the system are invented ones."""
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
@@ -15,9 +16,11 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.approvals import raise_approval
-from oc8.approvals.service import _raise_department_stage, expire_approval
+from oc8.approvals import decide_approval, raise_approval
+from oc8.approvals.service import EffectRefused, _raise_department_stage, expire_approval
+from oc8.auth.principal import Principal
 from oc8.authz.permissions import APPROVAL_DECIDE_ANY, COPILOT_USE, SEAT_APPROVER
+from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.channels import ChannelCapabilities, dispatch
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import apply_decision
@@ -394,6 +397,54 @@ async def test_a_button_without_a_mark_only_rejects(office: Office) -> None:
     assert (await office.row(card)).status == "rejected"
 
 
+async def test_an_old_button_brings_the_card_again_once_a_minute(office: Office) -> None:
+    card = await office.writes()
+    for _ in range(3):
+        assert not await office.taps(card, mark="old")
+    assert (len(office.phone.shown), len(office.phone.said)) == (2, 3), "it is said every time"
+    now = office.mark()
+    async with office.app_session(office.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        ((who, at),) = row.payload["shown_again"].items()
+        assert who == str(office.anna)
+        before = dt.datetime.fromisoformat(at) - dt.timedelta(minutes=2)
+        row.payload = {**row.payload, "shown_again": {who: before.isoformat()}}
+    assert not await office.taps(card, mark="old")
+    assert len(office.phone.shown) == 3
+    assert await office.taps(card, mark=now), "what is noted does not change the mark"
+
+
+async def test_no_yes_after_the_time_is_over(office: Office) -> None:
+    card = await office.writes()
+    async with office.app_session(office.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        row.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
+    assert not await office.taps(card)
+    assert (await office.row(card)).status == "pending"
+    assert "time to approve" in office.phone.said[-1][1]
+    assert await office.taps(card, verdict="reject")
+    assert (await office.row(card)).status == "rejected"
+
+
+async def test_no_yes_after_the_time_is_over_from_the_web_either(office: Office) -> None:
+    card = await office.writes()
+    async with office.app_session(office.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        row.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
+        principal = Principal(subject="anna", tenant_id=office.tenant, role="member")
+        member, scope = await scope_for_principal(db, principal)
+        assert member is not None
+        with pytest.raises(EffectRefused) as refused:
+            await decide_approval(
+                db,
+                row,
+                decision="approve",
+                tenant_id=office.tenant,
+                actor=HumanActor(principal=principal, member=member, scope=scope),
+            )
+    assert refused.value.code == "expired"
+
+
 async def test_a_mark_of_another_card_is_refused(office: Office) -> None:
     card = await office.writes()
     await office.writes()
@@ -488,6 +539,26 @@ async def test_a_card_nobody_can_tell_the_class_of_counts_as_the_highest(
     assert (shown.classification, shown.content_withheld) == ("restricted", True)
 
 
+async def test_what_a_run_reads_while_its_note_waits_counts(office: Office) -> None:
+    """A card that names no run for a decision to go on with still says one's words."""
+    async with office.app_session(office.tenant) as db:
+        said = await class_of_run(db, await db.get_one(m.AgentRun, office.run))
+    await _seat(office, office.anna)
+    note = {"tier": "company", "content": "Rabatt: 3 %", **said}
+    card = await office.raises(action_type="memory_write", payload=note)
+    assert office.phone.shown[-1][1].classification == "internal"
+    async with office.app_session(office.tenant) as db:
+        run = await db.get_one(m.AgentRun, office.run)
+        run.context = {**run.context, "contains_restricted": True}
+    async with office.app_session(office.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        assert "run_id" not in row.payload
+        assert await classification_of_card(db, row) == "restricted"
+        await expire_approval(db, row)
+    notice = office.phone.closed[-1][2]
+    assert notice.content_withheld and "Rabatt" not in repr(notice)
+
+
 async def test_closing_says_no_more_than_announcing_did(office: Office) -> None:
     office.phone.caps = replace(office.phone.caps, max_classification="internal")
     card = await office.writes()
@@ -539,27 +610,7 @@ async def _silent_for_a_day(office: Office) -> None:
 
 
 async def test_after_the_window_only_that_something_waits_is_said_and_once(
-async def test_what_a_run_reads_while_its_note_waits_counts(office: Office) -> None:
-    """A card that names no run for a decision to go on with still says one's words."""
-    async with office.app_session(office.tenant) as db:
-        said = await class_of_run(db, await db.get_one(m.AgentRun, office.run))
-    await _seat(office, office.anna)
-    note = {"tier": "company", "content": "Rabatt: 3 %", **said}
-    card = await office.raises(action_type="memory_write", payload=note)
-    assert office.phone.shown[-1][1].classification == "internal"
-    async with office.app_session(office.tenant) as db:
-        run = await db.get_one(m.AgentRun, office.run)
-        run.context = {**run.context, "contains_restricted": True}
-    async with office.app_session(office.tenant) as db:
-        row = await db.get_one(m.ApprovalRequest, card)
-        assert "run_id" not in row.payload
-        assert await classification_of_card(db, row) == "restricted"
-        await expire_approval(db, row)
-    notice = office.phone.closed[-1][2]
-    assert notice.content_withheld and "Rabatt" not in repr(notice)
-
-
-    office: Office, monkeypatch: pytest.MonkeyPatch
+    office: Office, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     await _silent_for_a_day(office)
     told: list[str] = []
@@ -569,8 +620,11 @@ async def test_what_a_run_reads_while_its_note_waits_counts(office: Office) -> N
         return "wamid"
 
     monkeypatch.setattr(office.phone, "notify_outside_window", outside, raising=False)
-    card = await office.writes()
+    with caplog.at_level(logging.INFO, logger="oc8.channels.dispatch"):
+        card = await office.writes()
     assert len(told) == 1 and office.phone.shown == []
+    assert [str(card) in r.getMessage() for r in caplog.records if "not written" in r.msg] == [True]
+    assert told[0] not in caplog.text
     async with office.app_session(office.tenant) as db:
         row = await db.get_one(m.ApprovalRequest, card)
         assert row.payload["channel_handles"] == {ONE: {told[0]: "wamid"}}

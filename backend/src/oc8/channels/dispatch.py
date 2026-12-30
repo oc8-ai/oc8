@@ -482,6 +482,12 @@ async def _announce_to(
                     waits = told.get(channel_id, {}).get(person.external_id)
                     if waits is None:
                         waits = await _say_that_it_waits(channel, person.external_id)
+                        logger.info(
+                            "approval %s: a %s recipient has not written for a day, %s",
+                            approval.id,
+                            channel_id,
+                            "told that something waits" if waits is not None else "told nothing",
+                        )
                     if waits is not None:
                         handles.setdefault(channel_id, {})[person.external_id] = waits
                     continue
@@ -568,6 +574,11 @@ async def close_out(
                 if handles is not None and person.external_id not in known:
                     continue
                 if not may_write_first(channel, person):
+                    logger.info(
+                        "approval %s stays open on %s: its recipient has not written for a day",
+                        approval.id,
+                        channel_id,
+                    )
                     continue
                 await channel.withdraw(
                     # A channel may redraw its message with this: no more than
@@ -825,7 +836,11 @@ _NOT_RECORDED: Final[Mapping[str, str]] = {
         "An administrator no longer allows Oscar to use this system, so nothing was done. "
         "You can still reject it."
     ),
+    "expired": "The time to approve this is over, so nothing was done. You can still reject it.",
 }
+
+#: How often the same card is shown again to somebody who taps its old buttons.
+_AGAIN_AFTER: Final = dt.timedelta(minutes=1)
 
 
 async def apply_decision(
@@ -908,6 +923,27 @@ async def apply_decision(
     return True
 
 
+async def _once_in_a_while(
+    db: AsyncSession, approval: m.ApprovalRequest, *, member_id: uuid.UUID
+) -> bool:
+    """Whether the card may be shown to them again now, and if so notes that it was."""
+    from oc8.approvals.repo import merge_pending_payload, pending_card_locked
+
+    here: dict[str, Any] = {"tenant_id": approval.tenant_id, "approval_id": approval.id}
+    if not await pending_card_locked(db, **here):
+        return False
+    await db.refresh(approval, attribute_names=["payload"])
+    raw = approval.payload.get("shown_again")
+    before = raw if isinstance(raw, dict) else {}
+    now = dt.datetime.now(dt.UTC)
+    last = before.get(str(member_id))
+    if last is not None and now - dt.datetime.fromisoformat(last) < _AGAIN_AFTER:
+        return False
+    noted = {**before, str(member_id): now.isoformat()}
+    await merge_pending_payload(db, **here, merge={"shown_again": noted})
+    return True
+
+
 async def _show_again(
     db: AsyncSession,
     impl: Any,
@@ -934,15 +970,17 @@ async def _show_again(
             return
         unread = await _may_not_read(db, approval, [actor.binding])
         classification = await classification_of_card(db, approval)
-        handle = await impl.deliver(
-            for_channel(
-                notice_for(approval, classification=classification),
-                impl.capabilities(),
-                text_size=getattr(impl, "text_size", None),
-                unread=unread.get(actor.binding.id),
-            ),
-            external_id=external_id,
+        shown = for_channel(
+            notice_for(approval, classification=classification),
+            impl.capabilities(),
+            text_size=getattr(impl, "text_size", None),
+            unread=unread.get(actor.binding.id),
         )
+        if not await _once_in_a_while(db, approval, member_id=actor.member.id):
+            await db.rollback()
+            return
+        # The row stays locked until it is sent: a second tap waits and finds it noted.
+        handle = await impl.deliver(shown, external_id=external_id)
         raw = (approval.payload or {}).get("channel_handles")
         handles = raw if isinstance(raw, dict) else {}
         # What is closed later is the newer message: the older one's buttons do nothing.
