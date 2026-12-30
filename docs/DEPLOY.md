@@ -450,6 +450,14 @@ the second, `10.250.101.0/24` and `10.250.101.10` for the third. Otherwise
 the second `docker compose up` fails with "Pool overlaps with other one on
 this address space".
 
+Give every extra stack its own `OC8_DEPLOYMENT_NAMESPACE` as well, for example
+`staging`, and its own `OC8_AGENT_RUNTIME_NETWORK`. Each stack clears away the agent
+containers that are left over in its namespace, and two stacks that are both called
+`default` can remove each other's while agents work in them. Set the name before the
+stack runs its first agent: containers made under the old name are no longer cleared
+away and have to be removed by hand. Until 0.91.5 the shipped Compose file did not pass
+this setting on.
+
 **Helm default.** `oc8.trustedProxies` trusts the private ranges
 (`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`), so the bundled Caddy pod or an
 ingress controller works out of the box. Trusting no one instead would put
