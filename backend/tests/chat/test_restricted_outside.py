@@ -147,6 +147,61 @@ async def _noted(db: Any, run: m.AgentRun) -> None:
     await merge_context(db, run, {LOCAL_MODEL_NEEDED_KEY: True, "contains_restricted": True})
 
 
+@pytest.mark.parametrize("how", ["raised", "reported"])
+async def test_the_refusal_of_a_follow_up_says_which_and_that_planning_anew_helps(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """In the chat. Its title may be restricted itself, so a messenger is not told it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        duty = m.Responsibility(
+            tenant_id=tenant,
+            member_id=session.member_id,
+            chat_session_id=session.id,
+            title="Anna's illness",
+            goal="Ask how she is",
+        )
+        db.add(duty)
+        await db.flush()
+        _u, run = await _send(
+            db,
+            session,
+            "Follow-up: ask",
+            role="followup",
+            followup={"responsibility_id": str(duty.id)},
+            restricted=True,
+        )
+        member = await db.get_one(m.OrgMember, session.member_id)
+        account = f"account-{tenant}"
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=tenant,
+                channel="zz_unknown",
+                user_id=member.subject_uuid,
+                member_id=member.id,
+                external_id=account,
+            )
+        )
+        told = {"chat_channel": "zz_unknown", "chat_channel_external_id": account}
+        await merge_context(db, run, told)
+        await _commit(db, tenant)
+    fake = _RecordingChannels(app_session, tenant, run.id, channel="zz_unknown")
+    monkeypatch.setattr("oc8.channels.registry.channels_for_tenant", fake._channels_for_tenant)
+    if how == "raised":
+        runtime = _Outside(ClassificationViolation("refused"))
+    else:
+        runtime = _Outside(status="failed", output="API Error: 403")
+        runtime.meanwhile = _noted
+    await _run(run, runtime)
+    answer = await _answer(app_session, run)
+    [(_to, sent)] = fake.said
+    assert "The follow-up “Anna's illness” was not done" in answer.content
+    assert answer.restricted
+    assert "Anna" not in sent and "planned follow-up was not done" in sent
+    assert all("planned anew" in text for text in (answer.content, sent))
+
+
 @pytest.mark.parametrize("how", ["raised", "noted", "reported", "other"])
 async def test_the_person_reads_why_no_model_may_answer(
     app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, how: str

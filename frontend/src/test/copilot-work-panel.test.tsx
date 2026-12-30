@@ -230,7 +230,7 @@ describe("CopilotWorkPanel", () => {
     m.lastSkipReason = "local_model_needed";
     wrap(<CopilotWorkPanel />);
     openTab(/scheduled/i);
-    expect(screen.getByText(/needs a local model/)).toBeInTheDocument();
+    expect(screen.getByText(/follow-up.*needs a local model.*planned anew/)).toBeInTheDocument();
   });
 
   it("names the weekday of a weekly schedule, and falls back to the raw cron", () => {
