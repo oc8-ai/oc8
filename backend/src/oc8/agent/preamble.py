@@ -797,7 +797,13 @@ async def build_run_preamble(
     prepare_ms: dict[str, int] = {}
     started = time.monotonic()
     query_embedding = await embed_query(
-        db, agent=agent, tenant_id=tenant_id, text=query_text, model_locality=model_locality
+        db,
+        agent=agent,
+        tenant_id=tenant_id,
+        text=query_text,
+        model_locality=model_locality,
+        run=run,
+        restricted=replay_restricted,
     )
     # Guaranteed recall: the lessons most relevant to this task get their own
     # section, however many other notes are newer, and are not repeated below.
@@ -877,6 +883,7 @@ async def build_run_preamble(
         # Only the person this answer goes back to; anyone else is nobody.
         viewer=await viewer_for_run(db, run),
         run=run,
+        restricted=replay_restricted,
     )
     if kb_ctx:
         _per_turn(kb_ctx)

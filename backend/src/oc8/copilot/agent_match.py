@@ -38,7 +38,11 @@ from oc8.authz.authority import authority_for_member
 from oc8.authz.scope import scope_for_member
 from oc8.config import get_settings
 from oc8.guardrails.runtime import reachable_of
-from oc8.knowledge.embedding_policy import LOCAL_AGENT_REASON, agent_runs_locally
+from oc8.knowledge.embedding_policy import (
+    LOCAL_AGENT_REASON,
+    RESTRICTED_RUN_REASON,
+    agent_runs_locally,
+)
 from oc8.knowledge.retrieval import cosine_similarity
 from oc8.modelrouter import EmbeddingUnavailable, get_model_router
 from oc8.modelrouter.router import embedding_local_tag
@@ -182,16 +186,19 @@ class _Embedding:
     """Which model embeds for this Copilot, decided once per ranking: the
     deployment's default embedding model -- or the local fallback when a cloud
     default is refused for this tenant, and only a local model when the
-    Copilot runs on one (`memory/router._embed_memory`)."""
+    Copilot runs on one or the request may hold restricted content
+    (`memory/router._embed_memory`)."""
 
     model: str
     require_local: str | None
 
 
-async def _embedding(db: AsyncSession, copilot: m.Agent) -> _Embedding:
+async def _embedding(db: AsyncSession, copilot: m.Agent, *, restricted: bool = False) -> _Embedding:
     """Raises `EmbeddingUnavailable` when the refusal cannot be decided."""
     settings = get_settings()
-    require_local = LOCAL_AGENT_REASON if await agent_runs_locally(db, copilot, None) else None
+    require_local = RESTRICTED_RUN_REASON if restricted else None
+    if await agent_runs_locally(db, copilot, None):
+        require_local = LOCAL_AGENT_REASON
     model = settings.default_embedding_model
     if embedding_local_tag(model) is None:
         refusal = await get_model_router().cloud_embedding_refusal(
@@ -209,6 +216,7 @@ async def _vectors_of(
     texts: list[tuple[str, str]],
     copilot: m.Agent,
     time_limit: float | None = None,
+    restricted: bool = False,
 ) -> tuple[list[float], list[list[float]]] | None:
     """The vectors of `request` and of each `(cache_tag, text)`, in order.
 
@@ -220,7 +228,7 @@ async def _vectors_of(
     is. None when no embedding can be had or `time_limit` passes first."""
     started = time.monotonic()
     try:
-        embedding = await _embedding(db, copilot)
+        embedding = await _embedding(db, copilot, restricted=restricted)
         keys = [
             _VectorCache.key(embedding.model, f"{tag}\x00{text}" if tag else text)
             for tag, text in texts
@@ -267,11 +275,13 @@ async def matching_agents(
     request: str,
     copilot: m.Agent,
     token_role: str | None = None,
+    restricted: bool = False,
 ) -> list[AgentMatch]:
     """The agents of the Copilot's tenant that have `tool_key` (any agent
     when `tool_key` is None), that this person may run, and whose published
     name, role title and mission fit `request` -- best first, at most `MATCH_LIMIT`, each at least
-    `MATCH_THRESHOLD`. Empty when embeddings are unavailable."""
+    `MATCH_THRESHOLD`. Empty when embeddings are unavailable. `restricted`:
+    the request may hold restricted content and reaches a local model only."""
     agents = (
         (
             await db.execute(
@@ -310,7 +320,11 @@ async def matching_agents(
         return []
 
     vectors = await _vectors_of(
-        db, request=request, texts=[("", text) for _, _, text in candidates], copilot=copilot
+        db,
+        request=request,
+        texts=[("", text) for _, _, text in candidates],
+        copilot=copilot,
+        restricted=restricted,
     )
     if vectors is None:
         return []
@@ -340,16 +354,23 @@ async def rank_texts(
     texts: list[tuple[str, str]],
     copilot: m.Agent,
     time_limit: float | None = None,
+    restricted: bool = False,
 ) -> list[float] | None:
     """The cosine of `request` to each `(cache_tag, text)`, in order -- for
     candidates that have no stored vector (the Copilot's template catalog, capa
     templates not installed). Each text is cached under its tag; the request
     never is. None when embeddings are unavailable or `time_limit` (seconds)
-    passes first: rank nothing, guess nothing."""
+    passes first: rank nothing, guess nothing. `restricted`: as in
+    `matching_agents`."""
     if not texts:
         return []
     vectors = await _vectors_of(
-        db, request=request, texts=texts, copilot=copilot, time_limit=time_limit
+        db,
+        request=request,
+        texts=texts,
+        copilot=copilot,
+        time_limit=time_limit,
+        restricted=restricted,
     )
     if vectors is None:
         return None

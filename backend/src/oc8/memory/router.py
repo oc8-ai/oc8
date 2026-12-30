@@ -41,7 +41,9 @@ from oc8.data_rights.touched import (
 from oc8.db.session import tenant_session
 from oc8.knowledge.embedding_policy import (
     LOCAL_AGENT_REASON,
+    RESTRICTED_RUN_REASON,
     agent_runs_locally,
+    holds_restricted,
     model_receives_local_content,
 )
 from oc8.memory.policy import authorize_memory_read
@@ -393,17 +395,19 @@ async def _embed_memory(
     agent: m.Agent,
     text: str,
     model_locality: str | None,
+    restricted: bool = False,
 ) -> list[float]:
     """Memory has no per-store model choice, so it follows the deployment
     default -- but a cloud default never overrides policy. It is used only
     when this tenant may use that provider (enabled, keyed, within budget)
-    and the agent is not on a local model; otherwise the local fallback
+    and the agent is not on a local model, nor the text of a run that holds
+    restricted content (`restricted`); otherwise the local fallback
     model, so content that chat would keep local stays local."""
     settings = get_settings()
     router = get_model_router()
-    require_local = (
-        LOCAL_AGENT_REASON if await agent_runs_locally(db, agent, model_locality) else None
-    )
+    require_local = RESTRICTED_RUN_REASON if restricted else None
+    if await agent_runs_locally(db, agent, model_locality):
+        require_local = LOCAL_AGENT_REASON
     model = settings.default_embedding_model
     if embedding_local_tag(model) is None:
         refusal = await router.cloud_embedding_refusal(
@@ -459,12 +463,23 @@ async def embed_query(
     tenant_id: uuid.UUID,
     text: str,
     model_locality: str | None = None,
+    run: m.AgentRun | None = None,
+    restricted: bool = False,
 ) -> list[float] | None:
     """The query embedding recall uses, or None when no embedder is reachable.
-    Computed once by a caller that recalls twice (lessons and memory)."""
+    Computed once by a caller that recalls twice (lessons and memory).
+
+    `run` is the run that asks: one that holds restricted content is embedded for on a
+    local model only. `restricted`: the caller knows that the text holds some."""
+    restricted = restricted or await holds_restricted(db, run)
     try:
         return await _embed_memory(
-            db, tenant_id=tenant_id, agent=agent, text=text, model_locality=model_locality
+            db,
+            tenant_id=tenant_id,
+            agent=agent,
+            text=text,
+            model_locality=model_locality,
+            restricted=restricted,
         )
     except EmbeddingUnavailable:
         return None
@@ -511,6 +526,7 @@ async def learned_lessons_for(
             tenant_id=agent.tenant_id,
             text=task_text,
             model_locality=model_locality,
+            run=run,
         )
     if query_embedding is None:
         return []
@@ -611,7 +627,12 @@ async def retrieve_context(
         narrowing = agent.narrowing or {}
     if isinstance(query_embedding, _Unset):
         query_embedding = await embed_query(
-            db, agent=agent, tenant_id=tenant_id, text=query_text, model_locality=model_locality
+            db,
+            agent=agent,
+            tenant_id=tenant_id,
+            text=query_text,
+            model_locality=model_locality,
+            run=run,
         )
     # What a local-model agent noted reaches only a run on a local model.
     include_local_only = await model_receives_local_content(db, agent, model_locality)

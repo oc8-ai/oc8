@@ -127,12 +127,14 @@ async def matching_templates(
     need: str,
     copilot: m.Agent,
     keywords: str = "",
+    restricted: bool = False,
 ) -> list[TemplateMatch]:
     """The person's catalog items that fit `need`, best first, at most
     `TEMPLATE_MATCH_LIMIT`, each at least `TEMPLATE_MATCH_THRESHOLD`. Empty
     when nothing fits or embeddings are unavailable. `keywords` (the need's
     English key terms) widen only the word prefilter; the embeddings rank
-    against the need and its keywords together."""
+    against the need and its keywords together. `restricted`: the need may
+    hold restricted content and is embedded on a local model only."""
     if not need.strip():
         return []
     try:
@@ -155,6 +157,7 @@ async def matching_templates(
         texts=[(_cache_tag(item, installed), _text(item)) for item in shortlist],
         copilot=copilot,
         time_limit=RANK_TIMEOUT_S,
+        restricted=restricted,
     )
     if scores is None:
         return []

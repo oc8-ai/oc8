@@ -43,7 +43,9 @@ from oc8.knowledge.chunks import live_chunks
 from oc8.knowledge.connectors.context import SourceAuthContext
 from oc8.knowledge.embedding_policy import (
     LOCAL_AGENT_REASON,
+    RESTRICTED_RUN_REASON,
     agent_runs_locally,
+    holds_restricted,
     require_local_reason,
     strictest,
 )
@@ -289,6 +291,7 @@ async def _embed_for_kb(
     kb: m.KnowledgeBase,
     query_text: str,
     local_agent: bool,
+    restricted_run: bool = False,
     skipped_local: list[str] | None = None,
     embedded: dict[tuple[str, str | None], list[float]] | None = None,
 ) -> list[float] | None:
@@ -300,12 +303,17 @@ async def _embed_for_kb(
     The query stays local when the base must (restricted, local-only) and
     when the agent runs on a local model: such an agent may hold restricted
     material, and the question it searches with is derived from it -- the
-    same rule memory embeddings follow.
+    same rule memory embeddings follow. So it does for a run that holds
+    restricted content, whatever its model (`restricted_run`).
 
     `embedded` is one search's vectors so far: bases that share a model and
     the same locality rule share the vector, instead of each asking the
     provider for it again."""
-    require_local = require_local_reason(kb=kb) or (LOCAL_AGENT_REASON if local_agent else None)
+    require_local = (
+        require_local_reason(kb=kb)
+        or (LOCAL_AGENT_REASON if local_agent else None)
+        or (RESTRICTED_RUN_REASON if restricted_run else None)
+    )
     shared = (kb.embedding_model, require_local)
     if embedded is not None and shared in embedded:
         return embedded[shared]
@@ -536,14 +544,15 @@ async def _search_internal(
     *,
     tenant_id: uuid.UUID,
     kb: m.KnowledgeBase,
-    query_embedding: list[float],
+    query_embedding: list[float] | None,
     query_text: str,
     only_sources: Mapping[str, str] | None = None,
     access: ColumnElement[bool] | None = None,
 ) -> tuple[list[_Hit], list[_Hit]]:
     """(top by cosine, top by full text), each at most `_CANDIDATE_LIMIT` and
     under the same filters. The full-text list is empty for a question with
-    no words in it (`#`, `--`, blank).
+    no words in it (`#`, `--`, blank), the first one without a
+    `query_embedding`.
 
     `access` is the viewer's source-access filter (`_AccessScope`). In the
     query, so the candidate limit counts only what the viewer may see."""
@@ -554,14 +563,16 @@ async def _search_internal(
         # In the query, so other documents cannot crowd these out of the
         # candidate limit.
         stmt = stmt.where(m.KbChunk.source_uri.in_(sorted(only_sources)))
-    await _widen_hnsw_scan(db)
-    vector_chunks = await _nearest_chunks(
-        db,
-        kb_id=kb.id,
-        stmt=stmt,
-        query_embedding=query_embedding,
-        whole_base=only_sources is None,
-    )
+    vector_chunks: list[m.KbChunk] = []
+    if query_embedding is not None:
+        await _widen_hnsw_scan(db)
+        vector_chunks = await _nearest_chunks(
+            db,
+            kb_id=kb.id,
+            stmt=stmt,
+            query_embedding=query_embedding,
+            whole_base=only_sources is None,
+        )
     text_chunks: list[m.KbChunk] = []
     searched = full_text_query(query_text)
     if _HAS_WORD.search(searched):
@@ -596,7 +607,7 @@ async def _search_internal(
 
     def to_hit(c: m.KbChunk) -> _Hit:
         score = 0.0
-        if c.embedding is not None:
+        if c.embedding is not None and query_embedding is not None:
             score = cosine_similarity(c.embedding, query_embedding)
         return _Hit(
             kb_id=kb.id,
@@ -680,6 +691,7 @@ async def retrieve_kb_context(
     lenders: Lenders | None = None,
     viewer: Viewer | None = None,
     run: m.AgentRun | None = None,
+    restricted: bool = False,
 ) -> tuple[str, bool]:
     """Returns (context, contains_restricted). `contains_restricted` is true
     when any returned text is restricted or from a local-only base: text that
@@ -734,7 +746,10 @@ async def retrieve_kb_context(
     dropped, and when that was for want of an answer rather than a revoke the
     context ends with `UNCONFIRMED_NOTE`.
 
-    `run` is the run that is told the text: the strictest class of what it gets
+    `run` is the run that asks: one that holds restricted content has its question
+    embedded on a local model only, and searches a base with a cloud model by words
+    (`restricted`: the caller knows of such content before the run is marked). It
+    is also the run that is told the text: the strictest class of what it gets
     is kept on it (`data_rights.touched.note_knowledge`), and with it on
     whatever quotes the run."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
@@ -797,6 +812,7 @@ async def retrieve_kb_context(
         )
 
     local_agent = await agent_runs_locally(db, agent, model_locality)
+    restricted_run = restricted or await holds_restricted(db, run)
     # Each internal base's vector list, then its full-text list; each external
     # base's one remote list. Fused once, across bases, before any filter.
     ranked_lists: list[list[_Hit]] = []
@@ -807,18 +823,25 @@ async def retrieve_kb_context(
                 "external kb %s holds a source that follows access -- not searched", kb.id
             )
             continue
+        index_type = kb.index_type or INTERNAL_INDEX_TYPE
+        # A restricted run finds a cloud-embedded base by its words, which stay here.
+        kept_here: list[str] = []
         query_embedding = await _embed_for_kb(
             db,
             tenant_id=tenant_id,
             kb=kb,
             query_text=query_text,
             local_agent=local_agent,
-            skipped_local=skipped_local,
+            restricted_run=restricted_run,
+            skipped_local=kept_here,
             embedded=embedded,
         )
-        if query_embedding is None:
+        if query_embedding is None and not (
+            restricted_run and kept_here and index_type == INTERNAL_INDEX_TYPE
+        ):
+            if skipped_local is not None:
+                skipped_local.extend(kept_here)
             continue
-        index_type = kb.index_type or INTERNAL_INDEX_TYPE
         if index_type == INTERNAL_INDEX_TYPE:
             ranked_lists.extend(
                 await _search_internal(
@@ -831,7 +854,7 @@ async def retrieve_kb_context(
                     access=access,
                 )
             )
-        else:
+        elif query_embedding is not None:
             ranked_lists.append(
                 await _search_external(
                     db,
