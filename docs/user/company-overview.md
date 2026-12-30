@@ -613,13 +613,14 @@ For something you may not see, oc8 answers as if it did not exist.
 
 As soon as a system is switched on, Oscar and the agents can search the overview
 and open entries. Nobody has to set this up. An agent can use a live question only
-if it may make that call without an approval; Oscar needs your permission in the
-chat.
+if it may make that call without an approval. Oscar can use one through your own login
+without asking; through a login of the organisation he needs your permission in the chat.
 
 - **An agent that works for you** gets only what both you and the agent may see,
   or what the agent itself was released to tell you. If one of its rules says that
   a person must approve a read first, that kind is closed to the agent here.
-- **Oscar** sees what you see. Your personal agent does too, as far as its own
+- **Oscar** sees what you see, except entries of a system your administrators have
+  [blocked](ui/settings-general.md#blocked-systems). Your personal agent does too, as far as its own
   rules allow. Other people's personal agents give you nothing.
 - **An agent that nobody asked**, for example on a schedule, sees what is released
   to its department.

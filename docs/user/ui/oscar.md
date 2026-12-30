@@ -9,7 +9,8 @@ avatar are fixed and cannot be changed.
 ## What it is
 
 Your **AI workplace**: a general-purpose assistant you can talk to in the web
-chat (and by Telegram). It answers questions, writes, researches and analyses,
+chat and from a [messenger you have linked](../governance-and-approvals.md#approval-channels).
+It answers questions, writes, researches and analyses,
 and hands work to the right agent when one exists. For changes to the setup
 itself it drafts a **proposal** that you review and apply — it never silently
 changes production config.
@@ -54,6 +55,50 @@ Oscar does not replace [My work](my-work.md) approvals for tool calls.
 2. Ask for something concrete (“Summarise this contract”, “Support agent that
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
+
+## Your main conversation
+
+You have **one lasting conversation** with Oscar. The Oscar page opens it, and it stands
+above your other chats as **Main conversation**. It starts empty; your older chats stay in the
+list, and you can start others beside it.
+
+- It cannot be deleted, renamed, pinned or moved into a project. When you leave the
+  organisation it is deleted.
+- What you allow for a conversation, such as using a login of your organisation, ends there
+  after 24 hours. The card says until when.
+
+## Oscar's settings
+
+Open them with the **Oscar** tile, first under **Departments** and on your
+[profile](profile.md), or with **Oscar's settings** at the top of his page. What you see there
+is yours alone.
+
+- **Your systems:** where you are connected with your own login, and which of them your
+  administrators have [blocked](settings-general.md#blocked-systems).
+- **Report by:** the messenger your notices and approvals go to, and whether text or only a
+  hint arrives there.
+- **What Oscar may do:** what he does alone and what needs your yes.
+- **What Oscar remembers:** the way to your [notes](#what-oscar-remembers-about-you).
+- **Time zone:** the one of the browser you opened oc8 in last.
+
+**Pause**, at the top of his page, stops what he is doing and his follow-ups. You can still
+write to him.
+
+## Oscar and your own logins
+
+Connect a login of your own under **Connections**, and Oscar can use it for you. No department
+has to lend you the system for that.
+
+- **He reads without asking.** The connected system decides what he finds, as it does for you.
+- **He changes nothing without your yes.** Every change asks you anew, and there is no
+  **Always allow** for it. If a department of yours lends the system too, its limits and
+  approvers count as well.
+- **In a follow-up he only reads.** If Oscar was changed since you planned it, he may not use
+  your logins there until you plan it anew.
+- **A login of your organisation** needs a department that lends you the system, and your leave
+  in the conversation, on the web. That goes for a server your administrators added by hand
+  too: it has one login for everybody.
+- **A system your administrators have blocked** he does not use at all.
 
 ## Let Oscar build a solution
 
@@ -125,7 +170,8 @@ On your own approval card for a **write**-level tool you can choose **Always
 allow (for me)**. It is never offered for delete, irreversible or outward-facing
 tools, nor for a department stage. On a web card it reads **Always allow
 example.com** or **Always allow web search** and covers only that site, or
-only searches (see [Web search](#web-search)). Review and revoke your rules
+only searches (see [Web search](#web-search)). A change through
+[your own login](#oscar-and-your-own-logins) never offers it. Review and revoke your rules
 under **Profile → Always-allowed tools**.
 
 ## Sending while an answer runs

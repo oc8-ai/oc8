@@ -22,6 +22,9 @@ Capas connected → ★ Department (frame + board) → Agents hire into it → r
 
 Departments sit between **platform setup** and **day-to-day agent work**.
 
+The list begins with the **Oscar** tile for everybody who may use him. It leads to
+[his settings](oscar.md#oscars-settings), which are your own, not a department's.
+
 ## Tabs on the detail page
 
 | Tab | Purpose |

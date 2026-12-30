@@ -26,7 +26,7 @@ backup/restore entry points, and guided setup.
 | Pilot checklist | Links to models, credentials, capas |
 | Organization | Tenant profile |
 | Credentials / secrets | Secret store entry (see also [Credentials](credentials.md)) |
-| Oscar | Follow-up limit per person, and the **skills** Oscar offers — see below |
+| Oscar | Follow-up limit per person, the **skills** Oscar offers, **blocked systems**, what arrives on messengers, and who decides everywhere through linking one — see below |
 | Chat previews | **Allow scripts in previews** — see below |
 | Web search | The provider for Oscar's **Web** switch and the agents' web search — see below |
 | Speech | Dictation and read-aloud models and daily limits — see below |
@@ -67,6 +67,37 @@ assigned to.
   agents. Chats with Oscar are not in a backup.
   Neither is what another agent did with something pinned from one; its
   answer in that chat is.
+
+## Blocked systems
+
+Under **Oscar → Blocked systems** you switch a connected system off for personal logins.
+You see switches here, never anybody's chats or notes.
+
+- **While it is blocked,** nobody can use a login of their own for it, and Oscar does not use it
+  at all. Agents go on with the organisation's login.
+- **Hidden until you open it again:** Oscar's earlier answers and notes from it, also answers
+  that drew on several systems and a second connection of the same capa.
+- **Not hidden:** what Oscar told from the company overview, or from a person's own mails,
+  appointments and chats. It stays in their chat.
+- **Company overview:** Oscar leaves out the entries of the system. People and agents still see
+  them, each as far as they may.
+- **It goes by the name of the system.** A rename keeps the block, and a server added again
+  under that name is blocked too. It does not hold back people who may manage connections.
+- **Not covered:** oc8 still asks the system who may see a document of the company.
+
+## Oscar on messengers
+
+**Oscar → Oscar on messengers** shows for each messenger whether it sends text or only a hint
+that something waits. You change that in the setup of its capa, with
+[Highest allowed confidentiality](../governance-and-approvals.md#approval-channels).
+
+## Who decides everywhere through linking
+
+Before version 0.92.0, linking a messenger gave some people the right to decide in every
+department. It no longer does, but whoever got it still has it. They are listed under
+**Oscar → Decide in every department since linking a messenger**; the list is missing when there
+is nobody. **Take back** leaves them what their role and their departments give them. The link
+itself stays.
 
 ## Chat previews
 

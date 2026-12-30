@@ -41,6 +41,13 @@ The custom-role editor does not offer `flow:view`: seeing flows follows the
 department seat (or a tenant-wide role such as org admin), not a role grant.
 See [Flows](flows.md#who-sees-and-manages-flows).
 
+## All departments
+
+**All departments** on the member's page lets somebody see and decide in every department,
+also in later ones. Some people have it only because they linked a messenger before version
+0.92.0: see [who decides everywhere through
+linking](settings-general.md#who-decides-everywhere-through-linking).
+
 ## Where work goes next
 
 | Goal | Next |

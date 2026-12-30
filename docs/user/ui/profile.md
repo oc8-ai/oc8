@@ -11,6 +11,7 @@ approvals and similar events.
 
 - Enable push / notification channels so My work items do not sit unseen
 - Link your own messenger and, with several, choose the one your notices and approvals go to
+- Open [Oscar's settings](oscar.md#oscars-settings) with the **Oscar** tile
 - Manage personal prefs without changing tenant settings
 
 ## Where you are in the flow
