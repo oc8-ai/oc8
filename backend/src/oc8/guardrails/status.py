@@ -52,6 +52,8 @@ grant never reads it (`tightening`, ruling I2).
   hold, or a tool its connection does not offer (scope, `except_tools` or
   the limit's tools);
 - `limit_scope_unsupported`: it has a limit on a kind or on every action;
+- `kind_not_of_tool`: it names an action and a kind that action is not of, so
+  no call could ever be meant (`evaluate.rule_applies`);
 - `field_not_offered`: **any** condition's field is not one the scope
   offers with that type (`catalog.scope_fields`) -- a capa key the
   connection's capa does not declare, the amount on a connection without a
@@ -445,6 +447,8 @@ def _check(
         missing = [t for t in named if t not in offered]
         if missing:
             return _uncheckable(digest, "unknown_tool", tool=missing[0])
+        if scope.tool is not None and scope.kind is not None and not scope_actions(scope, conn):
+            return _uncheckable(digest, "kind_not_of_tool", tool=scope.tool)
     if rule.limit is not None and (scope.connection is None or scope.kind is not None):
         return _uncheckable(digest, "limit_scope_unsupported")
     undecided = False

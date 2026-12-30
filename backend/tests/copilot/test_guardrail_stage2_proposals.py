@@ -469,6 +469,7 @@ _NEW_REASONS = (
     "test_pending",
     "test_failed",
     "limit_scope_unsupported",
+    "kind_not_of_tool",
 )
 
 
@@ -514,6 +515,7 @@ def test_every_new_refusal_is_explained_to_the_copilot() -> None:
         "read_tool_not_offered",
         "record_scope_unsupported",
         "limit_scope_unsupported",
+        "kind_not_of_tool",
     ):
         assert RULE_REFUSALS[reason], reason
         assert REASONS[reason], reason
@@ -907,3 +909,22 @@ async def test_onto_own_action_never_widens_while_the_listing_is_unknown(
         limit=RuleLimit(max=5, per="day").model_dump(),
     )
     assert onto_own_action(limited, hint, catalog, own) is None
+
+
+def test_a_rule_read_from_words_on_one_action_carries_no_kind() -> None:
+    """The kind says nothing more there, and a card could not be sent with it."""
+    from oc8.copilot.guardrail_rules import RuleInput, _read
+    from oc8.guardrails.instant import RuleDraft
+    from tests.guardrails.test_instant import _catalog
+
+    def read(kind: str) -> RuleInput:
+        scope = {"connection": "email", "tool": "mail_send", "kind": kind}
+        item = RuleInput.model_validate(
+            {"id": "r1", "scope": {"connection": "email"}, "text": "frag mich", "state": None}
+        )
+        rule = RuleInput.model_validate({"id": "r1", "scope": scope, "state": "approval"})
+        draft = RuleDraft(rule.rule(accepted=False), "de", "en", "model")
+        return _read(item, draft, _catalog("mail"), [])[0]
+
+    assert (read("outward").scope.tool, read("outward").scope.kind) == ("mail_send", None)
+    assert read("delete").scope.kind == "delete", "never made to apply where it did not"

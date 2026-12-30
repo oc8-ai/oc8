@@ -280,6 +280,7 @@ anywhere, otherwise `approval`. `status.py`:
 
 - `check_rule` is deterministic and has no model. `uncheckable` reasons:
   `stage_not_available`, `unknown_tool`, `limit_scope_unsupported`,
+  `kind_not_of_tool` (the rule names an action and a kind it is not of),
   `field_not_offered` (any condition's field is not one the scope offers).
   `pending` while the catalog or the tool schema is not known.
 - Saving never waits: `upsert_statuses` writes a row at once, and

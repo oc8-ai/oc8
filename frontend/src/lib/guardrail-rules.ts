@@ -738,6 +738,10 @@ export function checkRule(
     if (missing.length > 0) {
       return { check: "uncheckable", detail: { reason: "unknown_tool", tool: missing[0] } };
     }
+    const own = conn.actions.find((a) => a.tool === scope.tool);
+    if (own && scope.kind != null && !kindsOf(own.tier, own.right).has(scope.kind)) {
+      return { check: "uncheckable", detail: { reason: "kind_not_of_tool" } };
+    }
   }
   if (rule.limit != null && (scope.connection == null || scope.kind != null)) {
     return { check: "uncheckable", detail: { reason: "limit_scope_unsupported" } };

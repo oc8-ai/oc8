@@ -452,6 +452,9 @@ _OUT_OF_PLACE: Final = [
     _cron(eventType=WORD),
     _event(cronExpression=WORD),
     _guards(state=None, text="Frag mich", scope={"connection": "odoo", "except_tools": [WORD]}),
+    # Named by its action alone; of another kind than that it would never apply.
+    _guards(scope={"connection": "odoo", "tool": "search", "kind": "delete"}, state="never"),
+    _guards(scope={"connection": "odoo", "tool": "search", "kind": "read"}, state="never"),
 ]
 _IN_BOARDS: Final = [
     _board(lambda spec: spec.update(note=WORD)),

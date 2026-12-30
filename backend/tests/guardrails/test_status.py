@@ -23,7 +23,13 @@ from oc8.guardrails.facts import CallFacts
 from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, parse_guardrails, rule_hash
 from oc8.guardrails.runtime import load_guardrail_context
-from oc8.guardrails.status import check_rule, needs_refresh, refresh_statuses, upsert_statuses
+from oc8.guardrails.status import (
+    RuleStatus,
+    check_rule,
+    needs_refresh,
+    refresh_statuses,
+    upsert_statuses,
+)
 from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
 from tests.conftest import AppSessionFactory
 from tests.guardrails.test_instant import _catalog
@@ -321,9 +327,9 @@ def test_a_domain_rule_on_a_tool_with_its_kind_is_checkable() -> None:
     """The learned rule's shape: `{connection, tool, kind: tier}`."""
     scope = {"connection": "mail", "tool": "mail_send", "kind": "outward"}
     assert check_rule(_domain_rule(scope), _mail()).check == "checkable"
-    # A kind the tool is not: the rule covers no call, the field is not there.
+    # A kind the tool is not: the rule covers no call.
     found = check_rule(_domain_rule({**scope, "kind": "read"}), _mail())
-    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "kind_not_of_tool")
 
 
 @pytest.mark.parametrize(
@@ -854,3 +860,15 @@ def test_a_domain_rule_on_an_undeclared_read_is_not_offered(
     rule = _domain_rule({"connection": "mail", "tool": tool}, then, state)
     found = check_rule(rule, _mail(declared))
     assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+
+
+@pytest.mark.parametrize("state", ["auto", "approval", "never"])
+def test_a_rule_on_an_action_that_is_not_of_its_kind_never_applies(state: str) -> None:
+    def found(kind: str) -> RuleStatus:
+        scope = {"connection": "email", "tool": "mail_send", "kind": kind}
+        return check_rule(_rule(scope=scope, state=state), _catalog("mail"))
+
+    assert found("outward").check == "checkable"
+    for other in ("read", "delete"):
+        status = found(other)
+        assert (status.check, status.detail["reason"]) == ("uncheckable", "kind_not_of_tool")

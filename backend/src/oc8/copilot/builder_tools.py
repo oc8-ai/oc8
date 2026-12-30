@@ -98,8 +98,9 @@ _REFUSALS: dict[str, str] = {
         "the step carries something its card cannot show the person; nothing was saved. A "
         'system takes only "enabled": true, "read" and "modify" (true or false), never a '
         "login: the person chooses that in the agent's settings. A schedule takes no event "
-        "fields and an event no schedule. A rule given as text takes no except_tools, and a "
-        "condition only the path or the key its source uses. Propose it again without the rest"
+        "fields and an event no schedule. A rule names an action or a kind of action, "
+        "never both; one given as text takes no except_tools, and a condition only the path "
+        "or the key its source uses. Propose it again without the rest"
     ),
     "name_taken": "an agent with this name exists; pick another name",
     "model_not_allowed": "pick a model from builder_options",

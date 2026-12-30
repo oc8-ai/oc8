@@ -305,7 +305,9 @@ def _a_system(entry: object) -> bool:
 
 def _rule_is_shown(rule: RuleInput) -> bool:
     """A rule still in the person's words is shown with those and its system, one that is read
-    in oc8's words, which name one place for each condition."""
+    in oc8's words, which name one place for each condition, and an action without its kind."""
+    if rule.scope.tool is not None and rule.scope.kind is not None:
+        return False
     return not (rule.scope.except_tools and is_text_only(rule.rule(accepted=False))) and all(
         not (where.source == "arg" and where.key is not None)
         and not (where.source == "capa" and where.path is not None)

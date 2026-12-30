@@ -232,8 +232,9 @@ _HINTS: Final[dict[str, str]] = {
     "connection_not_allowed": "use a system the agent's department can use",
     "not_shown": (
         'a system takes only "enabled": true, "read" and "modify" (true or false), never a '
-        "login; a schedule no event fields and an event no schedule; a rule given as text no "
-        "except_tools, and a condition only the path or the key its source uses"
+        "login; a schedule no event fields and an event no schedule; a rule an "
+        "action or a kind, never both, one given as text no except_tools, and a condition "
+        "only the path or the key its source uses"
     ),
     "flow_unknown": "no such flow to change",
     "flow_not_visible": ("this person may not see this flow; propose a new flow instead"),

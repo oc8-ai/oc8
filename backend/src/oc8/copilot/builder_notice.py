@@ -159,6 +159,10 @@ REASONS: Final[dict[str, str]] = {
         "a limit only works on a system or one of its actions, never on a kind of action "
         "or an own action. Drop the limit or the kind"
     ),
+    "kind_not_of_tool": (
+        "a rule names an action and a kind that action is not of, so it would never apply. "
+        "Name only the action, or only the kind"
+    ),
     "connection_not_allowed": (
         "a system is no longer usable in this department. Call builder_options "
         "again and use only the systems it lists; a missing one is connected on "

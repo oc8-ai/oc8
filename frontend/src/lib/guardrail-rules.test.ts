@@ -18,6 +18,7 @@ import {
   UI_OPS_BY_TYPE,
   understoodAs,
   type ActionEntry,
+  type ActionKind,
   type BasicSetting,
   type ConnectionActions,
   type FieldOption,
@@ -335,6 +336,20 @@ describe("stage 2 in the browser", () => {
   it("refuses a record condition on more than one action", () => {
     const wide = { ...RECORD_RULE, scope: { connection: "odoo" } };
     expect(checkRule(wide, [ODOO_FIXTURE]).detail.reason).toBe("record_scope_unsupported");
+  });
+
+  it("says that a rule on an action that is not of its kind never applies", () => {
+    const of = (kind: ActionKind) => ({
+      ...RECORD_RULE,
+      state: "never" as const,
+      conditions: [],
+      scope: { connection: "odoo", tool: "invoice_send", kind },
+    });
+    expect(checkRule(of("outward"), [ODOO_FIXTURE]).check).toBe("checkable");
+    expect(checkRule(of("delete"), [ODOO_FIXTURE])).toEqual({
+      check: "uncheckable",
+      detail: { reason: "kind_not_of_tool" },
+    });
   });
 
   it("refuses a read action the connection does not offer as a read", () => {

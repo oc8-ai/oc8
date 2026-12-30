@@ -6305,6 +6305,9 @@ msgstr ""
 msgid "Never"
 msgstr ""
 
+msgid "Never applies: the action is not of the kind the rule names"
+msgstr ""
+
 msgid "Never expires"
 msgstr ""
 
