@@ -314,7 +314,9 @@ async def test_a_card_at_the_ceiling_is_closed_with_its_content(
     for message in phone.sent():
         # Without the joiners that keep an address in it from becoming a link.
         text = json.dumps(message, ensure_ascii=False, default=str).replace("\u200d", "")
-        assert all(word in text for word in (_TITLE, _DETAIL, _AMOUNT, _FILE))
+        assert all(word in text for word in (_TITLE, _DETAIL, _AMOUNT))
+        # Only a held call takes files.
+        assert (_FILE in text) is (how == "cancelled")
 
 
 @pytest.mark.parametrize("ceiling", ["internal", "confidential"])
