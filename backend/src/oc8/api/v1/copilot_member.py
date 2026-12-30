@@ -31,6 +31,7 @@ from oc8.copilot import member_skills as ms
 from oc8.copilot import notes as nt
 from oc8.copilot import profile as pr
 from oc8.copilot import responsibilities as rs
+from oc8.data_rights.pins import closed_duties
 from oc8.data_rights.results import hidden_runs
 from oc8.db.once import each_query_once
 from oc8.learning import proposals as lp
@@ -86,13 +87,14 @@ async def _profile_dto(db: DbSession, actor: HumanActor) -> CopilotProfileDTO:
     )
 
 
-def _responsibility_dto(r: m.Responsibility) -> ResponsibilityDTO:
+def _responsibility_dto(r: m.Responsibility, *, blocked: bool) -> ResponsibilityDTO:
     return ResponsibilityDTO(
         id=str(r.id),
-        title=r.title,
-        goal=r.goal,
+        title="" if blocked else r.title,
+        goal="" if blocked else r.goal,
         state=r.state,
-        next_step=r.next_step,
+        next_step="" if blocked else r.next_step,
+        hidden_because="blocked" if blocked else None,
         notify_rule=r.notify_rule,
         origin_channel=r.origin_channel,
         last_update_at=r.last_update_at,
@@ -183,7 +185,8 @@ async def list_responsibilities(
     rows = await rs.list_responsibilities(
         db, tenant_id=actor.principal.tenant_id, member_id=actor.member.id, states=states
     )
-    return [_responsibility_dto(r) for r in rows]
+    closed = await closed_duties(db, rows, tenant_id=actor.principal.tenant_id)
+    return [_responsibility_dto(r, blocked=r.id in closed) for r in rows]
 
 
 @router.patch("/copilot/responsibilities/{responsibility_id}", response_model=ResponsibilityDTO)
@@ -221,7 +224,8 @@ async def patch_responsibility(
             else status.HTTP_422_UNPROCESSABLE_CONTENT
         )
         raise HTTPException(code, str(exc)) from exc
-    dto = _responsibility_dto(r)
+    await db.refresh(r)  # `updated_at` is the database's
+    dto = _responsibility_dto(r, blocked=bool(await closed_duties(db, [r], tenant_id=tenant)))
     await db.commit()
     await publish_copilot_changed(tenant, member_id=actor.member.id, kind="responsibility")
     return dto
@@ -231,10 +235,9 @@ async def patch_responsibility(
 async def list_followups(db: DbSession, actor: Actor) -> list[FollowupDTO]:
     tenant = actor.principal.tenant_id
     triggers = await fu.list_followups(db, tenant_id=tenant, member_id=actor.member.id)
-    titles = {
-        r.id: r.title
-        for r in await rs.list_responsibilities(db, tenant_id=tenant, member_id=actor.member.id)
-    }
+    duties = await rs.list_responsibilities(db, tenant_id=tenant, member_id=actor.member.id)
+    closed = await closed_duties(db, duties, tenant_id=tenant)
+    titles = {r.id: r.title for r in duties if r.id not in closed}
     return [
         FollowupDTO(
             id=str(t.id),
@@ -247,6 +250,7 @@ async def list_followups(db: DbSession, actor: Actor) -> list[FollowupDTO]:
             ends_at=t.ends_at,
             enabled=t.enabled,
             last_skip_reason=t.last_skip_reason,
+            hidden_because="blocked" if t.responsibility_id in closed else None,
         )
         for t in triggers
     ]

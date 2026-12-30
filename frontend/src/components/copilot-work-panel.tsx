@@ -17,6 +17,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,9 @@ const ACTIVE_RUN_STATES = new Set([
   "waiting_for_input",
   "waiting_for_approval",
 ]);
+
+/** Why a schedule that is still on did nothing: it lasts, and the person can do something. */
+const SAID_WHILE_ON = new Set(["local_model_needed", "system_blocked"]);
 
 function ago(iso: string | null, lang: string): string | null {
   if (!iso) return null;
@@ -134,6 +138,11 @@ function skipReasonLabel(t: ReturnType<typeof useT>, reason: string): string {
         "Not done: this follow-up holds restricted content and needs a local model. Choose one for the chat, or have it planned anew without that content.",
         "Nicht erledigt: Diese Wiedervorlage enthält eingeschränkte Inhalte und braucht ein lokales Modell. Wähle eines für den Chat oder lass sie ohne diese Inhalte neu planen.",
       );
+    case "system_blocked":
+      return t(
+        "Skipped: this follow-up holds something from a system your administrators have blocked",
+        "Übersprungen: Diese Wiedervorlage enthält etwas aus einem System, das die Administration gesperrt hat",
+      );
     case "tenant_inactive":
       return t("Skipped: the organisation is not active", "Übersprungen: Organisation nicht aktiv");
     default:
@@ -150,10 +159,14 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
   return (
     <div className="space-y-1.5 rounded-xl bg-muted p-3 text-sm">
       <div className="flex items-start gap-2">
-        <span className="min-w-0 flex-1 font-medium">{r.title}</span>
+        {r.hiddenBecause ? (
+          <ContentWithheld because={r.hiddenBecause} className="min-w-0 flex-1 text-xs" />
+        ) : (
+          <span className="min-w-0 flex-1 font-medium">{r.title}</span>
+        )}
         <Badge variant="secondary">{stateLabel(t, r.state)}</Badge>
       </div>
-      <p className="text-xs text-muted-foreground">{r.goal}</p>
+      {r.goal && <p className="text-xs text-muted-foreground">{r.goal}</p>}
       {r.nextStep && (
         <p className="text-xs">
           <span className="text-muted-foreground">{t("Next step", "Nächster Schritt")}: </span>
@@ -206,7 +219,9 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        <DiscussWithCopilot kind="responsibility" id={r.id} label={r.title} variant="link" />
+        {!r.hiddenBecause && (
+          <DiscussWithCopilot kind="responsibility" id={r.id} label={r.title} variant="link" />
+        )}
       </div>
     </div>
   );
@@ -275,7 +290,11 @@ function FollowupRow({ f }: { f: FollowupDTO }) {
   const ends = dayInZone(f.endsAt, f.timezone, lang);
   return (
     <div className={`space-y-1 rounded-xl bg-muted p-3 text-sm ${f.enabled ? "" : "opacity-60"}`}>
-      <div className="font-medium">{f.responsibilityTitle}</div>
+      {f.hiddenBecause ? (
+        <ContentWithheld because={f.hiddenBecause} className="text-xs" />
+      ) : (
+        <div className="font-medium">{f.responsibilityTitle}</div>
+      )}
       <div className="text-xs text-muted-foreground" title={f.cronExpression ?? undefined}>
         {f.kind === "once" || !f.cronExpression
           ? t("Once", "Einmalig")
@@ -296,7 +315,7 @@ function FollowupRow({ f }: { f: FollowupDTO }) {
           {t("Ends", "Endet")}: {ends}
         </div>
       )}
-      {f.lastSkipReason && (!f.enabled || f.lastSkipReason === "local_model_needed") && (
+      {f.lastSkipReason && (!f.enabled || SAID_WHILE_ON.has(f.lastSkipReason)) && (
         <div className="text-xs text-muted-foreground">{skipReasonLabel(t, f.lastSkipReason)}</div>
       )}
       <Button size="sm" variant="outline" onClick={() => end.mutate(f.id)}>

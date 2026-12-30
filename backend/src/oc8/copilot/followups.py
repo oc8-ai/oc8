@@ -23,7 +23,7 @@ from oc8.authz.permissions import COPILOT_USE
 from oc8.copilot.profile import get_or_create_profile
 from oc8.copilot.responsibilities import get_owned
 from oc8.copilot.schedule import MAX_ACTIVE_FOLLOWUPS, FollowupRejected, FollowupSpec, next_fire
-from oc8.data_rights.pins import followup_restricted, words_restricted
+from oc8.data_rights.pins import closed_duties, followup_restricted, words_restricted
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 #: Why a follow-up with restricted words did not run (`last_skip_reason`).
 LOCAL_MODEL_NEEDED = "local_model_needed"
+#: Why one did not run that says words of a system an administrator blocks.
+SYSTEM_BLOCKED = "system_blocked"
 
 
 async def max_active_followups(db: AsyncSession, *, tenant_id: uuid.UUID) -> int:
@@ -327,6 +329,8 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
         )
         if r is None or r.state != "active":
             outcome = "not_active"
+        elif await closed_duties(db, [r], tenant_id=tenant_id, follow_up=trigger):
+            outcome = SYSTEM_BLOCKED
         elif await _session_busy(db, tenant_id=tenant_id, session_id=session.id):
             outcome = "busy"
         else:
@@ -339,8 +343,12 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
         # A one-shot stays scheduled and is re-checked next tick; only a
         # recurring schedule moves on (spec: skipped with a recorded reason).
         # A paused agent's one-shot is spent, as a schedule's fire would be:
-        # it does not fire straight after the resume.
-        if trigger.kind != "once" or outcome in (AGENT_PAUSED, LOCAL_MODEL_NEEDED):
+        # it does not fire straight after the resume. So is one of a blocked system.
+        if trigger.kind != "once" or outcome in (
+            AGENT_PAUSED,
+            LOCAL_MODEL_NEEDED,
+            SYSTEM_BLOCKED,
+        ):
             _advance(trigger, now)
         logger.info("follow-up %s skipped: %s", trigger.id, outcome)
         await db.commit()

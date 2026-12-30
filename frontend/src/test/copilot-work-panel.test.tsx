@@ -19,6 +19,7 @@ const m = vi.hoisted(() => ({
   followupEnabled: true,
   stopVia: "cancel" as string | null,
   lastSkipReason: null as string | null,
+  blocked: false,
 }));
 
 vi.mock("@/lib/hooks-copilot", () => ({
@@ -39,10 +40,11 @@ vi.mock("@/lib/hooks-copilot", () => ({
     data: [
       {
         id: "r1",
-        title: "Watch the invoice",
-        goal: "Tell me when it is paid",
+        title: m.blocked ? "" : "Watch the invoice",
+        goal: m.blocked ? "" : "Tell me when it is paid",
         state: "active",
-        nextStep: "Check the bank feed",
+        nextStep: m.blocked ? "" : "Check the bank feed",
+        hiddenBecause: m.blocked ? "blocked" : null,
         notifyRule: "risks_and_decisions",
         originChannel: null,
         lastUpdateAt: null,
@@ -57,7 +59,8 @@ vi.mock("@/lib/hooks-copilot", () => ({
       {
         id: "f1",
         responsibilityId: "r1",
-        responsibilityTitle: "Watch the invoice",
+        responsibilityTitle: m.blocked ? "" : "Watch the invoice",
+        hiddenBecause: m.blocked ? "blocked" : null,
         kind: "cron",
         cronExpression: m.cron,
         timezone: "Europe/Berlin",
@@ -203,6 +206,7 @@ beforeEach(() => {
   m.followupEnabled = true;
   m.stopVia = "cancel";
   m.lastSkipReason = null;
+  m.blocked = false;
 });
 
 describe("CopilotWorkPanel", () => {
@@ -239,6 +243,27 @@ describe("CopilotWorkPanel", () => {
     wrap(<CopilotWorkPanel />);
     openTab(/scheduled/i);
     expect(screen.getByText(/follow-up.*needs a local model.*planned anew/)).toBeInTheDocument();
+  });
+
+  it("says that a responsibility comes from a blocked system, and it can still be ended", () => {
+    m.blocked = true;
+    wrap(<CopilotWorkPanel />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/blocked/);
+    expect(screen.queryByRole("button", { name: /Oscar/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(m.setState).toHaveBeenCalledWith({ id: "r1", state: "done" });
+    openTab(/scheduled/i);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/blocked/);
+    fireEvent.click(screen.getByRole("button", { name: "End schedule" }));
+    expect(m.endFollowup).toHaveBeenCalledWith("f1");
+  });
+
+  it.each([true, false])("says that a follow-up met a blocked system (still on: %s)", (on) => {
+    m.followupEnabled = on;
+    m.lastSkipReason = "system_blocked";
+    wrap(<CopilotWorkPanel />);
+    openTab(/scheduled/i);
+    expect(screen.getByText(/^Skipped:.*administrators have blocked/)).toBeInTheDocument();
   });
 
   it("names the weekday of a weekly schedule, and falls back to the raw cron", () => {

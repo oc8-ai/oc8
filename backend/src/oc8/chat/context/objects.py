@@ -71,7 +71,7 @@ from oc8.chat.told import told_to
 from oc8.chat.tree import visible_path
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
-from oc8.data_rights.pins import words_restricted
+from oc8.data_rights.pins import closed_duties, words_restricted
 from oc8.data_rights.results import may_see_content
 from oc8.departments.repo import (
     department_kind,
@@ -456,7 +456,9 @@ class ResponsibilityResolver(_Summarized):
         ).scalar_one_or_none()
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
-        return bool(obj.member_id == viewer.member.id)
+        return bool(obj.member_id == viewer.member.id) and not await closed_duties(
+            db, [obj], tenant_id=obj.tenant_id
+        )
 
     def ref_id(self, obj: Any) -> str:
         return str(obj.id)
@@ -495,7 +497,9 @@ class ResponsibilityResolver(_Summarized):
             .order_by(m.Responsibility.created_at.desc())
             .limit(limit)
         )
-        return list(rows.scalars())
+        found = list(rows.scalars())
+        closed = await closed_duties(db, found, tenant_id=viewer.member.tenant_id)
+        return [duty for duty in found if duty.id not in closed]
 
 
 # ---------------------------------------------------------------- chat session

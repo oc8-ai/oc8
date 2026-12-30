@@ -131,9 +131,7 @@ async def told_by_responsibility(
 
     # When each was last written at the latest, by the clock that also dates the runs
     # (`last_update_at` is by the worker's).
-    wrote = [(duty.created_by_run_id, duty.created_at)]
-    if duty.next_step:
-        wrote.append((duty.next_step_run_id, duty.updated_at))
+    wrote = _wrote(duty)
     if follow_up is not None:
         planned = await db.get(m.Trigger, follow_up)
         # No run rewrites its text; what a person does is theirs.
@@ -162,6 +160,43 @@ async def told_by_responsibility(
 
 
 Wrote = tuple[uuid.UUID | None, dt.datetime]
+
+
+def _wrote(duty: m.Responsibility) -> list[Wrote]:
+    wrote: list[Wrote] = [(duty.created_by_run_id, duty.created_at)]
+    if duty.next_step:
+        wrote.append((duty.next_step_run_id, duty.updated_at))
+    return wrote
+
+
+async def closed_duties(
+    db: AsyncSession,
+    duties: Collection[m.Responsibility],
+    *,
+    tenant_id: uuid.UUID,
+    follow_up: m.Trigger | None = None,
+) -> frozenset[uuid.UUID]:
+    """Those of the responsibilities with words of a run that `results.closed_runs` names, or
+    with this `follow_up` of one that is. Where nobody can tell which run wrote them, or it is
+    gone, any that may have counts, as for `told_by_responsibility`."""
+    from oc8.data_rights.results import closed_runs
+
+    wrote = {duty.id: _wrote(duty) for duty in duties}
+    if follow_up is not None and follow_up.responsibility_id in wrote:
+        wrote[follow_up.responsibility_id].append(
+            (follow_up.written_by_run_id, follow_up.created_at)
+        )
+    named = {run_id for each in wrote.values() for run_id, _ in each if run_id is not None}
+    there = set(await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, named))))
+    writers: dict[uuid.UUID, set[uuid.UUID]] = {}
+    for duty in duties:
+        writers[duty.id] = {run_id for run_id, _ in wrote[duty.id] if run_id is not None}
+        unknown = [until for run_id, until in wrote[duty.id] if run_id not in there]
+        if unknown:
+            theirs, _ = await _oscars_runs_for(db, duty, until=max(unknown))
+            writers[duty.id] |= theirs
+    closed = await closed_runs(db, set().union(*writers.values()), tenant_id=tenant_id)
+    return frozenset(duty_id for duty_id, runs in writers.items() if runs & closed)
 
 
 async def words_restricted(
