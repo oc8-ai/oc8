@@ -85,6 +85,7 @@ from oc8.world.translate import as_id
 
 if TYPE_CHECKING:
     from oc8.authz.scope import DepartmentScope
+    from oc8.connections.blocked import Blocks
     from oc8.connections.integrations import Integration
     from oc8.data_rights.asker import Asker
     from oc8.guardrails.runtime import GuardrailContext
@@ -360,7 +361,7 @@ async def world_sight(
     record of it and nothing marked with it. Whoever else asks has them as before, but for
     what was read there on a person's own login."""
     from oc8.authz.scope import scope_for_member
-    from oc8.connections.blocked import blocked_among
+    from oc8.connections.blocked import blocked_among, load_blocks
 
     tenant_id = await _tenant(db)
     await _plain_plans(db)
@@ -408,6 +409,7 @@ async def world_sight(
     own: dict[uuid.UUID, Own] = {}
     shows: set[str] = set()
     can_be_open: set[str] = set()
+    blocks = await load_blocks(db, tenant_id) if member is not None and own_login else None
     for system in live:
         key = system.source.id
         shown[key] = frozenset(entity for of, entity in granted.opened.kinds if of == key)
@@ -417,7 +419,7 @@ async def world_sight(
             if granted.own is not None:
                 may &= granted.own.get(system.conn.name, frozenset())
             kinds = tuple(sorted(may - shown[key]))
-            if kinds and (login := await _own_login(db, system, member.id)) is not None:
+            if kinds and (login := await _own_login(db, system, member.id, blocks)) is not None:
                 own[key] = Own(system.source, login, system.world, kinds)
         opened = (*shown[key], *(own[key].kinds if key in own else ()))
         for decl in (system.world.entities[entity] for entity in opened):
@@ -909,12 +911,14 @@ def _by_name(row: m.Department | m.Agent) -> tuple[str, uuid.UUID]:
     return row.name.lower(), row.id
 
 
-async def _own_login(db: AsyncSession, system: _System, member_id: uuid.UUID) -> Login | None:
+async def _own_login(
+    db: AsyncSession, system: _System, member_id: uuid.UUID, blocks: Blocks | None
+) -> Login | None:
     """The person's own login, if it leads to where the source's records are from:
     the same id means another record in another database."""
     from oc8.connections.login import own_login
 
-    choice = await own_login(db, system.integration, member_id)
+    choice = await own_login(db, system.integration, member_id, blocks=blocks)
     login = choice and (choice.credential or choice.oauth_connection)
     return login if login and leads_to(system.conn, login, system.source) else None
 

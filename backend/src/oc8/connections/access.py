@@ -28,7 +28,7 @@ from oc8.connections.acting import (
     needs_say_so,
     resolve_acting_person,
 )
-from oc8.connections.blocked import blocked_by
+from oc8.connections.blocked import Blocks, blocked_by, load_blocks
 from oc8.connections.integrations import (
     Integration,
     integration_enabled,
@@ -292,13 +292,15 @@ async def _oscars_access(
 
     direct = direct_access_run(run, agent)
     integration = integration_for_connection(conn)
-    if (blocked := await blocked_login(db, conn)) is not None:
+    # Once for all that is asked of this one call.
+    blocks = await load_blocks(db, conn.tenant_id)
+    if (blocked := await blocked_login(db, conn, blocks=blocks)) is not None:
         raise blocked
     # A run that only asks which login there would be (`live_chat`) has no conversation.
     is_stored = run.id is not None
     if direct is None or (is_stored and not await is_members_session(db, direct)):
         raise _refused(conn, integration, "not_connected")
-    own = await own_access(db, member_id=direct.member_id, conn=conn)
+    own = await own_access(db, member_id=direct.member_id, conn=conn, blocks=blocks)
     if own is not None:
         if direct.door == "followup" and not await schedule_confirmed(db, run):
             raise _refused(conn, integration, "schedule_needs_confirmation")
@@ -321,9 +323,13 @@ async def _oscars_access(
     if grant is None or grant.member_id != direct.member_id:
         raise _refused(conn, integration, "not_connected")
     if right is None and tool == "*":
-        return await whole_bridge_access(db, member_id=direct.member_id, conn=conn)
+        return await whole_bridge_access(db, member_id=direct.member_id, conn=conn, blocks=blocks)
     return await resolve_direct_access(
-        db, member_id=direct.member_id, conn=conn, right=right or call_right(conn, tool)
+        db,
+        member_id=direct.member_id,
+        conn=conn,
+        right=right or call_right(conn, tool),
+        blocks=blocks,
     )
 
 
@@ -336,7 +342,7 @@ def _refused(
 
 
 async def own_access(
-    db: AsyncSession, *, member_id: uuid.UUID, conn: m.McpConnection
+    db: AsyncSession, *, member_id: uuid.UUID, conn: m.McpConnection, blocks: Blocks
 ) -> ToolAccess | None:
     """The person's own login through `conn`, and nothing else: None without one, or when it
     may not be used."""
@@ -348,7 +354,7 @@ async def own_access(
     member = await db.get(m.OrgMember, member_id, populate_existing=True)
     if member is None or member.deleted_at is not None or member.tenant_id != conn.tenant_id:
         return None
-    choice = await own_login(db, integration, member_id)
+    choice = await own_login(db, integration, member_id, blocks=blocks)
     return None if choice is None else _to_access(choice, integration, member_id)
 
 
@@ -393,12 +399,12 @@ async def own_login_gone(
 
 
 async def blocked_login(
-    db: AsyncSession, conn: m.McpConnection
+    db: AsyncSession, conn: m.McpConnection, *, blocks: Blocks | None = None
 ) -> ConnectionRequired | PermissionError | None:
     """Why no person's own login may be used through `conn`. None: an administrator allows it."""
     from oc8.connections.integrations import integration_of_row
 
-    if not (names := await blocked_by(db, conn)):
+    if not (names := await blocked_by(db, conn, blocks=blocks)):
         return None
     integration = integration_of_row(conn)
     if integration is None:
@@ -409,13 +415,17 @@ async def blocked_login(
     return ConnectionRequired(integration, "blocked", blocked_as=names)
 
 
-async def _refuse_blocked(db: AsyncSession, conn: m.McpConnection, access: ToolAccess) -> None:
+async def _refuse_blocked(
+    db: AsyncSession, conn: m.McpConnection, access: ToolAccess, *, blocks: Blocks | None = None
+) -> None:
     """An agent, too, uses no person's own login to a blocked system. It goes on with one of
     the organisation."""
     from oc8.data_rights.decide import login_behind
 
     _, owner = await login_behind(db, conn, access)
-    if owner is not None and (blocked := await blocked_login(db, conn)) is not None:
+    if owner is None:
+        return
+    if (blocked := await blocked_login(db, conn, blocks=blocks)) is not None:
         raise blocked
 
 
@@ -473,6 +483,7 @@ async def agent_login(
         # act through nobody's account until it is enabled again.
         raise ConnectionRequired(integration, "not_configured")
     member_id = await asker_with_own_login(db, run, asker)
+    blocks = await load_blocks(db, conn.tenant_id) if member_id is not None else None
     choice = await resolve_login(
         db,
         agent=agent,
@@ -483,8 +494,9 @@ async def agent_login(
         right="read",
         run=run,
         acting=acting,
+        blocks=blocks,
     )
-    await _refuse_blocked(db, conn, _to_access(choice, integration, None))
+    await _refuse_blocked(db, conn, _to_access(choice, integration, None), blocks=blocks)
     login = choice.oauth_connection or choice.credential
     if member_id is not None and login is not None and login.owner_member_id == member_id:
         # The asking person's own login: they are the one it acts for.
@@ -526,7 +538,7 @@ def can_write(conn: m.McpConnection) -> bool:
 
 
 async def whole_bridge_access(
-    db: AsyncSession, *, member_id: uuid.UUID, conn: m.McpConnection
+    db: AsyncSession, *, member_id: uuid.UUID, conn: m.McpConnection, blocks: Blocks | None = None
 ) -> ToolAccess:
     """A Copilot bridge serving every call of the run: resolved for `modify`
     when the tool can write, else -- or when no department of the person
@@ -534,10 +546,14 @@ async def whole_bridge_access(
     more is refused on that bridge."""
     if can_write(conn):
         try:
-            return await resolve_direct_access(db, member_id=member_id, conn=conn, right="modify")
+            return await resolve_direct_access(
+                db, member_id=member_id, conn=conn, right="modify", blocks=blocks
+            )
         except (ConnectionRequired, PermissionError):
             pass
-    return await resolve_direct_access(db, member_id=member_id, conn=conn, right="read")
+    return await resolve_direct_access(
+        db, member_id=member_id, conn=conn, right="read", blocks=blocks
+    )
 
 
 def _to_access(
@@ -1117,6 +1133,7 @@ async def resolve_direct_access(
     member_id: uuid.UUID,
     conn: m.McpConnection,
     right: Literal["read", "modify"] = "read",
+    blocks: Blocks | None = None,
 ) -> ToolAccess:
     """The account a Copilot direct-access call uses (§4, unified connections
     "Resolver order (Copilot direct access)"): the person's own login; else a
@@ -1152,6 +1169,7 @@ async def resolve_direct_access(
         live_member_id=member_id,
         department_ids=granting,
         right=right,
+        blocks=blocks,
     )
     return _to_access(choice, integration, member_id, right)
 

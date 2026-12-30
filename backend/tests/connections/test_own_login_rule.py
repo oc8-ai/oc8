@@ -23,6 +23,7 @@ from oc8.authz.permissions import MEMBER_ROLE, SEAT_APPROVER
 from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.chat.service import _automatic_mode
 from oc8.config import get_settings
+from oc8.connections import blocked
 from oc8.connections.access import ConnectionRequired, resolve_tool_access
 from oc8.connections.confirmation import stamp_trigger
 from oc8.connections.direct_access import (
@@ -42,7 +43,7 @@ from tests.agent.test_engine_direct_access import _copilot
 from tests.agent.test_engine_parallel_reads import _RecordingServer, _turn
 from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
-from tests.connections.own_login import KEY, bridges, login, own_office, person, seat, ship
+from tests.connections.own_login import KEY, block, bridges, login, own_office, person, seat, ship
 from tests.copilot.direct_access_helpers import (
     READ_WRITE,
     DirectOffice,
@@ -764,3 +765,30 @@ async def test_a_call_on_ones_own_login_is_not_counted_on_a_grant(
         )
         assert len(said.all()) == 2
     assert _made(recorder) == ["search_records"] * 2
+
+
+async def test_one_call_reads_the_blocks_once_and_the_next_one_anew(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a block set, every connection and every manifest is loaded for it."""
+    read: list[uuid.UUID] = []
+    load = blocked._load
+
+    async def counted(db: AsyncSession, tenant_id: uuid.UUID, *, whole: bool = False) -> Any:
+        read.append(tenant_id)
+        return await load(db, tenant_id, whole=whole)
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        await block(db, tenant, "something else")
+        agent = await _copilot(db, office)
+        run = await _turn_of(db, office)
+        (conn,) = await direct_connections(db, run=run, agent=agent, right="read")
+        monkeypatch.setattr(blocked, "_load", counted)
+        await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool="search_records")
+        assert len(read) == 1
+        await block(db, tenant, KEY)
+        with pytest.raises(ConnectionRequired) as refused:
+            await resolve_tool_access(db, run=run, agent=agent, conn=conn, tool="search_records")
+        assert refused.value.reason == "blocked"

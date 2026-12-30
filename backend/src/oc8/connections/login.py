@@ -179,11 +179,11 @@ async def live_member_for(db: AsyncSession, run: m.AgentRun | None) -> uuid.UUID
 
 
 async def _own_is_blocked(
-    db: AsyncSession, integration: Integration, conn: m.McpConnection
+    db: AsyncSession, integration: Integration, conn: m.McpConnection, blocks: Blocks | None
 ) -> bool:
     """Whether an own login would be refused in the system, by either rule: the one
     `own_login` asks and the one of the connection the call takes (`access.blocked_login`)."""
-    blocks = await load_blocks(db, conn.tenant_id)
+    blocks = blocks or await load_blocks(db, conn.tenant_id)
     return bool(blocks.of_integration(integration) or blocks.of(conn))
 
 
@@ -350,6 +350,7 @@ async def resolve_login(
     right: Literal["read", "modify"],
     run: m.AgentRun | None = None,
     acting: ActingPerson | None = None,
+    blocks: Blocks | None = None,
 ) -> LoginChoice:
     """The login a call through `conn` uses (module docstring for the order).
 
@@ -359,8 +360,12 @@ async def resolve_login(
     login, only the person's own may be used). `run`: the agent run, for the
     agent's explicit choice and its consent rules; None for a Copilot direct
     access call, which has no choice of its own (step 2 is skipped); `agent`
-    may then be None."""
-    own = await own_login(db, integration, live_member_id) if live_member_id is not None else None
+    may then be None. `blocks`: as for `own_login`."""
+    own = (
+        await own_login(db, integration, live_member_id, blocks=blocks)
+        if live_member_id is not None
+        else None
+    )
     if run is not None:
         assert agent is not None
         if (
@@ -379,7 +384,7 @@ async def resolve_login(
                 exc.reason == "login_unusable"
                 and integration.kind == "oauth"
                 and live_member_id is not None
-                and not await _own_is_blocked(db, integration, conn)
+                and not await _own_is_blocked(db, integration, conn, blocks)
                 and not await _released_to(db, agent, conn, live_member_id)
             ):
                 # The account chosen for the agent is gone, but whoever asks can

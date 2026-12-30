@@ -34,7 +34,7 @@ from oc8.connections.access import (
     resolve_direct_access,
     under,
 )
-from oc8.connections.blocked import blocked_by, blocked_keys
+from oc8.connections.blocked import load_blocks
 from oc8.connections.causal import rights_door
 from oc8.connections.direct_access import (
     DirectAccessRun,
@@ -142,7 +142,7 @@ async def copilot_may_read(
     AND the Copilot's own pinned narrowing, a ceiling (R14), leaves it a read. Nothing of a
     blocked system."""
     member = await db.get(m.OrgMember, direct.member_id)
-    if member is None or await blocked_keys(db, member.tenant_id, [tool_key]):
+    if member is None or (await load_blocks(db, member.tenant_id)).of_keys([tool_key]):
         return False
     if tool_key in await own_login_keys(db, member_id=direct.member_id):
         own = {tool_key: ToolPolicy(enabled=True, read=True)}
@@ -280,12 +280,13 @@ async def execute_direct_access_tool(
     purpose = one_line(str(args.get("purpose") or ""), 300)
     if not key or not purpose:
         return ControlOutcome(output="ERROR: connection and purpose are required")
-    if names := (await blocked_keys(db, tenant_id, [key])).get(key):
+    blocks = await load_blocks(db, tenant_id)
+    if names := blocks.of_keys([key]).get(key):
         return ControlOutcome(
             output=f"ERROR: an administrator does not allow {key} here{under(names - {key})}; "
             "do not offer it"
         )
-    if key in await own_login_keys(db, member_id=direct.member_id):
+    if key in await own_login_keys(db, member_id=direct.member_id, blocks=blocks):
         return ControlOutcome(
             output=f"The person has their own login to {key}, so nothing has to be allowed: "
             "use its tools. Every change still asks them."
@@ -332,7 +333,7 @@ async def execute_direct_access_tool(
     if conn is None:
         return ControlOutcome(output=f"ERROR: {key} is not connected")
     # Another one of the name is open, or the key had been refused.
-    if names := await blocked_by(db, conn):
+    if names := blocks.of(conn):
         return ControlOutcome(
             output=f"ERROR: an administrator does not allow {key} here{under(names - {key})}; "
             "do not offer it"
@@ -349,7 +350,9 @@ async def execute_direct_access_tool(
             "offer only a connection from your direct-access list"
         )
     try:
-        access = await resolve_direct_access(db, member_id=direct.member_id, conn=conn)
+        access = await resolve_direct_access(
+            db, member_id=direct.member_id, conn=conn, blocks=blocks
+        )
     except (ConnectionRequired, PermissionError) as exc:
         # ConnectionRequired's text tells the person to connect under /connections.
         return ControlOutcome(output=f"ERROR: {exc}")
@@ -681,7 +684,8 @@ async def resolve_direct_access_approval(
                 token_role=token_role,
             )
         else:
-            if await blocked_keys(db, approval.tenant_id, [key]):
+            blocks = await load_blocks(db, approval.tenant_id)
+            if blocks.of_keys([key]):
                 raise EffectRefused("direct_access_blocked")
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")
@@ -693,7 +697,7 @@ async def resolve_direct_access_approval(
                 right="read",
                 store=False,
             )
-            if taken is not None and await blocked_by(db, taken):
+            if taken is not None and blocks.of(taken):
                 raise EffectRefused("direct_access_blocked")
             if await active_grant(db, session_id=session.id, tool_key=key) is None:
                 # One that ended by itself still holds the unique index; so does one
