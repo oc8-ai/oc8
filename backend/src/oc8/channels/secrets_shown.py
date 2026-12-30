@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from typing import Any, Final
 from urllib.parse import unquote_plus
 
-from oc8.copilot.redaction import redact_text, redact_value
+from oc8.copilot.redaction import redact_text
 
 HIDDEN: Final = "[redacted]"
 
@@ -39,8 +39,9 @@ _PLAIN_KEYS: Final = frozenset(
 #: What a "code" is of when it lets nobody in.
 _PLAIN_CODES: Final = frozenset(
     {
-        *("account", "area", "country", "currency", "error", "item", "language"),
-        *("postal", "product", "status", "tax", "zip"),
+        *("account", "area", "article", "bar", "country", "currency", "default", "error"),
+        *("item", "language", "postal", "product", "promo", "reference", "sku", "status"),
+        *("tax", "zip"),
     }
 )
 _NAME_ENDS: Final = ("key", "token", "secret", "password", "signature", "session", "sessionid")
@@ -48,6 +49,11 @@ _DIGITS: Final = re.compile(r"[0-9]{4,10}")
 #: Letters and digits together, too short for `_looks_random`.
 _SHORT_MIX: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]{4,15}")
 _BETWEEN: Final = re.compile(r"[\s_-]")
+#: In the name of an argument these say it wherever they stand; in the plural a number under
+#: it is how many (`max_tokens`).
+_ANYWHERE: Final = re.compile(
+    r"(?:apikey|authorization|credential|kennwort|password|passwort|secret|token)(s?)"
+)
 _WORD: Final = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 _SPACES: Final = re.compile(r"(\s+)")
 #: What parts one parameter from the next, and the address from its first.
@@ -88,7 +94,14 @@ def _argument_names_a_secret(name: str) -> bool:
     one = whole.removesuffix("s")
     if one.endswith("key"):
         return one not in _PLAIN_KEYS
-    return whole.endswith(_NAME_ENDS)
+    return whole.endswith(_NAME_ENDS) or bool(_ANYWHERE.search(whole))
+
+
+def _is_a_count(name: str, value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    found = _ANYWHERE.findall(_letters(name))
+    return bool(found) and all(found)
 
 
 def _code_of(name: str) -> str | None:
@@ -164,6 +177,14 @@ def safe_text(text: str) -> str:
     return redact_text("".join(_safe_word(word) for word in _SPACES.split(text)))
 
 
+def _name_beside(pair: Mapping[Any, Any]) -> str | None:
+    """The name that stands beside a "value", as in a list of headers or form fields."""
+    if "value" not in pair:
+        return None
+    names = (pair.get(key) for key in ("name", "key", "field", "header"))
+    return next((name for name in names if isinstance(name, str) and name), None)
+
+
 def safe_value(value: Any) -> Any:
     """The same for the arguments of a call: every text in them, the names too, and what
     stands under a name that says it is a credential, whatever it looks like. Under a name
@@ -175,14 +196,24 @@ def safe_value(value: Any) -> Any:
         if isinstance(inner, str):
             return safe_text(inner)
         if isinstance(inner, list):
-            return [each(item, name) for item in inner]
+            return [pair(item) or each(item, name) for item in inner]
         if isinstance(inner, Mapping):
-            return {safe_text(str(key)): under(str(key), item) for key, item in inner.items()}
+            said = _name_beside(inner)
+            return {
+                safe_text(str(key)): under(said if said and key == "value" else str(key), item)
+                for key, item in inner.items()
+            }
         return inner
 
-    def under(name: str, item: Any) -> Any:
-        empty = item is None or item in ("", [], {})
-        hidden = not empty and _argument_names_a_secret(name)
-        return HIDDEN if hidden else each(item, name)
+    def pair(inner: Any) -> list[Any] | None:
+        """A name and its value as a list of the two."""
+        if isinstance(inner, list) and len(inner) == 2 and isinstance(inner[0], str):
+            return [each(inner[0]), under(inner[0], inner[1])]
+        return None
 
-    return redact_value(each(value))
+    def under(name: str, item: Any) -> Any:
+        if item is None or item in ("", [], {}) or _is_a_count(name, item):
+            return each(item)
+        return HIDDEN if _argument_names_a_secret(name) else each(item, name)
+
+    return each(value)

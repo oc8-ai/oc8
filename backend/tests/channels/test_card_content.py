@@ -184,6 +184,13 @@ def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
         {"zipcode": "80331", "billingZipCode": "80331", "product_code": "AB-1234"},
         {"discount_code": "sommer"},
     ],
+        *(
+            {name: "12345678"}
+            for name in ("default_code", "promo_code", "article_code", "sku_code", "barcode")
+        ),
+        {"reference_code": "AB12-CD34"},
+        {"max_tokens": 4096, "output_tokens": 1.5},
+        {"headers": [{"name": "Accept", "value": "blau"}], "pairs": [["Accept", "blau"]]},
 )
 def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, Any]) -> None:
     for each in (arguments, {"tief": [arguments]}):
@@ -196,6 +203,12 @@ def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, A
     [
         {"code": "123456"},
         {"code": 1234},
+        {"max_tokens": "blau"},
+        {"token": 4096},
+        {"token_of_mine": "blau"},
+        {"fields": [{"name": "password", "value": "blau"}]},
+        {"fields": [{"key": "session", "value": "blau"}]},
+        {"headers": [["Authorization", "blau"]]},
         {"code": "123 456"},
         {"code": ["123456"]},
         {"verification_code": "1234567890"},
