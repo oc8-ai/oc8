@@ -55,6 +55,7 @@ from sqlalchemy import text as sql_text  # noqa: E402
 
 from oc8 import models as m  # noqa: E402
 from oc8.auth import get_identity_provider  # noqa: E402
+from oc8.runtime.approval_resume import Decisions, resume_told  # noqa: E402
 from oc8.runtime.executor import execute_run  # noqa: E402
 from oc8.runtime.queue import RunMessage  # noqa: E402
 from oc8.runtime.states import RunState  # noqa: E402
@@ -1127,6 +1128,13 @@ async def test_a_resume_leg_does_not_replay_what_the_first_leg_already_streamed(
     assert len(recorded) == len(first) + 1, "the resume leg streams only what is new"
 
 
+def _told(run: m.AgentRun) -> str:
+    """The text the executor hands over for a run a decision woke."""
+    told = resume_told(Decisions(run.context))
+    assert told is not None
+    return told
+
+
 async def test_the_resumed_harness_is_told_exactly_which_action_was_approved(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1161,7 +1169,7 @@ async def test_the_resumed_harness_is_told_exactly_which_action_was_approved(
         await NanoclawRuntime().execute(
             db,
             agent=agent,
-            task_text="Lege ein Angebot über 7500 an",
+            task_text=_told(run),
             tenant_id=tenant,
             run_id=run_id,
         )
@@ -1173,9 +1181,7 @@ async def test_the_resumed_harness_is_told_exactly_which_action_was_approved(
             for r in conn.execute("SELECT content FROM messages_in ORDER BY seq")
         ]
     assert any("APPROVED" in t and "create_record" in t and "7500" in t for t in texts)
-    assert not any(t == "Lege ein Angebot über 7500 an" for t in texts), (
-        "the resume leg sends the decision, not the original task again"
-    )
+    assert len(texts) == 1 and texts[0].count("APPROVED") == 1, "the text it is given, once"
 
 
 async def test_a_rejected_action_is_named_as_rejected(
@@ -1205,7 +1211,7 @@ async def test_a_rejected_action_is_named_as_rejected(
         }
         await db.flush()
         await NanoclawRuntime().execute(
-            db, agent=agent, task_text="Lege ein Angebot an", tenant_id=tenant, run_id=run_id
+            db, agent=agent, task_text=_told(run), tenant_id=tenant, run_id=run_id
         )
 
     session = session_dir(str(tmp_path), agent.id, run_id)

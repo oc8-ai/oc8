@@ -2328,7 +2328,12 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # suspending again.
             approvals = run.context.get("resolved_tool_approvals", [])
             pre_decided = None
-            from oc8.runtime.approval_resume import live_decisions, pre_decided_map
+            from oc8.runtime.approval_resume import (
+                live_decisions,
+                pre_decided_map,
+                resume_told,
+                with_actions_run,
+            )
 
             if approvals:
                 # Each approval covers one run of its call: what earlier legs
@@ -2336,6 +2341,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 pre_decided = await live_decisions(
                     db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
                 )
+            # What is left to do of them, None when nothing is: told now, before
+            # this leg uses any up.
+            decided_text = resume_told(pre_decided) if pre_decided is not None else None
+            actions_run = with_actions_run("", pre_decided)
             # The calls the legs before this one recorded: this leg's final
             # write replaces `toolCalls` with its own, so a resumed run would
             # lose the reads that led up to its held write (E2E F10).
@@ -2395,11 +2404,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     from oc8.copilot.direct_access import direct_access_resume_text
 
                     return direct_access_resume_text(task_text, resolved_access)
-                if approvals:
-                    from oc8.runtime.approval_resume import resume_instruction
-
-                    return resume_instruction(approvals)
-                return task_text
+                return decided_text if decided_text is not None else f"{task_text}{actions_run}"
 
             def _chat_resume(context: dict[str, Any]) -> Resume | None:
                 """A chat turn's leg woken by a decision, as the in-process
@@ -2416,10 +2421,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     from oc8.copilot.direct_access import direct_access_resume_note
 
                     instruction = direct_access_resume_note(resolved_access)
-                elif approvals:
-                    from oc8.runtime.approval_resume import resume_instruction
-
-                    instruction = resume_instruction(approvals)
+                elif decided_text is not None:
+                    instruction = decided_text
                 else:
                     return None
                 digest: str | None = None

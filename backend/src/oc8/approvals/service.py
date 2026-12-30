@@ -29,6 +29,7 @@ from oc8 import models as m
 from oc8.approvals.repo import (
     HELD_ON_NAME,
     OWNER_DECIDES_TOO,
+    RULE_LIMIT_KEY,
     card_department,
     department_after_person,
     direct_access_owner,
@@ -906,7 +907,7 @@ async def _abandon_unresumable(db: AsyncSession, *, approval: m.ApprovalRequest)
 
 
 #: Payload keys a department stage never inherits from the person's card.
-_PER_CARD_KEYS: Final = frozenset({"channel_handles"})
+_PER_CARD_KEYS: Final = frozenset({"channel_handles", RULE_LIMIT_KEY})
 
 
 async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest) -> None:
