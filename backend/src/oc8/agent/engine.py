@@ -4521,6 +4521,10 @@ async def run_agent(
                         if decision.effect is Effect.ALLOW or (
                             ran_despite_denial and auth_tc.name in WEB_TOOLS
                         ):
+                            if auth_tc.name in WEB_TOOLS:
+                                # As it stands now: words from a messenger may have
+                                # come in while the model wrote this call.
+                                web_consent = await web_consent_now(db, run_row, harness.state)
                             gate_verdict = _gate(
                                 auth_tc,
                                 scopes=call_scopes,

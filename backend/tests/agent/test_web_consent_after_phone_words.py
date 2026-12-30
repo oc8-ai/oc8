@@ -98,6 +98,92 @@ async def test_what_the_person_allowed_ends_with_the_first_words_from_a_phone(
         assert state.web_scopes == {"later.example"}
 
 
+async def test_words_that_come_during_a_call_end_what_let_it_through(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page is asked for, words come from a phone, the page answers elsewhere on the same
+    host: that call may finish, the next one to the host asks."""
+    from oc8.agent.engine import run_agent
+
+    seen: list[str] = []
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run = await _copilot_chat(db, tenant, SAID)
+
+        async def fake_safe_fetch(url: str, **_: Any) -> tuple[str, str]:
+            from oc8.agent import control_tools
+
+            seen.append(url)
+            await _phone_words(db, run)
+            # As the check of a redirect does.
+            await control_tools.web_consent_now(db, run, states[-1])
+            return "page text", "text/plain"
+
+        states: list[HarnessState] = []
+        real = HarnessState.__init__
+
+        def remembers(self: HarnessState, *args: Any, **kw: Any) -> None:
+            real(self, *args, **kw)
+            states.append(self)
+
+        monkeypatch.setattr(HarnessState, "__init__", remembers)
+        monkeypatch.setattr("oc8.knowledge.connectors.fetcher.safe_fetch", fake_safe_fetch)
+        monkeypatch.setattr(
+            "oc8.agent.engine.stream_completion_with_fallback",
+            _ScriptedStream(
+                [
+                    _turn("", _fetch("c1", NAMED)),
+                    _turn("", _fetch("c2", "https://named.example/next")),
+                    _turn("unused"),
+                ]
+            ),
+        )
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "waiting_for_approval", result
+        assert seen == [NAMED]
+
+
+async def test_what_a_card_allows_after_them_holds_for_the_next_leg(
+    app_session: AppSessionFactory,
+) -> None:
+    from oc8.agent.control_tools import web_consent_now
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        _agent, run = await _copilot_chat(db, tenant, SAID, **{RUN_CONTEXT_KEY: ["old.example"]})
+        await _phone_words(db, run)
+        await web_consent_now(db, run, HarnessState(web_scopes={"old.example"}))
+        assert run.context[RUN_CONTEXT_KEY] == []
+        state = HarnessState(web_scopes={"later.example"})
+        assert await web_consent_now(db, run, state) == frozenset()
+        assert state.web_scopes == {"later.example"}
+
+
+async def test_words_that_come_while_the_model_writes_hold_its_call(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, fetched: list[str]
+) -> None:
+    from oc8.agent.engine import run_agent
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run = await _copilot_chat(db, tenant, SAID)
+        written = _ScriptedStream([_turn("", _fetch("c1", NAMED)), _turn("unused")])
+
+        async def slowly(*args: Any, **kw: Any) -> Any:
+            await _phone_words(db, run)
+            async for event in written(*args, **kw):
+                yield event
+
+        monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", slowly)
+        result = await run_agent(
+            db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
+        )
+        assert result.status == "waiting_for_approval", result
+        assert fetched == []
+
+
 @pytest.mark.parametrize("carded", [False, True])
 async def test_words_that_come_into_a_running_answer_end_it_there(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, carded: bool

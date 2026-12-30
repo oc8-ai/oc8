@@ -2654,13 +2654,21 @@ async def web_consent_now(
     a turn of the web, or into one it goes on from: what the person allowed for their own
     words does not hold for those, nor does a host allowed on the way to them. From then on
     every scope asks, as in a messenger's turn."""
+    from oc8.agent.harness.stages.b_web_access import RUN_CONTEXT_KEY, SINCE_MESSENGER_KEY
     from oc8.copilot.door import door_of
 
     if run is None or state.words_by_messenger:
         return frozenset()
+    if (run.context or {}).get(SINCE_MESSENGER_KEY):
+        # Found in an earlier leg: what the run holds was approved since.
+        state.words_by_messenger = True
+        return frozenset()
     if door_of(run.context) == "web" and await words_came_by_messenger(db, run):
+        from oc8.runtime.run_context import merge_context
+
         state.words_by_messenger = True
         state.web_scopes.clear()
+        await merge_context(db, run, {RUN_CONTEXT_KEY: [], SINCE_MESSENGER_KEY: True})
         return frozenset()
     return person_web_consent(run.context)
 
