@@ -35,7 +35,7 @@ from oc8.agent.harness.prompts import compaction_instruction
 from oc8.agent.harness.stages.a_compaction import prompt_token_fallback
 from oc8.chat.model_choice import session_model_config
 from oc8.chat.replay import DEFAULT_WINDOW, merged, message_turns
-from oc8.chat.told import AS_STORED, Told, told_in_run
+from oc8.chat.told import AS_STORED, Told, restricted_among, told_in_run
 from oc8.modelrouter.fallback import complete_with_fallback
 from oc8.modelrouter.router import get_model_router, locality_for_provider
 from oc8.modelrouter.types import ModelParams, NeutralMessage, TextPart
@@ -331,7 +331,33 @@ async def make_checkpoint(
     )
     db.add(checkpoint)
     await db.flush()
+    # Meanwhile a run may have ended restricted and its answers been marked. The row just
+    # written holds the chat's (its foreign key): such an end is either seen here, or waits
+    # and finds this checkpoint (`restrict_checkpoints_over`).
+    covered = path[: cut + 1]
+    if not checkpoint.restricted and await restricted_among(db, covered) - told.restricted:
+        checkpoint.restricted = True
+        await db.flush()
     return checkpoint
+
+
+async def restrict_checkpoints_over(
+    db: AsyncSession, *, session: m.ChatSession, message_ids: set[uuid.UUID]
+) -> None:
+    """Restrict every checkpoint that covers one of the messages, which were only now
+    marked: made while they were harmless, it holds them."""
+    from oc8.chat import tree
+
+    open_ones = await db.scalars(
+        select(m.ChatCheckpoint).where(
+            m.ChatCheckpoint.session_id == session.id, m.ChatCheckpoint.restricted.is_(False)
+        )
+    )
+    for checkpoint in list(open_ones):
+        path = await tree.path_to(db, session=session, message_id=checkpoint.upto_message_id)
+        if message_ids.intersection(message.id for message in path):
+            checkpoint.restricted = True
+    await db.flush()
 
 
 def _text_of(turn: NeutralMessage) -> str:

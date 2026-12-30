@@ -1597,7 +1597,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     if (run.context or {}).get("contains_restricted"):
         # Also what it was answered before it read any of that: by the message itself a
         # chat's summaries can tell which of them hold it (`chat.checkpoint._unsaid`).
-        await db.execute(
+        marked = await db.scalars(
             update(m.ChatMessage)
             .where(
                 m.ChatMessage.session_id == session.id,
@@ -1605,7 +1605,12 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
                 m.ChatMessage.restricted.is_(False),
             )
             .values(restricted=True)
+            .returning(m.ChatMessage.id)
         )
+        if marked_ids := set(marked):
+            from oc8.chat.checkpoint import restrict_checkpoints_over
+
+            await restrict_checkpoints_over(db, session=session, message_ids=marked_ids)
     # Redundant since `send_message` opens the task up front, and kept: a run
     # that reached here without one (a session row written before that change,
     # or a caller that enqueued a chat run some other way) still gets its
