@@ -369,12 +369,7 @@ async def put_copilot_settings(
     changed: dict[str, Any] = {}
     if body.blocked_systems is not None:
         before = sorted(await blocked_systems(db, principal.tenant_id))
-        await set_blocked_systems(
-            db,
-            tenant_id=principal.tenant_id,
-            tool_keys=body.blocked_systems,
-            ended=before,
-        )
+        await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=body.blocked_systems)
         after = sorted(await blocked_systems(db, principal.tenant_id))
         if after != before:
             changed = {
@@ -442,10 +437,7 @@ async def block_system(
     before = await blocked_systems(db, principal.tenant_id)
     after = before | {key} if body.blocked else before - {key}
     if after != before:
-        ended = [] if body.blocked else [key]
-        await change_blocked_systems(
-            db, principal=principal, before=before, after=after, ended=ended
-        )
+        await change_blocked_systems(db, principal=principal, before=before, after=after)
     systems = await _systems(db, principal.tenant_id)
     await db.commit()
     return systems

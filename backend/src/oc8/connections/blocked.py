@@ -35,8 +35,8 @@ BLOCKED_SYSTEMS_SETTING: Final = "blocked_systems"
 #: by it when their connection was deleted (`releases.system_of`, joined by "/"), and what
 #: `Blocks.told_by_now` finds when it is blocked. Of a server added by hand that was deleted before
 #: this was kept only "#" and the digest of where it led (`_led_to`). It counts only while the
-#: name is blocked, and nothing is taken away before an administrator ends the block: else
-#: a system would open that nobody opened.
+#: name is blocked, and nothing is taken away, not even when an administrator ends the block:
+#: blocked again, the name closes the same. It goes with the organisation.
 GONE_SETTING: Final = "blocked_systems_gone"
 #: How much of the digest of its target the key of a server added by hand ends with
 #: (`touched.system_key`).
@@ -494,6 +494,8 @@ async def unknown_systems(
     known |= set(await db.scalars(select(row.name).where(row.tenant_id == tenant_id)))
     # Also what the page lists: a system whose only connection was renamed.
     known |= {one.tool_key for one in await blockable_systems(db, tenant_id)}
+    # And one that is gone: what was read there is still stored.
+    known |= _gone_by_name(await _settings(db, tenant_id)).keys()
     return sorted({*map(plain_name, tool_keys)} - {*map(plain_name, known)} - {""})
 
 
@@ -555,10 +557,8 @@ async def set_blocked_systems(
     *,
     tenant_id: uuid.UUID,
     tool_keys: Collection[str],
-    ended: Collection[str] = (),
 ) -> None:
-    """These and no others. The caller records who did it. `ended`: the names whose block an
-    administrator ends with it; what was kept for them goes."""
+    """These and no others. The caller records who did it."""
     names = {*map(plain_name, tool_keys)} - {""}
     if await locked_organization(db, tenant_id) is None:
         raise LookupError("organization not found")
@@ -566,8 +566,6 @@ async def set_blocked_systems(
     blocks = await _load(db, tenant_id, whole=True)
     told = _of(names, blocks.told_by_now(await _lost(db, tenant_id)))
     gone = _merged(blocks.kept.items(), told)
-    for name in {*map(plain_name, ended)} - names:
-        gone.pop(name, None)
     if gone != blocks.kept:
         changed[GONE_SETTING] = {name: sorted(places) for name, places in gone.items()}
     await change_settings(db, tenant_id, changed)
@@ -579,13 +577,12 @@ async def change_blocked_systems(
     principal: Principal,
     before: Collection[str],
     after: Collection[str],
-    ended: Collection[str] = (),
 ) -> None:
     """`set_blocked_systems` with its audit entry. The caller holds the organisation
     (`locked_organization`) since it read `before`."""
     from oc8.audit import append_event
 
-    await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=after, ended=ended)
+    await set_blocked_systems(db, tenant_id=principal.tenant_id, tool_keys=after)
     await append_event(
         db,
         tenant_id=principal.tenant_id,

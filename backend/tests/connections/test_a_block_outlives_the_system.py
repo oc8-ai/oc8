@@ -824,24 +824,36 @@ async def test_nothing_is_offered_allowed_or_sent_on_the_blocked_one_of_a_name(
     assert [await approved(kind) for kind in ("direct_access", "tool_send")] == [expected] * 2
 
 
-async def test_the_end_of_a_block_takes_what_was_kept_for_it(acme: Office) -> None:
-    """And nothing else: another name that closes the same goes on."""
-    conn, other = await acme.by_hand(), await acme.by_hand("Second", "https://b.test/mcp")
-    systems = [await acme.key_of(conn), await acme.key_of(other)]
+async def test_a_name_blocked_again_closes_what_it_closed_before(acme: Office) -> None:
+    """Though the system is gone. Between the two what is kept for the name closes nothing."""
+    conn = await acme.by_hand()
+    message = await acme.read_there(await acme.key_of(conn))
+    kept: list[Any] = []
     await acme.block(NAME)
-    await acme.block("Second")
     await acme.delete(conn)
-    await acme.delete(other)
-
-    async def kept() -> set[str]:
+    for _ in range(2):
+        assert await acme.seen(message) == 0
         async with acme.sessions(acme.tenant) as db:
             settings = (await db.get_one(m.Organization, acme.tenant)).settings
-            return set(settings[GONE_SETTING])
+            kept.append(settings[GONE_SETTING])
+        await acme.block(NAME, False)
+        assert await acme.seen(message) == WITHOUT_THE_MAP
+        await acme.block(NAME)
+    assert await acme.seen(message) == 0
+    # Nothing is kept twice.
+    assert kept[0] == kept[1] and len(kept[0][NAME]) == len(set(kept[0][NAME]))
+    assert await acme.barred(await acme.made("Other"))
 
-    assert {NAME, "Second"} <= await kept()
-    await acme.block(NAME, False)
-    assert NAME not in await kept() and "Second" in await kept()
-    assert await acme.closed(*systems) == {systems[1]}
+
+async def test_a_capa_blocked_again_is_closed_for_use(acme: Office) -> None:
+    conn = await acme.of_the_capa()
+    await acme.block(KEY)
+    await acme.delete(conn)
+    assert await acme.own_keys() == []
+    await acme.block(KEY, False)
+    assert await acme.own_keys() == [KEY]
+    await acme.block(KEY)
+    assert await acme.own_keys() == []
 
 
 async def test_a_check_reads_the_list_once(acme: Office) -> None:
@@ -906,7 +918,17 @@ async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, se
         do = chance.choice(
             ["rename", "rename", "move", "delete", "delete", "make", "make", "capa", "capa"]
             if step % 2
-            else ["block", "block", "consolidate", "disk", "update", "open", "backup", "restore"]
+            else [
+                "block",
+                "block",
+                "consolidate",
+                "disk",
+                "update",
+                "open",
+                "again",
+                "backup",
+                "restore",
+            ]
         )
         said = do
         if do in ("rename", "move", "delete") and live:
@@ -949,6 +971,10 @@ async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, se
             known = [one["toolKey"] for one in listed if one["blocked"] == (do == "open")]
             if known:
                 await acme.block(chance.choice(known), do == "block")
+        elif do == "again" and (blocked := sorted(await acme.names())):
+            said = f"{do} {(name := chance.choice(blocked))}"
+            await acme.block(name, False)
+            await acme.block(name)
         await rows()
         now = await acme.closed(*ever)
         assert do == "open" or closed <= now, (step, said, closed - now)
