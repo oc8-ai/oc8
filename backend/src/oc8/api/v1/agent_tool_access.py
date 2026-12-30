@@ -33,6 +33,7 @@ from oc8.connections.credential_env import copied_missing, with_login
 from oc8.connections.integrations import Integration, installed_integrations
 from oc8.connections.login import holds_copied_login
 from oc8.connections.own_launch import require_own_launch
+from oc8.connections.pins import login_unusable
 from oc8.connections.tool_connection import connection_for_context, tool_connection
 from oc8.credentials.enablement import for_another_agent
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
@@ -285,6 +286,9 @@ async def effective_login(
         return EffectiveLoginDTO(reason=exc.reason, missing=exc.missing)
     if choice is None:
         return EffectiveLoginDTO(source="legacy")
+    if choice.legacy_conn is not None and await login_unusable(db, choice.legacy_conn):
+        # A row whose own login is gone or a person's own: the run refuses it.
+        return EffectiveLoginDTO(reason="not_configured")
     if choice.oauth_connection is not None:
         return EffectiveLoginDTO(
             credential_id=str(choice.oauth_connection.id),

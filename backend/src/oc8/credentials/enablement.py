@@ -125,15 +125,16 @@ async def agent_ids_by_credential(
     return out
 
 
-async def for_another_agent(db: AsyncSession, cred: m.Credential, agent: m.Agent) -> bool:
+async def for_another_agent(db: AsyncSession, cred: m.Credential, agent: m.Agent | None) -> bool:
     """Whether `cred` is another agent's login alone: granted to agents
     (`credential_agent`), not to `agent`, and enabled for no department. Such
     a login ("only this agent") is bound to nobody else, an administrator's
-    choice included."""
+    choice included. `agent` None: for a whole department, so for every agent
+    of it."""
     if cred.owner_member_id is not None or cred.all_departments:
         return False
     agents = (await agent_ids_by_credential(db, [cred.id]))[cred.id]
-    if not agents or agent.id in agents:
+    if not agents or (agent is not None and agent.id in agents):
         return False
     departments = (await department_ids_by_credential(db, [cred.id]))[cred.id]
     return not departments

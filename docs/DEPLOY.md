@@ -1168,6 +1168,28 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.5:** an agent works through the connections and logins of its own
+  department. A connection chosen for an agent, or as a department's default, must now be the
+  department's own, a shared one without a login, or a login that is set up for it. Another
+  department's can be chosen only by somebody who manages the organisation's integrations
+  (`integration:manage`), and a person's own login by nobody. This holds wherever such a
+  choice is saved: the agent's and the department's settings, a hire, the restore of an older
+  version and what Oscar proposes. Templates bring no login. A connection whose login is
+  deleted or belongs to a person is no longer used by a run. Recommended for everybody with
+  more than one department. No migration, no new environment variables, Helm chart 0.40.5.
+  - What was chosen before keeps working, because sharing a connection between departments may
+    be meant. **Look through it once:** `oc8 foreign-connections` lists, by name, every agent
+    and every department default set to a connection its department does not have (`--tenant`
+    for one organisation; it changes nothing). Where it is not meant, choose another
+    connection in the agent's or the department's settings and publish the agent.
+  - An agent whose chosen login was deleted, or is a person's own, loses that system until
+    another one is chosen. The same command lists these too, the department's own connections
+    included, and says for each find whether it keeps working.
+  - The command comes with this version, so run it right after the upgrade, and again when you
+    have changed something. A worker logs one line per organisation with the two counts when
+    it starts.
+  - Restart the workers with the app: they run the agents. A rolling update is fine; the
+    capas are unchanged.
 - **Upgrading to 0.91.4:** an approval of one of oc8's own tools (handing a task to another
   agent, writing a file, fetching a web page) or of a tool an edition adds now covers one
   call in the in-process runtime too, as it already did for the tools of a connection and in

@@ -1828,7 +1828,9 @@ async def _resolve_mcp_connection(
             return _ConnectionChoice(
                 None, f"tool {key!r} has an unreadable pinned login: {pinned_id!r}"
             )
-        conn = await db.get(m.McpConnection, pinned_uuid)
+        # As the gateway reads the run's connections: a row consolidation
+        # retired or folded leads to the tool row in its place.
+        conn = await connection_for_context(db, pinned_uuid)
         if conn is None:
             return _ConnectionChoice(
                 None, f"tool {key!r} is pinned to a login that no longer exists: {pinned_id}"
@@ -1843,7 +1845,7 @@ async def _resolve_mcp_connection(
                 f"tool {key!r} is pinned to connection {conn.name!r}, which is a "
                 "different tool: re-assign this agent's login for this tool",
             )
-        if key in needs_login and conn.credential_id is None:
+        if key in needs_login and conn.credential_id is None and conn.id == pinned_uuid:
             # This key HAS logins; a pin here must select one of them. A shared,
             # department-scoped connection is not a login, and substituting it
             # would be the identity swap the pin exists to prevent.
