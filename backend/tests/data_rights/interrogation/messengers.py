@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import re
 import sys
 import uuid
 from collections.abc import Mapping
@@ -109,9 +110,10 @@ class Messenger:
         """The button of a card, by what the messenger was given for it."""
         # Telegram has little room for what a button sends back.
         named = uuid.UUID(str(card)).hex if self.name == "telegram" else card
-        button = f"{named}:{answer}"
-        assert button in "".join(self.sent), f"no such button: {self.sent}"
-        await self._receives(o, self._pressed(button))
+        # With the mark it was sent with: without one the answer counts for no card with options.
+        button = re.search(rf"{re.escape(f'{named}:{answer}')}:[A-Z2-7]+", "".join(self.sent))
+        assert button is not None, f"no such button: {self.sent}"
+        await self._receives(o, self._pressed(button[0]))
 
     async def _receives(self, o: Org, update: dict[str, Any]) -> None:
         raw = json.dumps(update).encode()
