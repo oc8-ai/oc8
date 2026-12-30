@@ -1186,6 +1186,8 @@ connections themselves.
   - Where such a call fails after it was approved, its result now says that the approval is
     used up. That includes a page that cannot be read or that leads to another host: another
     try may ask again.
+  - An "Always allow" rule of a person answers the same call at most three times in one run;
+    from the fourth on the card waits for the person and says why.
 - **Upgrading to 0.91.3:** an approval that a messenger was only sent a hint of, because its
   content is above what the channel is cleared for (`max_classification`), stays a hint when
   it is approved, rejected, expired or cancelled. Until now Telegram and Teams showed its

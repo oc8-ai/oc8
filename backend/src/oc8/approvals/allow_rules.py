@@ -3,8 +3,8 @@ them again.
 
 A rule is one member's standing approval of one tool, for one agent on one
 connection (by id: a connection re-created under the same name matches no old
-rule). It only ever answers that member's OWN card, and only while all three
-hold, re-checked every time it is used:
+rule). It only ever answers that member's OWN card, and only while all of this
+holds, re-checked every time it is used:
 
 * the card is the member's own (`is_member_owned`, owner == rule's member);
 * the held call is `write` tier, read off the card's stored `risk_tier` --
@@ -13,6 +13,9 @@ hold, re-checked every time it is used:
   (`guardrails.card_rule.ELIGIBLE_SOURCES`, or the gate's per-host web ask) --
   never a condition, doubt, a rule not yet in effect, an admin limit or a
   skill threshold, whose approval a standing one must not skip;
+* it has not answered this very call `MAX_SAME_CALL` times in this run already:
+  a call that keeps failing comes back on a new card each time, and only a
+  person ends that;
 * the member may still decide the card now: the same checks the chat's
   decision door (`api/v1/chat_direct_access.py`) and `decide_approval` apply.
 
@@ -41,7 +44,14 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.approvals.repo import direct_access_owner, is_member_owned, pending_member_cards_of_run
+from oc8.approvals.repo import (
+    RULE_LIMIT_KEY,
+    RULE_REASON,
+    direct_access_owner,
+    is_member_owned,
+    pending_member_cards_of_run,
+    rule_answers_to_same_call,
+)
 from oc8.approvals.service import ApprovalError, decide_approval
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
@@ -58,6 +68,11 @@ logger = logging.getLogger(__name__)
 #: `classify_tier` result, which raises a call to destructive, irreversible
 #: or outward from its annotations and its connection's declarations.
 ALLOWED_TIER: Final = "write"
+
+#: How often a rule answers the same call (tool, system, arguments) in one run.
+#: Other arguments are another call and not counted: a rule for creating
+#: records may be meant for two hundred of them.
+MAX_SAME_CALL: Final = 3
 
 #: `HumanActor.via` for a decision a rule made: the audit line says so.
 VIA: Final = "always_allow"
@@ -271,6 +286,10 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
         )
         if rule is None:
             continue
+        if await rule_answers_to_same_call(db, approval=approval, run_id=run.id) >= MAX_SAME_CALL:
+            approval.payload = {**approval.payload, RULE_LIMIT_KEY: True}
+            await db.flush()
+            continue
         # A rolled-back savepoint expires both rows; log ids read before it.
         rule_id, approval_id = rule.id, approval.id
         try:
@@ -284,7 +303,7 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
                     decision="approve",
                     tenant_id=approval.tenant_id,
                     actor=actor,
-                    reason=f"always-allow rule {rule.id}",
+                    reason=f"{RULE_REASON}{rule.id}",
                 )
                 await append_event(
                     db,
