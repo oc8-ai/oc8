@@ -144,6 +144,9 @@ x-backend-env: &backend-env
   OC8_AGENT_ISOLATION: ${OC8_AGENT_ISOLATION:-true}
   OC8_INTERNAL_BASE_URL: ${OC8_INTERNAL_BASE_URL:-http://backend:8099}
   OC8_AGENT_RUNTIME_NETWORK: ${OC8_AGENT_RUNTIME_NETWORK:-oc8_agents}
+  # Whose agent containers are whose, on a host with more than one oc8 stack: each
+  # one clears away what is left over of its own namespace (docs/DEPLOY.md).
+  OC8_DEPLOYMENT_NAMESPACE: ${OC8_DEPLOYMENT_NAMESPACE:-default}
   # The isolated runtime's sandbox image; ghcr.io/oc8-ai/agent-isolated is a
   # slimmer alternative (docs/DEPLOY.md).
   OC8_AGENT_RUNTIME_IMAGE: ${OC8_AGENT_RUNTIME_IMAGE:-oc8-backend:latest}
