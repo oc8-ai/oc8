@@ -3,11 +3,12 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { get, patch, post, granted } = vi.hoisted(() => ({
+const { get, patch, post, granted, rights } = vi.hoisted(() => ({
   get: vi.fn(),
   patch: vi.fn(),
   post: vi.fn(),
   granted: { current: new Set<string>() as Set<string> | null },
+  rights: { failed: false },
 }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -16,7 +17,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
 vi.mock("@/lib/governance-hooks", () => ({
   useMay: () => (p: string) => granted.current?.has(p) ?? false,
   useCan: () => (p: string) => granted.current?.has(p) ?? true,
-  useGovernance: () => ({ data: granted.current ? {} : undefined }),
+  useGovernance: () => ({ data: granted.current ? {} : undefined, isError: rights.failed }),
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -84,6 +85,7 @@ const link = (channel: string, label: string, more = {}) => ({
 let data: Record<string, unknown>;
 beforeEach(() => {
   granted.current = new Set(["copilot:use", "connection:own"]);
+  rights.failed = false;
   data = {
     "/copilot/profile": { ...PROFILE },
     "/connections/integrations": [],
@@ -234,6 +236,13 @@ describe("Oscar's page", () => {
     data["/copilot/profile"] = { ...PROFILE, timezone };
     shown();
     await waitFor(async () => expect(await part("Time zone")).toHaveTextContent(text));
+  });
+
+  it("says that the rights could not be loaded, and how to try again", () => {
+    granted.current = null;
+    rights.failed = true;
+    shown();
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not be loaded.*try again/i);
   });
 
   it("names nothing that does not exist yet", async () => {

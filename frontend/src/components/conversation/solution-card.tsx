@@ -424,7 +424,7 @@ export function SolutionCard({
           <p className="text-xs text-status-warning">
             {t(
               "Someone published a newer version of this flow since. Check the draft in the editor before you publish it.",
-              "Inzwischen wurde eine neuere Version dieses Flows veröffentlicht. Prüf den Entwurf im Editor, bevor du ihn veröffentlichst.",
+              "Inzwischen wurde eine neuere Version dieses Flows veröffentlicht. Prüfe den Entwurf im Editor, bevor du ihn veröffentlichst.",
             )}
           </p>
         )}

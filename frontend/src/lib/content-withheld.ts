@@ -15,7 +15,7 @@ export function useBlockedText(): string {
   const t = useT();
   return t(
     "Hidden: this comes from a system your administrators have blocked for personal logins at the moment. It comes back when the block ends.",
-    "Ausgeblendet: Das stammt aus einem System, das die Administration gerade für persönliche Zugänge gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
+    "Ausgeblendet: Das stammt aus einem System, das die Administration gerade für persönliche Logins gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
   );
 }
 

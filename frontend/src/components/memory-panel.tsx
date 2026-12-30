@@ -289,7 +289,7 @@ function MemoryRow({
             <p className="italic text-muted-foreground">
               {t(
                 "Hidden: this note is from a system your administrators have blocked for personal logins. It comes back when the block ends.",
-                "Ausgeblendet: Diese Notiz stammt aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Sie ist wieder da, wenn die Sperre endet.",
+                "Ausgeblendet: Diese Notiz stammt aus einem System, das die Administration für persönliche Logins gesperrt hat. Sie ist wieder da, wenn die Sperre endet.",
               )}
             </p>
           ) : (

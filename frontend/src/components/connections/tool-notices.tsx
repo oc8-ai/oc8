@@ -37,7 +37,7 @@ function noticeText(t: ReturnType<typeof useT>, notice: ToolNoticeInfo): string 
       head +
       t(
         `the login is incomplete (${fields} missing). Ask an admin to complete it under Settings → Connections.`,
-        `Der Zugang ist unvollständig (${fields} fehlt). Bitte eine Admin-Person, ihn unter Einstellungen → Verbindungen zu vervollständigen.`,
+        `Der Login ist unvollständig (${fields} fehlt). Bitte eine Admin-Person, ihn unter Einstellungen → Verbindungen zu vervollständigen.`,
       )
     );
   }
@@ -46,7 +46,7 @@ function noticeText(t: ReturnType<typeof useT>, notice: ToolNoticeInfo): string 
       head +
       t(
         "the chosen login is gone or a person's own. Ask an admin to choose another one.",
-        "Der gewählte Zugang ist gelöscht oder gehört einer Person. Bitte eine Admin-Person, einen anderen zu wählen.",
+        "Der gewählte Login ist gelöscht oder gehört einer Person. Bitte eine Admin-Person, einen anderen zu wählen.",
       )
     );
   }
@@ -55,7 +55,7 @@ function noticeText(t: ReturnType<typeof useT>, notice: ToolNoticeInfo): string 
       head +
       t(
         "the chosen login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand.",
-        "Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
+        "Der gewählte Login braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
       )
     );
   }
@@ -63,7 +63,7 @@ function noticeText(t: ReturnType<typeof useT>, notice: ToolNoticeInfo): string 
     head +
     t(
       "several logins are enabled for this department and the agent has none chosen.",
-      "Für diese Abteilung sind mehrere Zugänge freigegeben und der Agent hat keinen gewählt.",
+      "Für diese Abteilung sind mehrere Logins freigegeben und der Agent hat keinen gewählt.",
     )
   );
 }

@@ -22,7 +22,7 @@ function whatHeMayDo(t: ReturnType<typeof useT>): string[] {
   return [
     t(
       "Oscar reads and prepares on his own. He sends and changes something only with your yes.",
-      "Oscar liest und bereitet von sich aus vor. Senden und ändern tut er nur mit deinem Ja.",
+      "Oscar liest und bereitet von sich aus vor. Er sendet und ändert nur mit deinem Ja.",
     ),
     t(
       "In a follow-up he only reads in your systems.",
@@ -235,8 +235,8 @@ function Notes() {
 export function OscarSettingsPage() {
   const t = useT();
   const may = useMay();
-  const { data: governance } = useGovernance();
-  if (!governance) return null;
+  const { data: governance, isError } = useGovernance();
+  if (!governance) return isError ? <NotLoaded /> : null;
   if (!may("copilot:use")) {
     return (
       <Panel className="p-6 text-sm text-muted-foreground">
@@ -268,7 +268,7 @@ function Page({ mayConnect }: { mayConnect: boolean }) {
           <p className={cn(SMALL, "min-w-0 flex-1 basis-60")}>
             {t(
               "Your one lasting conversation with Oscar, here and on your messenger. A pause stops what he is doing and his follow-ups; you can still write to him.",
-              "Dein eines festes Gespräch mit Oscar, hier und auf deinem Messenger. Eine Pause stoppt, woran er gerade arbeitet, und seine Wiedervorlagen; schreiben kannst du ihm weiter.",
+              "Dein dauerhaftes Gespräch mit Oscar, hier und auf deinem Messenger. Eine Pause stoppt, woran er gerade arbeitet, und seine Wiedervorlagen; schreiben kannst du ihm weiter.",
             )}
           </p>
         </div>

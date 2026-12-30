@@ -138,7 +138,7 @@ export function CapaSetupDialog({
         toast.error(
           t(
             "The chosen login is incomplete. Complete it first.",
-            "Der gewählte Zugang ist unvollständig. Vervollständige ihn zuerst.",
+            "Der gewählte Login ist unvollständig. Vervollständige ihn zuerst.",
           ),
         );
         return;

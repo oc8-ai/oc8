@@ -394,7 +394,7 @@ export function builderStepReasonText(reason: string, t: Translate): string | nu
     case "system_login_needed":
       return t(
         "A system needs a login chosen for this agent first. Set it up under Connections.",
-        "Für ein System muss erst ein Login für diesen Agenten gewählt werden. Richte es unter Verbindungen ein.",
+        "Für ein System muss erst ein Login für diesen Agenten gewählt werden. Richte ihn unter Verbindungen ein.",
       );
     case "system_no_amount_limit":
       return t(
@@ -425,13 +425,13 @@ export function builderRefusalText(
     case "direct_access_revoked":
       return t(
         "The access for this change was revoked, so it can't be made. Reject it; Oscar can ask again.",
-        "Der Zugriff für diese Änderung wurde entzogen, sie kann nicht mehr ausgeführt werden. Lehn sie ab; Oscar kann neu fragen.",
+        "Der Zugriff für diese Änderung wurde entzogen, sie kann nicht mehr ausgeführt werden. Lehne sie ab; Oscar kann neu fragen.",
       );
     // Not a builder's either: an administrator blocked the system since.
     case "direct_access_blocked":
       return t(
         "Your administrators have blocked this system, so this change can't be made. Reject it.",
-        "Die Administration hat dieses System gesperrt, die Änderung kann nicht ausgeführt werden. Lehn sie ab.",
+        "Die Administration hat dieses System gesperrt, die Änderung kann nicht ausgeführt werden. Lehne sie ab.",
       );
     case "department_unknown":
       return t("That department no longer exists.", "Diese Abteilung gibt es nicht mehr.");
@@ -448,12 +448,12 @@ export function builderRefusalText(
     case "system_not_shown":
       return t(
         "This change holds something about a system that this card cannot show you, such as a login, so it is not used. Choose the login in the agent's settings.",
-        "Diese Änderung enthält etwas zu einem System, das diese Karte dir nicht zeigen kann, etwa ein Login, und wird deshalb nicht verwendet. Wähle das Login in den Einstellungen des Agenten.",
+        "Diese Änderung enthält etwas zu einem System, das diese Karte dir nicht zeigen kann, etwa einen Login, und wird deshalb nicht verwendet. Wähle den Login in den Einstellungen des Agenten.",
       );
     case "system_login_held":
       return t(
         "A login is already chosen for a system this change would switch on. Check the login and switch the system on in the agent's settings.",
-        "Für ein System, das diese Änderung einschalten würde, ist schon ein Login gewählt. Prüf das Login und schalte das System in den Einstellungen des Agenten ein.",
+        "Für ein System, das diese Änderung einschalten würde, ist schon ein Login gewählt. Prüfe den Login und schalte das System in den Einstellungen des Agenten ein.",
       );
     case "system_limits_held":
       return t(

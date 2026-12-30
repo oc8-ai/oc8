@@ -227,7 +227,7 @@ describe("an approval with a part that is for somebody else alone", () => {
     vi.spyOn(hooks, "useApprovals").mockReturnValue({ data: [BLOCKED], isPending: false } as never);
     pane();
     expect(screen.getByTestId("content-withheld")).toHaveTextContent(
-      /Administration gerade für persönliche Zugänge gesperrt/,
+      /Administration gerade für persönliche Logins gesperrt/,
     );
     expect(screen.queryByText(PART_DE)).toBeNull();
     expect(screen.queryByRole("button", { name: "Zustimmen" })).toBeNull();

@@ -203,7 +203,7 @@ export function DecideByLinking() {
           toast.error(
             t(
               `Could not take it back from ${name}.`,
-              `${name} behält das Recht: Fehler beim Entziehen.`,
+              `Das Recht konnte ${name} nicht entzogen werden.`,
             ),
           ),
       },
