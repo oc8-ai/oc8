@@ -64,6 +64,7 @@ lock serialises the tenant's audited commits while held.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection, Iterable
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -223,6 +224,24 @@ async def path_to(
     by_id = {msg.id: msg for msg in messages}
     chain = _ancestry({msg.id: msg.parent_id for msg in messages}, message_id)
     return [by_id[i] for i in reversed(chain)]
+
+
+async def paths_with(
+    db: AsyncSession,
+    *,
+    session: m.ChatSession,
+    ends: Iterable[uuid.UUID],
+    message_ids: Collection[uuid.UUID],
+) -> set[uuid.UUID]:
+    """Those of `ends` whose path (`path_to`) holds one of `message_ids`. The tree is read
+    once, ids only."""
+    if not message_ids:
+        return set()
+    if not _has_tree(session) or session.current_leaf_id is None:
+        return {end for end in ends if min(message_ids) <= end}
+    parents = await _parents(db, session=session)
+    wanted = set(message_ids)
+    return {end for end in ends if not wanted.isdisjoint(_ancestry(parents, end))}
 
 
 async def append_person_write(

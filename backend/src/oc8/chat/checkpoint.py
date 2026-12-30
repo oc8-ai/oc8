@@ -348,14 +348,19 @@ async def restrict_checkpoints_over(
     marked: made while they were harmless, it holds them."""
     from oc8.chat import tree
 
-    open_ones = await db.scalars(
-        select(m.ChatCheckpoint).where(
-            m.ChatCheckpoint.session_id == session.id, m.ChatCheckpoint.restricted.is_(False)
+    open_ones = list(
+        await db.scalars(
+            select(m.ChatCheckpoint).where(
+                m.ChatCheckpoint.session_id == session.id, m.ChatCheckpoint.restricted.is_(False)
+            )
         )
     )
-    for checkpoint in list(open_ones):
-        path = await tree.path_to(db, session=session, message_id=checkpoint.upto_message_id)
-        if message_ids.intersection(message.id for message in path):
+    if not open_ones:
+        return
+    ends = {checkpoint.upto_message_id for checkpoint in open_ones}
+    covering = await tree.paths_with(db, session=session, ends=ends, message_ids=message_ids)
+    for checkpoint in open_ones:
+        if checkpoint.upto_message_id in covering:
             checkpoint.restricted = True
     await db.flush()
 
