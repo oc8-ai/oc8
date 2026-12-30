@@ -1171,7 +1171,7 @@ connections themselves.
 - **Upgrading to 0.92.0:** everybody who may use Oscar can link a messenger, and has one
   lasting conversation with him on the web and on the phone. He works with a person's own
   logins, and what he changes there needs that person's yes, also by phone. The guide is
-  [Oscar](user/ui/oscar.md). **Five migrations** (0203 to 0207; 0207 changes data), no new
+  [Oscar](user/ui/oscar.md). **Six migrations** (0203 to 0208; 0207 changes data), no new
   environment variables you have to set, Helm chart 0.41.0. Capas: `telegram_approvals`
   1.6.0, `teams_approvals` 1.2.0, `whatsapp_approvals` 1.5.0, `nanoclaw_runtime` 0.1.5.
 
@@ -1237,8 +1237,9 @@ connections themselves.
 
   **While it migrates**
 
-  - 0203 to 0206 add columns, two checks and three indexes. The two indexes on large tables
-    (the audit log and the passages of the knowledge) are built without holding up writers.
+  - 0203 to 0206 and 0208 add columns, two checks and three indexes. The two indexes on
+    large tables (the audit log and the passages of the knowledge) are built without holding
+    up writers.
     The rest needs its tables for itself: 0203 reads `chat_session` and 0205
     `memory_record` once in full. With the app stopped nobody notices. If one of them does
     not get its lock within five seconds, it stops: run the upgrade again, that is safe.
@@ -1283,6 +1284,11 @@ connections themselves.
   - When Oscar asks for the web, the message shows the search words or the whole address, on a
     channel set to *confidential* or higher. One that holds a password or key is shown without
     it and is approved in oc8.
+  - After a restore of an organisation's export, requests that were open in it come back as
+    expired, and runs that were waiting or at work as ended.
+  - Such a restore leaves out messenger links and own logins that their member has ended
+    since the export. On a new installation everything comes along. More is in
+    [backup and restore](BACKUP_RESTORE.md).
   - When a member is removed, their main conversation is deleted. Their other chats stay in
     the database, as before.
   - With nanoclaw, a message the agent sends while it works now stands before its closing
@@ -1325,8 +1331,9 @@ connections themselves.
     and what it hands in from there is limited.
 
   **Going back to 0.91.5:** stop the app first, run `alembic downgrade 0202` with the code of
-  0.92.0, then start 0.91.5 with **its** capas tree and provisioner. Without the downgrade the
-  migration of 0.91.5 stops at a revision it does not know.
+  0.92.0, which takes back 0208 to 0203, then start 0.91.5 with **its** capas tree and
+  provisioner. Without the downgrade the migration of 0.91.5 stops at a revision it does not
+  know.
 
   - **Compose:**
     1. `docker compose stop backend worker ingestion-worker scheduler runtime-provisioner`
@@ -1336,7 +1343,8 @@ connections themselves.
     chart and the images of 0.91.5.
   - **What is lost:** titles, kinds and ends of notes, so **notes that had expired are used
     again**: delete those first that must not come back. Also the chosen messenger, time
-    zones and the dates of the last visit. Permissions with an end are withdrawn.
+    zones, the dates of the last visit and which run wrote a notice (0208). Permissions with
+    an end are withdrawn.
   - **What stays:** main conversations, as ordinary chats. The marks of 0207, by which 0.91.5
     goes too: those notes stay away from cloud models.
   - **Blocked systems do not hold in 0.91.5**, which knows no blocks: people's own logins for
