@@ -1168,6 +1168,16 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.3:** an approval that a messenger was only sent a hint of, because its
+  content is above what the channel is cleared for (`max_classification`), stays a hint when
+  it is approved, rejected, expired or cancelled. Until now Telegram and Teams showed its
+  content once it was closed. Recommended for everybody who uses one of these two,
+  above all with a channel left at its default, `public`. No migration, no new environment
+  variables, Helm chart 0.40.3.
+  - Restart the workers with the app: they close approvals too. The capas are unchanged, and
+    a rolling update is fine.
+  - Messages that were already redrawn stay on the messenger as they are. Where that matters,
+    delete them there by hand.
 - **Upgrading to 0.91.2:** oc8 reads and writes the files of a nanoclaw session, and packs
   the evidence of a finished run, without following links. Recommended for everybody who
   runs agents with the nanoclaw runtime. No migration, no new environment variables, Helm

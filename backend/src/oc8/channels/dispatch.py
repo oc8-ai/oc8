@@ -32,6 +32,7 @@ from oc8.channels.base import ApprovalChannel
 from oc8.channels.binding import BindingError, redeem_code
 from oc8.channels.notice import (
     ApprovalNotice,
+    ChannelCapabilities,
     ChannelDecision,
     ChannelFreeText,
     ChannelLink,
@@ -184,6 +185,22 @@ PART_WAITS: Final = (
     "wird hier nicht gezeigt."
 )
 _WAS_ASKED: Final = "Eine Freigabe"
+
+
+def _for_channel(
+    notice: ApprovalNotice, caps: ChannelCapabilities, *, unread: str | None = None
+) -> ApprovalNotice:
+    """What a channel may be given of a request, for one person: the only place that says
+    so, for the announcement and for closing it alike. `unread` is the line for somebody
+    who may not read what the card says, whatever the channel is cleared for."""
+    if unread is not None:
+        return notice.without_content(unread)
+    if outranks(notice.classification, caps.max_classification):
+        # Still sent, without the content. That something is waiting is the
+        # whole value of the channel; WHAT it is can wait for a screen that is
+        # allowed to show it.
+        return notice.redacted()
+    return notice
 
 
 def may_be_sent(impl: Any, external_id: str) -> bool:
@@ -390,12 +407,7 @@ async def _announce_to(
     for channel_id, channel in channels.items():
         try:
             caps = channel.capabilities()
-            outgoing = notice
-            if outranks(notice.classification, caps.max_classification):
-                # Still sent, without the content. That something is waiting is
-                # the whole value of the channel; WHAT it is can wait for a
-                # screen that is allowed to show it.
-                outgoing = notice.redacted()
+            if _for_channel(notice, caps).content_withheld:
                 logger.info(
                     "approval %s goes to %s as a pointer: %s outranks %s",
                     approval.id,
@@ -424,17 +436,16 @@ async def _announce_to(
                     continue
                 if not may_be_sent(channel, person.external_id):
                     continue
-                personal = outgoing
-                if person.id in unread:
-                    personal = notice.without_content(unread[person.id])
-                elif (
+                personal = _for_channel(notice, caps, unread=unread.get(person.id))
+                if (
                     caps.renders_hint
-                    and not outgoing.content_withheld
+                    and person.id not in unread
+                    and not personal.content_withheld
                     and person.member_id is not None
                 ):
                     found = await hints.for_member(person.member_id)
                     if found is not None:
-                        personal = replace(outgoing, hint=found[0], hint_url=found[1])
+                        personal = replace(personal, hint=found[0], hint_url=found[1])
                 try:
                     handle = await channel.deliver(personal, external_id=person.external_id)
                 except Exception:
@@ -482,6 +493,7 @@ async def close_out(
     by_channel = handles or {}
     for channel_id, channel in channels.items():
         try:
+            caps = channel.capabilities()
             # The same RULE the announcement used, recomputed -- which is not the
             # same thing as the same audience, and the difference is stated rather
             # than glossed. A seat granted between the announcement and the
@@ -510,7 +522,9 @@ async def close_out(
                 if person.external_id is None or not may_be_sent(channel, person.external_id):
                     continue
                 await channel.withdraw(
-                    notice.without_content(_WAS_ASKED) if person.id in unread else notice,
+                    # A channel may redraw its message with this: no more than
+                    # the announcement was allowed to say.
+                    _for_channel(notice, caps, unread=_WAS_ASKED if person.id in unread else None),
                     external_id=person.external_id,
                     handle=known.get(person.external_id),
                     outcome=outcome,
