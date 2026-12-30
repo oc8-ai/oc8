@@ -118,6 +118,11 @@ async def test_edited_mission_is_kept(app_session: AppSessionFactory) -> None:
         assert again.mission == "Admin-edited mission"
 
 
+def test_the_mission_asks_for_a_time_zone_only_where_none_is_known() -> None:
+    assert "ask for a time zone only if none is given" in " ".join(_MISSION.split())
+    assert "always need a time zone" not in " ".join(_MISSION.split())
+
+
 def test_mission_contains_work_ladder_and_language_rule() -> None:
     for needle in (
         "delegate_task",
