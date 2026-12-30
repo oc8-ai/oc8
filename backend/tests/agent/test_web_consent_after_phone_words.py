@@ -274,10 +274,11 @@ async def test_an_isolated_run_asks_too_and_a_yes_runs_its_own_call_alone(
     assert fetched == [NAMED]
 
 
+@pytest.mark.parametrize("then", [NAMED, "https://named.example/next"])
 async def test_a_card_given_before_the_words_and_used_after_them_opens_no_host(
-    app_session: AppSessionFactory, fetched: list[str], monkeypatch: pytest.MonkeyPatch
+    app_session: AppSessionFactory, fetched: list[str], monkeypatch: pytest.MonkeyPatch, then: str
 ) -> None:
-    """In-process: the approved call runs, the next one to its host asks."""
+    """In-process: the approved call runs once; the same again and the next one to its host ask."""
     from oc8.agent.engine import run_agent
     from oc8.runtime.approval_resume import live_decisions
 
@@ -293,7 +294,7 @@ async def test_a_card_given_before_the_words_and_used_after_them_opens_no_host(
             _ScriptedStream(
                 [
                     _turn("", _fetch("c1", NAMED)),
-                    _turn("", _fetch("c2", "https://named.example/next")),
+                    _turn("", _fetch("c2", then)),
                     _turn("unused"),
                 ]
             ),
