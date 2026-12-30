@@ -20,10 +20,13 @@ from oc8.auth import get_identity_provider
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.permissions import DEPARTMENT, SEAT_APPROVER, SEAT_VIEWER, VIEW, perm
 from oc8.authz.scope import scope_for_member
+from oc8.channels.dispatch import BLOCKED_WAITS, WAITS, _may_not_read
 from oc8.channels.replies import classification_of_card
 from oc8.chat.turn_context import NOTICE_PREFIX
+from oc8.connections.blocked import set_blocked_systems
 from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.models import CopilotProposal
+from oc8.data_rights.touched import system_key
 from oc8.edition.runtime import RuntimeComposition
 from oc8.main import create_app
 from oc8.runtime.supervision_hook import NOOP_SUPERVISION_RUN_HOOK
@@ -260,6 +263,167 @@ async def test_who_decides_reads_what_was_sent_whatever_oscar_had_read(
         assert yes.status_code == 200, yes.text
         assert not (await card("approved"))["contentHidden"]
         assert (await card("approved", looks_on))["contentHidden"]
+
+
+async def _worded_from(
+    app_session: AppSessionFactory, office: BuilderOffice, pid: uuid.UUID, *, blocked: bool
+) -> None:
+    """The proposal is worded from what the employee's own login read in "zz_unknown"."""
+    async with app_session(office.tenant) as db:
+        db.add(m.Organization(id=office.tenant, name="ACME", slug=f"t-{office.tenant.hex[:12]}"))
+        conn = m.McpConnection(
+            tenant_id=office.tenant,
+            name="zz_unknown",
+            transport="streamable_http",
+            server_url="https://zz.example/mcp",
+            config={},
+        )
+        db.add(conn)
+        await db.flush()
+        read = f"{system_key(conn)}:member:{office.employee.member_id}"
+        run, _ = await copilot_run(
+            db, office, seat=office.employee, role="member", data_areas=[read]
+        )
+        (await db.get_one(CopilotProposal, pid)).run_id = run.id
+    if blocked:
+        await _block(app_session, office)
+
+
+async def _block(
+    app_session: AppSessionFactory, office: BuilderOffice, *, ends: bool = False
+) -> None:
+    async with app_session(office.tenant) as db:
+        names = [] if ends else ["zz_unknown"]
+        await set_blocked_systems(db, tenant_id=office.tenant, tool_keys=names)
+
+
+async def test_nobody_reads_or_approves_what_came_from_a_system_blocked_since(
+    app_session: AppSessionFactory,
+) -> None:
+    """O91: a block means nobody, also where its person sent the words off themselves (O84)."""
+    office, pid = await _seed(app_session, "employee")
+    await _worded_from(app_session, office, pid, blocked=False)
+    emp, lead = _headers(office.tenant, "emp"), _headers(office.tenant, "lead")
+    admin = _headers(office.tenant, office.admin.subject, "org_admin")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        assert (await _send(c, pid, emp)).status_code == 200
+
+        async def card(status: str, who: dict[str, str]) -> dict[str, Any]:
+            found = (await c.get(f"/api/v1/approvals?status={status}", headers=who)).json()
+            return next(a for a in found if a["actionType"] == "copilot.agent_builder")
+
+        async def hidden(status: str) -> None:
+            for who in (lead, admin):
+                shown = await card(status, who)
+                assert shown["contentHidden"] and shown["hiddenBecause"] == "blocked"
+                assert shown["title"] == shown["detail"] == "" and not shown.get("proposalId")
+                # Who decides it is asked still, and can only say no.
+                assert shown["partWithheld"] is (status == "pending")
+            for who in (emp, lead, admin):
+                read = await c.get(url, headers=who)
+                assert read.status_code == 200 and read.json()["hiddenBecause"] == "blocked"
+                assert _NAME not in read.text and "jeden Morgen" not in read.text
+                assert not read.json()["mayCreate"] and not read.json()["mayRequest"]
+
+        async def whole(status: str) -> None:
+            for who in (lead, admin):
+                shown = await card(status, who)
+                assert not shown["contentHidden"] and shown["hiddenBecause"] is None
+                assert _NAME in shown["title"]
+            for who in (emp, lead, admin):
+                assert (await c.get(url, headers=who)).json()["mission"].startswith("Prüft")
+
+        await whole("pending")
+        decide = f"/api/v1/approvals/{(await card('pending', lead))['id']}/decision"
+        await _block(app_session, office)
+        await hidden("pending")
+        for who in (lead, admin):
+            refused = await c.post(decide, headers=who, json={"decision": "approve"})
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["detail"] == "agent_builder:system_blocked"
+        await hidden("pending")
+
+        await _block(app_session, office, ends=True)
+        await whole("pending")
+        yes = await c.post(decide, headers=lead, json={"decision": "approve"})
+        assert yes.status_code == 200, yes.text
+        await whole("approved")
+        await _block(app_session, office)
+        await hidden("approved")
+
+
+async def test_a_request_from_a_blocked_system_can_be_rejected(
+    app_session: AppSessionFactory,
+) -> None:
+    office, pid = await _seed(app_session, "employee")
+    await _worded_from(app_session, office, pid, blocked=False)
+    emp, lead = _headers(office.tenant, "emp"), _headers(office.tenant, "lead")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        assert (await _send(c, pid, emp)).status_code == 200
+        await _block(app_session, office)
+        found = (await c.get("/api/v1/approvals?status=pending", headers=lead)).json()
+        [waits] = [a for a in found if a["actionType"] == "copilot.agent_builder"]
+        no = await c.post(
+            f"/api/v1/approvals/{waits['id']}/decision",
+            headers=lead,
+            json={"decision": "reject", "reason": "gesperrt"},
+        )
+        assert no.status_code == 200, no.text
+        assert no.json()["title"] == "" and no.json()["hiddenBecause"] == "blocked"
+        assert (await c.get(f"/api/v1/copilot/builder/{pid}", headers=emp)).json()["status"] == (
+            "rejected"
+        )
+
+
+@pytest.mark.parametrize("owner", ["admin", "employee"])
+async def test_a_draft_from_a_blocked_system_is_neither_sent_nor_applied(
+    app_session: AppSessionFactory, owner: Literal["admin", "employee"]
+) -> None:
+    office, pid = await _seed(app_session, owner)
+    await _worded_from(app_session, office, pid, blocked=True)
+    seat = office.admin if owner == "admin" else office.employee
+    who = _headers(office.tenant, seat.subject, "org_admin" if owner == "admin" else "member")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        refused = [await _send(c, pid, who), await c.post(f"{url}/apply", headers=who)]
+        assert [r.status_code for r in refused] == [409, 409]
+        assert {r.json()["detail"] for r in refused} == {"agent_builder:system_blocked"}
+        await _block(app_session, office, ends=True)
+        card = (await c.get(url, headers=who)).json()
+        assert card["status"] == "draft" and card["refusal"] is None and card["name"] == _NAME
+
+
+async def test_a_messenger_says_why_a_request_from_a_blocked_system_is_not_shown(
+    app_session: AppSessionFactory,
+) -> None:
+    office, pid = await _seed(app_session, "employee")
+    await _worded_from(app_session, office, pid, blocked=False)
+    emp = _headers(office.tenant, "emp")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        assert (await _send(c, pid, emp)).status_code == 200
+    lead = m.ApprovalChannelBinding(id=uuid.uuid4(), member_id=office.lead.member_id)
+    sender = m.ApprovalChannelBinding(id=uuid.uuid4(), member_id=office.employee.member_id)
+    for blocked in (False, True):
+        if blocked:
+            await _block(app_session, office)
+        async with app_session(office.tenant) as db:
+            row = await db.scalar(
+                select(m.ApprovalRequest).where(
+                    m.ApprovalRequest.action_type == "copilot.agent_builder"
+                )
+            )
+            assert row is not None
+            unread = await _may_not_read(db, row, [lead, sender])
+            assert unread == ({lead.id: BLOCKED_WAITS, sender.id: WAITS} if blocked else {})
+            row.status = "approved"
+            unread = await _may_not_read(db, row, [lead, sender])
+            assert set(unread) == ({lead.id, sender.id} if blocked else {lead.id})
+            row.status = "pending"
 
 
 async def test_a_department_viewer_reads_a_request_without_its_mission(

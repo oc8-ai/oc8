@@ -1262,6 +1262,8 @@ async def apply_builder_proposal(
         raise BuilderInvalid("already_applied")
     if proposal.status != expect_status:
         raise BuilderInvalid("not_open")
+    if await is_blocked(db, proposal):
+        raise BuilderInvalid("system_blocked")
     try:
         steps = await load_steps(db, proposal)
     except BuilderInvalid as refused:
@@ -1511,6 +1513,15 @@ async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMem
     return session is not None and session.member_id == member.id
 
 
+async def is_blocked(db: AsyncSession, proposal: CopilotProposal) -> bool:
+    """Whether an administrator blocks a system the proposal was worded from: until the block
+    ends nobody reads it, and it is neither sent nor applied, only rejected."""
+    # Deferred: `data_rights` imports the connections, which import this package.
+    from oc8.data_rights.results import closed_runs
+
+    return bool(await closed_runs(db, [proposal.run_id], tenant_id=proposal.tenant_id))
+
+
 async def request_builder_approval(
     db: AsyncSession,
     *,
@@ -1544,6 +1555,8 @@ async def request_builder_approval(
         raise BuilderInvalid("not_open")
     if shown != proposal.revision:
         raise BuilderInvalid("changed")
+    if await is_blocked(db, proposal):
+        raise BuilderInvalid("system_blocked")
     steps = await load_steps(db, proposal)
     check_shown(steps)
     if is_board_only(steps):

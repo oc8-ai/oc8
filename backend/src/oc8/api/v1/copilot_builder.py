@@ -37,6 +37,7 @@ from oc8.copilot.builder import (
     board_title,
     create_step,
     expire_if_due,
+    is_blocked,
     load_steps,
     may_apply,
     new_department,
@@ -92,7 +93,14 @@ _Actor = Annotated[
 _NOT_FOUND: Final = "agent proposal not found"
 #: Refusals about the proposal's state, not its content: 409.
 _CONFLICTS: Final = frozenset(
-    {"already_applied", "changed", "not_open", "expired", "superseded_concurrently"}
+    {
+        "already_applied",
+        "changed",
+        "not_open",
+        "expired",
+        "superseded_concurrently",
+        "system_blocked",
+    }
 )
 #: The states a proposal can only be in once it was sent for approval.
 _SUBMITTED: Final = frozenset({"awaiting_approval", "applied", "rejected", "expired"})
@@ -280,6 +288,8 @@ async def builder_dto(
     board (`_sees`); without it, it never is."""
     if sees is None:
         sees = _sees_nothing
+    if await is_blocked(db, proposal):
+        return await _blocked_dto(db, proposal, steps, read_only=read_only)
     if is_board_only(steps):
         return await _board_only_dto(
             db,
@@ -460,6 +470,28 @@ async def builder_dto(
     )
 
 
+async def _blocked_dto(
+    db: AsyncSession, proposal: CopilotProposal, steps: list[BuilderStep], *, read_only: bool
+) -> AgentBuilderDTO:
+    """A card nobody reads for now: that there is one, in which state and where it goes. Built
+    from nothing, not blanked: a field added later stays out too."""
+    department_id, _known = await _target(db, steps)
+    department = await db.get(m.Department, department_id) if department_id else None
+    return AgentBuilderDTO(
+        id=str(proposal.id),
+        revision=proposal.revision,
+        status=proposal.status,
+        session_id=str(proposal.session_id) if proposal.session_id else None,
+        department_id=str(department_id) if department_id else None,
+        department_name=department.name if department is not None else "",
+        name="",
+        expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
+        read_only=read_only,
+        kind="board" if is_board_only(steps) else "agent",
+        hidden_because="blocked",
+    )
+
+
 def _wordless(rule: BuilderRuleDTO) -> BuilderRuleDTO:
     """A rule without its words -- text and readings -- for a reader who may
     not see the member's content: its scope, state and status stay."""
@@ -550,6 +582,10 @@ async def apply_builder(
     proposal, owner, steps = await _load(db, actor, proposal_id)
     if not owner:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
+    if await is_blocked(db, proposal):
+        # Oscar is not told either: his notice would name what nobody reads now.
+        await db.commit()
+        raise _refused(BuilderInvalid("system_blocked"))
     authority = await authority_for_principal(request, db, actor.principal)
     # Read before applying: a refusal commits, and the notice that follows
     # names the board by this title (`builder_notice` reads no board).

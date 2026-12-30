@@ -4338,6 +4338,11 @@ _PART_KEPT = (
     "(a part of it is meant for another person alone and is not shown: say so; they can "
     "reject it here; a yes, if one is possible, is given on its page)"
 )
+#: The same while nobody reads it (`approvals.content.sent_and_blocked`).
+_BLOCKED_KEPT = (
+    "(it comes from a system an administrator has blocked, so nobody reads it now: say so; "
+    "until the block ends they can only reject it)"
+)
 #: Why a yes changed nothing, by `EffectRefused.code`.
 _NOTHING_DONE: Final[Mapping[str, str]] = {
     "expired": "the time to approve this is over. Nothing was done; tell the person so. It can "
@@ -6183,7 +6188,10 @@ async def execute_control_tool(
         if verdict == "approve":
             from oc8.approvals.content import kept_from
 
-            if (await kept_from(db, [approval_row], reader=agent_actor)).part:
+            kept = await kept_from(db, [approval_row], reader=agent_actor)
+            if kept.blocked:
+                return ControlOutcome(output=f"ERROR: not approved {_BLOCKED_KEPT}")
+            if kept.part:
                 return ControlOutcome(
                     output="ERROR: a part of it is meant for another person alone and is not "
                     "shown here. Tell the person so: a yes, if one is possible, is given on its "
@@ -6258,13 +6266,15 @@ async def execute_control_tool(
         from oc8.data_rights.touched import take_over
 
         withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
-        in_part = (await kept_from(db, rows, reader=agent_actor)).part
+        kept_back = await kept_from(db, rows, reader=agent_actor)
         told = await mark_behind(db, [r for r in rows if r.id not in withheld])
         listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
         if listing is not None and told.entries:
             await take_over(db, listing, told.entries, readers=told.readers)
-        said = {r.id: _NOT_SHARED for r in rows if r.id in withheld} | dict.fromkeys(
-            in_part, _PART_KEPT
+        said = (
+            {r.id: _NOT_SHARED for r in rows if r.id in withheld}
+            | dict.fromkeys(kept_back.part, _PART_KEPT)
+            | dict.fromkeys(kept_back.part & kept_back.blocked, _BLOCKED_KEPT)
         )
         lines = [
             f"- {r.id} | {said.get(r.id, r.title)} | {r.action_type} | department {r.department_id}"

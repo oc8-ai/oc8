@@ -76,7 +76,8 @@ You see switches here, never anybody's chats or notes.
 - **While it is blocked,** nobody can use a login of their own for it, and Oscar does not use it
   at all. Agents go on with the organisation's login.
 - **Hidden until you open it again:** Oscar's earlier answers and notes from it, also answers
-  that drew on several systems and a second connection of the same capa.
+  that drew on several systems and a second connection of the same capa. So is a proposed agent
+  or dashboard worded from it, also for whoever decides it: an open request can only be rejected.
 - **Not hidden:** what Oscar told from the company overview, or from a person's own mails,
   appointments and chats. It stays in their chat.
 - **Company overview:** Oscar leaves out the entries of the system. People and agents still see

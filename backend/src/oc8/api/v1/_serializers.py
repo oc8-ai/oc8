@@ -282,6 +282,8 @@ class ApprovalNames:
     hidden: frozenset[uuid.UUID] = frozenset()
     #: Those of them the reader decides without a part of it.
     part_withheld: frozenset[uuid.UUID] = frozenset()
+    #: Those of `hidden` nobody reads while a block lasts.
+    blocked: frozenset[uuid.UUID] = frozenset()
 
 
 _NO_NAMES = ApprovalNames()
@@ -390,6 +392,7 @@ async def resolve_approval_names(
         others_chats=limits.others_chats,
         hidden=limits.hidden,
         part_withheld=limits.part_withheld,
+        blocked=limits.blocked,
     )
 
 
@@ -405,6 +408,7 @@ async def reader_limits(
         ),
         hidden=kept.hidden,
         part_withheld=kept.part,
+        blocked=kept.blocked,
     )
 
 
@@ -510,6 +514,7 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             system_changed=payload.get(SYSTEM_CHANGED) is True,
             content_hidden=True,
             part_withheld=a.id in resolved.part_withheld,
+            hidden_because="blocked" if a.id in resolved.blocked else None,
         )
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
     # `channel_handles` into it (which messenger accounts were notified), and the

@@ -121,6 +121,11 @@ fold says how much text is in it. If something should not go to your colleague, 
 Only what you have before you is sent. If the proposal was replaced meanwhile, or the
 dashboard it changes was changed by somebody else, oc8 says so and sends nothing.
 
+If your administrators [block](settings-general.md#blocked-systems) a system the proposal was
+worded from with your own login, nobody reads it while the block lasts: neither you nor whoever
+decides, also after the decision. An open request can then only be rejected. When the block ends,
+everything is back.
+
 ## Let Oscar build a solution
 
 (In the German interface: *Lösungen bauen lassen*.)

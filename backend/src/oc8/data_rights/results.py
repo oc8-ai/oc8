@@ -133,6 +133,21 @@ async def blocked_among_own(
     )
 
 
+async def closed_runs(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None], *, tenant_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """Those of the runs with something nobody sees while a block lasts, not even whoever it
+    was read for (`closed_entries`)."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return frozenset()
+    holds = {
+        run.id: entries_of(run.context) for run in await _marked(db, one_of(m.AgentRun.id, ids))
+    }
+    closed = await closed_entries(db, tenant_id, frozenset().union(*holds.values()))
+    return frozenset(run_id for run_id, entries in holds.items() if entries & closed)
+
+
 async def _withheld(
     db: AsyncSession, runs: Iterable[m.AgentRun], *, member_id: uuid.UUID | None
 ) -> tuple[list[m.AgentRun], frozenset[str]]:

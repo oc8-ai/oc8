@@ -161,6 +161,11 @@ PART_WAITS: Final = (
     "Eine Entscheidung wartet. Ein Teil davon ist nur für eine andere Person bestimmt und "
     "wird hier nicht gezeigt."
 )
+#: The same while a system it was worded from is blocked (`approvals.content.sent_and_blocked`).
+BLOCKED_WAITS: Final = (
+    "Eine Entscheidung wartet. Ihr Inhalt stammt aus einem System, das die Administration "
+    "gerade gesperrt hat. Bis die Sperre endet, kann sie nur abgelehnt werden."
+)
 _WAS_ASKED: Final = "Eine Freigabe"
 
 
@@ -261,7 +266,7 @@ async def _may_not_read(
     """The bindings of those who may not read what the card says
     (`approvals.content`), and what they are told in its place: a seat that only
     looks on is told of it too, and a decided card is no longer its deciders'."""
-    from oc8.approvals.content import in_part_for_one_alone, withheld_from
+    from oc8.approvals.content import in_part_for_one_alone, sent_and_blocked, withheld_from
     from oc8.notifications.events import approval_deciders
 
     unread = {
@@ -271,12 +276,16 @@ async def _may_not_read(
     }
     if unread and approval.status == "pending":
         deciders = set(await approval_deciders(db, approval))
-        part = bool(await in_part_for_one_alone(db, [approval]))
+        part = None
+        if await sent_and_blocked(db, [approval]):
+            part = BLOCKED_WAITS
+        elif await in_part_for_one_alone(db, [approval]):
+            part = PART_WAITS
         for person in people:
             if person.id not in unread or person.member_id not in deciders:
                 continue
-            if part:
-                unread[person.id] = PART_WAITS
+            if part is not None:
+                unread[person.id] = part
             elif await _decides_from_here(db, approval, person):
                 del unread[person.id]
     return unread
@@ -839,6 +848,10 @@ _NOT_RECORDED: Final[Mapping[str, str]] = {
     "direct_access_blocked": (
         "An administrator no longer allows Oscar to use this system, so nothing was done. "
         "You can still reject it."
+    ),
+    "system_blocked": (
+        "This comes from a system an administrator has blocked, so nothing was done. Until the "
+        "block ends you can only reject it."
     ),
     "expired": "The time to approve this is over, so nothing was done. You can still reject it.",
 }

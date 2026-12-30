@@ -430,8 +430,11 @@ class ApprovalDTO(CamelModel):
     #: waits for it are filled in.
     content_hidden: bool = False
     #: `content_hidden`, and the reader decides it all the same: a part of it is meant for
-    #: another person alone. The page has to say so.
+    #: another person alone, or `hidden_because` says why. The page has to say so.
     part_withheld: bool = False
+    #: Of `content_hidden`: "blocked" while an administrator blocks a system it was worded from.
+    #: Then nobody reads it, and who decides it can only reject it.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class ToolAllowRuleDTO(CamelModel):
@@ -2248,6 +2251,9 @@ class AgentBuilderDTO(CamelModel):
     board: BuilderBoardDTO | None = None
     #: The others, where the proposal has more than one.
     more_boards: list[BuilderBoardDTO] = []
+    #: "blocked" while an administrator blocks a system the proposal was worded from: none of
+    #: its words are here, for nobody, and it is neither sent nor applied.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class BuilderRequestDTO(CamelModel):
