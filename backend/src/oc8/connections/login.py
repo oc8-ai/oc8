@@ -350,9 +350,22 @@ async def resolve_login(
         ):
             return own
         acting = acting if acting is not None else await resolve_acting_person(db, run)
-        chosen = await _agent_choice(
-            db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
-        )
+        try:
+            chosen = await _agent_choice(
+                db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
+            )
+        except ConnectionRequired as exc:
+            if (
+                exc.reason == "login_unusable"
+                and integration.kind == "oauth"
+                and live_member_id is not None
+                and integration.tool_key not in await blocked_for_member(db, live_member_id)
+                and not await _released_to(db, agent, conn, live_member_id)
+            ):
+                # The account chosen for the agent is gone, but whoever asks can
+                # connect their own, which comes first (step 1).
+                raise ConnectionRequired(integration, "not_connected") from None
+            raise
         if chosen is not None:
             return chosen
     if own is not None:

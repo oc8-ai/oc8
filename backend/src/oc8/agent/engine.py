@@ -218,6 +218,7 @@ from oc8.connections.causal import rights_chat_door, rights_door
 from oc8.connections.read_only import ReadOnlyBridge
 from oc8.connections.runtime_env import (
     clear_connection_required,
+    clear_tool_notice,
     integration_connections,
     login_now,
     record_tool_notice,
@@ -6076,6 +6077,7 @@ async def run_agent(
                     return await loop(coding, toolset)
 
                 startup_missing: list[ConnectionRequired] = []
+                startup_refused: list[str] = []
 
                 def _note_unavailable(conn: m.McpConnection, exc: BaseException) -> None:
                     entry = _startup_entry(conn.name, exc)
@@ -6087,6 +6089,10 @@ async def run_agent(
                             content=unavailable_sentence(conn.name, reason),
                         )
                     )
+                    if isinstance(exc, PermissionError) or (
+                        isinstance(exc, ConnectionRequired) and exc.reason == "blocked"
+                    ):
+                        startup_refused.append(conn.name)
                     if isinstance(exc, ConnectionRequired):
                         # Expected: an account this run lacks. One line, not
                         # a traceback per run (E2E N3).
@@ -6133,6 +6139,10 @@ async def run_agent(
                 await _ask_for_startup_accounts(
                     db, run_row, startup_missing, opened_any=bool(sessions)
                 )
+                if run_row is not None:
+                    # What an earlier leg noted about their logins is not why.
+                    for name in startup_refused:
+                        await clear_tool_notice(db, run_row, name)
                 if not sessions:
                     return await loop([], None)
                 single = len(extra_conns) == 1

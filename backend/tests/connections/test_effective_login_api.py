@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.capas.discovery import find_plugin
+from oc8.credentials.service import delete_credential
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import api, headers, member
 from tests.connections.test_login_resolver import (  # noqa: F401  (fixture)
@@ -288,3 +289,43 @@ async def test_effective_login_of_a_connection_whose_login_was_removed(
         "reason": "login_unusable",
         "missing": [],
     }
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_effective_login_of_a_choice_that_was_deleted(
+    app_session: AppSessionFactory, enabled: bool
+) -> None:
+    """The login chosen for the agent was deleted with force: that is said, and
+    another one is not taken instead, though the department has one."""
+    agent, _anna, _conn, _run = await _world(app_session)
+    if enabled:
+        await _login(app_session, agent.tenant_id, name="Dept", departments={agent.department_id})
+    chosen = await _login(app_session, agent.tenant_id, name="Chosen")
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=agent.tenant_id,
+                agent_id=agent.id,
+                tool_key=KEY,
+                mode="fixed",
+                credential_id=chosen,
+                set_with_manage=True,
+            )
+        )
+        await db.flush()
+        await delete_credential(db, tenant_id=agent.tenant_id, credential_id=chosen, force=True)
+    body = await _effective(agent)
+    assert (body["credentialId"], body["reason"]) == (None, "login_unusable")
+
+
+async def test_effective_login_of_the_persons_own_that_was_never_connected(
+    app_session: AppSessionFactory,
+) -> None:
+    agent, _anna, _conn, _run = await _world(app_session)
+    async with app_session(agent.tenant_id) as db:
+        db.add(
+            m.AgentToolAccess(
+                tenant_id=agent.tenant_id, agent_id=agent.id, tool_key=KEY, mode="user"
+            )
+        )
+    assert (await _effective(agent))["reason"] == "not_connected"

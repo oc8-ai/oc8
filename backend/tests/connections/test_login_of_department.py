@@ -11,6 +11,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -504,7 +505,12 @@ async def test_a_template_brings_no_login(app_session: AppSessionFactory) -> Non
 
 
 async def _run(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, w: World, mode: str
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    w: World,
+    mode: str,
+    *,
+    context: dict[str, Any] | None = None,
 ) -> tuple[list[str], str]:
     """One run of the agent that calls `list_things`: the secrets the servers
     were started with, and all the run and the call answered."""
@@ -516,7 +522,7 @@ async def _run(
             agent_id=w.agent,
             state="queued",
             source="cron",
-            context={**NOBODY_ASKED, "task": "x"},
+            context={**NOBODY_ASKED, "task": "x", **(context or {})},
         )
         db.add(run)
         await db.flush()
@@ -735,6 +741,40 @@ async def test_what_was_stored_before_is_listed(
     ids += [str(row) for row in w.rows.values()]
     said = " ".join(lines) + json.dumps([f.as_dict() for f in found])
     assert not any(each in said for each in ids)
+
+
+async def test_a_choice_whose_login_was_deleted_is_listed(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Of the agent's own choices only a fixed one that names nothing: "the person's
+    own" never named a login."""
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        agents = {a.name: a.id for a in await db.scalars(select(m.Agent))}
+        gone = await oauth_row(app_session, w.tenant, owner=None)
+        kept = await db.scalar(select(m.Credential.id).where(m.Credential.name == "login_of_b"))
+        for name, system, fields in (
+            ("Nora", "odoo", {"mode": "fixed", "credential_id": kept}),
+            ("Nora", "microsoft365", {"mode": "user"}),
+            ("Max", "odoo", {"mode": "fixed"}),
+            ("Max", "microsoft365", {"mode": "fixed", "oauth_connection_id": gone}),
+        ):
+            db.add(
+                m.AgentToolAccess(
+                    tenant_id=w.tenant, agent_id=agents[name], tool_key=system, **fields
+                )
+            )
+    async with app_session(w.tenant) as db:
+        await db.delete(await db.get_one(m.OAuthConnection, gone))
+    async with app_session(w.tenant) as db:
+        found = await foreign_connections(db, w.tenant)
+        assert [(f.department, f.agent, f.system, f.keeps_working) for f in found] == [
+            ("Support", "Max", "microsoft365", False),
+            ("Support", "Max", "odoo", False),
+        ]
+        (await db.get_one(m.Agent, agents["Max"])).deleted_at = datetime.now(UTC)
+        await db.flush()
+        assert await foreign_connections(db, w.tenant) == []
 
 
 async def test_the_command_prints_the_list(

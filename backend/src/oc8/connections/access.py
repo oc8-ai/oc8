@@ -1038,7 +1038,7 @@ async def _fixed(
             await _require_schedule_confirmed(db, run, integration, cred.owner_member_id)
             return ToolAccess("credential", integration, acting.member_id, credential=cred)
     # The target is gone (ON DELETE SET NULL) or never matched: refuse, never re-choose.
-    raise ConnectionRequired(integration, "not_connected")
+    raise ConnectionRequired(integration, "login_unusable")
 
 
 def department_setup(conn: m.McpConnection, agent: m.Agent, integration: Integration) -> bool:

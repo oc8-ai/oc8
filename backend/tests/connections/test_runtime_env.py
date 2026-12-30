@@ -13,6 +13,7 @@ from oc8.api.mcp_gateway import _connections
 from oc8.api.v1.run import run_to_dto
 from oc8.authz.pdp import effective_tool_policies
 from oc8.connections.access import ConnectionRequired, binding_fingerprint
+from oc8.connections.blocked import BLOCKED_SYSTEMS_SETTING
 from oc8.connections.runtime_env import integration_connections, run_mcp_env
 from oc8.oauth.tokens import access_ref
 from oc8.secrets.service import store_secret
@@ -20,6 +21,7 @@ from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row, enable_plugin_row, member, oauth_row
 from tests.connections.test_access import MS_CFG, ODOO_CFG
+from tests.data_rights.rights import NOBODY_ASKED, release_agent
 
 pytestmark = pytest.mark.asyncio
 
@@ -821,3 +823,81 @@ def test_the_acting_person_is_the_owner_only_when_they_are_the_same_member() -> 
     assert acting_is_owner(access(hers, None)) == "0"
     assert acting_is_owner(access(org, None)) == "0"
     assert acting_is_owner(access(org, anna)) == "0"
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("asked", "not_connected"),
+        ("nobody_asks", "login_unusable"),
+        ("blocked", "login_unusable"),
+        ("released", "login_unusable"),
+        ("never_chosen", "not_connected"),
+    ],
+)
+async def test_a_chosen_sign_in_that_was_removed(
+    app_session: AppSessionFactory, case: str, reason: str
+) -> None:
+    """Whoever asks can connect their own account, which is used first: they are
+    asked to. Where that would not help, only another choice does."""
+    tenant, anna, conn_id, run_id = await _world(app_session)
+    shared = await oauth_row(app_session, tenant, owner=None)
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        agent = await db.get_one(m.Agent, run.agent_id)
+        if case != "never_chosen":
+            db.add(
+                m.AgentToolAccess(
+                    tenant_id=tenant,
+                    agent_id=agent.id,
+                    tool_key="microsoft365",
+                    mode="fixed",
+                    oauth_connection_id=shared,
+                    set_with_manage=True,
+                )
+            )
+        await db.flush()
+        await db.delete(await db.get_one(m.OAuthConnection, shared))
+        if case == "nobody_asks":
+            run.source, run.context = "cron", dict(NOBODY_ASKED)
+        if case == "blocked":
+            db.add(
+                m.Organization(
+                    id=tenant,
+                    name="Acme",
+                    slug=f"acme-{tenant.hex[:8]}",
+                    settings={BLOCKED_SYSTEMS_SETTING: ["microsoft365"]},
+                )
+            )
+        if case == "released":
+            assert agent.department_id is not None
+            db.add(
+                m.OrgMemberDepartment(
+                    tenant_id=tenant,
+                    member_id=anna,
+                    department_id=agent.department_id,
+                    seat_role="dept_viewer",
+                )
+            )
+            await release_agent(db, agent, agent.department_id, "microsoft365")
+
+    async def refused() -> str:
+        async with app_session(tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            conn = await db.get_one(m.McpConnection, conn_id)
+            with pytest.raises(ConnectionRequired) as exc:
+                await run_mcp_env(db, run=run, conn=conn, tool="mail_send")
+            return exc.value.reason
+
+    assert await refused() == reason
+    # What the person is asked to do helps exactly where they are asked.
+    mine = await oauth_row(app_session, tenant, owner=anna)
+    await _token(app_session, tenant, mine, "annas-token")
+    if reason == "login_unusable":
+        assert await refused() == reason
+        return
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        conn = await db.get_one(m.McpConnection, conn_id)
+        launch = await run_mcp_env(db, run=run, conn=conn, tool="mail_send")
+    assert launch.env["GRAPH_ACCESS_TOKEN"] == "annas-token"

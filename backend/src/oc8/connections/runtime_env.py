@@ -352,10 +352,11 @@ async def record_tool_notice(
         ctx[TOOL_NOTICES] = [n for n in _notices(ctx) if n.get("tool") != tool] + [notice]
 
 
-async def _clear_tool_notice(
-    db: AsyncSession, run: m.AgentRun, tool: str, ctx: dict[str, Any] | None
+async def clear_tool_notice(
+    db: AsyncSession, run: m.AgentRun, tool: str, ctx: dict[str, Any] | None = None
 ) -> None:
-    """The tool works now: its notice is stale."""
+    """The tool works now, or is refused for another reason than a login's
+    configuration (blocked): its notice is stale."""
     current = _notices(run.context)
     if any(n.get("tool") == tool for n in current):
         await merge_context(db, run, {TOOL_NOTICES: [n for n in current if n.get("tool") != tool]})
@@ -449,7 +450,13 @@ async def run_mcp_env(
         effective = await _effective(db, cfg, access, run.tenant_id)
         # `resolve_mcp_env` refuses it too; here it is recorded on the run.
         require_own_launch(effective)
+    except PermissionError:
+        if clear:
+            await clear_tool_notice(db, run, conn.name, ctx)
+        raise
     except ConnectionRequired as exc:
+        if clear and exc.reason == "blocked":
+            await clear_tool_notice(db, run, conn.name, ctx)
         if listing and exc.integration.kind == "credential":
             # A login integration's bridge cannot start without its login (it
             # would only report "Connection closed"): the tool is skipped. No
@@ -523,7 +530,7 @@ async def run_mcp_env(
         name = access.integration.name if access.integration is not None else conn.name
         await clear_connection_required(db, run, name, ctx, own=account_of(access) == "own")
     if clear:
-        await _clear_tool_notice(db, run, conn.name, ctx)
+        await clear_tool_notice(db, run, conn.name, ctx)
     if tool is not None:
         await append_event(
             db,
@@ -631,9 +638,11 @@ async def listing_notice(
         if exc.is_notice:
             await record_tool_notice(db, run, exc, tool=conn.name)
             return exc
+        if exc.reason == "blocked":
+            await clear_tool_notice(db, run, conn.name)
     except PermissionError:
         # Not usable by the person the run acts for: nobody's configuration error.
-        return None
+        await clear_tool_notice(db, run, conn.name)
     return None
 
 

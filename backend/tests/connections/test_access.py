@@ -172,7 +172,7 @@ async def test_a_fixed_binding_is_used_for_everyone(app_session: AppSessionFacto
     assert (access.kind, access.oauth_connection.id) == ("oauth", annas)  # type: ignore[union-attr]
 
 
-async def test_fixed_binding_with_deleted_target_requires_a_connection(
+async def test_fixed_binding_with_deleted_target_needs_another_choice(
     app_session: AppSessionFactory,
 ) -> None:
     agent, anna, conn, run = await _setup(app_session)
@@ -189,7 +189,7 @@ async def test_fixed_binding_with_deleted_target_requires_a_connection(
         await db.delete(target)
     with pytest.raises(ConnectionRequired) as exc:
         await _access(app_session, agent, conn, run)
-    assert exc.value.reason == "not_connected"
+    assert exc.value.reason == "login_unusable"
 
 
 async def test_a_departments_app_only_setup_keeps_working(app_session: AppSessionFactory) -> None:
