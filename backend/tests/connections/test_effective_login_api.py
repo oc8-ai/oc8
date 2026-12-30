@@ -262,7 +262,7 @@ async def test_effective_login_reports_an_incomplete_department_copy(
 async def test_effective_login_of_a_connection_whose_login_was_removed(
     app_session: AppSessionFactory,
 ) -> None:
-    """The row the agent is set to still names the login: there is none, and the page says so."""
+    """The row the agent is set to still names the login: it is gone, and the page says so."""
     agent, _anna, _conn, _run = await _world(app_session)
     root = await member(app_session, agent.tenant_id, "root@acme.test")
     pinned = await _login(app_session, agent.tenant_id, name="Pinned", owner=root)
@@ -285,6 +285,6 @@ async def test_effective_login_of_a_connection_whose_login_was_removed(
         "credentialId": None,
         "credentialName": None,
         "source": None,
-        "reason": "not_configured",
+        "reason": "login_unusable",
         "missing": [],
     }

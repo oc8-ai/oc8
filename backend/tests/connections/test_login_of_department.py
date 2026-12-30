@@ -620,7 +620,7 @@ async def test_a_shipped_tools_login_row_is_held_to_the_same(
             r = await c.get(f"/api/v1/agents/{w.agent}/tool-access/odoo/effective", headers=_ben(w))
         assert r.status_code == 200, r.text
         assert r.json()["credentialName"] == (name if expected else None)
-        assert expected or r.json()["reason"] == "not_configured"
+        assert expected or r.json()["reason"] == "login_unusable"
 
 
 @pytest.mark.parametrize("mode", MODES)

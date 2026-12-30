@@ -2886,6 +2886,7 @@ class EffectiveLoginDTO(CamelModel):
     #: "agent" | "own" | "department" | "organisation" | "legacy"
     source: str | None = None
     #: None | "not_configured" | "ambiguous" | "incomplete" | "not_connected"
+    #: | "login_unusable"
     reason: str | None = None
     #: `incomplete`: the required field keys the login leaves empty.
     missing: list[str] = []

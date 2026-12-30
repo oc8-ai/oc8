@@ -220,6 +220,7 @@ from oc8.connections.runtime_env import (
     clear_connection_required,
     integration_connections,
     login_now,
+    record_tool_notice,
     require_enabled,
     require_usable_login,
     run_mcp_env,
@@ -681,13 +682,18 @@ async def _ask_for_startup_accounts(
     an agent whose department also grants Microsoft 365 said "Connect now").
     It is asked for when the model reaches for it (`_ask_when_reached`), and
     right away when the run has nothing else to work with -- or when the
-    login must be connected again: that one is broken, not merely unused."""
+    login must be connected again: that one is broken, not merely unused.
+    An administrator's configuration error nobody is asked about is noted on
+    the run, as a listing notes it (`record_tool_notice`)."""
     if run is None or not missing or is_rehearsal(run):
         return
     expired = next((exc for exc in missing if exc.reason == "needs_reauth"), None)
     ask = expired or (None if opened_any else missing[0])
     if ask is not None:
         await merge_context(db, run, {"connection_required": ask.as_context()})
+    for exc in missing:
+        if exc.is_notice and exc is not ask:
+            await record_tool_notice(db, run, exc, tool=exc.integration.tool_key)
 
 
 async def _ask_after_idle_run(

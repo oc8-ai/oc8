@@ -42,7 +42,6 @@ from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
 from oc8.credentials.service import update_credential
 from oc8.data_rights.asker import Asker, asker_stamp, record_text_author, resolve_asker
-from oc8.data_rights.decide import LoginGone
 from oc8.runtime.intake import enqueue_run
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row, member
@@ -1542,7 +1541,7 @@ async def test_a_removed_login_does_not_keep_the_run_from_its_other_tools(
     app_session: AppSessionFactory,
 ) -> None:
     """A connection that still names a login which was removed offers nothing. The handshake
-    of the gateway goes on: without it the run would have no tool at all."""
+    of the gateway goes on and says why: without it the run would have no tool at all."""
     from oc8.api.mcp_gateway import _initialize_result, _list_tools
     from oc8.api.v1.internal_agent import _discover_connection_tools
 
@@ -1558,10 +1557,11 @@ async def test_a_removed_login_does_not_keep_the_run_from_its_other_tools(
         )
         live = await db.get_one(m.Agent, agent.id)
         dept = await db.get_one(m.Department, agent.department_id)
-        with pytest.raises(LoginGone):
+        with pytest.raises(ConnectionRequired) as refused:
             await run_mcp_env(db, run=run_row, conn=conn_row, listing=True)
+        assert refused.value.reason == "login_unusable"
         about = {"run": run_row, "agent": live, "dept": dept, "conns": [conn_row]}
-        assert "instructions" not in await _initialize_result(db, **about)
+        assert (await _initialize_result(db, **about))["instructions"] == str(refused.value)
         assert KEY not in str(await _list_tools(db, **about))
         found = await _discover_connection_tools(db, **about, pinned={"narrowing": {}})
         assert found[0] == []

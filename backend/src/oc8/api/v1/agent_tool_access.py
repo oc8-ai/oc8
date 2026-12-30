@@ -287,12 +287,12 @@ async def effective_login(
         return EffectiveLoginDTO(reason=exc.reason, missing=exc.missing)
     except LoginGone:
         # The connection still names a login that was removed.
-        return EffectiveLoginDTO(reason="not_configured")
+        return EffectiveLoginDTO(reason="login_unusable")
     if choice is None:
         return EffectiveLoginDTO(source="legacy")
     if choice.legacy_conn is not None and await login_unusable(db, choice.legacy_conn):
         # A row whose own login is gone or a person's own: the run refuses it.
-        return EffectiveLoginDTO(reason="not_configured")
+        return EffectiveLoginDTO(reason="login_unusable")
     if choice.oauth_connection is not None:
         return EffectiveLoginDTO(
             credential_id=str(choice.oauth_connection.id),

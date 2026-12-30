@@ -421,6 +421,23 @@ describe("AgentToolAccessPanel", () => {
     );
   });
 
+  it("says that the chosen login is gone or a person's own", async () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    effective.mockImplementation(() => ({
+      data: {
+        credentialId: null,
+        credentialName: null,
+        source: null,
+        reason: "login_unusable",
+        missing: [],
+      },
+    }));
+    renderPanel(true, ["odoo"]);
+    expect(await screen.findByTestId("effective-login-odoo")).toHaveTextContent(
+      "Der gewählte Zugang ist gelöscht oder gehört einer Person – wähle einen anderen",
+    );
+  });
+
   it("says in English which login is chosen and when none is set up", async () => {
     window.localStorage.setItem("oc8-lang", "en");
     effective.mockImplementation((_agent: string, toolKey: string) => ({

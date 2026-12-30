@@ -323,6 +323,12 @@ export function effectiveLoginText(
       "Mehrere Zugänge freigegeben – wähle einen für diesen Agenten",
     );
   }
+  if (login.reason === "login_unusable") {
+    return t(
+      "The chosen login is gone or a person's own — choose another one",
+      "Der gewählte Zugang ist gelöscht oder gehört einer Person – wähle einen anderen",
+    );
+  }
   if (login.reason === "not_connected") {
     return t(
       "Uses the login of the person in the chat — you have none yet",

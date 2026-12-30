@@ -43,7 +43,9 @@ if TYPE_CHECKING:
 
 
 #: Reasons a listing reports as a notice (`ConnectionRequired.is_notice`).
-NOTICE_REASONS: frozenset[str] = frozenset({"incomplete", "ambiguous", "update_required"})
+NOTICE_REASONS: frozenset[str] = frozenset(
+    {"incomplete", "ambiguous", "update_required", "login_unusable"}
+)
 
 
 class ConnectionRequired(Exception):
@@ -120,6 +122,12 @@ class ConnectionRequired(Exception):
                 "then try again. If the start command was set by hand, it must be changed to "
                 "the capa's own."
             )
+        if self.reason == "login_unusable":
+            return (
+                f"connection_required: the login chosen for {self.integration.label} is gone "
+                "or a person's own, so it is not used. "
+                "An administrator can choose another one for this agent."
+            )
         if self.reason == "blocked":
             return (
                 f"connection_required: an administrator does not allow people's own "
@@ -150,9 +158,9 @@ class ConnectionRequired(Exception):
     @property
     def is_notice(self) -> bool:
         """An admin's configuration error (an incomplete login, several
-        logins and none chosen, a capa that needs its update): stable for
-        the run, so a listing reports it as a quiet notice instead of a
-        connect prompt."""
+        logins and none chosen, a chosen one that is gone or a person's own, a
+        capa that needs its update): stable for the run, so a listing reports
+        it as a quiet notice instead of a connect prompt."""
         return self.reason in NOTICE_REASONS
 
     def as_notice(self, tool: str) -> dict[str, Any]:

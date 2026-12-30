@@ -237,6 +237,22 @@ describe("ConnectionRequiredNotice", () => {
     expect(screen.queryByRole("link")).toBeNull();
   });
 
+  it("leads to the agent when its chosen login is gone or a person's own", () => {
+    renderNotice(
+      { integration: "billing", provider: null, label: "billing", reason: "login_unusable" },
+      "a1",
+    );
+    expect(
+      screen.getByText(
+        "The login chosen for billing is gone or a person's own, so it is not used. Choose another one for this agent.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Check access →" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/agents/a1"),
+    );
+  });
+
   it("explains a run nobody works with, without a link", () => {
     renderNotice({
       integration: "microsoft365",

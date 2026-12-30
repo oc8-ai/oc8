@@ -3,8 +3,8 @@ import type { ToolNoticeInfo } from "@/lib/connections";
 import { useT } from "@/lib/i18n";
 
 /** Tools a run could not offer because of an admin's configuration error
- *  (an incomplete login, several logins and none chosen, a capa that needs
- *  its update): a quiet info line
+ *  (an incomplete login, several logins and none chosen, a chosen one that
+ *  is gone or a person's own, a capa that needs its update): a quiet info line
  *  each, next to the connect call to action. Not an alert -- the run went
  *  on without the tool. */
 export function ToolNotices({ value }: { value?: ToolNoticeInfo[] | null }) {
@@ -38,6 +38,15 @@ function noticeText(t: ReturnType<typeof useT>, notice: ToolNoticeInfo): string 
       t(
         `the login is incomplete (${fields} missing). Ask an admin to complete it under Settings → Connections.`,
         `Der Zugang ist unvollständig (${fields} fehlt). Bitte eine Admin-Person, ihn unter Einstellungen → Verbindungen zu vervollständigen.`,
+      )
+    );
+  }
+  if (notice.reason === "login_unusable") {
+    return (
+      head +
+      t(
+        "the chosen login is gone or a person's own. Ask an admin to choose another one.",
+        "Der gewählte Zugang ist gelöscht oder gehört einer Person. Bitte eine Admin-Person, einen anderen zu wählen.",
       )
     );
   }

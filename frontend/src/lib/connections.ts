@@ -145,7 +145,8 @@ export interface ConnectionRequiredInfo {
     | "ambiguous"
     | "incomplete"
     | "blocked"
-    | "update_required";
+    | "update_required"
+    | "login_unusable";
   /** `incomplete`: the required field keys the login leaves empty. */
   missing?: string[];
 }
@@ -156,7 +157,7 @@ export interface ToolNoticeInfo {
   tool: string;
   integration: string;
   label: string;
-  reason: "incomplete" | "ambiguous" | "update_required";
+  reason: "incomplete" | "ambiguous" | "update_required" | "login_unusable";
   missing: string[];
 }
 

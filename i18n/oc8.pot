@@ -10823,6 +10823,12 @@ msgstr ""
 msgid "The chosen account must be connected again"
 msgstr ""
 
+msgid "The chosen login is gone or a person's own — choose another one"
+msgstr ""
+
+msgid "the chosen login is gone or a person's own. Ask an admin to choose another one."
+msgstr ""
+
 msgid "The chosen login is incomplete. Complete it first."
 msgstr ""
 
