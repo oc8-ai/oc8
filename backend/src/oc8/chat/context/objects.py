@@ -67,10 +67,11 @@ from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import register
 from oc8.chat.context.sources import DEFAULT_CLASSIFICATION
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
-from oc8.chat.told import restricted_runs, told_to
+from oc8.chat.told import told_to
 from oc8.chat.tree import visible_path
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
+from oc8.data_rights.pins import words_restricted
 from oc8.data_rights.results import may_see_content
 from oc8.departments.repo import (
     department_kind,
@@ -466,8 +467,11 @@ class ResponsibilityResolver(_Summarized):
     async def classification(self, db: AsyncSession, obj: Any) -> str:
         # Its words are those of the runs that wrote them, and go to whatever model the
         # chat has.
-        wrote = [obj.created_by_run_id, obj.next_step_run_id if obj.next_step else None]
-        return "restricted" if await restricted_runs(db, wrote) else DEFAULT_CLASSIFICATION
+        wrote = [(obj.created_by_run_id, obj.created_at)]
+        if obj.next_step:
+            wrote.append((obj.next_step_run_id, obj.updated_at))
+        holds = await words_restricted(db, obj, wrote, chat=obj.chat_session_id)
+        return "restricted" if holds else DEFAULT_CLASSIFICATION
 
     async def summary(self, db: AsyncSession, obj: Any) -> str:
         return _compact(

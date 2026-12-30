@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
+from oc8.chat.told import restricted_among
 from oc8.copilot.followups import (
     cancel_followup,
     catch_up,
@@ -145,6 +146,120 @@ async def test_a_follow_up_planned_by_a_restricted_run_is_restricted(
         [fired] = await db.scalars(select(m.AgentRun).where(m.AgentRun.id.not_in(planned)))
         assert prompt.restricted is (whose != "neither")
         assert bool(fired.context.get("contains_restricted")) is (whose != "neither")
+
+
+@pytest.mark.parametrize("writer", ["unknown", "gone"])
+@pytest.mark.parametrize(
+    ("near", "restricted"),
+    [
+        ("nothing", False),
+        ("a message of the chat", True),
+        ("a run of the chat", True),
+        ("another chat then", True),
+        ("another chat later", False),
+        ("a harmless run then", False),
+    ],
+)
+async def test_an_older_follow_up_nobody_knows_the_writer_of(
+    app_session: AppSessionFactory, redis_url: str, writer: str, near: str, restricted: bool
+) -> None:
+    """Restricted only where such content was near: it would stop every older one."""
+    tenant, member_id, session_id, r_id, t_id = await _world(app_session)
+    async with app_session(tenant) as db:
+        trigger = await db.get_one(m.Trigger, t_id)
+        duty = await db.get_one(m.Responsibility, r_id)
+        trigger.event_config = {}
+        if writer == "gone":
+            trigger.written_by_run_id = duty.created_by_run_id = uuid.uuid4()
+        other = m.ChatSession(tenant_id=tenant, agent_id=trigger.agent_id, member_id=member_id)
+        db.add(other)
+        await db.flush()
+        if near == "a message of the chat":
+            db.add(
+                m.ChatMessage(
+                    tenant_id=tenant,
+                    session_id=session_id,
+                    role="assistant",
+                    content="She is ill.",
+                    restricted=True,
+                )
+            )
+        elif near != "nothing":
+            chat = session_id if near == "a run of the chat" else other.id
+            then = {"created_at": duty.created_at, "updated_at": trigger.created_at}
+            db.add(
+                m.AgentRun(
+                    tenant_id=tenant,
+                    agent_id=trigger.agent_id,
+                    source="chat",
+                    state="done",
+                    context={
+                        "chat_session_id": str(chat),
+                        "for_member": str(member_id),
+                        "contains_restricted": near != "a harmless run then",
+                    },
+                    **(then if near.endswith("then") else {}),
+                )
+            )
+        await db.flush()
+        assert await fire_followup(db, trigger, tenant_id=tenant) == "fired"
+        prompt = await db.scalar(
+            select(m.ChatMessage).where(
+                m.ChatMessage.session_id == session_id, m.ChatMessage.role == "followup"
+            )
+        )
+        assert prompt is not None and prompt.restricted is restricted
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_a_follow_up_keeps_whether_it_holds_restricted_content(
+    app_session: AppSessionFactory, redis_url: str, restricted: bool
+) -> None:
+    """Also when the run that planned it is gone, whatever the chat held since."""
+    tenant, member_id, session_id, r_id, t_id = await _world(app_session)
+    async with app_session(tenant) as db:
+        assistant_id = (await db.get_one(m.Trigger, t_id)).agent_id
+        assert assistant_id is not None
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=assistant_id,
+            source="chat",
+            state="done",
+            context={"contains_restricted": restricted},
+        )
+        db.add(run)
+        await db.flush()
+        trigger = await schedule_followup(
+            db,
+            tenant_id=tenant,
+            member_id=member_id,
+            responsibility_id=r_id,
+            assistant_id=assistant_id,
+            spec=SPEC,
+            prompt="Ask how Anna is",
+            member_subject="lisa@example.com",
+            run_id=run.id,
+        )
+        await db.delete(run)
+        if not restricted:
+            db.add(
+                m.ChatMessage(
+                    tenant_id=tenant,
+                    session_id=session_id,
+                    role="assistant",
+                    content="She is ill.",
+                    restricted=True,
+                )
+            )
+        await db.flush()
+        assert await fire_followup(db, trigger, tenant_id=tenant) == "fired"
+        prompt = await db.scalar(
+            select(m.ChatMessage).where(
+                m.ChatMessage.session_id == session_id, m.ChatMessage.role == "followup"
+            )
+        )
+        assert prompt is not None and prompt.restricted is restricted
+        assert await restricted_among(db, [prompt]) == ({prompt.id} if restricted else set())
 
 
 async def test_followup_skips_when_session_busy(app_session: AppSessionFactory) -> None:

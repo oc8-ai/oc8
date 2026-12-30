@@ -327,6 +327,16 @@ async def _prompted(
     )
     db.add(planning)
     await db.flush()
+    duty = m.Responsibility(
+        tenant_id=session.tenant_id,
+        member_id=session.member_id,
+        chat_session_id=session.id,
+        title="Anna",
+        goal="Ask how she is",
+        created_by_run_id=planning.id,
+    )
+    db.add(duty)
+    await db.flush()
     trigger = m.Trigger(
         tenant_id=session.tenant_id,
         agent_id=session.agent_id,
@@ -342,7 +352,7 @@ async def _prompted(
         session,
         "Follow-up: ask how Anna is",
         role="followup",
-        followup={"responsibility_id": str(uuid.uuid4()), "trigger_id": str(trigger.id)},
+        followup={"responsibility_id": str(duty.id), "trigger_id": str(trigger.id)},
     )
     await merge_context(db, run, {"contains_restricted": True} if started else {})
     return prompt, run
@@ -375,6 +385,23 @@ async def test_a_follow_up_prompt_is_judged_by_the_run_that_planned_it(
     if planned:
         assert RESTRICTED_FOLLOWUP_PLACEHOLDER in text["cloud"]
         assert RESTRICTED_FOLLOWUP_PLACEHOLDER in flat
+
+
+@pytest.mark.parametrize("near", [True, False])
+async def test_an_older_prompt_of_unknown_origin_goes_by_what_the_chat_held(
+    app_session: AppSessionFactory, redis_url: str, near: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        _u, first = await _send(db, session, "How is Anna?")
+        await merge_context(db, first, {"contains_restricted": near})
+        await _reply(db, first, "Fine.")
+        prompt, run = await _prompted(db, session, planned=False, started=False)
+        trigger = await db.get_one(m.Trigger, uuid.UUID(run.context["followup"]["trigger_id"]))
+        trigger.written_by_run_id = None
+        await db.flush()
+        assert await restricted_among(db, [prompt]) == ({prompt.id} if near else set())
 
 
 async def test_the_answers_a_run_got_say_that_it_became_restricted(

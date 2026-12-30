@@ -17,9 +17,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import Uuid, cast, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.data_rights.results import hidden_among, seen_of_a_record
@@ -191,7 +190,7 @@ async def restricted_among(
     the areas a run is marked with: they also name what it was only told near.
 
     A follow-up's prompt names the run it STARTED, which says nothing of its words: it goes
-    by the runs that planned it, where they are known (since migration 0202)."""
+    by the plan (`data_rights.pins.followup_restricted`)."""
     messages = list(messages)
     said = {message.id for message in messages if message.restricted}
     prompts = {message.id for message in messages if message.role == "followup"} - said
@@ -201,20 +200,36 @@ async def restricted_among(
         flagged = await restricted_runs(db, behind.values())
         said |= {message_id for message_id, run_id in behind.items() if run_id in flagged}
     if prompts:
-        followup = m.AgentRun.context["followup"]
-        duty, trigger = aliased(m.Responsibility), aliased(m.Trigger)
-        rows = (
-            await db.execute(
-                select(m.ChatMessage.id, duty.created_by_run_id, trigger.written_by_run_id)
-                .join(m.AgentRun, m.AgentRun.id == m.ChatMessage.run_id)
-                .outerjoin(duty, duty.id == cast(followup["responsibility_id"].astext, Uuid))
-                .outerjoin(trigger, trigger.id == cast(followup["trigger_id"].astext, Uuid))
-                .where(one_of(m.ChatMessage.id, prompts))
-            )
-        ).all()
-        flagged = await restricted_runs(db, [run_id for _, *planned in rows for run_id in planned])
-        said |= {message_id for message_id, *planned in rows if flagged.intersection(planned)}
+        said |= await _restricted_prompts(db, prompts)
     return frozenset(said)
+
+
+async def _restricted_prompts(db: AsyncSession, prompts: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Those of `prompts` whose words may be restricted. A turn that says how its follow-up
+    was judged when it fired is as it says; so is a notice, which is oc8's own."""
+    from oc8.chat.turn_context import NOTICE_PREFIX
+    from oc8.data_rights.pins import followup_restricted
+
+    rows = await db.execute(
+        select(m.ChatMessage, m.AgentRun.context["followup"])
+        .outerjoin(m.AgentRun, m.AgentRun.id == m.ChatMessage.run_id)
+        .where(one_of(m.ChatMessage.id, prompts))
+    )
+    judged: dict[tuple[uuid.UUID | None, uuid.UUID | None, uuid.UUID], bool] = {}
+    found = set()
+    for message, fired in rows.tuples():
+        fired = fired if isinstance(fired, dict) else {}
+        if message.content.startswith(NOTICE_PREFIX) or fired.get("restricted") == "false":
+            continue
+        ids = [uuid_or_none(fired.get(key)) for key in ("responsibility_id", "trigger_id")]
+        key = (ids[0], ids[1], message.session_id)
+        if key not in judged:
+            duty = await db.get(m.Responsibility, ids[0]) if ids[0] else None
+            trigger = await db.get(m.Trigger, ids[1]) if ids[1] else None
+            judged[key] = await followup_restricted(db, duty, trigger, chat=message.session_id)
+        if judged[key]:
+            found.add(message.id)
+    return found
 
 
 async def restricted_runs(

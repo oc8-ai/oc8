@@ -447,6 +447,35 @@ async def test_an_update_does_not_repeat_a_restricted_next_step(
         assert ("Anna" in said.output) is not restricted
 
 
+async def test_an_update_does_not_repeat_a_next_step_of_a_deleted_restricted_run(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cop, seat, task, wrote = await _setup(db, tenant, door="web")
+        await _call(db, tenant, cop, task, wrote, "responsibility_open", title="a", goal="g")
+        duty = (await db.execute(select(m.Responsibility))).scalar_one()
+        step = {"responsibility_id": str(duty.id), "next_step": "ask how Anna is"}
+        await _call(db, tenant, cop, task, wrote, "responsibility_update", **step)
+        duty.next_step_run_id = uuid.uuid4()
+        db.add(
+            m.ChatMessage(
+                tenant_id=tenant,
+                session_id=duty.chat_session_id,
+                role="assistant",
+                content="She is ill.",
+                restricted=True,
+            )
+        )
+        await db.flush()
+        later = await _chat_run(db, tenant, cop, seat, door="web")
+        said = await _call(
+            db, tenant, cop, task, later, "responsibility_update", responsibility_id=str(duty.id)
+        )
+        assert said is not None and said.output.startswith("Updated.")
+        assert "Anna" not in said.output
+
+
 async def test_followup_door_siblings_are_confined_to_its_responsibility(
     app_session: AppSessionFactory,
 ) -> None:

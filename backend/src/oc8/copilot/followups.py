@@ -23,11 +23,13 @@ from oc8.authz.permissions import COPILOT_USE
 from oc8.copilot.profile import get_or_create_profile
 from oc8.copilot.responsibilities import get_owned
 from oc8.copilot.schedule import MAX_ACTIVE_FOLLOWUPS, FollowupRejected, FollowupSpec, next_fire
+from oc8.data_rights.pins import followup_restricted, words_restricted
 from oc8.ids import uuid_or_none
 from oc8.modelrouter.subscription_guard import (
     SubscriptionModelNotManualOnly,
     assert_manual_only_compatible,
 )
+from oc8.models.triggers import HOLDS_RESTRICTED_KEY
 from oc8.runtime.person import wrote_the_turn
 from oc8.runtime.states import RunState
 from oc8.tenants.activity import TENANT_INACTIVE_KIND, TenantInactive, tenant_may_run
@@ -135,6 +137,8 @@ async def schedule_followup(
     if await _active_count(db, tenant_id=tenant_id, member_id=member_id) >= cap:
         raise FollowupRejected(f"you already have {cap} active follow-ups -- end one first")
     now = dt.datetime.now(tz=dt.UTC)
+    wrote = [(r.created_by_run_id, r.created_at), (run_id, now)]
+    holds = await words_restricted(db, r, wrote, chat=r.chat_session_id)
     trigger = m.Trigger(
         tenant_id=tenant_id,
         agent_id=assistant_id,
@@ -147,6 +151,7 @@ async def schedule_followup(
         chat_session_id=r.chat_session_id,
         responsibility_id=r.id,
         written_by_run_id=run_id,
+        event_config={HOLDS_RESTRICTED_KEY: holds},
         timezone=spec.timezone,
         ends_at=spec.ends_at,
     )
@@ -333,8 +338,8 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
     trigger.last_skip_reason = None
     _advance(trigger, now)
     from oc8.chat.service import send_message
-    from oc8.chat.told import restricted_runs
 
+    restricted = await followup_restricted(db, r, trigger, chat=session.id)
     trigger_id = trigger.id
     try:
         await send_message(
@@ -348,11 +353,12 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
             chat_channel=channel,
             chat_channel_external_id=external_id,
             role="followup",
-            followup={"responsibility_id": str(r.id), "trigger_id": str(trigger.id)},
-            # By whoever wrote its two parts, the title and the text.
-            restricted=bool(
-                await restricted_runs(db, [r.created_by_run_id, trigger.written_by_run_id])
-            ),
+            followup={
+                "responsibility_id": str(r.id),
+                "trigger_id": str(trigger.id),
+                "restricted": str(restricted).lower(),
+            },
+            restricted=restricted,
         )  # commits via enqueue_run
     except TenantInactive:
         # The organisation stopped being allowed to run between the check

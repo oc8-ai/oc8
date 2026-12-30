@@ -17,12 +17,13 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import Text, and_, cast, exists, or_, select
+from sqlalchemy import ColumnElement, Text, and_, cast, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
+from oc8.models.triggers import HOLDS_RESTRICTED_KEY
 
 OSCAR_SYSTEM: Final = "oc8/oscar"
 #: The member of what nobody can be told from: nobody sees what quotes it.
@@ -160,14 +161,85 @@ async def told_by_responsibility(
     return told
 
 
-async def _oscars_runs_for(
-    db: AsyncSession, duty: m.Responsibility, *, until: dt.datetime
-) -> tuple[set[uuid.UUID], bool]:
-    """Oscar's runs for the member of `duty`, in any chat, that were at work between when
-    it was made and `until`; and whether there are some that nobody can tell the member
-    of. Those of a chat that was deleted since are nobody's to see, but what they read
-    still counts: they say themselves who wrote the turn."""
+Wrote = tuple[uuid.UUID | None, dt.datetime]
+
+
+async def words_restricted(
+    db: AsyncSession, duty: m.Responsibility | None, wrote: Iterable[Wrote], *, chat: uuid.UUID
+) -> bool:
+    """Whether words that runs of Oscar's wrote for a member may hold restricted content:
+    those of `duty`, or of a follow-up of it in `chat`. By the runs in `wrote`, each with
+    when it wrote at the latest. Where one is not known, by those that may have been it; if
+    there are none, or it was another that is gone, by whether anything restricted was ever
+    near: in the chat, or without it in any run of his for the member."""
+    from oc8.chat.told import restricted_runs
+
+    wrote = list(wrote)
+    named = {run_id for run_id, _ in wrote if run_id is not None}
+    if await restricted_runs(db, named):
+        return True
+    there = set(await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, named))))
+    unknown = [until for run_id, until in wrote if run_id not in there]
+    if not unknown:
+        return False
+    may_have: set[uuid.UUID] = set()
+    if duty is not None:
+        may_have, _ = await _oscars_runs_for(db, duty, until=max(unknown))
+    if await restricted_runs(db, may_have):
+        return True
+    if may_have and named == there:
+        return False
+    return await _ever_restricted(db, chat, duty)
+
+
+async def followup_restricted(
+    db: AsyncSession,
+    duty: m.Responsibility | None,
+    trigger: m.Trigger | None,
+    *,
+    chat: uuid.UUID,
+) -> bool:
+    """`words_restricted` for what a follow-up says: its text and the title of its
+    responsibility. What was noted when it was planned stands for runs that are gone; one
+    that is there and restricted counts all the same."""
+    from oc8.chat.told import restricted_runs
+
+    noted = (trigger.event_config or {}).get(HOLDS_RESTRICTED_KEY) if trigger is not None else None
+    if trigger is not None and isinstance(noted, bool):
+        planned_by = [trigger.written_by_run_id, duty.created_by_run_id if duty else None]
+        return noted or bool(await restricted_runs(db, planned_by))
+    nobody = (None, dt.datetime.now(dt.UTC))
+    wrote: list[Wrote] = [
+        (duty.created_by_run_id, duty.created_at) if duty is not None else nobody,
+        (trigger.written_by_run_id, trigger.created_at) if trigger is not None else nobody,
+    ]
+    return await words_restricted(db, duty, wrote, chat=chat)
+
+
+async def _ever_restricted(
+    db: AsyncSession, chat: uuid.UUID, duty: m.Responsibility | None
+) -> bool:
     from oc8.copilot.privacy import oscar_agent_ids
+    from oc8.runtime.person import ctx_text, run_columns
+
+    flagged = m.AgentRun.context["contains_restricted"].astext == "true"
+    session = await db.get(m.ChatSession, chat)
+    if session is not None:
+        in_chat = ctx_text(run_columns(), "chat_session_id") == str(chat)
+        said = exists().where(m.ChatMessage.session_id == chat, m.ChatMessage.restricted.is_(True))
+        ran = exists().where(m.AgentRun.tenant_id == session.tenant_id, in_chat, flagged)
+        return bool(await db.scalar(select(or_(said, ran))))
+    if duty is None:
+        return True
+    hers, _ = _of_her(duty)
+    of_oscar = m.AgentRun.agent_id.in_(oscar_agent_ids())
+    ran = exists().where(m.AgentRun.tenant_id == duty.tenant_id, of_oscar, hers, flagged)
+    return bool(await db.scalar(select(ran)))
+
+
+def _of_her(duty: m.Responsibility) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+    """Whether a run is of the member of `duty`, also in a chat that was deleted since; and
+    whether it is of a deleted chat and does not say whose."""
     from oc8.runtime.person import FOR_MEMBER, ctx_text, is_conversation_of_sql, run_columns
 
     cols = run_columns()
@@ -178,13 +250,26 @@ async def _oscars_runs_for(
         is_conversation_of_sql(cols, duty.member_id),
         and_(deleted, writer == str(duty.member_id)),
     )
+    return hers, and_(deleted, writer == "")
+
+
+async def _oscars_runs_for(
+    db: AsyncSession, duty: m.Responsibility, *, until: dt.datetime
+) -> tuple[set[uuid.UUID], bool]:
+    """Oscar's runs for the member of `duty`, in any chat, that were at work between when
+    it was made and `until`; and whether there are some that nobody can tell the member
+    of. Those of a chat that was deleted since are nobody's to see, but what they read
+    still counts: they say themselves who wrote the turn."""
+    from oc8.copilot.privacy import oscar_agent_ids
+
+    hers, nobodys = _of_her(duty)
     rows = await db.execute(
         select(m.AgentRun.id, hers).where(
             m.AgentRun.tenant_id == duty.tenant_id,
             m.AgentRun.agent_id.in_(oscar_agent_ids()),
             m.AgentRun.created_at <= until,
             m.AgentRun.updated_at >= duty.created_at,
-            or_(hers, and_(deleted, writer == "")),
+            or_(hers, nobodys),
         )
     )
     found = {run_id: of_her for run_id, of_her in rows.tuples()}
