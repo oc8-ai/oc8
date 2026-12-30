@@ -37,6 +37,7 @@ from oc8.edition.tools import use_edition_tools
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS, Capability
 from oc8.licensing.contracts import Entitlements
 from oc8.main import create_app
+from tests.api.test_copilot_builder_api import _worded_from
 from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
 from tests.copilot.builder_helpers import (
@@ -916,6 +917,36 @@ async def test_a_card_stops_showing_a_board_its_owner_can_no_longer_see(
         assert body["departmentId"] is None and body["departmentName"] == ""
         assert body["mayCreate"] is False
         assert "Geheimkasse" not in gone.text and "sales" not in gone.text
+
+
+async def test_a_blocked_card_of_a_board_names_its_department_by_the_same_rule(
+    app_session: AppSessionFactory,
+) -> None:
+    """Only to who may still see the board there, as the card does without the block."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        board = await _board(db, office, await _producer(db, office), title="Geheimkasse")
+        change = {"type": "board.update", "boardId": str(board.id), "description": "neu"}
+        pid = (await _propose(db, office, office.lead, [change])).id
+    await _worded_from(app_session, office, pid, blocked=True)
+    lead = _headers(tenant, "lead")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        seated = (await c.get(url, headers=lead)).json()
+        assert seated["hiddenBecause"] == "blocked" and seated["board"] is None
+        assert seated["departmentId"] == str(office.department_id)
+        assert seated["departmentName"] == "Buchhaltung"
+        async with app_session(tenant) as db:
+            seats = m.OrgMemberDepartment
+            await db.delete(
+                await db.scalar(select(seats).where(seats.member_id == office.lead.member_id))
+            )
+        gone = await c.get(url, headers=lead)
+        assert gone.status_code == 200 and gone.json()["hiddenBecause"] == "blocked"
+        assert gone.json()["departmentId"] is None and gone.json()["departmentName"] == ""
+        assert str(office.department_id) not in gone.text and "Buchhaltung" not in gone.text
 
 
 async def test_board_reach_is_agent_view_not_department_view(

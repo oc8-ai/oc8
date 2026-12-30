@@ -321,6 +321,8 @@ async def test_nobody_reads_or_approves_what_came_from_a_system_blocked_since(
                 assert shown["title"] == shown["detail"] == "" and not shown.get("proposalId")
                 # Who decides it is asked still, and can only say no.
                 assert shown["partWithheld"] is (status == "pending")
+            bell = await c.get("/api/v1/notifications", headers=lead)
+            assert [n["title"]["en"] for n in bell.json()["items"]] == ["New approval"]
             for who in (emp, lead, admin):
                 read = await c.get(url, headers=who)
                 assert read.status_code == 200 and read.json()["hiddenBecause"] == "blocked"

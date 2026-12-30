@@ -166,6 +166,17 @@ def _sees(actor: HumanActor, authority: Authority) -> SeesBoard:
     return lambda department_id: everywhere or actor.scope.may_view(department_id)
 
 
+async def _named_department(
+    db: AsyncSession, steps: list[BuilderStep], sees: SeesBoard
+) -> tuple[m.Department | None, bool]:
+    """The department a card names, and whether the proposal's is known at all (`_target`).
+    That of a dashboard alone is named only to a caller who may still see it there."""
+    department_id, known = await _target(db, steps)
+    if department_id is None or (is_board_only(steps) and not sees(department_id)):
+        return None, known
+    return await db.get(m.Department, department_id), known
+
+
 def _sees_nothing(_department_id: uuid.UUID) -> bool:
     return False
 
@@ -289,7 +300,7 @@ async def builder_dto(
     if sees is None:
         sees = _sees_nothing
     if await is_blocked(db, proposal):
-        return await _blocked_dto(db, proposal, steps, read_only=read_only)
+        return await _blocked_dto(db, proposal, steps, read_only=read_only, sees=sees)
     if is_board_only(steps):
         return await _board_only_dto(
             db,
@@ -471,18 +482,22 @@ async def builder_dto(
 
 
 async def _blocked_dto(
-    db: AsyncSession, proposal: CopilotProposal, steps: list[BuilderStep], *, read_only: bool
+    db: AsyncSession,
+    proposal: CopilotProposal,
+    steps: list[BuilderStep],
+    *,
+    read_only: bool,
+    sees: SeesBoard,
 ) -> AgentBuilderDTO:
     """A card nobody reads for now: that there is one, in which state and where it goes. Built
     from nothing, not blanked: a field added later stays out too."""
-    department_id, _known = await _target(db, steps)
-    department = await db.get(m.Department, department_id) if department_id else None
+    department, _known = await _named_department(db, steps, sees)
     return AgentBuilderDTO(
         id=str(proposal.id),
         revision=proposal.revision,
         status=proposal.status,
         session_id=str(proposal.session_id) if proposal.session_id else None,
-        department_id=str(department_id) if department_id else None,
+        department_id=str(department.id) if department is not None else None,
         department_name=department.name if department is not None else "",
         name="",
         expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
@@ -510,10 +525,7 @@ async def _board_only_dto(
 ) -> AgentBuilderDTO:
     """A board-only card: no agent of its own, the board's department -- named
     only to a caller who may still see it there (`sees`)."""
-    department_id, known = await _target(db, steps)
-    if department_id is not None and not sees(department_id):
-        department_id = None
-    department = await db.get(m.Department, department_id) if department_id else None
+    department, known = await _named_department(db, steps, sees)
     result = proposal.result or {}
     refusal = result.get("refusal")
     failed_step = result.get("failedStep")
@@ -525,7 +537,7 @@ async def _board_only_dto(
         revision=proposal.revision,
         status=proposal.status,
         session_id=str(proposal.session_id) if proposal.session_id else None,
-        department_id=str(department_id) if department_id else None,
+        department_id=str(department.id) if department is not None else None,
         department_name=department.name if department is not None else "",
         name="",
         role_title="",
