@@ -310,19 +310,24 @@ async def test_the_flattened_fallback_withholds_the_answer_to_a_restricted_quest
     assert "Is Anna ill?" in local[0] and local[1] is True
 
 
+@pytest.mark.parametrize("stored", ["now", "before", "ordinary"])
 async def test_no_chat_is_named_after_the_answer_to_a_restricted_question(
-    app_session: AppSessionFactory, redis_url: str
+    app_session: AppSessionFactory, redis_url: str, stored: str
 ) -> None:
     """Whatever model names it, that may be one elsewhere."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         session = await _session(db, tenant)
-        user, _run, answer = await _answered(db, session, asks="Is Anna ill?", restricted=True)
+        user, _run, answer = await _answered(
+            db, session, asks="Is Anna ill?", restricted=stored != "ordinary"
+        )
         user.content = ""  # a picture alone
         session.title, session.title_source = "", None
-        assert _title_seed(session, [user, answer], "and now?") == "and now?"
-        answer.restricted = False
-        assert _title_seed(session, [user, answer], "and now?") == answer.content
+        if stored == "before":
+            answer.restricted = False
+        await db.flush()
+        seed = await _title_seed(db, session, [user, answer], "and now?")
+    assert seed == (answer.content if stored == "ordinary" else "and now?")
 
 
 @pytest.mark.parametrize("restricted", [True, False])

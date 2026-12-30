@@ -71,7 +71,7 @@ from oc8.chat.questions import (
 )
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.chat.titles import schedule_auto_title
-from oc8.chat.told import told_to
+from oc8.chat.told import restricted_among, told_to
 from oc8.chat.turn_context import turn_keys
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.copilot.agent_match import agent_fit_text, matching_agents
@@ -629,7 +629,9 @@ def _build_turn_context(
     return context
 
 
-def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str) -> str | None:
+async def _title_seed(
+    db: AsyncSession, session: m.ChatSession, history: list[m.ChatMessage], body: str
+) -> str | None:
     """The text a chat with no name yet is named after: its first user message
     with any words in it (this one, in a new chat), or None when the chat is
     named already -- by the member or by an earlier title -- or is not an
@@ -644,7 +646,8 @@ def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str)
     ):
         return None
     # Whatever model names chats is not asked about an answer to a restricted question.
-    said = [msg.content for msg in history if msg.role == "user" and not msg.restricted]
+    restricted = await restricted_among(db, history)
+    said = [msg.content for msg in history if msg.role == "user" and msg.id not in restricted]
     for text_ in [*said, body]:
         if text_ and text_.strip():
             return text_
@@ -1198,7 +1201,7 @@ async def send_message(
 
     # Read before `enqueue_run` commits: what the chat should be named after,
     # if it has no name yet -- its first message with any words in it.
-    title_seed = _title_seed(session, history, body) if role == "user" else None
+    title_seed = await _title_seed(db, session, history, body) if role == "user" else None
     # And the run whose answer this message may correct: a person's own
     # message (not an edit, not an oc8 notice) right after an answer, that
     # reads like a correction. Checked in the background once committed.
