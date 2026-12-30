@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { storedReason } from "@/lib/failure-text";
 import { ReasoningBlock, RunFailureReason, RunModelSteps } from "@/components/run-reasoning";
 import { modelSteps } from "@/lib/run-model-steps";
 
@@ -97,6 +99,14 @@ describe("RunFailureReason", () => {
     render(<RunFailureReason reason="The model used its whole answer budget (4,096 tokens)." />);
     expect(screen.getByRole("alert")).toHaveTextContent("This run failed.");
     expect(screen.getByText(/whole answer budget/)).toBeInTheDocument();
+  });
+
+  it("says in the reader's language what a restore ended, and shows any other as it is", () => {
+    const german = (_en: string, de: string) => de;
+    const stored = readFileSync("../backend/src/oc8/backup/at_rest.py", "utf8");
+    const start = /REASON: Final = \(\s*"(.{30})/.exec(stored)![1];
+    expect(storedReason(start, german)).toMatch(/^Aus einer Sicherung.*Frag es neu an/);
+    expect(storedReason("The model refused.", german)).toBe("The model refused.");
   });
 
   it("says so when no reason was recorded", () => {

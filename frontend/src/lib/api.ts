@@ -847,6 +847,9 @@ export interface BackupPreviewDTO {
   table_counts: Record<string, BackupTableCount>;
   has_secrets: boolean;
   problems: string[];
+  /** Messenger links and own logins their member ended since the backup. */
+  links_left_out: number;
+  logins_left_out: number;
 }
 
 export interface BackupRestoreResultDTO {
@@ -854,6 +857,11 @@ export interface BackupRestoreResultDTO {
   secrets_restored: number;
   excluded: string[];
   directory_left_out: number;
+  links_left_out: number;
+  logins_left_out: number;
+  /** What was under way at the backup and came back as ended. */
+  requests_expired: number;
+  runs_ended: number;
 }
 
 export interface BackupExportResult {

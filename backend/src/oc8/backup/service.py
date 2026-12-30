@@ -30,8 +30,10 @@ from oc8 import models as m
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
+from oc8.backup.at_rest import AtRest
 from oc8.backup.directory import ADDED_TO, as_kept, was_fetched
 from oc8.backup.errors import BackupError
+from oc8.backup.given_up import LINKS, given_up, remove_logins
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
@@ -50,6 +52,9 @@ class RestorePreview:
     table_counts: dict[str, dict[str, int]]
     has_secrets: bool
     problems: list[str]
+    #: Messenger links and own logins their member ended since (`backup.given_up`).
+    links_left_out: int
+    logins_left_out: int
 
 
 async def preview_restore(
@@ -78,11 +83,14 @@ async def preview_restore(
     told = {name: of for name, of in parsed.manifest.get("tables", {}).items() if name != ADDED_TO}
     # Where a server led is told to nobody.
     shown = {key: value for key, value in parsed.manifest.items() if key != GONE_SETTING}
+    ended = await given_up(db, tenant_id, parsed.tables)
     return RestorePreview(
         manifest={**shown, "tables": told},
         table_counts=counts,
         has_secrets=parsed.secrets_ciphertext is not None,
         problems=problems,
+        links_left_out=len(ended.links),
+        logins_left_out=len(ended.logins),
     )
 
 
@@ -93,6 +101,12 @@ class RestoreResult:
     excluded: list[str]
     #: Entries typed into the directory whose name nobody could be told by.
     directory_left_out: int
+    #: Messenger links and own logins their member ended since (`backup.given_up`).
+    links_left_out: int
+    logins_left_out: int
+    #: What was under way and came back as ended (`backup.at_rest`).
+    requests_expired: int
+    runs_ended: int
 
 
 async def restore_from_archive(
@@ -135,6 +149,8 @@ async def restore_from_archive(
     await one_at_a_time(db, tenant_id)
     systems_before = await before_restore(db, tenant_id)
     fetched_before = await fetched_people(db, tenant_id)
+    ended = await given_up(db, tenant_id, parsed.tables)
+    at_rest = AtRest.of(parsed.tables)
     for name in reversed(order):
         if name == ADDED_TO:
             continue
@@ -172,7 +188,12 @@ async def restore_from_archive(
                     directory_left_out += 1
                     continue
                 row = kept
+            elif name == LINKS and str(row["id"]) in ended.links | ended.codes:
+                continue
+            at_rest.end(name, row)
             payload.append(row)
+        if name == LINKS:
+            payload.extend(ended.kept_links)
         # A number the database gives out (`run_input.seq`) cannot be set: the
         # rows get new ones, in the order of their old ones.
         for column in (c.name for c in table.columns if c.identity is not None):
@@ -187,6 +208,9 @@ async def restore_from_archive(
         if name != ADDED_TO:
             rows_written[name] = len(payload)
 
+    await db.flush()
+    await remove_logins(db, tenant_id, ended)
+    await at_rest.after(db, tenant_id)
     await settle(db, tenant_id)
     # Whoever was fetched went, and a reading that is under way must not write.
     await forget(db, tenant_id)
@@ -213,6 +237,8 @@ async def restore_from_archive(
     # untouched exactly when the archive carries none.
     secrets_restored = 0
     for name, value in decrypted_secrets.items():
+        if name in ended.secrets:
+            continue
         await store_secret(db, tenant_id=tenant_id, name=name, value=value)
         secrets_restored += 1
 
@@ -233,6 +259,10 @@ async def restore_from_archive(
             "source_created_at": parsed.manifest["created_at"],
             "tables": rows_written,
             "secrets_restored": secrets_restored,
+            "links_left_out": len(ended.links),
+            "logins_left_out": len(ended.logins),
+            "requests_expired": at_rest.requests,
+            "runs_ended": at_rest.runs,
             # Those the archive blocks and the list of today did not.
             "blocked_systems": sorted(came_back),
         },
@@ -257,4 +287,8 @@ async def restore_from_archive(
         secrets_restored=secrets_restored,
         excluded=excluded,
         directory_left_out=directory_left_out,
+        links_left_out=len(ended.links),
+        logins_left_out=len(ended.logins),
+        requests_expired=at_rest.requests,
+        runs_ended=at_rest.runs,
     )

@@ -778,17 +778,6 @@ async def test_a_block_that_was_ended_since_the_backup_is_back(acme: Office) -> 
     assert said is not None and said["blocked_systems"] == [NAME]
 
 
-async def test_an_archive_without_the_blocks_restores_as_before(acme: Office) -> None:
-    conn = await acme.by_hand()
-    await acme.block(NAME)
-    archive = _with_manifest(await _backup(acme), _of_before)
-    await _restored(acme, archive)
-    assert await acme.names() == {NAME} and await acme.barred(conn)
-    await acme.block(NAME, False)
-    await _restored(acme, archive)
-    assert await acme.names() == frozenset() and not await acme.barred(conn)
-
-
 @pytest.mark.parametrize(
     ("key", "wrong"),
     [

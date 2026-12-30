@@ -98,7 +98,7 @@ You see switches here, never anybody's chats or notes.
   another as soon as its command or settings differ, as they may lead it to another system.
 - **A backup does not end a block.** The list is in the backup of the organisation. A restore adds
   it to today's list, also on a new installation. So a block you ended since the backup is back:
-  switch it off once more. A backup from an older version has no list, then today's stays.
+  switch it off once more.
 - **Two systems of one name:** Oscar uses only the one that is open. The entry says here that
   one of them is blocked, and by which entry.
 - **Not covered:** oc8 still asks the system who may see a document of the company.

@@ -4,6 +4,17 @@ import { nameInUse, type NameInUse } from "@/lib/confirmed-names";
 
 type T = (en: string, de: string) => string;
 
+/** A stored reason in the reader's language where oc8 wrote it itself: what a restore ended
+ *  (`REASON` in the backend's `backup/at_rest.py`). Any other is shown as it is. */
+export function storedReason(reason: string, t: T): string {
+  return reason.startsWith("Restored from a backup:")
+    ? t(
+        reason,
+        "Aus einer Sicherung wiederhergestellt: Es kann schon ausgeführt sein. Frag es neu an, wenn du es noch brauchst.",
+      )
+    : reason;
+}
+
 /** Who still has rules for a name another system had, as far as the person may
  *  see them. */
 export function nameUsersText(use: NameInUse, t: T): string {

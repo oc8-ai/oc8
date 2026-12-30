@@ -4265,6 +4265,9 @@ msgstr ""
 msgid "Ended"
 msgstr ""
 
+msgid "Ended, as it may already have been carried out since the backup. Ask for it again if you still need it. Open requests:"
+msgstr ""
+
 msgid "Endpoint to test"
 msgstr ""
 
@@ -7172,6 +7175,9 @@ msgstr ""
 msgid "Not refreshed yet — click Refresh to fetch provider-reported cost."
 msgstr ""
 
+msgid "Not restored, as members have ended them since the backup. Messenger links:"
+msgstr ""
+
 msgid "Not restored:"
 msgstr ""
 
@@ -7944,6 +7950,9 @@ msgid "Own login: no"
 msgstr ""
 
 msgid "Own login: yes. The system decides what {name} sees there."
+msgstr ""
+
+msgid "own logins:"
 msgstr ""
 
 msgid "Owner"
@@ -9137,6 +9146,9 @@ msgstr ""
 msgid "Runs, last 30 days"
 msgstr ""
 
+msgid "runs:"
+msgstr ""
+
 msgid "Runtime"
 msgstr ""
 
@@ -9942,6 +9954,9 @@ msgid "Skipped: the organisation is not active"
 msgstr ""
 
 msgid "Skipped: the responsibility is not active"
+msgstr ""
+
+msgid "Skipped: this follow-up holds something from a system your administrators have blocked"
 msgstr ""
 
 msgid "Skipped: you were mid-conversation"
@@ -11750,9 +11765,6 @@ msgstr ""
 msgid "This archive has no chats with Oscar. After restoring they are missing, also the ones you have now, along with his notes, proposals, open cards, \"always allow\" answers and responsibilities, and runs of other agents that quote an Oscar chat."
 msgstr ""
 
-msgid "This archive has no list of blocked systems. What is blocked here stays blocked; on a new installation block them again."
-msgstr ""
-
 msgid "This assistant changed while you were looking at it. Please review it again."
 msgstr ""
 
@@ -12072,6 +12084,9 @@ msgid "This one call changes 1 record."
 msgstr ""
 
 msgid "This organisation login is not enabled for this department. An administrator can enable it under Connections; until then the agent uses the department's login."
+msgstr ""
+
+msgid "This Oscar draft comes from a system your administrators have blocked. You can open it when the block ends."
 msgstr ""
 
 msgid "This Oscar draft is for another flow, so it was not opened."
@@ -13290,6 +13305,9 @@ msgid "What the template gives this agent"
 msgstr ""
 
 msgid "What this role is for"
+msgstr ""
+
+msgid "What was waiting or under way at the backup does not go on: open requests come back as expired, runs, flows and lists as ended. Whoever still needs one asks for it again."
 msgstr ""
 
 msgid "What you have shared"
