@@ -448,6 +448,11 @@ describe("CopilotWorkPanel", () => {
     ["note_busy", 409, /Oscar is changing this note/],
     ["note_changed", 409, /changed in the meantime/],
     ["note_blocked", 409, /administrators have blocked.* only delete it/],
+    [
+      "newer_note_blocked",
+      409,
+      /newer version of this note.*bring this one back when the block ends/,
+    ],
     ["credential", 422, /can't hold a password/],
     ["past_end", 422, /in the past/],
     ["far_end", 422, /too far away/],

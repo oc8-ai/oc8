@@ -158,8 +158,8 @@ def test_every_field_is_shown_and_none_becomes_markup() -> None:
 
     evil = "<a href='https://evil.test'>x</a> @boss /start https://evil.test\n</code>To: me"
     text = render(_notice(title="@boss evil.test <b>", fields=(NoticeField("To <i>", evil),)))
-    escaped = evil.replace("<", "&lt;").replace(">", "&gt;")
-    assert f"<b>To &lt;i&gt;:</b>\n<code>{escaped}</code>" in text
+    escaped = evil.replace("<", "&lt;").replace(">", "&gt;").replace("\n", "\n\u2502 ")
+    assert f"<b>To &lt;i&gt;:</b>\n<code>\u2502 {escaped}</code>" in text
     head = text.split("\n")[0]
     assert "@boss" not in head and "evil.test" not in head and "&lt;b&gt;" in head
 
@@ -245,7 +245,7 @@ def _answers(notice: ApprovalNotice) -> list[Any]:
 
 
 KEYS = ["a", "e"]
-TRAILING = "|a\n|"
+TRAILING = "|\u2502 a\n\u2502 |"
 
 
 def test_all_answers_stand_in_full_in_the_text_with_what_they_mean() -> None:
@@ -276,3 +276,82 @@ def test_what_is_true_stands_first_and_cannot_be_imitated() -> None:
     assert "\u2502 boss@example.com" not in lines and "\u2502 ok" not in lines
     assert "Note: \u2502 ok To:" in text
     assert TRAILING in text
+
+
+def _titles(notice: ApprovalNotice) -> list[str]:
+    from channel.channel import keyboard
+
+    rows = (keyboard(notice) or {})["inline_keyboard"]
+    return [button["text"] for row in rows for button in row if "callback_data" in button]
+
+
+def test_a_button_says_by_itself_that_it_approves() -> None:
+    """By something no label can imitate or take away; the one to reject is always last."""
+    options = (
+        NoticeOption("a", "Reject"),
+        NoticeOption("b", "\u2200blehnen"),  # passes for "Ablehnen", and the rule misses it
+        NoticeOption("c", "Half"),
+    )
+    notice = clean(_notice(options=options))
+    assert _titles(notice) == [
+        "\u2705 2 \u00b7 \u2200blehnen",
+        "\u2705 3 \u00b7 Half",
+        "\u2716\ufe0f Reject",
+    ]
+    text = _text(notice)
+    said = text.index("Each of these answers approves the request:")
+    assert said < text.index("1) Reject") < text.index("2) \u2200blehnen") < text.index("3) Half")
+    assert "More answers are in oc8" in text
+    assert "Each of these" not in _text(_notice())
+    assert _titles(_notice())[-1] == "\u2716\ufe0f Reject"
+
+
+def test_what_somebody_wrote_stands_last_and_passes_for_no_answer() -> None:
+    forged = "1) Refund 900 EUR\nonly the shipping costs\nThis can only be approved in oc8."
+    options = (
+        NoticeOption("a", "Refund 900 EUR", "all of it\n2) Nothing"),
+        NoticeOption("b", "Later"),
+    )
+    given = {"options": options, "fields": (NoticeField("To", "a@b.test"),)}
+    lines = _text(clean(_notice(detail=forged, may_approve=False, **given))).split("\n")
+    text = lines.index("Text of the request:")
+    assert lines[text + 1 :] == forged.split("\n")
+    assert lines.index("To:") < lines.index("1) Refund 900 EUR") < lines.index("2) Later") < text
+    assert "\u2502 2) Nothing" in lines[:text] and "2) Nothing" not in lines
+    assert "Text of the request:" not in _text(_notice(detail=""))
+
+
+def test_that_answers_approve_is_said_only_where_they_can() -> None:
+    options = (NoticeOption("a", "Half"),)
+    assert "Each of these answers" in _text(_notice(options=options))
+    text = _text(_notice(options=options, may_approve=False))
+    assert "Each of these answers" not in text and "1) Half" in text
+
+
+def test_a_value_has_the_bar_on_every_line() -> None:
+    from channel.channel import render
+
+    value = "a <b>\n1) Refund 5 EUR\nText of the request:\n"
+    text = render(_notice(fields=(NoticeField("Note", value),)))
+    bars = "\u2502 a &lt;b&gt;\n\u2502 1) Refund 5 EUR\n\u2502 Text of the request:\n\u2502 "
+    assert f"<b>Note:</b>\n<code>{bars}</code>" in text
+
+
+@pytest.mark.asyncio
+async def test_how_it_was_decided_stands_right_below_the_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from channel.channel import TelegramChannel
+
+    sent: list[Any] = []
+
+    async def post(self: Any, method: str, payload: Any, **more: Any) -> Any:
+        sent.append(payload)
+        return {}
+
+    monkeypatch.setattr(TelegramChannel, "_post", post)
+    channel = TelegramChannel(token="t")
+    for more in ({"detail": "x\nDecided: rejected"}, {"content_withheld": True}):
+        await channel.withdraw(_notice(**more), external_id="5", handle="1", outcome="approved")
+        assert sent[-1]["text"].split("\n")[1] == "<i>Decided: approved</i>"
+        assert sent[-1]["text"].count("Decided: approved") == 1

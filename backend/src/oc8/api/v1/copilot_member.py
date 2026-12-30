@@ -375,7 +375,7 @@ async def _note_errors(db: DbSession, actor: HumanActor) -> AsyncIterator[None]:
             for note in await _note_dtos(db, actor, exc.notes)
         ]
         raise refused(status.HTTP_409_CONFLICT, exc.code, exc, notes) from exc
-    except (nt.NoteBusy, nt.NoteBlocked) as exc:
+    except (nt.NoteBusy, nt.NoteBlocked, nt.NewerNoteBlocked) as exc:
         raise refused(status.HTTP_409_CONFLICT, exc.code, exc) from exc
     except lp.ProposalConflict as exc:
         raise refused(status.HTTP_409_CONFLICT, "note_changed", exc) from exc

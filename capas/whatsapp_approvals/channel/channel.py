@@ -55,7 +55,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
-from oc8.channels.shown import button_options
+from oc8.channels.shown import EACH_APPROVES, TEXT_OF_REQUEST, button_options, button_title
 
 # never __name__: `channel/` is a shared folder name across plugins.
 logger = logging.getLogger("oc8.plugin.whatsapp_approvals.channel")
@@ -124,12 +124,12 @@ def render(notice: ApprovalNotice) -> str:
         return "\n".join(lines)
     if notice.amount_text:
         lines.append(_plain(notice.amount_text))
-    # What is true stands before what somebody says about it.
+    # What is true stands before what somebody says about it, which is the end of the message.
     for field in notice.fields:
         # The bar at every line of a value: no line of it looks like another field.
         lines += ["", f"{_plain(field.label)}:", *_behind_a_bar(field.value)]
-    if notice.detail:
-        lines += ["", _plain(notice.detail)]
+    if notice.options and notice.may_approve:
+        lines += ["", EACH_APPROVES]
     for number, option in enumerate(notice.options, 1):
         # In full, as a button holds twenty characters.
         lines += ["", f"{number}) {_plain(option.label)}"]
@@ -141,6 +141,8 @@ def render(notice: ApprovalNotice) -> str:
         lines += ["", notice.record_url]
     if where := _where_to_decide(notice):
         lines += ["", where]
+    if notice.detail:
+        lines += ["", TEXT_OF_REQUEST, _plain(notice.detail)]
     return "\n".join(lines)
 
 
@@ -192,14 +194,17 @@ def _offered(notice: ApprovalNotice) -> list[dict[str, Any]]:
     whole message for a title that is too long; one cut short would stand for something
     nobody read."""
     out: list[dict[str, Any]] = []
-    for option in button_options(notice.options):
-        button = _button(notice, option.label, "approve", option.key)
+    allowed = button_options(notice.options)
+    for number, option in enumerate(notice.options, 1):
+        title = button_title(number, option)
+        button = _button(notice, title, "approve", option.key)
         if (
             len(out) < _MAX_BUTTONS - 1
+            and option in allowed
             and option.key
             and ":" not in option.key
             and _units(button["reply"]["id"]) <= _MAX_BUTTON_ID
-            and _units(option.label) <= _MAX_BUTTON_TEXT
+            and _units(title) <= _MAX_BUTTON_TEXT
         ):
             out.append(button)
         else:
@@ -217,11 +222,11 @@ def buttons(notice: ApprovalNotice) -> list[dict[str, Any]]:
     """
     if notice.content_withheld:
         return []
-    reject = _button(notice, "Reject", "reject")
+    reject = _button(notice, "✖️ Reject", "reject")
     if not notice.may_approve:
         return [reject]
     if not notice.options:
-        return [_button(notice, "Approve", "approve"), reject]
+        return [_button(notice, "✅ Approve", "approve"), reject]
     return [*_offered(notice), reject]
 
 

@@ -43,6 +43,11 @@ export function noteErrorText(t: T, error: unknown): string {
         "This note is from a system your administrators have blocked for personal logins. Until the block ends you can only delete it.",
         "Diese Notiz stammt aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Bis die Sperre endet, kannst du sie nur löschen.",
       );
+    case "newer_note_blocked":
+      return t(
+        "There is a newer version of this note, from a system your administrators have blocked for personal logins. You can bring this one back when the block ends.",
+        "Es gibt eine neuere Fassung dieser Notiz aus einem System, das die Administration für persönliche Zugänge gesperrt hat. Du kannst diese hier zurückholen, wenn die Sperre endet.",
+      );
     case "credential":
       return t(
         "A note can't hold a password, a key or other credentials.",

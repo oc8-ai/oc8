@@ -450,10 +450,14 @@ save it anew. Oscar's own words count as sensitive as what he read for them:
 | Restricted or local-only content | never, except on an approval card |
 
 Approval cards follow the channel's setting alone: on a channel set to restricted they
-show everything. If a request is too long for the messenger, or an answer does not fit on
+show everything. What the request would do stands first, then the possible answers, and what
+somebody wrote about it last, under **Text of the request:**. Where a request offers several
+answers, the message lists them with a number and in full. The buttons begin with ✅ and the
+same number, for example **✅ 2 · Refund half**: each of them approves the request. Only
+**✖️ Reject** rejects it. If a request is too long for the messenger, or an answer does not fit on
 a button or reads like **Reject** or like another answer, the message says so, and you find
 it in oc8. A character that is invisible or turns the reading direction is shown as a code
-like `[U+202E]`. Rejecting is always possible there,
+like `[U+202E]`, a long gap as `[300 line breaks]`. Rejecting is always possible there,
 except on a hint.
 
 Messages from your agents and the reason why a flow failed count the same way. That a

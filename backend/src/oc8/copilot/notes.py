@@ -113,6 +113,18 @@ class NoteBlocked(MemoryWriteError):
         )
 
 
+class NewerNoteBlocked(MemoryWriteError):
+    """A version of the note that would be put aside for it is one of `hidden_notes`."""
+
+    code = "newer_note_blocked"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "there is a newer version of this note, from a system your administrators have "
+            "blocked for personal logins. You can bring this one back when the block ends"
+        )
+
+
 class NotSaved(MemoryWriteError):
     """Nothing was saved; `notes` are those the caller has to decide about."""
 
@@ -864,10 +876,14 @@ async def restore_note(
     """Bring back an archived note of the member's (`learning.proposals.restore_record`)."""
     from oc8.learning.proposals import chain_of, restore_record
 
-    # The other versions of it go.
-    chain = [version.id for version in await chain_of(db, note)]
+    # The other versions of it go, but none unread.
+    versions = await chain_of(db, note)
+    chain = [version.id for version in versions]
     await _hold(db, chain)
     await db.refresh(note)
+    live = [version for version in versions if version.archived_at is None]
+    if await hidden_notes(db, note.tenant_id, live):
+        raise NewerNoteBlocked
     _refuse_far_end(note.expires_at)
     if note.archived_at is not None and note.kind == "always" and not has_expired(note):
         await check_room(
