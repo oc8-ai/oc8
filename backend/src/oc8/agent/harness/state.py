@@ -121,9 +121,6 @@ class HarnessState:
     #: Web scopes a person approved and the run reached (`b_web_access`):
     #: hosts, and `web_search`. Stored as a sorted list.
     web_scopes: set[str] = field(default_factory=set)
-    #: Words from a messenger went into this turn of the web, and `web_scopes` holds only
-    #: what was approved since (`control_tools.web_consent_now`).
-    words_by_messenger: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         raw = asdict(self)
@@ -211,7 +208,6 @@ class HarnessState:
             ],
             clarification_done=bool(raw.get("clarification_done", False)),
             web_scopes={str(scope) for scope in raw.get("web_scopes") or []},
-            words_by_messenger=bool(raw.get("words_by_messenger", False)),
             masked={
                 key: MaskRef(
                     step=int(value["step"]),

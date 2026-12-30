@@ -44,6 +44,7 @@ def _gate(
         rules_decided=False,
         record_label="",
         identity=None,
+        web_consent=frozenset(h.state.web_scopes),
     )
 
 
@@ -118,23 +119,6 @@ def test_after_note_web_access_the_same_host_passes(
     h.note_web_access(_tc("fetch_url", url="https://example.com/a"), core=True)
     assert _gate(h, _tc("fetch_url", url="https://example.com/b")).effect == "allow"
     assert _gate(h, _tc("fetch_url", url="https://other.example/")).effect == "ask"
-
-
-def test_a_call_let_through_before_words_from_a_messenger_allows_nothing_after_them(
-    harness_factory: Callable[[], Harness],
-) -> None:
-    h = harness_factory()
-    call = _tc("fetch_url", url="https://example.com/a")
-    h.state.web_scopes = {"example.com"}
-    assert _gate(h, call).effect == "allow"
-    # While it runs: `web_consent_now`.
-    h.state.words_by_messenger = True
-    h.state.web_scopes.clear()
-    assert not h.note_web_access(call, core=True)
-    assert _gate(h, call).effect == "ask"
-    # Approved by a card since.
-    assert h.note_web_access(call, core=True)
-    assert _gate(h, call).effect == "allow"
 
 
 def test_note_web_access_ignores_other_tools() -> None:

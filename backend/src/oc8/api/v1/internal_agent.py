@@ -58,7 +58,6 @@ from oc8.agent.control_tools import (
     fetch_url_offered,
     has_readable_context,
     has_released_knowledge,
-    note_web_access,
     offered_tools,
     pinned_model_locality,
     runs_under_routine_denial,
@@ -5924,7 +5923,7 @@ async def _dispatch_one_tool(
         record_tool(harness.state.ledger, tc.name)
         # The host (or search) a person approved, once reached: later calls
         # to it this run pass the gate.
-        await note_web_access(db, run, harness, tc, core=is_control_call and not is_edition_call)
+        harness.note_web_access(tc, core=is_control_call and not is_edition_call)
         if conn is not None:
             note_accesses(
                 harness.state.ledger,

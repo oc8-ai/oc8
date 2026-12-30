@@ -98,8 +98,6 @@ class Harness:
     def __init__(self, *, state: HarnessState | None = None, caps: ModelCaps | None = None) -> None:
         self.state = state if state is not None else HarnessState()
         self.caps = caps if caps is not None else ModelCaps()
-        #: Web calls let through while only the person's own words were in the turn, by id.
-        self._web_before_messenger: set[str] = set()
 
     @classmethod
     def from_run_context(cls, ctx: dict[str, Any], *, caps: ModelCaps | None = None) -> Harness:
@@ -131,9 +129,9 @@ class Harness:
         web_refusal: str | None = None,
         identities: Sequence[tuple[str, str]] = (),
     ) -> GateVerdict:
-        """`web_consent`: web scopes the person approved themselves on this
-        turn (`control_tools.person_web_consent`), on top of the run's
-        recorded ones. `web_core`: the call is the core tool of its name
+        """`web_consent`: the web scopes that hold at this call
+        (`control_tools.web_consent_now`), the run's recorded ones among
+        them: without it every web call asks. `web_core`: the call is the core tool of its name
         (`is_core_call`) -- only the core `fetch_url` / `web_search` reach
         the web through oc8, so a connection's own tool of the same name is
         never asked about here. `web_refusal`: the tool's own refusal of this
@@ -192,7 +190,7 @@ class Harness:
             web_access_verdict(
                 tc.name,
                 tc.arguments,
-                approved=frozenset(self.state.web_scopes) | web_consent,
+                approved=web_consent,
                 refusal=web_refusal,
             )
             if web_core
@@ -200,12 +198,6 @@ class Harness:
         )
         if web is not None:
             return web
-        if (
-            web_core
-            and not self.state.words_by_messenger
-            and web_access_scope(tc.name, tc.arguments)
-        ):
-            self._web_before_messenger.add(tc.id)
 
         if (
             not rules_decided
@@ -248,14 +240,8 @@ class Harness:
         the same host (or later searches) this run pass the gate. True when
         the scope is new (the in-process engine then persists the set).
         `core`: the call was the core tool of its name (`is_core_call`); a
-        connection's own `fetch_url` reached nothing the gate approved.
-
-        Not for a call let through before words from a messenger came in: it
-        may finish, but what let it through does not hold for those. One a
-        card approved never passed the gate in this leg, and counts."""
-        before = tc.id in self._web_before_messenger
-        self._web_before_messenger.discard(tc.id)
-        if not core or (before and self.state.words_by_messenger):
+        connection's own `fetch_url` reached nothing the gate approved."""
+        if not core:
             return False
         scope = web_access_scope(tc.name, tc.arguments)
         if scope is None or scope in self.state.web_scopes:

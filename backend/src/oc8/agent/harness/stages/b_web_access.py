@@ -31,10 +31,6 @@ WEB_SEARCH_SCOPE: Final = "search:web"
 #: scopes in, so a resumed leg starts with them (the isolated runtime keeps
 #: them with the rest of its harness state, `HarnessState.web_scopes`).
 RUN_CONTEXT_KEY: Final = "approved_web_scopes"
-#: On the run once words from a messenger are in this turn of the web: the scopes above hold
-#: only what was approved since. Its value: the approvals given before and not used yet
-#: (`control_tools.web_consent_now`).
-SINCE_MESSENGER_KEY: Final = "web_scopes_since_messenger"
 
 _FETCH_TOOL: Final = "fetch_url"
 _SEARCH_TOOL: Final = "web_search"
