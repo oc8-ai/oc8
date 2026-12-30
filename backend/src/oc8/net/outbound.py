@@ -11,7 +11,9 @@ a second DNS lookup at connect time could otherwise answer differently
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
+import posixpath
 import socket
 from collections.abc import Callable
 from typing import Any
@@ -131,6 +133,20 @@ def tool_origin(base_url: str, url_template: str = "") -> tuple[str, str, int | 
     except (httpx.InvalidURL, ValueError):
         return None
     return url_origin(url) if url.scheme in ("http", "https") and url.host else None
+
+
+def server_address(url: str) -> str | None:
+    """Which server an address leads to, however it is spelled: scheme, host, port and path.
+    Not what follows `?`, nor a login in it. None: no web address."""
+    try:
+        parts = httpx.URL(url.strip())
+        host, port = parts.host.rstrip("."), parts.port
+    except (httpx.InvalidURL, ValueError):
+        return None
+    if parts.scheme not in ("http", "https") or not host:
+        return None
+    path = posixpath.normpath("/" + parts.path.lstrip("/")).rstrip("/")
+    return json.dumps([parts.scheme, host, port or {"http": 80, "https": 443}[parts.scheme], path])
 
 
 #: Why an address with a username or password in it is refused.

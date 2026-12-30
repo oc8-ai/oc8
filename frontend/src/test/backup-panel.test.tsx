@@ -203,6 +203,42 @@ describe("BackupPanel", () => {
     );
   });
 
+  it("says which settings are not in it, before the export and at a restore", async () => {
+    getOrg.mockResolvedValue(ORG);
+    const excluded = ["audit_log", "organization_settings"];
+    previewBackup.mockResolvedValue({
+      ...CLEAN_PREVIEW,
+      manifest: { excluded, blocked_systems: [] },
+    });
+    restoreBackup.mockResolvedValue({ ...RESTORE_RESULT, excluded });
+    renderPanel();
+    expect(await screen.findByText(/of the settings only the blocked systems/i)).toHaveTextContent(
+      /two-factor.*approval of new agents.*learning.*web search/i,
+    );
+    await downloadAFreshExport();
+    selectArchiveFile();
+    expect(await screen.findByText(/blocked systems of this archive/i)).toHaveTextContent(
+      /are added to yours/,
+    );
+    fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+      target: { value: ORG.name },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+    expect(await screen.findByText(/check the settings now/i)).toBeInTheDocument();
+    expect(screen.queryByText(/organization_settings/)).toBeNull();
+  });
+
+  it("does not promise blocks from an archive that has no list of them", async () => {
+    getOrg.mockResolvedValue(ORG);
+    previewBackup.mockResolvedValue({ ...CLEAN_PREVIEW, manifest: { excluded: ["audit_log"] } });
+    renderPanel();
+    selectArchiveFile();
+    expect(await screen.findByText(/has no list of blocked systems/i)).toHaveTextContent(
+      /stays blocked.*new installation block them again.*two-factor/i,
+    );
+    expect(screen.queryByText(/blocked systems of this archive/i)).toBeNull();
+  });
+
   it("says before and after a restore that they are missing, in words", async () => {
     getOrg.mockResolvedValue(ORG);
     const excluded = ["audit_log", "oscar_chats"];

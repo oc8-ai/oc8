@@ -102,7 +102,17 @@ function BlockedSystems() {
         <ul className="mt-2 divide-y divide-border">
           {systems.map((one) => (
             <li key={one.toolKey} className="flex items-center justify-between gap-3 py-2">
-              <span className="min-w-0 break-words text-sm">{one.label}</span>
+              <span className="min-w-0 break-words text-sm">
+                {one.label}
+                {!one.blocked && !!one.blockedBy?.length && (
+                  <span className={`block ${SMALL}`}>
+                    {t(
+                      `Blocked by the entry “${one.blockedBy.join(", ")}”, as it is the same system. Switch the block off there.`,
+                      `Durch den Eintrag „${one.blockedBy.join(", ")}“ gesperrt, da es dasselbe System ist. Hebe die Sperre dort auf.`,
+                    )}
+                  </span>
+                )}
+              </span>
               <Switch
                 checked={one.blocked}
                 disabled={block.isPending}

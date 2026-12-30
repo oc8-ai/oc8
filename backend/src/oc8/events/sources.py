@@ -90,6 +90,7 @@ from oc8.tenants.activity import TenantInactive
 
 if TYPE_CHECKING:
     from oc8.capas.manifest import TriggerConfigField
+    from oc8.connections.integrations import Integration
     from oc8.events.webhooks import WebhookSource
 
 logger = logging.getLogger(__name__)
@@ -280,6 +281,8 @@ class PolledEventSpec:
     webhook: bool = False
     #: The event delivers a message a person wrote (`TriggerDecl.person_message`).
     person_message: bool = False
+    #: The system the capa connects to; None: it declares no login of one.
+    integration: Integration | None = None
 
 
 _POLLERS: dict[tuple[str, str], RegisteredPoller] = {}
@@ -397,6 +400,7 @@ async def polled_event_spec(
         delegated_scope=provision.delegated_scope if provision is not None else "",
         source_label=manifest.label,
         webhook=declared.webhook,
+        integration=integration,
         # The capa's code runs from disk, its installed manifest may be older
         # and not say so yet.
         person_message=declared.person_message or _on_disk_person_message(source, event_type),
@@ -806,9 +810,13 @@ async def _login_fields(
     about it a poller needs (`_oauth_login_fields`). The login is the
     organisation's or `owner`'s own, never anyone else's."""
     if await login_owner(db, target) is not None:
-        from oc8.connections.blocked import blocked_systems
+        from oc8.connections.blocked import integration_blocked_by
 
-        if spec.tool_key in await blocked_systems(db, tenant_id):
+        # By the system, as everywhere else a login of one's own is used: another connection
+        # may have the name the capa gives it.
+        if spec.integration is None:
+            raise PollLoginUnavailable("which system this login is for cannot be told")
+        if await integration_blocked_by(db, tenant_id, spec.integration):
             raise PollLoginUnavailable(
                 "an administrator does not allow people's own logins to this system"
             )

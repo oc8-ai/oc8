@@ -33,6 +33,7 @@ from oc8.connections.blocked import (
     set_blocked_systems,
     unknown_systems,
 )
+from oc8.connections.names import plain_name
 from oc8.copilot.followups import max_active_followups
 from oc8.copilot.member_skills import (
     personal_choice,
@@ -77,7 +78,7 @@ class CopilotSettings(CamelModel):
     personal_skill_choice: Literal["released", "all"] | None = None
     #: The systems, by tool key, that nobody may use through a login of their own, and Oscar
     #: not at all (`connections.blocked`). Omitted on a write, they stay as they are.
-    blocked_systems: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+    blocked_systems: list[Annotated[str, Field(min_length=1)]] | None = Field(
         default=None, max_length=200
     )
 
@@ -86,10 +87,13 @@ class BlockableSystemDTO(CamelModel):
     tool_key: str
     label: str
     blocked: bool
+    #: Closed by these names in the list though it is not in it itself.
+    blocked_by: list[str] = []
 
 
 class SystemBlock(CamelModel):
-    tool_key: str = Field(min_length=1, max_length=200)
+    #: As long as it is: one that is stored must always come off the list.
+    tool_key: str = Field(min_length=1)
     blocked: bool
 
 
@@ -392,7 +396,12 @@ async def put_copilot_settings(
 
 async def _systems(db: DbSession, tenant_id: uuid.UUID) -> list[BlockableSystemDTO]:
     return [
-        BlockableSystemDTO(tool_key=one.tool_key, label=one.label, blocked=one.blocked)
+        BlockableSystemDTO(
+            tool_key=one.tool_key,
+            label=one.label,
+            blocked=one.blocked,
+            blocked_by=list(one.blocked_by),
+        )
         for one in await blockable_systems(db, tenant_id)
     ]
 
@@ -422,7 +431,7 @@ async def block_system(
     organization = await locked_organization(db, principal.tenant_id)
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
-    key = body.tool_key.strip()
+    key = plain_name(body.tool_key)
     if await unknown_systems(db, principal.tenant_id, [key]):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"no such system: {key}")
     before = await blocked_systems(db, principal.tenant_id)

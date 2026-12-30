@@ -458,6 +458,8 @@ async def install(
             principal=principal,
             confirmed=body.confirmed_names,
         )
+    except ManifestError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, exc.reason()) from exc
     except PluginError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     plugin = await db.get(m.Capa, version.capa_id)

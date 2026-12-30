@@ -35,7 +35,7 @@ from oc8.authz.pdp import ToolPolicy, frame_allows_key
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.capas.materialise import tool_pack_row
 from oc8.connections.access import ConnectionRequired
-from oc8.connections.blocked import blocked_for_member
+from oc8.connections.blocked import Blocks, load_blocks
 from oc8.connections.integrations import (
     Integration,
     enabled_tool_pack_connection,
@@ -485,21 +485,22 @@ async def _shared_row(
     return created
 
 
-async def own_login_keys(db: AsyncSession, *, member_id: uuid.UUID) -> list[str]:
+async def own_login_keys(
+    db: AsyncSession, *, member_id: uuid.UUID, blocks: Blocks | None = None
+) -> list[str]:
     """The systems the member has a login of their own to that may be used, sorted: of the
     integrations that are switched on, whatever any department says about them. None that an
     administrator blocked, and none whose name a server added by hand has taken: that one
-    leads elsewhere."""
+    leads elsewhere. `blocks`: as for `own_login`."""
     member = await db.get(m.OrgMember, member_id, populate_existing=True)
     if member is None or member.deleted_at is not None or not await _has_logins(db, member_id):
         return []
-    blocked = await blocked_for_member(db, member_id)
+    blocks = blocks or await load_blocks(db, member.tenant_id)
     keys = {
         installed.integration.tool_key
         for installed in await installed_integrations(db)
         if installed.available
-        and installed.integration.tool_key not in blocked
-        and await own_login(db, installed.integration, member_id) is not None
+        and await own_login(db, installed.integration, member_id, blocks=blocks) is not None
     }
     rows = await tool_connections(db, names=sorted(keys), department_id=None, connected_only=False)
     return sorted(keys - {row.name for row in rows if integration_for_connection(row) is None})

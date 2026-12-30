@@ -28,7 +28,7 @@ from oc8.audit import append_event
 from oc8.authz.pdp import Decision, ToolPolicy
 from oc8.chat.main import MAIN_SUGGEST_AGAIN_AFTER
 from oc8.connections.acting import ACTING_PERSON_WITHHELD
-from oc8.connections.blocked import blocked_systems
+from oc8.connections.blocked import Blocks, blocked_by, load_blocks
 from oc8.connections.causal import rights_door
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
@@ -252,14 +252,17 @@ async def load_direct_access(
     if direct.door == "followup" and not await lends_own_logins(db, run):
         return DirectAccessView(direct.member_id, door=direct.door)
     policy = ToolPolicy(enabled=True, read=True, modify=direct.may_change)
-    own = {key: policy for key in await own_login_keys(db, member_id=direct.member_id)}
+    # A turn that is not stored yet is of the agent's organisation all the same.
+    blocks = await load_blocks(db, agent.tenant_id)
+    keys = await own_login_keys(db, member_id=direct.member_id, blocks=blocks)
+    own = {key: policy for key in keys}
     lending = {
         key: tuple(await member_departments_for(db, member_id=direct.member_id, tool_key=key))
         for key in own
     }
     door = await rights_door(db, run)
     view = DirectAccessView(direct.member_id, own=own, lending=lending, door=door)
-    return await _with_grants(db, view, direct, run) if direct.door == "web" else view
+    return await _with_grants(db, view, direct, run, blocks) if direct.door == "web" else view
 
 
 async def lends_own_logins(db: AsyncSession, run: m.AgentRun | None) -> bool:
@@ -271,7 +274,11 @@ async def lends_own_logins(db: AsyncSession, run: m.AgentRun | None) -> bool:
 
 
 async def _with_grants(
-    db: AsyncSession, view: DirectAccessView, direct: DirectAccessRun, run: m.AgentRun | None
+    db: AsyncSession,
+    view: DirectAccessView,
+    direct: DirectAccessRun,
+    run: m.AgentRun | None,
+    blocks: Blocks,
 ) -> DirectAccessView:
     """`view` with what the person allowed in this conversation."""
     granted: dict[str, tuple[tuple[uuid.UUID, ToolPolicy], ...]] = {}
@@ -281,7 +288,7 @@ async def _with_grants(
         counting = {row.id for row in rows}
         rows = await active_grants(db, session_id=direct.session_id, also_ended=carried)
         ended = {row.tool_key for row in rows if row.id not in counting}
-    blocked = await blocked_systems(db, run.tenant_id) if rows and run is not None else frozenset()
+    blocked = blocks.of_keys({row.tool_key for row in rows})
     for row in rows:
         if row.member_id != direct.member_id or row.tool_key in blocked:
             continue
@@ -338,7 +345,8 @@ async def direct_connections(
                 db, tenant_id=run.tenant_id, tool_key=key, departments=departments
             )
         )
-        if conn is not None:
+        # Another one of the name may be open, which is why the grant counts.
+        if conn is not None and not await blocked_by(db, conn):
             out.append(conn)
     return out
 

@@ -37,6 +37,7 @@ from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
+from oc8.connections.blocked import GONE_SETTING, after_restore, before_restore
 from oc8.directory.hiding import one_at_a_time, settle
 from oc8.directory.source import fetched_people, forget, note_change_over
 from oc8.secrets.service import store_secret
@@ -75,8 +76,10 @@ async def preview_restore(
             counts[name] = {"archive": archive_count, "current": current}
     # The archive says how many rows it has of each table.
     told = {name: of for name, of in parsed.manifest.get("tables", {}).items() if name != ADDED_TO}
+    # Where a server led is told to nobody.
+    shown = {key: value for key, value in parsed.manifest.items() if key != GONE_SETTING}
     return RestorePreview(
-        manifest={**parsed.manifest, "tables": told},
+        manifest={**shown, "tables": told},
         table_counts=counts,
         has_secrets=parsed.secrets_ciphertext is not None,
         problems=problems,
@@ -130,6 +133,7 @@ async def restore_from_archive(
     # is already out of `exported_tables()` (see EXCLUDED_TABLES), because a
     # table the app may not DELETE cannot be replaced, only merged into.
     await one_at_a_time(db, tenant_id)
+    systems_before = await before_restore(db, tenant_id)
     fetched_before = await fetched_people(db, tenant_id)
     for name in reversed(order):
         if name == ADDED_TO:
@@ -196,6 +200,9 @@ async def restore_from_archive(
     organization.name = parsed.manifest["source"]["name"]
     organization.region = parsed.manifest["source"]["region"]
 
+    await db.flush()
+    came_back = await after_restore(db, tenant_id, systems_before, parsed.manifest)
+
     # They went with the connections, and are made from the restored runs again.
     await forget_backfill(db, tenant_id)
 
@@ -226,6 +233,8 @@ async def restore_from_archive(
             "source_created_at": parsed.manifest["created_at"],
             "tables": rows_written,
             "secrets_restored": secrets_restored,
+            # Those the archive blocks and the list of today did not.
+            "blocked_systems": sorted(came_back),
         },
     )
 

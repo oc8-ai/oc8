@@ -26,7 +26,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 
 import { CopilotAdminSettings, DecideByLinking } from "@/components/copilot-admin-settings";
 
-let systems: { toolKey: string; label: string; blocked: boolean }[];
+let systems: { toolKey: string; label: string; blocked: boolean; blockedBy?: string[] }[];
 let members: object[];
 beforeEach(() => {
   granted.current = new Set([
@@ -67,6 +67,16 @@ function shown(ui: ReactNode = <CopilotAdminSettings />) {
 }
 
 describe("the administrator's settings for Oscar", () => {
+  it("says which entry blocks a system that goes by another name now", async () => {
+    systems = [
+      { toolKey: "By hand", label: "By hand", blocked: true, blockedBy: [] },
+      { toolKey: "Free", label: "Free", blocked: false, blockedBy: ["By hand"] },
+    ];
+    shown();
+    expect(await screen.findByText(/Blocked by the entry “By hand”/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Blocked by the entry/)).toHaveLength(1);
+  });
+
   it("lists every system by its label and blocks one only after saying what that does", async () => {
     shown();
     const byHand = await screen.findByRole("switch", { name: "Block By hand" });

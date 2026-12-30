@@ -43,6 +43,15 @@ Three things stay out, as whoever may export is not the person they belong to:
   everybody makes their watches again. The runs such a watch started are in the export
   like other runs, with the task in the words of whoever made the watch.
 
+Of the **settings of the organisation** only the
+[blocked systems](user/ui/settings-general.md#blocked-systems) are in the export. A restore
+adds them to those blocked now: it can block a system and never opens one, so a block you
+ended since the export is back. The other settings are not in it: two-factor authentication,
+approval of new agents, learning, decision rules, web search, speech, previews, directory
+and mail login. A restore leaves them as they are. **After a restore on a new
+installation** they have their defaults: check them, two-factor authentication and approval of new
+agents first.
+
 Other work that Oscar handed on is in the export. What stays out is **gone after a
 restore into an empty system**. A database backup (`pg_dump`) holds everything.
 
@@ -76,6 +85,7 @@ Verify:
 - `/health` returns OK
 - Login works with your configured accounts
 - Expected tenants and agents appear
+- On a new installation: the organisation's settings, which the in-app export leaves out
 - `GET /api/v1/audit/integrity` if HMAC audit is enabled
 
 ## Related

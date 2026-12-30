@@ -1119,6 +1119,8 @@ export interface BlockableSystem {
   toolKey: string;
   label: string;
   blocked: boolean;
+  /** Closed by these entries of the list though it is not in the list itself. */
+  blockedBy?: string[];
 }
 
 const BLOCKABLE_SYSTEMS = ["settings", "copilot", "systems"] as const;

@@ -2761,6 +2761,8 @@ class ConnectableIntegrationDTO(CamelModel):
     scope_options: list[dict[str, Any]] = []
     #: An administrator allows no login of a person's own to it (`connections.blocked`).
     blocked: bool = False
+    #: The names in the administrators' list that block it, where they are not its own.
+    blocked_as: list[str] = []
 
 
 class SystemDTO(CamelModel):

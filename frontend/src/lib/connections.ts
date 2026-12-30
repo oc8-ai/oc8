@@ -67,6 +67,8 @@ export interface Integration {
   scopeOptions?: ScopeOption[];
   /** The administrators allow nobody's own login to it. */
   blocked?: boolean;
+  /** `blocked`: the entries of the administrators' list that do it, where they have another name. */
+  blockedAs?: string[];
 }
 
 /** Extra permissions a capa offers for its provider's sign-in, off unless
@@ -148,6 +150,8 @@ export interface ConnectionRequiredInfo {
     | "update_required";
   /** `incomplete`: the required field keys the login leaves empty. */
   missing?: string[];
+  /** `blocked`: as `Integration.blockedAs`. */
+  blockedAs?: string[];
 }
 
 /** A tool a run's listing skipped for an admin's configuration error

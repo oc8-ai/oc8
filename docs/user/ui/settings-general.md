@@ -84,7 +84,16 @@ You see switches here, never anybody's chats or notes.
 - **It goes by the name of the system.** A rename keeps the block, and a server added again
   under that name is blocked too. It outlives the system: when you delete the connection or
   its capa is gone, the entry stays here under its name, and what came from it stays hidden
-  until you switch the block off. It does not hold back people who may manage connections.
+  until you switch the block off.
+- **The same system under another name** stays blocked too: the same server added again, or a
+  capa that names its system differently after an update. It says here which entry blocks it.
+  A server at another address is another system. One that oc8 starts by a command counts as
+  another as soon as its command or settings differ, as they may lead it to another system.
+- **A backup does not end a block.** The list is in the backup of the organisation. A restore adds
+  it to today's list, also on a new installation. So a block you ended since the backup is back:
+  switch it off once more. A backup from an older version has no list, then today's stays.
+- **Two systems of one name:** Oscar uses only the one that is open. The entry says here that
+  one of them is blocked, and by which entry.
 - **Not covered:** oc8 still asks the system who may see a document of the company.
 
 ## Oscar on messengers
