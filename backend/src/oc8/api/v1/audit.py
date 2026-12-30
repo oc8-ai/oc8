@@ -95,6 +95,7 @@ _PERSONAL_CONTENT_KEYS: frozenset[str] = frozenset(
         "text",
         "body",
         "note",
+        "title",
     }
 )
 
@@ -324,7 +325,8 @@ async def _events_to_dtos(
         owners = {personal_agents[a] for a in agents if a in personal_agents}
         owners |= departments & personal_departments
         dto = _event_to_dto(ev)
-        if any(reader.hides(d) for d in owners) or _subject_unknown(ev, reader):
+        personal = any(reader.hides(d) for d in owners) or _subject_unknown(ev, reader)
+        if personal:
             if isinstance(dto.resource, dict):
                 stripped = _content_keys(ev.action)
                 dto.resource = {k: v for k, v in dto.resource.items() if k not in stripped}
@@ -334,10 +336,11 @@ async def _events_to_dtos(
             # does the reason of an event about what the admins keep (T4-4).
             if ev.id not in kept_reasons:
                 dto.reason = None
-        elif ev.id in others_chats:
+        if ev.id in others_chats:
             if isinstance(dto.resource, dict):
                 dto.resource = _without_words(dto.resource, _CHAT_SHOWN_KEYS)
-            dto.reason = None
+            if not (personal and ev.id in kept_reasons):
+                dto.reason = None
         if ev.id in of_hidden_runs:
             if isinstance(dto.resource, dict):
                 dto.resource = _without_words(dto.resource, _RUN_SHOWN_KEYS)
