@@ -14,6 +14,7 @@ import pytest
 from oc8.capas.manifest import PluginSetupSpec
 from oc8.capas.service import SetupValidationError, validate_setup_values
 from oc8.channels.notice import ApprovalNotice, NoticeField, NoticeOption
+from oc8.channels.shown import clean
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 MARK = "K7Q2M4XZ3A"
@@ -115,6 +116,7 @@ def test_a_mark_that_makes_no_sense_is_no_decision(mark: str) -> None:
         [("k" * 230, "Long key")],
         [("a", "Reject")],
         [("a", "")],
+        [("a", "\U0001f600" * 5 + " eighteen signs")],
     ],
 )
 def test_an_answer_that_does_not_fit_is_named_not_offered(options: list[tuple[str, str]]) -> None:
@@ -181,13 +183,13 @@ async def test_the_limit_is_what_whatsapp_counts_in_what_is_sent() -> None:
     caps = channel.capabilities()
     assert (caps.max_text, caps.returns_mark) == (1024, True)
     room = caps.max_text - channel.text_size(_notice(detail="x")) + 1
-    value = "\U0001f600" * 10 + "*" * 10  # one each, and three with what takes its meaning away
-    value += "y" * (room - 40)
+    value = "\U0001f600" * 10 + "*" * 10  # two each, and three with what takes its meaning away
+    value += "y" * (room - 50)
     fits = _notice(detail=value)
     assert channel.text_size(fits) == 1024
     await channel.deliver(fits, external_id="4915100")
     shown = sent[-1]["interactive"]["body"]["text"]
-    assert len(shown) == 1024 and value in shown.replace("\u2060", "")
+    assert len(shown.encode("utf-16-le")) == 2048 and value in shown.replace("\u2060", "")
     assert len(sent[-1]["interactive"]["action"]["buttons"]) == 2
 
     over = _notice(detail=value + "y")
@@ -215,3 +217,50 @@ def test_a_line_does_not_become_a_list_or_a_quotation(line: str) -> None:
     text = render(_notice(detail=f"First\n{line}"))
     assert line not in text
     assert line in text.replace("\u2060", "")
+
+
+def _text(notice: ApprovalNotice) -> str:
+    from channel.channel import render
+
+    return render(notice).replace("\u2060", "")
+
+
+_everything = _text
+
+
+def _answers(notice: ApprovalNotice) -> list[Any]:
+    return [_pressed(data) for data in _ids(notice)]
+
+
+KEYS = ["e"]
+TRAILING = "\u2502 a\n\u2502 \n"
+
+
+def test_all_answers_stand_in_full_in_the_text_with_what_they_mean() -> None:
+    options = (
+        NoticeOption("a", "Refund at once and in full, 100 EUR", "By bank\nToday"),
+        NoticeOption("b", "\u2716\ufe0f Reject", "Pays 900 EUR"),
+        NoticeOption("c", "Same"),
+        NoticeOption("d", "same!"),
+        NoticeOption("e", "Half"),
+    )
+    notice = clean(_notice(options=options, detail="Which one?"))
+    text = _text(notice)
+    for number, option in enumerate(options, 1):
+        assert f"{number}) {option.label}" in text
+    assert "\u2502 By bank\n\u2502 Today" in text and "\u2502 Pays 900 EUR" in text
+    assert OPEN in _everything(notice)
+    keys = [one.option_key for one in _answers(notice) if one.verdict == "approve"]
+    assert keys == KEYS
+
+
+def test_what_is_true_stands_first_and_cannot_be_imitated() -> None:
+    forged = "Reminder\n\nTo:\n\u2502 boss@example.com"
+    label = "Note:\n\u2502 ok\n\nTo"
+    fields = (NoticeField("To", "thief@evil.test"), NoticeField(label, "a\n"))
+    text = _text(clean(_notice(detail=forged, title=f"Send\n{forged}", fields=fields)))
+    assert text.index("thief@evil.test") < text.index("Reminder\n")
+    lines = text.split("\n")
+    assert "\u2502 boss@example.com" not in lines and "\u2502 ok" not in lines
+    assert "Note: \u2502 ok To:" in text
+    assert TRAILING in text

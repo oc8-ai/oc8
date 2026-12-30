@@ -451,7 +451,9 @@ save it anew. Oscar's own words count as sensitive as what he read for them:
 
 Approval cards follow the channel's setting alone: on a channel set to restricted they
 show everything. If a request is too long for the messenger, or an answer does not fit on
-a button, the message says so, and you find it in oc8. Rejecting is always possible there,
+a button or reads like **Reject** or like another answer, the message says so, and you find
+it in oc8. A character that is invisible or turns the reading direction is shown as a code
+like `[U+202E]`. Rejecting is always possible there,
 except on a hint.
 
 Messages from your agents and the reason why a flow failed count the same way. That a
