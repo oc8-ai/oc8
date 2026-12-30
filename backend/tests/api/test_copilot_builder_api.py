@@ -225,18 +225,30 @@ async def test_who_decides_reads_what_was_sent_whatever_oscar_had_read(
             db, office, seat=office.employee, role="member", data_areas=[own]
         )
         (await db.get_one(CopilotProposal, pid)).run_id = run.id
+        viewer = await copilot_seat(db, office.tenant, "viewer")
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=office.tenant,
+                department_id=office.department_id,
+                member_id=viewer.member_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
     emp, lead = _headers(office.tenant, "emp"), _headers(office.tenant, "lead")
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
         assert (await _send(c, pid, emp)).status_code == 200
 
-        async def card(status: str) -> dict[str, Any]:
-            found = (await c.get(f"/api/v1/approvals?status={status}", headers=lead)).json()
+        async def card(status: str, who: dict[str, str] = lead) -> dict[str, Any]:
+            found = (await c.get(f"/api/v1/approvals?status={status}", headers=who)).json()
             return next(a for a in found if a["actionType"] == "copilot.agent_builder")
 
         waits = await card("pending")
         assert not waits["contentHidden"] and not waits["partWithheld"]
         assert waits["title"] == f"Create agent: {_NAME}" and waits["proposalId"] == str(pid)
+        looks_on = _headers(office.tenant, "viewer")
+        assert (await card("pending", looks_on))["contentHidden"], "who does not decide it"
         async with app_session(office.tenant) as db:
             row = await db.get_one(m.ApprovalRequest, uuid.UUID(waits["id"]))
             assert await withheld_from(db, [row], member_id=office.lead.member_id) == {row.id}
@@ -247,6 +259,7 @@ async def test_who_decides_reads_what_was_sent_whatever_oscar_had_read(
         )
         assert yes.status_code == 200, yes.text
         assert not (await card("approved"))["contentHidden"]
+        assert (await card("approved", looks_on))["contentHidden"]
 
 
 async def test_a_department_viewer_reads_a_request_without_its_mission(

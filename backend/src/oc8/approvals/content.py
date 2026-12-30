@@ -220,9 +220,7 @@ async def kept_from(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest], *, reader: DecisionActor | None
 ) -> Kept:
     member_id = reader.member.id if reader is not None else None
-    withheld = await withheld_from(
-        db, _not_sent(cards) if reader is not None else cards, member_id=member_id
-    )
+    withheld = await withheld_from(db, cards, member_id=member_id)
     if reader is None or not withheld:
         return Kept(withheld)
     # Imported here: the funnel asks this module what a card's work read.
@@ -239,7 +237,8 @@ async def kept_from(
     for card in cards:
         if card.id not in withheld:
             continue
-        if card.status == "pending":
+        # What was sent off to whoever decides stays theirs to read after that.
+        if card.status == "pending" or card.action_type in SENT_BY_ITS_PERSON:
             alike = (
                 card.department_id,
                 card.action_type,
