@@ -20,6 +20,7 @@ from oc8.authz.scope import subject_uuid_for
 from oc8.departments.personal import ENABLED_KEY, FRAME_KEY, get_or_create_personal_department
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
+from tests.departments.owned import connection_row
 
 pytestmark = pytest.mark.asyncio
 
@@ -92,9 +93,10 @@ async def test_narrowing_put_stores_the_assignment(app_session: AppSessionFactor
     tenant, _dept, agent_id = await _seed(
         app_session, {"tools": {"mail": OPEN, "odoo": {"enabled": False}}}
     )
+    login = await connection_row(app_session, tenant, "mail")
     narrowing = {
         "tools": {
-            "mail": {"enabled": True, "connection_id": "c-1", "only": None, "approval_actions": []},
+            "mail": {"enabled": True, "connection_id": login, "only": None, "approval_actions": []},
             "crm": {"enabled": False},
         },
         "memory": {"department": ["read"]},
@@ -118,7 +120,7 @@ async def test_narrowing_put_stores_the_assignment(app_session: AppSessionFactor
         assert agent is not None
         assert agent.narrowing == {
             "tools": {
-                "mail": {**OPEN, "connection_id": "c-1"},
+                "mail": {**OPEN, "connection_id": login},
                 "crm": {"enabled": False, "read": True, "modify": True},
             },
             "memory": {"department": ["read"]},

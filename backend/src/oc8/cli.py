@@ -84,6 +84,18 @@ def main() -> None:
         "--dry-run", action="store_true", help="report what would change, change nothing"
     )
 
+    foreign_p = sub.add_parser(
+        "foreign-connections",
+        help=(
+            "list the agents and departments set to a connection their "
+            "department does not have, or to a login that is gone or a "
+            "person's own, by name and with what it means (changes nothing)"
+        ),
+    )
+    foreign_p.add_argument(
+        "--tenant", default=None, metavar="UUID", help="only this tenant; default every tenant"
+    )
+
     sub.add_parser(
         "evidence-sweep",
         help=(
@@ -320,6 +332,16 @@ def main() -> None:
             return 0
 
         sys.exit(asyncio.run(_consolidate()))
+    elif args.command == "foreign-connections":
+        import json
+        import uuid as _uuid
+
+        from oc8.connections.pins import foreign_connections_of
+
+        only = _uuid.UUID(args.tenant) if args.tenant else None
+        for tenant_id, found in asyncio.run(foreign_connections_of(only)):
+            for each in found:
+                print(json.dumps({"tenant": str(tenant_id), **each.as_dict()}, sort_keys=True))
     elif args.command == "evidence-sweep":
         from oc8.config import get_settings as _settings
         from oc8.evidence.sweep import sweep_evidence

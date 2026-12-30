@@ -29,6 +29,7 @@ from oc8.collab.flow_approval_stage import (
 from oc8.collab.flow_finished import sweep_all_finished_triggers
 from oc8.collab.flow_for_each_stage import sweep_all_flow_for_each_stages
 from oc8.connections.consolidate import consolidate_all_tenants
+from oc8.connections.pins import log_foreign_connections
 from oc8.conversations.log import prune_all_tenants as prune_all_conversation_logs
 from oc8.data_rights.review import tell_all_administrators
 from oc8.evidence.sweep import sweep_evidence
@@ -72,10 +73,13 @@ async def run_worker_startup() -> None:
     published again -- the timer repeats it, this pass makes a restart the
     recovery. First of all, old per-department tool setups are folded into
     shared logins (`connections.consolidate`; once per tenant, a no-op after
-    that), so no run starts on a setup about to change."""
+    that), so no run starts on a setup about to change. Last, the agents and
+    departments set to another department's connection are named in the log
+    (`connections.pins`)."""
     await _run("consolidate_connections", consolidate_all_tenants)
     await _run("reap_orphans", _reap_orphans)
     await _run("recover_stranded_runs", recover_stranded_runs)
+    await _run("log_foreign_connections", log_foreign_connections)
 
 
 async def run_worker_housekeeping() -> None:

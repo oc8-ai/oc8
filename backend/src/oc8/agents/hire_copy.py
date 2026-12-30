@@ -55,7 +55,7 @@ from oc8.capas.service import (
     hire_narrowing,
 )
 from oc8.departments.frames import fit_narrowing_to_frame
-from oc8.guardrails.assignment import LOGIN_KEYS
+from oc8.guardrails.assignment import without_logins
 from oc8.guardrails.model import GuardrailSet, parse_guardrails
 from oc8.guardrails.save import plan_copy_rules
 from oc8.modelrouter.speech import not_a_chat_model
@@ -138,20 +138,13 @@ async def published_payload(db: AsyncSession, source: m.Agent) -> dict[str, Any]
 
 
 def portable_narrowing(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """The published narrowing without its login pins (`LOGIN_KEYS`): a pin
+    """The published narrowing without its login pins (`without_logins`): a pin
     names one of the source's logins, which the copy never gets -- it binds
     its own (as a capa export drops them, `capas.export`)."""
     narrowing = dict(payload.get("narrowing") or {})
     tools = narrowing.get("tools")
     if isinstance(tools, Mapping):
-        narrowing["tools"] = {
-            key: (
-                {k: v for k, v in policy.items() if k not in LOGIN_KEYS}
-                if isinstance(policy, Mapping)
-                else policy
-            )
-            for key, policy in tools.items()
-        }
+        narrowing["tools"] = without_logins(tools)
     return narrowing
 
 

@@ -221,6 +221,7 @@ from oc8.connections.runtime_env import (
     integration_connections,
     login_now,
     require_enabled,
+    require_usable_login,
     run_mcp_env,
 )
 from oc8.connections.tool_connection import disconnected_since, note_connected, replacement_of
@@ -626,6 +627,7 @@ async def _open_mcp_session(
     # every call of the run, so it is audited once, for all tools ("*").
     if run is None:
         await require_enabled(db, mcp_conn)
+        await require_usable_login(db, mcp_conn)
     launch = (
         await run_mcp_env(db, run=run, conn=mcp_conn, tool="*", record=record)
         if run is not None
@@ -1392,6 +1394,7 @@ async def run_agent(
                     env = (await run_mcp_env(db, run=run_row, conn=owner)).env
                 else:
                     await require_enabled(db, owner)
+                    await require_usable_login(db, owner)
                     cfg = owner.config if isinstance(owner.config, dict) else {}
                     env = await resolve_mcp_env(
                         db, tenant_id=tenant_id, cfg=cfg, connection_name=owner.name

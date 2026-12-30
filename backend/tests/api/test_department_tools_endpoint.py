@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
@@ -367,7 +368,8 @@ async def test_bogus_department_id_404s(app_session: AppSessionFactory) -> None:
 
 async def test_default_connection_id_round_trips(app_session: AppSessionFactory) -> None:
     tenant, dept_id = await _seed_personal_department(app_session)
-    conn_id = str(uuid.uuid4())
+    async with app_session(tenant) as db:
+        conn_id = str(await db.scalar(select(m.McpConnection.id)))
     payload = {"tools": {"odoo": {"enabled": True, "defaultConnectionId": conn_id}}}
     async with _http() as http:
         h = _headers(tenant, "org_admin")

@@ -156,6 +156,16 @@ describe("describeGuardrailSaveError", () => {
     );
   });
 
+  it("says that a chosen connection can't be used here", () => {
+    const error = new ApiError(
+      JSON.stringify({ error: "connection_not_available", tool: "odoo" }),
+      422,
+    );
+    expect(describeGuardrailSaveError(error, t)).toBe(
+      "The connection chosen for odoo can't be used here. Choose another one, or ask an administrator.",
+    );
+  });
+
   it("shows the fixed security-policy copy for a 403, not the raw permission string", () => {
     const error = new ApiError("requires permission: agent:manage", 403);
     expect(describeGuardrailSaveError(error, t)).toBe(

@@ -31,6 +31,19 @@ LOGIN_KEYS: tuple[str, ...] = ("connection_id", "default_connection_id")
 ASSIGNMENT_KEYS: frozenset[str] = frozenset({"enabled", "read", "modify", *LOGIN_KEYS})
 
 
+def without_logins(tools: Mapping[str, Any]) -> dict[str, Any]:
+    """A tools mapping without the logins its entries name (`LOGIN_KEYS`): a
+    template or a copy of an agent brings none, whoever gets it chooses."""
+    return {
+        key: (
+            {k: v for k, v in entry.items() if k not in LOGIN_KEYS}
+            if isinstance(entry, Mapping)
+            else entry
+        )
+        for key, entry in tools.items()
+    }
+
+
 def _policy(raw: Any) -> ToolPolicy:
     return ToolPolicy.from_json(dict(raw) if isinstance(raw, Mapping) else None)
 

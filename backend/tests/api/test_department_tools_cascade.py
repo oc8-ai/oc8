@@ -351,9 +351,10 @@ async def test_a_real_operator_override_survives_every_department_toggle_even_wh
         db.add(dept)
         await db.flush()
         agent = m.Agent(tenant_id=tenant, department_id=dept.id, name="Max", narrowing={})
-        db.add(agent)
+        conn = m.McpConnection(tenant_id=tenant, name="Odoo", server_url="", transport="stdio")
+        db.add_all([agent, conn])
         await db.flush()
-        dept_id, agent_id = dept.id, agent.id
+        dept_id, agent_id, own = dept.id, agent.id, str(conn.id)
 
     # A REAL operator override, via the real endpoint -- value (True)
     # deliberately equal to the department's CURRENT default (True) right now.
@@ -364,7 +365,7 @@ async def test_a_real_operator_override_survives_every_department_toggle_even_wh
             # the department's otherwise).
             r0 = await c.put(
                 f"/api/v1/agents/{agent_id}/narrowing",
-                json={"narrowing": {"tools": {"Odoo": {"enabled": True, "connection_id": "own"}}}},
+                json={"narrowing": {"tools": {"Odoo": {"enabled": True, "connection_id": own}}}},
                 headers=_headers(tenant),
             )
             assert r0.status_code == 200, r0.text

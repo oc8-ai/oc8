@@ -5,14 +5,12 @@ still waits for their card."""
 
 from __future__ import annotations
 
-import uuid
-
 import pytest
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from tests.conftest import AppSessionFactory
-from tests.departments.owned import OwnedWorld, owned_world
+from tests.departments.owned import OwnedWorld, connection_row, owned_world
 from tests.departments.test_personal_frame_hold import _R, _RW, _http, _reason
 
 pytestmark = pytest.mark.asyncio
@@ -55,7 +53,7 @@ async def test_another_persons_change_still_waits_for_the_owner(
     app_session: AppSessionFactory,
 ) -> None:
     w = await owned_world(app_session, tools={"a": _R}, tool_key="a")
-    login = str(uuid.uuid4())
+    login = await connection_row(app_session, w.tenant, "a")
 
     await _put_tools(w, {"a": {**_R, "defaultConnectionId": login}}, _admin(w))
 
@@ -68,12 +66,11 @@ async def test_the_owners_change_does_not_confirm_what_already_waited(
     """An administrator's change waits; the owner's own change afterwards
     must not slip it through without the card."""
     w = await owned_world(app_session, tools={"a": _R}, tool_key="a")
-    await _put_tools(w, {"a": {**_R, "defaultConnectionId": str(uuid.uuid4())}}, _admin(w))
+    login, other = [await connection_row(app_session, w.tenant, "a") for _ in range(2)]
+    await _put_tools(w, {"a": {**_R, "defaultConnectionId": login}}, _admin(w))
     assert await _reason(app_session, w, "a") == "agent_changed"
 
-    await _put_tools(
-        w, {"a": {**_R, "defaultConnectionId": str(uuid.uuid4())}}, await _owner(app_session, w)
-    )
+    await _put_tools(w, {"a": {**_R, "defaultConnectionId": other}}, await _owner(app_session, w))
 
     assert await _reason(app_session, w, "a") == "agent_changed"
 
