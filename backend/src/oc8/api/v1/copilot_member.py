@@ -334,6 +334,9 @@ async def _note_dtos(
     only_when_needed = await nt.only_when_needed(db, notes, member_id=actor.member.id)
     oscar = await get_or_create_assistant(db, tenant_id=actor.principal.tenant_id)
     not_given = await local_model_only(db, oscar, notes)
+    # What a hidden one may hold would tell of its text.
+    only_when_needed -= hidden
+    not_given -= hidden
     zone = await _zone(db, actor)
     return [
         CopilotNoteDTO(

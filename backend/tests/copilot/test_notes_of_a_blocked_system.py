@@ -13,6 +13,7 @@ from oc8 import models as m
 from oc8.connections.blocked import blocked_systems
 from oc8.copilot.notes import ALWAYS_NOTES
 from oc8.data_rights.touched import AREAS_KEY, CONFIDENTIAL_KNOWLEDGE, system_key
+from oc8.memory.router import LOCAL_ONLY_KEY
 from oc8.tenants.settings import change_settings
 from tests.api.test_copilot_member import _headers, _member_id
 from tests.api.test_copilot_notes import Page, page  # noqa: F401
@@ -47,7 +48,7 @@ def _read_by(member_id: uuid.UUID, *more: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "way", ["always", "title", "lesson", "close", "count", "recall", "similar", "replaces"]
+    "way", ["always", "title", "lesson", "close", "count", "recall", "words", "similar", "replaces"]
 )
 async def test_oscar_is_told_of_none(desk: Desk, way: str) -> None:  # noqa: F811
     await _system(desk.db, desk.tenant)
@@ -59,6 +60,9 @@ async def test_oscar_is_told_of_none(desk: Desk, way: str) -> None:  # noqa: F81
         origin="learned" if way == "lesson" else "agent",
         metadata=_read_by(desk.lisa.member_id, *more),
     )
+    if way == "words":
+        note.embedding = None
+        await desk.db.flush()
 
     # What would mark the turn is only counted, so for these it holds the mark already.
     held = _read_by(desk.lisa.member_id) if way in ("always", "title") else {}
@@ -66,7 +70,7 @@ async def test_oscar_is_told_of_none(desk: Desk, way: str) -> None:  # noqa: F81
     async def told() -> str:
         await desk.says("hello", **held)
         match way:
-            case "recall":
+            case "recall" | "words":
                 return await desk.tool("search_memory", query="heron budget")
             case "similar":
                 return await desk.write(TEXT)
@@ -187,6 +191,26 @@ async def test_it_stays_hidden_when_the_system_gets_another_name_and_is_deleted(
     assert await shown() == ("", "", "blocked")
     await _open_again(page)
     assert await shown() == (TEXT, TEXT, None)
+
+
+async def test_nothing_is_said_of_what_it_may_hold(page: Page) -> None:  # noqa: F811
+    """Neither that it is for a local model only nor that it is from protected knowledge."""
+    async with page.sessions(page.tenant) as db:
+        db.add(m.ModelConfig(tenant_id=page.tenant, provider="zz_unknown", model="x"))
+    [note] = await _hidden(page, TEXT)
+    async with page.sessions(page.tenant) as db:
+        stored = await db.get_one(m.MemoryRecord, uuid.UUID(note))
+        held = [*stored.record_metadata[AREAS_KEY], CONFIDENTIAL_KNOWLEDGE]
+        more = {AREAS_KEY: held, LOCAL_ONLY_KEY: True}
+        stored.record_metadata = {**stored.record_metadata, **more}
+
+    async def said() -> tuple[str | None, bool, bool]:
+        [listed] = (await page.call("GET")).json()
+        return listed["hidden"], listed["onlyWhenNeeded"], listed["localModelOnly"]
+
+    assert await said() == ("blocked", False, False)
+    await _open_again(page)
+    assert await said() == (None, True, True)
 
 
 async def test_it_can_be_neither_changed_nor_replaced(page: Page) -> None:  # noqa: F811
