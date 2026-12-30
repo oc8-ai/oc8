@@ -226,7 +226,9 @@ def play(app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_pa
                 cancel_check=poll,
             )
             rows = await db.execute(
-                m.ActivityEvent.__table__.select().where(m.ActivityEvent.agent_id == agent.id)
+                m.ActivityEvent.__table__.select()
+                .where(m.ActivityEvent.agent_id == agent.id)
+                .order_by(m.ActivityEvent.ts, m.ActivityEvent.id)
             )
             feed = [row.message for row in rows]
         return Outcome(result.status, result.output, feed, polls, left)
