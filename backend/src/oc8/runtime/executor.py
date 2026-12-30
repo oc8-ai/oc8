@@ -2294,14 +2294,14 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 pre_decided_map,
             )
 
-            to_carry_out = not_carried_out(run.context)
-
+            to_carry_out: list[dict[str, Any]] = []
             if approvals:
                 # Each approval covers one run of its call: what earlier legs
                 # used up is no longer a decision (`claim_approval`).
                 pre_decided = await live_decisions(
                     db, context=run.context, tenant_id=run.tenant_id, task_id=run.task_id
                 )
+                to_carry_out = not_carried_out(pre_decided)
             # The calls the legs before this one recorded: this leg's final
             # write replaces `toolCalls` with its own, so a resumed run would
             # lose the reads that led up to its held write (E2E F10).

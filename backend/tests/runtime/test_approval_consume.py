@@ -300,5 +300,9 @@ def test_a_resumed_leg_is_told_what_is_still_to_do() -> None:
         ],
         "consumed_tool_approvals": [{"sig": "s", "key": "a1"}],
     }
-    assert [e["approval_id"] for e in not_carried_out(ctx)] == ["a2", "a3"]
-    assert not_carried_out(None) == []
+    decisions = Decisions(ctx)
+    assert [e["approval_id"] for e in not_carried_out(decisions)] == ["a2", "a3"]
+    # Known as used by its delivery marker alone.
+    decisions.discard("a2")
+    assert [e["approval_id"] for e in not_carried_out(decisions)] == ["a3"]
+    assert not_carried_out(Decisions(None)) == []
