@@ -167,6 +167,10 @@ async def _send_messenger(
     for link in links.values():
         try:
             if not may_write_first(channels[link.channel], link):
+                logger.info(
+                    "a notice stays in oc8: its %s recipient has not written for a day",
+                    link.channel,
+                )
                 continue
             await tell_sender_gated(
                 channels[link.channel],

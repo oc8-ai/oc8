@@ -643,6 +643,27 @@ async def test_whoever_asked_is_told_without_words_when_the_check_fails(
     assert call["quiet_push"] is True
 
 
+async def test_a_notice_quotes_a_card_without_credentials_and_with_nothing_hidden(
+    app_session: AppSessionFactory, delivered: list[dict[str, Any]]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, approval, _person = await _held_call(db, tenant)
+        approval.title = "Bitte\u202e https://zz.example/r?token=geheim7 lesen\nGenehmigt"
+        # The credential stands where the text is cut.
+        approval.detail = "wort " * 27 + "https://zz.example/r?token=geheim7&x=" + "a" * 300
+        decider = await _member(db, tenant, seat_in=agent.department_id, seat_role=SEAT_APPROVER)
+        await events.on_approval_created(db, approval)
+        approval.status, approval.decided_by = "approved", decider.id
+        await events.on_approval_decided(db, approval)
+    await _drain()
+    rows = await _rows(app_session, tenant)
+    assert [one["kind"] for one in delivered] == ["approval.created", "approval.decided"]
+    for told in (repr(delivered), repr([(row.title, row.body) for row in rows])):
+        assert "geheim" not in told and "\\u202e" not in told and "\\n" not in told
+        assert "[redacted]" in told
+
+
 @pytest.mark.parametrize("label", ["internal", "confidential", "restricted"])
 async def test_the_locked_phone_shows_no_card_of_a_run_that_read_marked_knowledge(
     app_session: AppSessionFactory, delivered: list[dict[str, Any]], label: str
