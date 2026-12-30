@@ -1483,13 +1483,18 @@ async def request_builder_approval(
     scope: DepartmentScope,
     tenant_wide: bool,
     now: dt.datetime,
+    shown: int | None,
     boards_tenant_wide: bool | None = None,
 ) -> m.ApprovalRequest:
     """Zur Freigabe senden: one ApprovalRequest in the agent's target
     department, raised by the Copilot (an approval needs an agent; the agent
     being proposed does not exist yet). Only the proposal's owner may send it;
     for anybody else it does not exist. The approval carries ids, the name and
-    the role title -- never the mission (the queue and a messenger show it)."""
+    the role title -- never the mission (the queue and a messenger show it).
+
+    `shown`: the revision the owner has before them. Whoever decides reads all of the
+    proposal (`approvals.repo.SENT_BY_ITS_PERSON`), so only what its person was shown goes:
+    not another state, nor a change to a dashboard that is no longer the one it was for."""
     from oc8.agent.assistant import get_or_create_assistant
     from oc8.approvals import raise_approval
 
@@ -1501,6 +1506,8 @@ async def request_builder_approval(
         raise BuilderInvalid("expired")
     if proposal.status != "draft":
         raise BuilderInvalid("not_open")
+    if shown != proposal.revision:
+        raise BuilderInvalid("changed")
     steps = await load_steps(db, proposal)
     if is_board_only(steps):
         # The queue of the department the board lives in (or its new agent's),
@@ -1535,6 +1542,12 @@ async def request_builder_approval(
         name = one_line(create.name, 120)
         title, title_de = f"Create agent: {name}", f"Agent anlegen: {name}"
         detail = one_line(create.roleTitle, 200)
+    bases = await _board_bases(db, proposal)
+    for index, step in enumerate(steps):
+        try:
+            await _check_board_base(db, step.operation, bases.get(index))
+        except InvalidOperation as exc:
+            raise BuilderInvalid(exc.reason or "invalid", index) from exc
     assistant = await get_or_create_assistant(db, tenant_id=proposal.tenant_id)
     drafted_in = await db.get(m.AgentRun, proposal.run_id) if proposal.run_id else None
     approval = await raise_approval(

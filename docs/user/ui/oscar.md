@@ -55,6 +55,18 @@ Oscar does not replace [My work](my-work.md) approvals for tool calls.
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
 
+## Send a proposal for approval
+
+If you may not create agents in the department yourself, the card of a proposed agent or
+dashboard has **Send for approval** (German: **Zur Freigabe senden**) instead of a button to
+create it. Whoever decides then reads **everything on the card**, also where Oscar worded it
+from your own appointments or mails. So open what is folded before you send it: the mission,
+the task of every trigger, the goal of a new department and the texts of a dashboard. Each
+fold says how much text is in it. If something should not go to your colleague, tell Oscar what to change.
+
+Only what you have before you is sent. If the proposal was replaced meanwhile, or the
+dashboard it changes was changed by somebody else, oc8 says so and sends nothing.
+
 ## Let Oscar build a solution
 
 (In the German interface: *Lösungen bauen lassen*.)

@@ -751,6 +751,13 @@ HELD_ON_NAME: Final = "connection_name"
 SAID_BY_RUN: Final = "said_by_run"
 
 
+#: Cards about a proposal its person was shown in full and sent off themselves
+#: (`copilot.builder.request_builder_approval`): who decides it reads it, whatever the run
+#: that worded it had read. Its `SAID_BY_RUN` counts for the class on a channel, for what a
+#: model is told and for the backup.
+SENT_BY_ITS_PERSON: Final = frozenset({"copilot.agent_builder"})
+
+
 def run_behind(payload: Mapping[str, Any]) -> uuid.UUID | None:
     """The run a card's words are from, as the card names it."""
     return uuid_or_none(payload.get("run_id")) or uuid_or_none(payload.get(SAID_BY_RUN))

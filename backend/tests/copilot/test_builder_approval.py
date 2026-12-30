@@ -100,6 +100,7 @@ async def _request(
         scope=scope,
         tenant_wide=tenant_wide,
         now=now,
+        shown=(await _load(db, CopilotProposal, proposal_id)).revision,
     )
 
 

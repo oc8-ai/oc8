@@ -2132,11 +2132,30 @@ class BuilderAgentDTO(CamelModel):
     status: str
 
 
+class BuilderFieldDTO(CamelModel):
+    key: str
+    label: str
+    type: str
+    currency: str | None = None
+
+
 class BuilderDatasetDTO(CamelModel):
     key: str
     label: str
     grain: str
     field_count: int
+    fields: list[BuilderFieldDTO] = []
+
+
+class BuilderBlockDTO(CamelModel):
+    """One block of a proposed dashboard."""
+
+    type: str
+    title: str | None = None
+    #: The datasets and fields it is made of, as "dataset.field" or "dataset".
+    shows: list[str] = []
+    #: What an artifact block shows.
+    artifact_ref: str | None = None
 
 
 class BuilderBoardDTO(CamelModel):
@@ -2146,16 +2165,34 @@ class BuilderBoardDTO(CamelModel):
     board_id: str | None = None
     mode: Literal["create", "update"]
     title: str = ""
+    #: None where the proposal leaves it as it is. Free text, like the mission.
+    description: str | None = None
     datasets: list[BuilderDatasetDTO] = []
     block_count: int = 0
+    #: Empty for a reader who does not get the words.
+    blocks: list[BuilderBlockDTO] = []
+    #: The earlier version a change brings back.
+    restores_version: int | None = None
+
+
+class BuilderNarrowedDTO(CamelModel):
+    """Something of what the new agent may use, beside its systems."""
+
+    key: str
+    value: str
 
 
 class AgentBuilderDTO(CamelModel):
     """One "Agent anlegen" card (Copilot Agent Builder §3.3). The mission is
     the member's own content in their own chat: the owner and the approver
-    deciding about exactly that text read it; any other reader gets it blank."""
+    deciding about exactly that text read it; any other reader gets it blank.
+
+    The owner sends it to that approver, so the card has a place for every text of the
+    proposal (`tests/copilot/test_builder_shown.py`), and is sent as `revision` shows it."""
 
     id: str
+    #: What is shown, for `POST /copilot/builder/{id}/request`.
+    revision: int
     status: str  # draft | awaiting_approval | applied | rejected | expired | superseded
     session_id: str | None = None
     #: None while the agent goes into a department the proposal creates
@@ -2164,13 +2201,19 @@ class AgentBuilderDTO(CamelModel):
     department_name: str = ""
     #: The proposal creates `department_name` for its agent.
     new_department: bool = False
+    #: Of the department it creates.
+    department_goal: str = ""
+    department_icon: str = ""
     name: str
     role_title: str = ""
     mission: str = ""
+    #: Missions the same proposal sets before that one.
+    earlier_missions: list[str] = []
     model: BuilderChoiceDTO | None = None
     skills: list[BuilderChoiceDTO] = []
     triggers: list[BuilderTriggerDTO] = []
     systems: list[str] = []
+    narrowed: list[BuilderNarrowedDTO] = []
     #: The agent's basic setting, when the proposal sets one.
     basic: str | None = None
     rules: list[BuilderRuleDTO] = []
@@ -2201,6 +2244,14 @@ class AgentBuilderDTO(CamelModel):
     #: because the new agent had no login to listen on yet.
     notices: list[str] = []
     board: BuilderBoardDTO | None = None
+    #: The others, where the proposal has more than one.
+    more_boards: list[BuilderBoardDTO] = []
+
+
+class BuilderRequestDTO(CamelModel):
+    """ "Zur Freigabe senden": the `revision` of the card the person has before them."""
+
+    revision: int | None = None
 
 
 class ContextSearchItemDTO(CamelModel):

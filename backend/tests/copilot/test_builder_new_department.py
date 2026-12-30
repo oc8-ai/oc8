@@ -281,6 +281,7 @@ async def _requested_new_department(
         scope=await scope_for_member(db, member, token_role="dept_manager"),
         tenant_wide=True,
         now=NOW,
+        shown=proposal.revision,
     )
     assert approval.department_id is None
     return proposal, approval

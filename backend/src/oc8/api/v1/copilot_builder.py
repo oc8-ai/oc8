@@ -9,6 +9,7 @@ department (Ruling A4); the mission is the owner's and the approver's alone."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from typing import Annotated, Any, Final, Literal
 
@@ -68,10 +69,14 @@ from oc8.schemas.dto import (
     AgentBuilderDTO,
     AgentIdeaDTO,
     BuilderAgentDTO,
+    BuilderBlockDTO,
     BuilderBoardDTO,
     BuilderChoiceDTO,
     BuilderDatasetDTO,
+    BuilderFieldDTO,
+    BuilderNarrowedDTO,
     BuilderOwnActionDTO,
+    BuilderRequestDTO,
     BuilderRuleDTO,
     BuilderTriggerDTO,
     BuilderTriggerSettingDTO,
@@ -86,7 +91,9 @@ _Actor = Annotated[
 ]
 _NOT_FOUND: Final = "agent proposal not found"
 #: Refusals about the proposal's state, not its content: 409.
-_CONFLICTS: Final = frozenset({"already_applied", "not_open", "expired", "superseded_concurrently"})
+_CONFLICTS: Final = frozenset(
+    {"already_applied", "changed", "not_open", "expired", "superseded_concurrently"}
+)
 #: The states a proposal can only be in once it was sent for approval.
 _SUBMITTED: Final = frozenset({"awaiting_approval", "applied", "rejected", "expired"})
 
@@ -155,12 +162,45 @@ def _sees_nothing(_department_id: uuid.UUID) -> bool:
     return False
 
 
+def _block_dto(block: dict[str, Any]) -> BuilderBlockDTO:
+    of = str(block.get("dataset") or "")
+    named = [block.get("field"), *(block.get("fields") or []), block.get("split_by")]
+    shows = [f"{of}.{name}" for name in named if name] or ([of] if of else [])
+    shows += [str(name) for name in block.get("datasets") or []]
+    shows += [f"{ref['dataset']}.{ref['field']}" for ref in block.get("category_filters") or []]
+    return BuilderBlockDTO(
+        type=str(block.get("type", "")),
+        title=block.get("title"),
+        shows=shows,
+        artifact_ref=block.get("artifact_ref"),
+    )
+
+
+async def _board_dtos(
+    db: AsyncSession,
+    proposal: CopilotProposal,
+    steps: list[BuilderStep],
+    sees: SeesBoard,
+    *,
+    words: bool,
+) -> list[BuilderBoardDTO]:
+    """Every board the proposal creates or changes."""
+    found = [await _board_dto(db, proposal, [step], sees, words=words) for step in steps]
+    return [board for board in found if board is not None]
+
+
 async def _board_dto(
-    db: AsyncSession, proposal: CopilotProposal, steps: list[BuilderStep], sees: SeesBoard
+    db: AsyncSession,
+    proposal: CopilotProposal,
+    steps: list[BuilderStep],
+    sees: SeesBoard,
+    *,
+    words: bool,
 ) -> BuilderBoardDTO | None:
     """The board a proposal creates or changes, as the card shows it. What a
     change leaves out is filled from the live board only for a caller who may
-    see it; anybody else reads the step's own fields alone."""
+    see it; anybody else reads the step's own fields alone. `words`: its free
+    text too, for who may read the mission."""
     operation = board_step(steps)
     if operation is None:
         return None
@@ -179,17 +219,21 @@ async def _board_dto(
         board_id=board_id,
         mode=mode,
         title=await board_title(db, steps, sees=sees),
+        description=operation.description if words else None,
         datasets=[
             BuilderDatasetDTO(
                 key=str(ds.get("key", "")),
                 label=str(ds.get("label", "")),
                 grain=str(ds.get("grain", "")),
                 field_count=len(ds.get("fields") or []),
+                fields=[BuilderFieldDTO(**one) for one in ds.get("fields") or []] if words else [],
             )
             for ds in datasets or []
             if isinstance(ds, dict)
         ],
         block_count=len(blocks or []),
+        blocks=[_block_dto(b) for b in blocks or [] if isinstance(b, dict)] if words else [],
+        restores_version=(operation.restoreVersion if isinstance(operation, BoardUpdate) else None),
     )
 
 
@@ -238,7 +282,13 @@ async def builder_dto(
         sees = _sees_nothing
     if is_board_only(steps):
         return await _board_only_dto(
-            db, proposal, steps, may_create=may_create, read_only=read_only, sees=sees
+            db,
+            proposal,
+            steps,
+            may_create=may_create,
+            read_only=read_only,
+            show_words=show_mission,
+            sees=sees,
         )
     create = create_step(steps)
     planned = new_department(steps)
@@ -253,7 +303,8 @@ async def builder_dto(
         # Applied: the department it created; before, none exists yet.
         department_id = agent.department_id if agent is not None else None
     department = await db.get(m.Department, department_id) if department_id else None
-    mission = create.mission
+    missions = [create.mission]
+    narrowed: list[BuilderNarrowedDTO] = []
     model: BuilderChoiceDTO | None = None
     skills: list[BuilderChoiceDTO] = []
     triggers: list[BuilderTriggerDTO] = []
@@ -278,7 +329,7 @@ async def builder_dto(
     for step in steps:
         op = step.operation
         if isinstance(op, MissionSet):
-            mission = op.mission
+            missions.append(op.mission)
         elif isinstance(op, AgentModelSwitch):
             mc = await db.get(m.ModelConfig, op.modelConfigId)
             model = BuilderChoiceDTO(
@@ -327,6 +378,11 @@ async def builder_dto(
             tools = op.narrowing.get("tools", {})
             if isinstance(tools, dict):
                 systems.update(k for k in tools if isinstance(k, str))
+            narrowed += [
+                BuilderNarrowedDTO(key=key, value=json.dumps(value, ensure_ascii=False))
+                for key, value in op.narrowing.items()
+                if key != "tools"
+            ]
         elif isinstance(op, AgentGuardrailsSet):
             basic = op.basic or basic
             rules += [BuilderRuleDTO(**card) for card in rule_cards(op.upsert, statuses)]
@@ -341,6 +397,13 @@ async def builder_dto(
                 for card in removal_cards(result.get(REMOVALS_KEY), op.remove)
             ]
     if not show_mission:
+        # The settings of a trigger, too: a folder, a sender, a search.
+        triggers = [
+            trigger.model_copy(
+                update={"settings": [s.model_copy(update={"value": ""}) for s in trigger.settings]}
+            )
+            for trigger in triggers
+        ]
         # A rule's words are the member's own content, like the mission.
         rules = [_wordless(rule) for rule in rules]
         removed = [_wordless(rule) for rule in removed]
@@ -356,8 +419,10 @@ async def builder_dto(
     failed_reason = result.get("failedReason")
     rejected_reason = result.get("rejectedReason")
     is_draft = proposal.status == "draft"
+    boards = await _board_dtos(db, proposal, steps, sees, words=show_mission)
     return AgentBuilderDTO(
         id=str(proposal.id),
+        revision=proposal.revision,
         status=proposal.status,
         session_id=str(proposal.session_id) if proposal.session_id else None,
         department_id=str(department_id) if department_id else None,
@@ -365,13 +430,21 @@ async def builder_dto(
             department.name if department is not None else planned.name if planned else ""
         ),
         new_department=planned is not None,
+        department_goal=planned.goal if planned is not None and show_mission else "",
+        department_icon=planned.icon if planned is not None else "",
         name=create.name,
         role_title=create.roleTitle,
-        mission=mission if show_mission else "",
+        mission=missions[-1] if show_mission else "",
+        earlier_missions=(
+            [said for said in missions[:-1] if said and said != missions[-1]]
+            if show_mission
+            else []
+        ),
         model=model,
         skills=skills,
         triggers=triggers,
         systems=sorted(systems),
+        narrowed=narrowed if show_mission else [],
         basic=basic,
         rules=rules,
         removed_rules=removed,
@@ -387,7 +460,8 @@ async def builder_dto(
         agent=agent_dto,
         notices=[n for n in result.get("notices") or [] if isinstance(n, str)],
         kind="agent",
-        board=await _board_dto(db, proposal, steps, sees),
+        board=boards[0] if boards else None,
+        more_boards=boards[1:],
     )
 
 
@@ -404,6 +478,7 @@ async def _board_only_dto(
     *,
     may_create: bool,
     read_only: bool,
+    show_words: bool,
     sees: SeesBoard,
 ) -> AgentBuilderDTO:
     """A board-only card: no agent of its own, the board's department -- named
@@ -420,6 +495,7 @@ async def _board_only_dto(
     is_draft = proposal.status == "draft"
     return AgentBuilderDTO(
         id=str(proposal.id),
+        revision=proposal.revision,
         status=proposal.status,
         session_id=str(proposal.session_id) if proposal.session_id else None,
         department_id=str(department_id) if department_id else None,
@@ -437,7 +513,7 @@ async def _board_only_dto(
         failed_reason=failed_reason if isinstance(failed_reason, str) else None,
         rejected_reason=rejected_reason if isinstance(rejected_reason, str) else None,
         kind="board",
-        board=await _board_dto(db, proposal, steps, sees),
+        board=await _board_dto(db, proposal, steps, sees, words=show_words),
     )
 
 
@@ -539,9 +615,14 @@ async def apply_builder(
 
 @router.post("/copilot/builder/{proposal_id}/request", response_model=AgentBuilderDTO)
 async def request_builder(
-    request: Request, proposal_id: uuid.UUID, db: DbSession, actor: _Actor
+    request: Request,
+    proposal_id: uuid.UUID,
+    db: DbSession,
+    actor: _Actor,
+    body: BuilderRequestDTO | None = None,
 ) -> AgentBuilderDTO:
-    """ "Zur Freigabe senden": an approval in the target department's queue."""
+    """ "Zur Freigabe senden": an approval in the target department's queue. Only as the
+    person has it before them: a colleague gets all of it."""
     proposal, owner, steps = await _load(db, actor, proposal_id)
     if not owner:
         raise HTTPException(status.HTTP_404_NOT_FOUND, _NOT_FOUND)
@@ -555,6 +636,7 @@ async def request_builder(
             tenant_wide=tenant_wide_read(authority, perm(DEPARTMENT, VIEW)),
             boards_tenant_wide=tenant_wide_read(authority, perm(AGENT, VIEW)),
             now=_now(),
+            shown=body.revision if body is not None else None,
         )
     except BuilderInvalid as exc:
         await db.commit()
