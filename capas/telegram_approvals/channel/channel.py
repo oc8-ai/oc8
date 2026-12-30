@@ -37,7 +37,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
-from oc8.channels.shown import button_options
+from oc8.channels.shown import EACH_APPROVES, TEXT_OF_REQUEST, button_options, button_title
 
 # never __name__: `channel/` is a shared folder name across plugins.
 logger = logging.getLogger("oc8.plugin.telegram_approvals.channel")
@@ -139,12 +139,12 @@ def render(notice: ApprovalNotice, *, closed: bool = False) -> str:
         return "\n".join(lines)
     if notice.amount_text:
         lines.append(f"<b>{_plain(notice.amount_text)}</b>")
-    # What is true stands before what somebody says about it.
+    # What is true stands before what somebody says about it, which is the end of the message.
     for field in notice.fields:
         # Telegram makes nothing of what stands in `<code>`.
         lines += ["", f"<b>{_plain(field.label)}:</b>", f"<code>{_escape(field.value)}</code>"]
-    if notice.detail:
-        lines += ["", _plain(notice.detail)]
+    if notice.options and not closed:
+        lines += ["", EACH_APPROVES]
     for number, option in enumerate(notice.options, 1):
         # In full, as a phone may shorten a button.
         lines += ["", f"<b>{number}) {_plain(option.label)}</b>"]
@@ -164,6 +164,8 @@ def render(notice: ApprovalNotice, *, closed: bool = False) -> str:
         lines += ["", where]
     if notice.expires_at is not None:
         lines += ["", f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}"]
+    if notice.detail:
+        lines += ["", f"<b>{TEXT_OF_REQUEST}</b>", _plain(notice.detail)]
     return "\n".join(lines)
 
 
@@ -230,7 +232,7 @@ def _offered(notice: ApprovalNotice) -> list[dict[str, str]]:
             if not notice.mark or len(data.encode()) > _MAX_CALLBACK:
                 logger.warning("option %r does not fit a Telegram button", option.key)
                 continue
-        out.append({"text": option.label, "callback_data": data})
+        out.append({"text": button_title(place + 1, option), "callback_data": data})
     return out
 
 

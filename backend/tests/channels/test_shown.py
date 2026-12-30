@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import random
 import re
 import uuid
 from pathlib import Path
@@ -12,7 +13,14 @@ from typing import Any
 import pytest
 
 from oc8.channels.notice import ApprovalNotice, ChannelDecision, NoticeField, NoticeOption
-from oc8.channels.shown import button_options, clean, free_text, one_line, visible
+from oc8.channels.shown import (
+    button_options,
+    button_title,
+    clean,
+    free_text,
+    one_line,
+    visible,
+)
 
 #: Fields that say nothing of what a request is about. A new field is either here or empty
 #: in what somebody gets who may not read the request.
@@ -71,6 +79,19 @@ def test_who_may_not_read_a_request_gets_nothing_of_it() -> None:
         ("a\u2028b\x85c", "a[U+2028]b[U+0085]c"),
         ("\U0001f3f4\U000e0068\U000e0069\U000e007f", None),
         ("a\r\nb\rc\n", "a\nb\nc\n"),
+        ("5+\ufe0f5", "5+[U+FE0F]5"),
+        ("a\ufe0f\u200db", "a[U+FE0F][U+200D]b"),
+        ("\u00a9\u200d\u00a9", "\u00a9[U+200D]\u00a9"),
+        ("a\u2065\ufff0\U000e0080", "a[U+2065][U+FFF0][U+E0080]"),
+        # A mark of direction that may turn what stands beside it.
+        ("\u05e9\u05dc! \u200f100-200", "\u05e9\u05dc! [U+200F]100-200"),
+        ("\u0627\u200f12-34", "\u0627[U+200F]12-34"),
+        ("abc\u200e", "abc[U+200E]"),
+        ("\u0e01\u200bA", "\u0e01[U+200B]A"),
+        ("a" + "\n" * 300 + "b", "a\n[300 line breaks]\nb"),
+        ("a\n \n\t\n\nb", "a\n[4 line breaks]\nb"),
+        ("a\n\n\nb", "a\n\n\nb"),
+        ("a" + " " * 80 + "b", "a[80 spaces]b"),
     ],
 )
 def test_what_cannot_be_seen_is_shown(given: str, shown: str | None) -> None:
@@ -89,6 +110,10 @@ def test_what_cannot_be_seen_is_shown(given: str, shown: str | None) -> None:
         "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # Persian
         "\u0915\u094d\u200d\u0937",  # Hindi
         "\u845b\U000e0100",  # a form of a Chinese character
+        "\u05e9\u05dc\u05d5\u05dd\u200f 100",  # Hebrew
+        "\u061c\u0633\u0644\u0627\u0645 \u200f\u0633",  # Arabic
+        "\u0e2a\u0e27\u0e31\u0e2a\u200b\u0e14\u0e35",  # Thai
+        "\u303d\ufe0f \u00a9\ufe0f \U0001f642\u200d\u2194\ufe0f",
         "Gr\u00fc\u00dfe\tan\u00a0alle\nzweite Zeile",
     ],
 )
@@ -254,7 +279,11 @@ def test_no_letter_passes_for_another(label: str) -> None:
         "\u0e44\u0e21\u0e48\u0e43\u0e0a\u0e48\u0e15\u0e2d\u0e19\u0e19\u0e35\u0e49",  # Thai
         "Reject the first",  # English
         "\U0001f1e9\U0001f1ea Deutsch, 2x, 5 \u20ac",  # a whole flag
-        "1\ufe0f\u20e3 First",  # a keycap
+        "5 \u20ac now",  # a number that is none of ours
+        "3.5 percent",
+        "5 (five) items",
+        "\u00c6ndre, G\u00f8r det",  # Danish
+        "Stra\u00dfe, \u0153uvre",
     ],
 )
 def test_an_ordinary_label_keeps_its_button(label: str) -> None:
@@ -278,3 +307,76 @@ def test_our_words_are_known_in_every_language_that_ships() -> None:
             assert button_options([NoticeOption("a", said[ours])]) == (), (catalog.name, ours)
     for ours in ("Zustimmen", "Zugestimmt", "Freigeben", "Freigegeben", "Ablehnen", "Abgelehnt"):
         assert button_options([NoticeOption("a", ours)]) == ()
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "\u01a6eject",  # yr
+        "R\u0190ject",  # open e
+        "\u0245pprove",  # turned v
+        "\u2705 2",
+        "\u2705 2 \u00b7 Later",
+        "  \u2714\ufe0f Later",
+        "\u2716\ufe0f Later",
+        "2 \u00b7 Later",
+        "2) Later",
+        "(2) Later",
+        "2. Later",
+        "2: Later",
+        "2\ufe0f\u20e3 Later",
+        "\u200b2 - Later",
+    ],
+)
+def test_no_label_imitates_what_a_button_begins_with(label: str) -> None:
+    other = NoticeOption("b", "Half")
+    options = (NoticeOption("a", label), other)
+    assert button_options(options) == (other,)
+    cleaned = clean(dataclasses.replace(_full(), options=options))
+    assert button_options(cleaned.options) == (other,)
+
+
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        ("Plan I", "Plan l"),
+        ("Refund 100", "Refund 1OO"),
+        ("Pay", "\u0420\u0430\u0443"),
+        ("-5 %", "\u22125 %"),
+    ],
+)
+def test_answers_that_only_look_alike_are_no_buttons(one: str, two: str) -> None:
+    other = NoticeOption("c", "Half")
+    assert button_options([NoticeOption("a", one), NoticeOption("b", two), other]) == (other,)
+
+
+def test_a_sign_before_a_number_makes_another_answer() -> None:
+    options = (NoticeOption("a", "-5 %"), NoticeOption("b", "+5 %"))
+    assert button_options(options) == options
+
+
+def test_a_button_says_that_it_approves_whatever_its_label_looks_like() -> None:
+    assert button_title(2, NoticeOption("a", "\u2200blehnen")) == "\u2705 2 \u00b7 \u2200blehnen"
+
+
+def test_what_fills_a_newsletter_is_left_out_of_words_and_shown_in_values() -> None:
+    assert free_text("\ufeffNews" + " \u034f\u200c\u00ad" * 3 + " today") == "News    today"
+    assert free_text("pay\u200bpal re\u00adfund") == "pay[U+200B]pal re[U+00AD]fund"
+    assert visible("a \u200b b") == "a [U+200B] b"
+
+
+def test_cleaning_twice_changes_nothing_more() -> None:
+    dice = random.Random(7)
+    signs = [
+        *"a1 \n\t\r|+#",
+        *"\u200b\u200c\u200d\u200e\u200f\u061c\u202e\u2060\ufeff\u00ad\u034f\ufe0e\ufe0f\u20e3",
+        *"\u05e9\u0627\u0633\u0660\u0e01\u0e33\u1780\u17b4\u0915\u094d\u845b\U000e0100\u2502",
+        *"\u00a9\u2764\U0001f469\U0001f3fd\u2194\u303d\u3164\u2028\x85\x1c\U000e0067\U000e007f",
+        "\n\n\n",
+        " " * 11,
+        "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+    ]
+    for _ in range(20_000):
+        text = "".join(dice.choices(signs, k=dice.randint(1, 12)))
+        for how in (visible, one_line, free_text, lambda given: free_text(one_line(given))):
+            assert how(how(text)) == how(text), ascii(text)

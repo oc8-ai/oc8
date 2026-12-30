@@ -30,7 +30,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
-from oc8.channels.shown import button_options
+from oc8.channels.shown import EACH_APPROVES, TEXT_OF_REQUEST, button_options, button_title
 from oc8.net.signed_bearer import SignedBearerRejected, SignedBearerVerifier
 
 # Module logger, never __name__: `channel/` is a shared folder name across
@@ -146,13 +146,13 @@ def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[st
         return blocks
     if notice.amount_text:
         blocks += _lines(notice.amount_text, weight="Bolder")
-    # What is true stands before what somebody says about it.
+    # What is true stands before what somebody says about it, which is the end of the message.
     for field in notice.fields:
         # The bar at every line of a value: no line of it looks like another field.
         blocks += _lines(f"{field.label}:", weight="Bolder")
         blocks += _behind_a_bar(field.value)
-    if notice.detail:
-        blocks += _lines(notice.detail)
+    if notice.options and not closed:
+        blocks.append(_line(EACH_APPROVES))
     for number, option in enumerate(notice.options, 1):
         # In full, as a phone may shorten a button.
         blocks += _lines(f"{number}) {option.label}", weight="Bolder")
@@ -166,6 +166,9 @@ def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[st
         blocks.append(_line("More answers are in oc8."))
     if notice.expires_at is not None:
         blocks.append(_line(f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}", isSubtle=True))
+    if notice.detail:
+        blocks += _lines(TEXT_OF_REQUEST, weight="Bolder")
+        blocks += _lines(notice.detail)
     return blocks
 
 
@@ -179,11 +182,12 @@ def _submit(notice: ApprovalNotice, title: str, verdict: str, option: str = "") 
 def _offered(notice: ApprovalNotice) -> list[dict[str, Any]]:
     """An action for the options there is room for, beside the record, the way to oc8 when
     some are left out, and "Reject"."""
+    allowed = button_options(notice.options)
     fitting = [
         action
-        for option in button_options(notice.options)
-        if option.key and ":" not in option.key
-        for action in [_submit(notice, option.label, "approve", option.key)]
+        for number, option in enumerate(notice.options, 1)
+        if option in allowed and option.key and ":" not in option.key
+        for action in [_submit(notice, button_title(number, option), "approve", option.key)]
         if len(action["data"]["payload"]) <= _MAX_PAYLOAD
     ]
     room = _MAX_ACTIONS - 1 - bool(notice.record_url)

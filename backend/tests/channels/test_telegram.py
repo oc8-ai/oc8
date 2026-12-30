@@ -100,7 +100,7 @@ def test_the_options_become_buttons_and_a_refusal_is_always_offered() -> None:
     rows = keyboard(notice)
     assert rows is not None
     labels = [b["text"] for row in rows["inline_keyboard"] for b in row]
-    assert labels[:2] == ["Voll erstatten", "Teilweise"]
+    assert labels[:2] == ["✅ 1 · Voll erstatten", "✅ 2 · Teilweise"]
     assert "✖️ Reject" in labels, "saying no must never require leaving the chat"
 
 

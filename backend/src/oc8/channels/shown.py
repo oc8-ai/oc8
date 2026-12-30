@@ -19,14 +19,21 @@ from dataclasses import replace
 from oc8.channels.notice import ApprovalNotice, NoticeOption
 
 _ZWNJ, _ZWJ, _VS15, _VS16 = "\u200c", "\u200d", "\ufe0e", "\ufe0f"
+_ZWSP, _RLM, _ALM = "\u200b", "\u200f", "\u061c"
 
 #: Drawn as nothing though Unicode counts them as letters, marks or signs.
 _BLANK = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0")
 #: Scripts that write with joiners: Arabic to Thaana, the Indic ones, Myanmar, Khmer,
 #: Mongolian, and the presentation forms of Arabic.
 _JOINING = re.compile("[\u0600-\u0dff\u1000-\u109f\u1780-\u18af\ufb50-\ufdff\ufe70-\ufefc]")
-#: Emoji that Unicode does not count as a sign.
-_ALSO_EMOJI = frozenset("\u2139\u3030\u203c\u2049")
+#: They mark where a word ends, as nobody writes a space there: Thai, Lao, Myanmar, Khmer.
+_WITHOUT_SPACES = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]")
+#: Signs outside the blocks of emoji that are drawn as one or as text.
+_ALSO_EMOJI = re.compile(
+    "[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u2199\u21a9\u21aa\u231a\u231b\u2328\u23cf"
+    "\u23e9-\u23fa\u24c2\u25aa\u25ab\u25b6\u25c0\u25fb-\u25fe\u2934\u2935\u2b05-\u2b07\u2b1b"
+    "\u2b1c\u2b50\u2b55\u3030\u303d\u3297\u3299]"
+)
 #: The flags of England, Scotland and Wales end in letters nobody sees.
 _FLAG = re.compile(
     "\U0001f3f4\U000e0067\U000e0062(?:\U000e0065\U000e006e\U000e0067"
@@ -38,19 +45,49 @@ _BARS = (
     "|\u00a6\u2016\u2223\u2225\u2502\u2503\u2551\u254e\u254f\u2506\u2507\u250a\u250b"
     "\u257d\u257f\u258f\u258e\u258d\u258c\u258b\u258a\u2589\u2588\u2590\u2595\u2758\u2759"
     "\u275a\u01c0\u01c1\u239f\u239c\u23a2\u23a5\u23aa\u23b8\u23b9\u23d0\u23f8\u2f01\u3021"
-    "\uff5c\uffe4\uffe8\u4e28\u3163\u1175"
+    "\uff5c\uffe4\uffe8\u4e28\u3163\u1175\ufe31\ufe33\u205e\u2e3d\U0001fb70-\U0001fb75"
 )
-_BAR_FIRST = re.compile(rf"^(?=[^\S\n]*[{re.escape(_BARS)}])", re.MULTILINE)
+_BAR_FIRST = re.compile(rf"^[^\S\n]*(?=[{_BARS}])", re.MULTILINE)
+
+#: More than two empty lines, and more blanks than anybody writes: they push what follows
+#: out of sight, or to the start of a line on a phone.
+_EMPTY_LINES = re.compile(r"\n(?:[^\S\n]*\n){3,}")
+_BLANKS = re.compile(r"[^\S\n]{21,}")
+#: What newsletters fill their preview with: characters without any width that stand alone
+#: between blanks, and the mark some programs put before a text.
+_FILLERS = re.compile("(?<!\\S)[\u00ad\u034f\u200b\u200c\u2060\ufeff]+(?!\\S)|\\A\ufeff+")
 
 
 def _is_emoji(char: str) -> bool:
-    return unicodedata.category(char) in ("So", "Sk", "Sm") or char in _ALSO_EMOJI
+    if char >= "\U0001f000":
+        return unicodedata.category(char) in ("So", "Sk")
+    return "\u2600" <= char <= "\u27bf" or bool(_ALSO_EMOJI.match(char))
+
+
+def _is_letter_of(char: str, *directions: str) -> bool:
+    return (
+        unicodedata.category(char or " ")[0] == "L"
+        and unicodedata.bidirectional(char) in directions
+        and not _is_invisible(char)
+    )
 
 
 def _belongs(char: str, before: str, after: str) -> bool:
-    """Whether an invisible character does here what it is made for."""
-    if char == _ZWJ and before and after and _is_emoji(after):
-        return _is_emoji(before) or before == _VS16
+    """Whether an invisible character does here what it is made for. `before` is what is
+    shown before it, so that it is judged the same way a second time."""
+    if char == _ZWJ and after >= "\u2190" and _is_emoji(after):
+        return before >= "\u2190" and (_is_emoji(before) or before == _VS16)
+    # A mark of direction right beside a letter that has the same direction turns nothing:
+    # the letter does all it would do. Anywhere else it may turn a number or a Latin word.
+    if char == _RLM:
+        return _is_letter_of(before, "R") or _is_letter_of(after, "R", "AL")
+    if char == _ALM:
+        return _is_letter_of(before, "AL") or _is_letter_of(after, "AL")
+    if char == _ZWSP:
+        return all(
+            bool(_WITHOUT_SPACES.match(side)) and not _is_invisible(side)
+            for side in (before, after)
+        )
     if char in (_ZWJ, _ZWNJ):
         return bool(before and _JOINING.match(before))
     if char in (_VS15, _VS16):
@@ -65,14 +102,14 @@ def _is_invisible(char: str) -> bool:
         char in _BLANK
         or unicodedata.category(char) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp")
         or "\ufe00" <= char <= "\ufe0f"
-        or "\U000e0100" <= char <= "\U000e01ef"
+        # Those without a name yet are drawn as nothing, too.
+        or char == "\u2065"
+        or "\ufff0" <= char <= "\ufff8"
+        or "\U000e0000" <= char <= "\U000e0fff"
     )
 
 
-def visible(text: str) -> str:
-    """`text` with everything in it to be seen: a character that is drawn as nothing or
-    turns the direction stands there as `[U+202E]`. Joiners stay inside an emoji and in the
-    scripts that need them. Line breaks and tabs stay; every line break is one `\\n`."""
+def _with_codes(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     out: list[str] = []
     at = 0
@@ -84,7 +121,7 @@ def visible(text: str) -> str:
             continue
         if char in "\n\t" or not _is_invisible(char):
             out.append(char)
-        elif _belongs(char, text[at - 1] if at else "", text[at + 1 : at + 2]):
+        elif _belongs(char, out[-1][-1] if out else "", text[at + 1 : at + 2]):
             out.append(char)
         else:
             out.append(f"[U+{ord(char):04X}]")
@@ -92,14 +129,27 @@ def visible(text: str) -> str:
     return "".join(out)
 
 
+def visible(text: str) -> str:
+    """`text` with everything in it to be seen: a character that is drawn as nothing or
+    turns the direction stands there as `[U+202E]`. What does its usual work stays: a joiner
+    in an emoji or in a script that needs it, a mark of direction beside a letter of the
+    same one. Tabs and line breaks stay, every one as `\\n`; a long run of nothing is
+    `[300 line breaks]` or `[80 spaces]`. Applied twice it changes nothing more."""
+    text = _EMPTY_LINES.sub(
+        lambda run: f"\n[{run.group().count(chr(10))} line breaks]\n", _with_codes(text)
+    )
+    return _BLANKS.sub(lambda run: f"[{len(run.group())} spaces]", text)
+
+
 def one_line(text: str) -> str:
     """For a title, a label or a link: `visible`, and nothing of it on a line of its own."""
-    return " ".join(visible(text).split())
+    return " ".join(_with_codes(text).split())
 
 
 def free_text(text: str) -> str:
-    """For what somebody wrote in words: `visible`, and no line begins like one of a field."""
-    return _BAR_FIRST.sub("· ", visible(text))
+    """For what somebody wrote in words: `visible`, and no line begins like one of a field.
+    What only fills a blank with nothing is left out; inside a word it is shown."""
+    return _BAR_FIRST.sub("· ", visible(_FILLERS.sub("", text)))
 
 
 def clean(notice: ApprovalNotice) -> ApprovalNotice:
@@ -171,7 +221,12 @@ _LOOKS_LIKE = {
     for look in looks
 }
 #: `LATIN SMALL LETTER O WITH STROKE` is an o, a dotless i an i.
-_LATIN_BASE = re.compile(r"LATIN (?:SMALL|CAPITAL) LETTER (?:DOTLESS |TURNED |REVERSED )?([A-Z])\b")
+_LATIN_BASE = re.compile(r"LATIN (?:SMALL|CAPITAL) LETTER (?:DOTLESS )?([A-Z])\b")
+#: The Latin letters without one that languages are written with: ae, oe, sharp s, eth, thorn,
+#: eng and schwa.
+_NO_BASE = frozenset(
+    "\u00e6\u00c6\u0153\u0152\u00df\u1e9e\u00f0\u00d0\u00fe\u00de\u014b\u014a\u0259\u018f"
+)
 #: They look the same in many typefaces, or as a letter of another script: the Cyrillic n
 #: is drawn like an H.
 _ALIKE = str.maketrans("i10hu34", "llonvea")
@@ -207,7 +262,8 @@ def _script_of(char: str) -> str:
     name, category = unicodedata.name(char, ""), unicodedata.category(char)
     if name.startswith("LATIN "):
         usual = char < "\u0250" or "\u1e00" <= char <= "\u1eff"
-        return "LATIN" if usual and category != "Lo" else ""
+        known = char in _NO_BASE or _LATIN_BASE.match(name)
+        return "LATIN" if usual and known and category != "Lo" else ""
     if char == "\u3005":  # repeats the Chinese character before it
         return "CJK"
     if any(word in name for word in ("SMALL CAPITAL", "MATHEMATICAL", "SUBSCRIPT", "SUPERSCRIPT")):
@@ -266,17 +322,53 @@ def _looks(label: str) -> str:
 _OURS = frozenset(map(_looks, _OUR_WORDS.split()))
 
 
+#: Signs that say something of the number after them: "-5 %" is not "+5 %".
+_BEFORE_A_NUMBER = re.compile(r"[-+<>~\u00b1\u2212\u2013\u2264\u2265](?=\s*\d)")
+
+
+def _twin(label: str) -> str:
+    """The same for two answers that read alike or look alike. Marks count where the look does
+    not come down to Latin letters: in Hindi they are vowels."""
+    looks = _looks(label)
+    if not looks:
+        return ""
+    signs = "".join(_BEFORE_A_NUMBER.findall(_written(label)))
+    signs = signs.replace("\u2212", "-").replace("\u2013", "-")
+    return signs + (looks if looks.isascii() else _bare(label))
+
+
+#: What every button that approves begins with. Words of a card cannot take it away, and a
+#: label that begins like it, or like the button to reject, gets no button.
+_APPROVES = "\u2705"
+_LIKE_OURS = re.compile(
+    r"\W*(?:[\u2705\u2713\u2714\u2611\U0001f5f8\u2715\u2716\u274c]"
+    r"|\d+\s*(?:\ufe0f?\u20e3|[^\w\s\u20a0-\u20bf$%+\u00b0(](?!\d)))"
+)
+#: The line of a message above its answers, and the one above what somebody wrote. The latter
+#: stands last on every channel: nothing below it is said by oc8.
+EACH_APPROVES = "Each of these answers approves the request:"
+TEXT_OF_REQUEST = "Text of the request:"
+
+
+def button_title(number: int, option: NoticeOption) -> str:
+    """What stands on the button of an answer, on every channel. `number` is the one it has in
+    the text, from 1. Whatever the label looks like, the button says that it approves."""
+    return f"{_APPROVES} {number} \u00b7 {option.label}"
+
+
 def button_options(options: Sequence[NoticeOption]) -> tuple[NoticeOption, ...]:
     """The answers that may be a button, on every channel. Not one that reads like oc8's own
     buttons or like another answer of the card, that says nothing in letters or digits, that
     is written in letters of several scripts, or that a phone would shorten. Such an answer
-    is given in oc8; the text names all of them."""
-    bare = [_bare(option.label) for option in options]
-    often = Counter(bare)
+    is given in oc8; the text names all of them. A second line only: `button_title` is what
+    keeps a button from passing for another."""
+    twins = [_twin(option.label) for option in options]
+    often = Counter(twins)
     return tuple(
         option
-        for option, word in zip(options, bare, strict=True)
+        for option, word in zip(options, twins, strict=True)
         if word
+        and not _LIKE_OURS.match(_written(option.label))
         and often[word] == 1
         and _is_ordinary(option.label)
         and _looks(option.label) not in _OURS
@@ -284,4 +376,13 @@ def button_options(options: Sequence[NoticeOption]) -> tuple[NoticeOption, ...]:
     )
 
 
-__all__ = ["button_options", "clean", "free_text", "one_line", "visible"]
+__all__ = [
+    "EACH_APPROVES",
+    "TEXT_OF_REQUEST",
+    "button_options",
+    "button_title",
+    "clean",
+    "free_text",
+    "one_line",
+    "visible",
+]

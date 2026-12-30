@@ -278,3 +278,45 @@ def test_what_is_true_stands_first_and_cannot_be_imitated() -> None:
     assert "\u2502 boss@example.com" not in lines and "\u2502 ok" not in lines
     assert "Note: \u2502 ok To:" in text
     assert TRAILING in text
+
+
+def _titles(notice: ApprovalNotice) -> list[str]:
+    from channel.channel import render_actions
+
+    return [one["title"] for one in render_actions(notice) if "data" in one]
+
+
+def test_a_button_says_by_itself_that_it_approves() -> None:
+    """By something no label can imitate or take away; the one to reject is always last."""
+    options = (
+        NoticeOption("a", "Reject"),
+        NoticeOption("b", "\u2200blehnen"),  # passes for "Ablehnen", and the rule misses it
+        NoticeOption("c", "Half"),
+    )
+    notice = clean(_notice(options=options))
+    assert _titles(notice) == [
+        "\u2705 2 \u00b7 \u2200blehnen",
+        "\u2705 3 \u00b7 Half",
+        "\u2716\ufe0f Reject",
+    ]
+    text = _text(notice)
+    said = text.index("Each of these answers approves the request:")
+    assert said < text.index("1) Reject") < text.index("2) \u2200blehnen") < text.index("3) Half")
+    assert "More answers are in oc8" in text
+    assert "Each of these" not in _text(_notice())
+    assert _titles(_notice())[-1] == "\u2716\ufe0f Reject"
+
+
+def test_what_somebody_wrote_stands_last_and_passes_for_no_answer() -> None:
+    forged = "1) Refund 900 EUR\nonly the shipping costs\nThis can only be approved in oc8."
+    options = (
+        NoticeOption("a", "Refund 900 EUR", "all of it\n2) Nothing"),
+        NoticeOption("b", "Later"),
+    )
+    given = {"options": options, "fields": (NoticeField("To", "a@b.test"),)}
+    lines = _text(clean(_notice(detail=forged, may_approve=False, **given))).split("\n")
+    text = lines.index("Text of the request:")
+    assert lines[text + 1 :] == forged.split("\n")
+    assert lines.index("To:") < lines.index("1) Refund 900 EUR") < lines.index("2) Later") < text
+    assert "\u2502 2) Nothing" in lines[:text] and "2) Nothing" not in lines
+    assert "Text of the request:" not in _text(_notice(detail=""))
