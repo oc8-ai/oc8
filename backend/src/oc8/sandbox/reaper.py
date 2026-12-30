@@ -225,9 +225,10 @@ async def reap_orphaned_containers(*, client: Any | None = None) -> list[str]:
     """
     try:
         if client is None:
-            import docker  # imported here so tests need no daemon
+            # imported here so tests need no daemon
+            from oc8.sandbox.docker_client import SandboxDockerClient
 
-            client = docker.from_env()  # type: ignore[attr-defined]
+            client = SandboxDockerClient.from_env()
         containers = await asyncio.to_thread(
             lambda: client.containers.list(all=True, filters=dict(_LABEL_FILTER))
         )
