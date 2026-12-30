@@ -28,7 +28,7 @@ from oc8.audit import append_event
 from oc8.authz.pdp import Decision, ToolPolicy
 from oc8.chat.main import MAIN_SUGGEST_AGAIN_AFTER
 from oc8.connections.acting import ACTING_PERSON_WITHHELD
-from oc8.connections.blocked import blocked_systems
+from oc8.connections.blocked import blocked_keys
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import (
@@ -280,7 +280,8 @@ async def _with_grants(
         counting = {row.id for row in rows}
         rows = await active_grants(db, session_id=direct.session_id, also_ended=carried)
         ended = {row.tool_key for row in rows if row.id not in counting}
-    blocked = await blocked_systems(db, run.tenant_id) if rows and run is not None else frozenset()
+    keys = {row.tool_key for row in rows}
+    blocked = await blocked_keys(db, run.tenant_id, keys) if run is not None else {}
     for row in rows:
         if row.member_id != direct.member_id or row.tool_key in blocked:
             continue

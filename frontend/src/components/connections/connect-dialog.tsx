@@ -129,7 +129,7 @@ export function ConnectDialog({
             )}
             {blocked ? (
               <p role="alert" className="text-sm">
-                {blockedText(integration.label, t)}
+                {blockedText(integration.label, t, integration.blockedAs)}
               </p>
             ) : integration.kind === "oauth" ? (
               <OAuthAssistant

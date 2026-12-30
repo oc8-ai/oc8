@@ -102,7 +102,7 @@ export function ConnectionRequiredNotice({
       }
       break;
     case "blocked":
-      text = blockedText(value.label, t);
+      text = blockedText(value.label, t, value.blockedAs);
       target = null;
       break;
     case "not_configured":

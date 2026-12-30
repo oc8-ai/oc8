@@ -47,7 +47,7 @@ from oc8.connections.access import (
     single_organisation_credential,
 )
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, ActingPerson, resolve_acting_person
-from oc8.connections.blocked import blocked_for_member
+from oc8.connections.blocked import integration_blocked_by
 from oc8.connections.integrations import Integration
 from oc8.credentials.enablement import (
     chosen_credentials,
@@ -183,7 +183,8 @@ async def own_login(
 ) -> LoginChoice | None:
     """The member's own newest login of the type (or active sign-in), if any. None as well
     while an administrator blocks the system for people's own logins."""
-    if integration.tool_key in await blocked_for_member(db, member_id):
+    tenant_id = await db.scalar(select(m.OrgMember.tenant_id).where(m.OrgMember.id == member_id))
+    if tenant_id is None or await integration_blocked_by(db, tenant_id, integration):
         return None
     if integration.kind == "oauth":
         active = await db.scalar(

@@ -97,7 +97,7 @@ async def _changed(db: AsyncSession, run: m.AgentRun, entry: Mapping[str, Any]) 
     """Whether the system of the approval is gone or has another name than its
     card was raised under. A card from before that was kept tells only the first.
     One that is blocked is gone for Oscar, whatever login the call was to run on."""
-    from oc8.connections.blocked import blocked_systems
+    from oc8.connections.blocked import is_blocked
     from oc8.connections.tool_connection import replacement_of
 
     held_on = uuid_or_none(entry.get("connection_id"))
@@ -106,7 +106,7 @@ async def _changed(db: AsyncSession, run: m.AgentRun, entry: Mapping[str, Any]) 
     now = await replacement_of(db, held_on)
     if now is None or now.name != entry.get(HELD_ON_NAME, now.name):
         return True
-    if now.name not in await blocked_systems(db, run.tenant_id):
+    if not await is_blocked(db, now):
         return False
     agent = await db.get(m.Agent, run.agent_id)
     return agent is not None and agent.is_tenant_assistant

@@ -379,8 +379,7 @@ async def install_plugin(
     await db.flush()
     plugin.current_version_id = version.id
     await db.flush()
-    if shipped is None:
-        await keep_blocked(db, tenant_id)
+    await keep_blocked(db, tenant_id)
     return version
 
 

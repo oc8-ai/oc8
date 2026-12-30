@@ -32,8 +32,9 @@ from oc8.connections.access import (
     ToolAccess,
     account_of,
     resolve_direct_access,
+    under,
 )
-from oc8.connections.blocked import blocked_for_member, blocked_systems
+from oc8.connections.blocked import blocked_keys
 from oc8.connections.direct_access import (
     DirectAccessRun,
     active_grant,
@@ -139,7 +140,8 @@ async def copilot_may_read(
     """The person may read through the key, on their own login or on what a department lends,
     AND the Copilot's own pinned narrowing, a ceiling (R14), leaves it a read. Nothing of a
     blocked system."""
-    if tool_key in await blocked_for_member(db, direct.member_id):
+    member = await db.get(m.OrgMember, direct.member_id)
+    if member is None or await blocked_keys(db, member.tenant_id, [tool_key]):
         return False
     if tool_key in await own_login_keys(db, member_id=direct.member_id):
         own = {tool_key: ToolPolicy(enabled=True, read=True)}
@@ -277,9 +279,10 @@ async def execute_direct_access_tool(
     purpose = one_line(str(args.get("purpose") or ""), 300)
     if not key or not purpose:
         return ControlOutcome(output="ERROR: connection and purpose are required")
-    if key in await blocked_systems(db, tenant_id):
+    if names := (await blocked_keys(db, tenant_id, [key])).get(key):
         return ControlOutcome(
-            output=f"ERROR: an administrator does not allow {key} here; do not offer it"
+            output=f"ERROR: an administrator does not allow {key} here{under(names - {key})}; "
+            "do not offer it"
         )
     if key in await own_login_keys(db, member_id=direct.member_id):
         return ControlOutcome(
@@ -671,7 +674,7 @@ async def resolve_direct_access_approval(
                 token_role=token_role,
             )
         else:
-            if key in await blocked_systems(db, approval.tenant_id):
+            if await blocked_keys(db, approval.tenant_id, [key]):
                 raise EffectRefused("direct_access_blocked")
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")

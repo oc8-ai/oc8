@@ -28,7 +28,7 @@ from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import ManifestError, ToolPackConnection, parse_manifest
 from oc8.capas.service import _artifact_hash
 from oc8.connections.access import ConnectionRequired
-from oc8.connections.blocked import keep_names
+from oc8.connections.blocked import keep_names, keep_out
 from oc8.connections.checks import classify_check_error
 from oc8.connections.credential_env import with_login
 from oc8.connections.integrations import integration_for_connection
@@ -432,6 +432,7 @@ async def create_connection(
     )
     db.add(conn)
     await db.flush()
+    await keep_out(db, conn)
     return _to_dto(conn)
 
 
@@ -509,6 +510,8 @@ async def update_connection(
         await after_rename(db, conn, old_name=old_name, was=was, principal=principal)
     elif moved:
         await withdraw(db, tenant_id=conn.tenant_id, name=old_name, principal=principal)
+    if moved:
+        await keep_out(db, conn)
     return _to_dto(conn)
 
 

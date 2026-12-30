@@ -19,16 +19,22 @@ from sqlalchemy import delete, select
 
 from oc8 import models as m
 from oc8.auth import get_identity_provider
-from oc8.capas.discovery import invalidate_discovery_cache
+from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.capas.materialise import tool_pack_row
+from oc8.capas.service import install_plugin
 from oc8.config import get_settings
+from oc8.connections.access import blocked_login
 from oc8.connections.blocked import (
     GONE_SETTING,
     blocked_among,
+    blocked_by,
     blocked_systems,
+    integration_blocked_by,
+    is_blocked,
 )
 from oc8.connections.consolidate import RETIRED_KEY, consolidate_tenant
-from oc8.connections.integrations import enabled_tool_pack_connection
+from oc8.connections.integrations import enabled_tool_pack_connection, installed_integrations
+from oc8.connections.usable import own_login_keys
 from oc8.data_rights.touched import system_key
 from oc8.main import create_app
 from oc8.tenants.settings import change_settings
@@ -124,6 +130,36 @@ class Office:
         async with self.sessions(self.tenant) as db:
             return await blocked_among(db, self.tenant, systems)
 
+    async def made(
+        self, name: str, url: str = "https://a.test/mcp", env: dict[str, str] | None = None
+    ) -> uuid.UUID:
+        """As the page adds a server."""
+        body = {"name": name, "transport": "http", "serverUrl": url, "scopes": [], "env": env or {}}
+        return uuid.UUID((await self.call("POST", "/mcp/connections", body))["id"])
+
+    async def barred(self, conn: uuid.UUID) -> bool:
+        """For use, which is always as for what was read there."""
+        async with self.sessions(self.tenant) as db:
+            row = await db.get_one(m.McpConnection, conn)
+            use, sight = (
+                await is_blocked(db, row),
+                await blocked_among(db, self.tenant, [system_key(row)]),
+            )
+            assert use == bool(sight)
+            return use
+
+    async def refusal(self, conn: uuid.UUID) -> str:
+        async with self.sessions(self.tenant) as db:
+            return str(await blocked_login(db, await db.get_one(m.McpConnection, conn)))
+
+    async def own_keys(self) -> list[str]:
+        async with self.sessions(self.tenant) as db:
+            return await own_login_keys(db, member_id=self.member_id)
+
+    async def listed(self) -> dict[str, tuple[bool, list[str]]]:
+        page = await self.call("GET", "/settings/copilot/systems")
+        return {one["toolKey"]: (one["blocked"], one["blockedBy"]) for one in page}
+
     async def names(self) -> Collection[str]:
         async with self.sessions(self.tenant) as db:
             return await blocked_systems(db, self.tenant)
@@ -142,6 +178,15 @@ async def acme(app_session: AppSessionFactory) -> AsyncIterator[Office]:
         yield Office(app_session, client, tenant, office.member_id, office)
 
 
+async def tool_pack_row_of(db: Any, tenant: uuid.UUID, tool_key: str) -> uuid.UUID:
+    found = await enabled_tool_pack_connection(db, tool_key)
+    assert found is not None
+    conn = await tool_pack_row(db, tenant_id=tenant, manifest=found[0], conn=found[1])
+    db.add(conn)
+    await db.flush()
+    return conn.id
+
+
 async def test_a_server_added_by_hand(acme: Office) -> None:
     conn = await acme.by_hand()
     message = await acme.read_there(await acme.key_of(conn))
@@ -151,8 +196,7 @@ async def test_a_server_added_by_hand(acme: Office) -> None:
     await acme.delete(conn)
     assert await acme.seen(message) == 0
     # The page still has it, by its name, and there it ends.
-    listed = await acme.call("GET", "/settings/copilot/systems")
-    assert {"toolKey": NAME, "label": NAME, "blocked": True} in listed
+    assert (await acme.listed())[NAME] == (True, [])
     assert NAME not in await acme.block(NAME, False)
     assert await acme.seen(message) == WITHOUT_THE_MAP
 
@@ -390,6 +434,132 @@ async def test_a_capa_that_calls_its_system_by_another_name(acme: Office, pack: 
     assert await acme.closed(system) == {system}
 
 
+# ------------------------------------------------- closed for sight is closed for use
+
+
+@pytest.mark.parametrize("first", ["deleted", "made", "moved"])
+async def test_the_same_server_under_a_free_name(acme: Office, first: str) -> None:
+    """Added once more before or after the blocked one goes, or led there by an edit."""
+    old = await acme.by_hand()
+    await acme.block(NAME)
+    if first == "deleted":
+        await acme.delete(old)
+    again = await acme.made("Free", env={"A": "1"} if first == "moved" else {})
+    if first == "moved":
+        assert not await acme.barred(again)
+        await acme.call("PATCH", f"/mcp/connections/{again}", {"env": {}})
+    assert await acme.barred(again)
+    if first == "made":
+        await acme.delete(old)
+        assert await acme.barred(again)
+    assert "blocked under the name 'By hand'" in await acme.refusal(again)
+    assert (await acme.listed())["Free"] == (False, [NAME])
+    await acme.call("PATCH", f"/mcp/connections/{again}", {"name": "Freer"})
+    assert await acme.barred(again)
+    await acme.block(NAME, False)
+    assert not await acme.barred(again)
+
+
+async def test_what_is_only_like_a_blocked_one_stays_open(acme: Office) -> None:
+    """Another address, a twin that stood beside it when it was blocked, another connection of
+    the same capa, and another capa."""
+    twin = await acme.by_hand("Twin")
+    old, of_capa = await acme.by_hand(), await acme.of_the_capa()
+    await acme.block(NAME)
+    await acme.block(KEY)
+    async with acme.sessions(acme.tenant) as db:
+        rows = [
+            m.McpConnection(
+                tenant_id=acme.tenant,
+                name=f"{capa} {key}",
+                server_url="",
+                transport="stdio",
+                config={"_plugin_name": capa, "_connection_key": key},
+            )
+            for capa, key in ((KEY, "second"), ("zz_other", "primary"))
+        ]
+        db.add_all(rows)
+        await db.flush()
+        others = [row.id for row in rows]
+    others += [twin, await acme.made("Elsewhere", "https://b.test/mcp")]
+    for gone in (None, old, of_capa):
+        if gone is not None:
+            await acme.delete(gone)
+        assert [await acme.barred(one) for one in others] == [False] * 4
+    page = await acme.listed()
+    assert page["Twin"] == page["Elsewhere"] == (False, [])
+
+
+async def test_a_capa_connection_made_anew_under_a_free_name(acme: Office, pack: Path) -> None:
+    """And its capa calls the system by another name by then: neither his login nor Oscar."""
+    old = await acme.of_the_capa()
+    assert await acme.own_keys() == [KEY]
+    await acme.block(KEY)
+    assert await acme.own_keys() == []
+    await acme.delete(old)
+    declared = pack / "tool_pack.toml"
+    declared.write_text(declared.read_text().replace(f'name = "{KEY}"', 'name = "zz_new"'))
+    invalidate_discovery_cache()
+    async with acme.sessions(acme.tenant) as db:
+        version = (await db.scalars(select(m.CapaVersion))).one()
+        found = find_plugin(KEY)
+        assert found is not None and found.manifest is not None
+        version.manifest = found.manifest
+    async with acme.sessions(acme.tenant) as db:
+        conn = await tool_pack_row_of(db, acme.tenant, "zz_new")
+    assert await acme.barred(conn)
+    assert await acme.own_keys() == []
+    assert "blocked under the name 'zz_unknown'" in await acme.refusal(conn)
+    assert (await acme.listed())["zz_new"] == (False, [KEY])
+    mine = await acme.call("GET", "/connections/integrations")
+    one = next(one for one in mine if one["name"] == KEY)
+    assert (one["blocked"], one["blockedAs"]) == (True, [KEY])
+    await acme.block(KEY, False)
+    assert not await acme.barred(conn)
+    assert await acme.own_keys() == ["zz_new"]
+
+
+async def test_the_first_start_after_an_update_keeps_the_earlier_name(
+    acme: Office, pack: Path
+) -> None:
+    """The disk has the new one already; the earlier one is in what is installed."""
+    conn = await acme.of_the_capa("Renamed")
+    system = await acme.key_of(conn)
+    await acme.block(KEY)
+    async with acme.sessions(acme.tenant) as db:
+        # Blocked before what it closes was kept.
+        await change_settings(db, acme.tenant, {}, without=[GONE_SETTING])
+    declared = pack / "tool_pack.toml"
+    declared.write_text(declared.read_text().replace(f'name = "{KEY}"', 'name = "zz_new"'))
+    invalidate_discovery_cache()
+    async with acme.sessions(acme.tenant) as db:
+        await consolidate_tenant(db, acme.tenant)
+    assert await acme.closed(system) == {system}
+    assert await acme.barred(conn)
+
+
+async def test_an_installed_update_keeps_the_name_it_declares(acme: Office, pack: Path) -> None:
+    """Of a capa that ships with oc8 too: the next version may have another."""
+    conn = await acme.by_hand("zz_new", "https://b.test/mcp")
+    await acme.block("zz_new")
+    await acme.delete(conn)
+    declared, plugin = pack / "tool_pack.toml", pack / "plugin.toml"
+    whole = declared.read_text()
+    declared.write_text(whole.replace(f'name = "{KEY}"', 'name = "zz_new"'))
+    plugin.write_text(plugin.read_text().replace("1.0.0", "1.1.0"))
+    invalidate_discovery_cache()
+    found = find_plugin(KEY)
+    assert found is not None and found.manifest is not None
+    async with acme.sessions(acme.tenant) as db:
+        (await db.scalars(select(m.Capa))).one().origin = "local"
+        await install_plugin(
+            db, tenant_id=acme.tenant, manifest_data=found.manifest, origin="local"
+        )
+    declared.write_text(whole)
+    invalidate_discovery_cache()
+    assert await acme.closed(f"{KEY}/primary") == {f"{KEY}/primary"}
+
+
 @pytest.mark.parametrize("seed", range(8))
 async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, seed: int) -> None:
     """Whatever else is done to connections and capas, nothing that is closed opens."""
@@ -469,5 +639,15 @@ async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, se
         await rows()
         now = await acme.closed(*ever)
         assert do == "open" or closed <= now, (step, said, closed - now)
+        async with acme.sessions(acme.tenant) as db:
+            for row in await db.scalars(select(m.McpConnection)):
+                by = await blocked_by(db, row)
+                assert bool(by) == (system_key(row) in now), (step, said, row.name)
+                assert by <= await blocked_systems(db, acme.tenant)
+            for one in await installed_integrations(db):
+                there = f"{one.integration.name}/{one.integration.connection_key}"
+                shut = await integration_blocked_by(db, acme.tenant, one.integration)
+                closed_there = await blocked_among(db, acme.tenant, [there])
+                assert bool(shut) == bool(closed_there), (step, said, there)
         closed = now
     assert ever

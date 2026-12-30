@@ -51,7 +51,13 @@ export function benefits(provider: string | null, t: T): string[] {
 }
 
 /** Why nobody connects a login of their own to it (`Integration.blocked`). */
-export function blockedText(label: string, t: T): string {
+export function blockedText(label: string, t: T, blockedAs: string[] = []): string {
+  const names = blockedAs.join(", ");
+  if (names)
+    return t(
+      `Your administrators do not allow personal logins to ${label} here. It is blocked under the name “${names}”.`,
+      `Persönliche Zugänge zu ${label} sind hier von der Administration gesperrt, unter dem Namen „${names}“.`,
+    );
   return t(
     `Your administrators do not allow personal logins to ${label} here.`,
     `Persönliche Zugänge zu ${label} sind hier von der Administration gesperrt.`,

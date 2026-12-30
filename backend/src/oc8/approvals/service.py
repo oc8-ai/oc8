@@ -1108,10 +1108,11 @@ async def decide_approval(
         raise UnknownOption("only a direct-access offer starts a chosen agent")
     direct = (approval.payload or {}).get("direct_access")
     if decision == "approve" and approval.action_type == "tool_send" and isinstance(direct, dict):
-        from oc8.connections.blocked import blocked_systems
+        from oc8.connections.blocked import blocked_keys
         from oc8.connections.direct_access import was_taken_back
 
-        if direct.get("tool_key") in await blocked_systems(db, approval.tenant_id):
+        held_on = str(direct.get("tool_key") or "")
+        if await blocked_keys(db, approval.tenant_id, [held_on]):
             raise EffectRefused("direct_access_blocked")
         session_id = uuid_or_none(direct.get("session_id"))
         # A call on the person's own login stands on no access they allowed.

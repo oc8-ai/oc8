@@ -35,7 +35,6 @@ from oc8.authz.pdp import ToolPolicy, frame_allows_key
 from oc8.capas.discovery import resolve_tool_pack_connection
 from oc8.capas.materialise import tool_pack_row
 from oc8.connections.access import ConnectionRequired
-from oc8.connections.blocked import blocked_for_member
 from oc8.connections.integrations import (
     Integration,
     enabled_tool_pack_connection,
@@ -493,13 +492,10 @@ async def own_login_keys(db: AsyncSession, *, member_id: uuid.UUID) -> list[str]
     member = await db.get(m.OrgMember, member_id, populate_existing=True)
     if member is None or member.deleted_at is not None or not await _has_logins(db, member_id):
         return []
-    blocked = await blocked_for_member(db, member_id)
     keys = {
         installed.integration.tool_key
         for installed in await installed_integrations(db)
-        if installed.available
-        and installed.integration.tool_key not in blocked
-        and await own_login(db, installed.integration, member_id) is not None
+        if installed.available and await own_login(db, installed.integration, member_id) is not None
     }
     rows = await tool_connections(db, names=sorted(keys), department_id=None, connected_only=False)
     return sorted(keys - {row.name for row in rows if integration_for_connection(row) is None})

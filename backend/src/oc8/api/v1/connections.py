@@ -25,7 +25,7 @@ from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import CONNECTION_OWN, INTEGRATION, MANAGE, SECRET, perm
 from oc8.authz.scope import scope_for_principal
-from oc8.connections.blocked import blocked_systems
+from oc8.connections.blocked import integration_blocked_by
 from oc8.connections.checks import classify_check_error
 from oc8.connections.integrations import Integration, installed_integrations
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
@@ -200,7 +200,6 @@ async def list_integrations(
     db: DbSession, principal: CurrentPrincipal
 ) -> list[ConnectableIntegrationDTO]:
     items = await installed_integrations(db)
-    blocked = await blocked_systems(db, principal.tenant_id)
     types = {
         t.name: (t, i18n)
         for t, i18n in await list_credential_types_with_i18n(db, tenant_id=principal.tenant_id)
@@ -208,6 +207,7 @@ async def list_integrations(
     out: list[ConnectableIntegrationDTO] = []
     for item in items:
         integ = item.integration
+        blocked = await integration_blocked_by(db, principal.tenant_id, integ)
         fields: list[dict[str, object]] = []
         if integ.credential_type and integ.credential_type in types:
             spec, i18n = types[integ.credential_type]
@@ -236,7 +236,8 @@ async def list_integrations(
                     }
                     for key, option in integ.scope_options.items()
                 ],
-                blocked=integ.tool_key in blocked,
+                blocked=bool(blocked),
+                blocked_as=sorted(blocked - {integ.tool_key, integ.label}),
             )
         )
     return out

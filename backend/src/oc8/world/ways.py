@@ -986,7 +986,7 @@ async def _callers(
     where a call through it would not get as far as its rules."""
     from oc8.agents.versioning import resolve_version
     from oc8.authz.pdp import ToolPolicy
-    from oc8.connections.blocked import blocked_systems
+    from oc8.connections.blocked import blocked_keys
     from oc8.connections.usable import (
         agent_connections,
         direct_connection,
@@ -1013,12 +1013,13 @@ async def _callers(
             return []
         callers = []
         of_their_own: list[str] = []
-        blocked: frozenset[str] = frozenset()
         if agent is not None:
             of_their_own = await own_login_keys(db, member_id=sight.member_id)
-            blocked = await blocked_systems(db, sight.tenant_id)
         keys = [name] if name else await member_usable_tool_keys(db, member_id=sight.member_id)
-        for key in keys if name else [*keys, *(one for one in of_their_own if one not in keys)]:
+        if not name:
+            keys = [*keys, *(one for one in of_their_own if one not in keys)]
+        blocked = await blocked_keys(db, sight.tenant_id, keys) if agent is not None else {}
+        for key in keys:
             if key in blocked:
                 continue
             is_own = key in of_their_own

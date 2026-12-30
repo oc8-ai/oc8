@@ -86,6 +86,8 @@ class BlockableSystemDTO(CamelModel):
     tool_key: str
     label: str
     blocked: bool
+    #: Closed by these names in the list though it is not in it itself.
+    blocked_by: list[str] = []
 
 
 class SystemBlock(CamelModel):
@@ -392,7 +394,12 @@ async def put_copilot_settings(
 
 async def _systems(db: DbSession, tenant_id: uuid.UUID) -> list[BlockableSystemDTO]:
     return [
-        BlockableSystemDTO(tool_key=one.tool_key, label=one.label, blocked=one.blocked)
+        BlockableSystemDTO(
+            tool_key=one.tool_key,
+            label=one.label,
+            blocked=one.blocked,
+            blocked_by=list(one.blocked_by),
+        )
         for one in await blockable_systems(db, tenant_id)
     ]
 

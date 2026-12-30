@@ -84,7 +84,10 @@ You see switches here, never anybody's chats or notes.
 - **It goes by the name of the system.** A rename keeps the block, and a server added again
   under that name is blocked too. It outlives the system: when you delete the connection or
   its capa is gone, the entry stays here under its name, and what came from it stays hidden
-  until you switch the block off. It does not hold back people who may manage connections.
+  until you switch the block off.
+- **The same system under another name** stays blocked too: the same server added again, or a
+  capa that names its system differently after an update. It says here which entry blocks it.
+  A server that leads elsewhere, or is set up differently, is another system.
 - **Not covered:** oc8 still asks the system who may see a document of the company.
 
 ## Oscar on messengers

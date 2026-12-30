@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -28,7 +28,7 @@ from oc8.connections.acting import (
     needs_say_so,
     resolve_acting_person,
 )
-from oc8.connections.blocked import blocked_systems, is_blocked
+from oc8.connections.blocked import blocked_by
 from oc8.connections.integrations import (
     Integration,
     integration_enabled,
@@ -46,17 +46,30 @@ if TYPE_CHECKING:
 NOTICE_REASONS: frozenset[str] = frozenset({"incomplete", "ambiguous", "update_required"})
 
 
+def under(names: Collection[str]) -> str:
+    """By which entry of the list an administrator would end the block; "" for its own."""
+    return f" (blocked under the name {', '.join(map(repr, sorted(names)))})" if names else ""
+
+
 class ConnectionRequired(Exception):
     """The call needs an account that is not available. `str()` is for the
     model; `as_context()` is what the run records for the UI."""
 
     def __init__(
-        self, integration: Integration, reason: str, *, missing: Sequence[str] = ()
+        self,
+        integration: Integration,
+        reason: str,
+        *,
+        missing: Sequence[str] = (),
+        blocked_as: Collection[str] = (),
     ) -> None:
         self.integration = integration
         self.reason = reason
         #: `incomplete`: the required field keys the login leaves empty.
         self.missing = list(missing)
+        #: `blocked`: the names an administrator finds the block by, where they are others
+        #: than the system's own.
+        self.blocked_as = sorted({*blocked_as} - {integration.tool_key, integration.label})
         super().__init__(self._message())
 
     def _message(self) -> str:
@@ -123,8 +136,8 @@ class ConnectionRequired(Exception):
         if self.reason == "blocked":
             return (
                 f"connection_required: an administrator does not allow people's own "
-                f"{self.integration.label} logins to be used here. Do not ask anybody to "
-                "connect it, and do not try another way."
+                f"{self.integration.label} logins to be used here{under(self.blocked_as)}. "
+                "Do not ask anybody to connect it, and do not try another way."
             )
         if self.reason == "read_only":
             return (
@@ -174,6 +187,8 @@ class ConnectionRequired(Exception):
         }
         if self.reason == "incomplete":
             out["missing"] = list(self.missing)
+        if self.blocked_as:
+            out["blockedAs"] = list(self.blocked_as)
         return out
 
 
@@ -345,8 +360,8 @@ async def own_login_gone(
     integration = integration_for_connection(conn)
     if integration is None:
         return None
-    if integration.tool_key in await blocked_systems(db, conn.tenant_id):
-        return ConnectionRequired(integration, "blocked")
+    if names := await blocked_by(db, conn):
+        return ConnectionRequired(integration, "blocked", blocked_as=names)
     if not await integration_enabled(db, integration):
         return ConnectionRequired(integration, "not_configured")
     try:
@@ -375,9 +390,15 @@ async def blocked_login(
     """Why no person's own login may be used through `conn`. None: an administrator allows it."""
     from oc8.connections.integrations import integration_of_row
 
-    if not await is_blocked(db, conn):
+    if not (names := await blocked_by(db, conn)):
         return None
-    return _refused(conn, integration_of_row(conn), "blocked")
+    integration = integration_of_row(conn)
+    if integration is None:
+        return PermissionError(
+            f"an administrator does not allow people's own logins to {conn.name!r} to be used "
+            f"here{under(names - {conn.name})}. Do not try another way."
+        )
+    return ConnectionRequired(integration, "blocked", blocked_as=names)
 
 
 async def _refuse_blocked(db: AsyncSession, conn: m.McpConnection, access: ToolAccess) -> None:

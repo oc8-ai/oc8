@@ -222,6 +222,17 @@ describe("ConnectionRequiredNotice", () => {
     expect(screen.queryByRole("link")).toBeNull();
   });
 
+  it("names the entry a system is blocked under", () => {
+    renderNotice({
+      integration: "zz_unknown",
+      provider: null,
+      label: "Zz Unknown",
+      reason: "blocked",
+      blockedAs: ["Old name"],
+    });
+    expect(screen.getByText(/blocked under the name “Old name”/)).toBeInTheDocument();
+  });
+
   it("asks for the capa's update, without offering to connect again", () => {
     renderNotice({
       integration: "erp_pack",
