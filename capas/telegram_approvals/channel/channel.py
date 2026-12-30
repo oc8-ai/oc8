@@ -37,6 +37,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
+from oc8.channels.shown import button_options
 
 # never __name__: `channel/` is a shared folder name across plugins.
 logger = logging.getLogger("oc8.plugin.telegram_approvals.channel")
@@ -46,15 +47,14 @@ API = "https://api.telegram.org"
 
 #: Telegram rejects a callback_data over 64 bytes, and silently -- the button
 #: simply never fires. With the id as 32 digits and a mark of 10 that leaves 12
-#: for an option key, which is checked rather than hoped for.
+#: for an option key; a longer one is named by its place (`_offered`).
 _MAX_CALLBACK = 64
-
-#: The longest label a button gets. A longer one is not cut: nobody presses what
-#: they cannot read in full.
-_MAX_LABEL = 64
 
 #: What a mark may look like when it comes back (`ApprovalNotice.mark`).
 _MARK = re.compile(r"[A-Za-z0-9_-]{1,32}")
+#: `#2` in the place of an option key: the third option (`ChannelDecision.option_index`).
+_PLACE = "#"
+_PLACE_OF = re.compile(r"#([0-9]{1,3})")
 
 #: Telegram's own cap is 4096 characters after the markup is read. Counted with the
 #: markup here, in UTF-16 units as Telegram counts the parts of a text,
@@ -139,11 +139,17 @@ def render(notice: ApprovalNotice, *, closed: bool = False) -> str:
         return "\n".join(lines)
     if notice.amount_text:
         lines.append(f"<b>{_plain(notice.amount_text)}</b>")
-    if notice.detail:
-        lines += ["", _plain(notice.detail)]
+    # What is true stands before what somebody says about it.
     for field in notice.fields:
         # Telegram makes nothing of what stands in `<code>`.
         lines += ["", f"<b>{_plain(field.label)}:</b>", f"<code>{_escape(field.value)}</code>"]
+    if notice.detail:
+        lines += ["", _plain(notice.detail)]
+    for number, option in enumerate(notice.options, 1):
+        # In full, as a phone may shorten a button.
+        lines += ["", f"<b>{number}) {_plain(option.label)}</b>"]
+        if option.detail:
+            lines += [f"│ {line}" for line in _plain(option.detail).split("\n")]
     if notice.record_url:
         # A bare URL, deliberately unlabelled: Telegram auto-links it, and a
         # URL needs no label in any language.
@@ -205,17 +211,26 @@ def _callback(notice: ApprovalNotice, verdict: str, option: str = "") -> str:
     return ":".join(parts)
 
 
+def _is_plain_key(key: str) -> bool:
+    return bool(key) and ":" not in key and not key.startswith(_PLACE)
+
+
 def _offered(notice: ApprovalNotice) -> list[dict[str, str]]:
-    """A button for every option that fits one. The others are named
-    (`_where_to_decide`) and stay available in oc8."""
+    """A button for every option that may have one. A key that does not fit is named by its
+    place, which only the mark makes safe: it covers the options in their order. Without a
+    mark such an option stays in oc8 (`_where_to_decide`)."""
     out: list[dict[str, str]] = []
-    for option in notice.options:
+    allowed = button_options(notice.options)
+    for place, option in enumerate(notice.options):
+        if option not in allowed:
+            continue
         data = _callback(notice, "approve", option.key)
-        whole = option.key and ":" not in option.key and len(data.encode()) <= _MAX_CALLBACK
-        if whole and option.label.strip() and len(option.label) <= _MAX_LABEL:
-            out.append({"text": option.label, "callback_data": data})
-        else:
-            logger.warning("option %r does not fit a Telegram button", option.key)
+        if not _is_plain_key(option.key) or len(data.encode()) > _MAX_CALLBACK:
+            data = _callback(notice, "approve", f"{_PLACE}{place}")
+            if not notice.mark or len(data.encode()) > _MAX_CALLBACK:
+                logger.warning("option %r does not fit a Telegram button", option.key)
+                continue
+        out.append({"text": option.label, "callback_data": data})
     return out
 
 
@@ -298,11 +313,18 @@ def decision_from_update(update: dict[str, Any]) -> tuple[ChannelDecision, str] 
         approval_uuid = _uuid.UUID(approval_id)
     except ValueError:
         return None
+    place = None
+    if option is not None and option.startswith(_PLACE):
+        found = _PLACE_OF.fullmatch(option)
+        if found is None or not mark:
+            return None
+        option, place = None, int(found.group(1))
     return (
         ChannelDecision(
             approval_id=approval_uuid,
             verdict=verdict,
             option_key=option,
+            option_index=place,
             external_id=str(sender),
             direct=_is_private(query.get("message")),
             mark=mark,

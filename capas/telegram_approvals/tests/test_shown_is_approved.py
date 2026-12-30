@@ -14,6 +14,7 @@ import pytest
 from oc8.capas.manifest import PluginSetupSpec
 from oc8.capas.service import SetupValidationError, validate_setup_values
 from oc8.channels.notice import ApprovalNotice, NoticeField, NoticeOption
+from oc8.channels.shown import clean
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 MARK = "K7Q2M4XZ3A"
@@ -107,12 +108,28 @@ def test_a_mark_that_makes_no_sense_is_no_decision(mark: str) -> None:
     assert _pressed(f"{uuid.uuid4()}:approve::{mark}") is None
 
 
-@pytest.mark.parametrize("key", ["x" * 13, "a:b", "ä" * 7])
-def test_an_answer_that_does_not_fit_is_named_not_offered(key: str) -> None:
+@pytest.mark.parametrize("key", ["voll_erstatten", "a:b", "ä" * 7, "#1", "x" * 200, ""])
+def test_a_key_that_does_not_fit_is_named_by_its_place(key: str) -> None:
+    notice = _notice(options=(NoticeOption("a", "First"), NoticeOption(key, "Second")))
+    sent = _callbacks(notice)
+    assert all(len(data.encode()) <= 64 for data in sent)
+    first, second, reject = map(_pressed, sent)
+    assert (first.option_key, first.option_index) == ("a", None)
+    assert (second.option_key, second.option_index, second.mark) == (None, 1, MARK)
+    assert (reject.verdict, reject.option_index) == ("reject", None)
+
+
+@pytest.mark.parametrize("place", ["#1:", "#:M", "#-1:M", "#1x:M", "#1111:M", "#\u0661:M", "#1"])
+def test_a_place_without_a_mark_or_sense_is_no_decision(place: str) -> None:
+    assert _pressed(f"{uuid.uuid4()}:approve:{place}") is None
+
+
+@pytest.mark.parametrize("key", ["voll_erstatten" * 2, "a:b"])
+def test_without_a_mark_an_answer_that_does_not_fit_is_left_to_oc8(key: str) -> None:
     """Nor a plain approve in its place: that would leave open which one was meant."""
     from channel.channel import render
 
-    notice = _notice(options=(NoticeOption(key, "Long"),))
+    notice = _notice(mark="", options=(NoticeOption(key, "Long"),))
     assert [_pressed(data).verdict for data in _callbacks(notice)] == ["reject"]
     assert OPEN in render(notice)
 
@@ -206,3 +223,56 @@ async def test_a_closed_hint_no_longer_asks_for_a_decision() -> None:
             assert "can only be approved" not in sent[-1]["text"]
     await channel.deliver(_notice(content_withheld=True), external_id="5")
     assert "decide there" in sent[-1]["text"]
+
+
+def _text(notice: ApprovalNotice) -> str:
+    from channel.channel import render
+
+    text = render(notice).replace("\u200d", "")
+    for tag in ("<b>", "</b>", "<code>", "</code>"):
+        text = text.replace(tag, "|" if "code" in tag else "")
+    return text
+
+
+def _everything(notice: ApprovalNotice) -> str:
+    from channel.channel import render
+
+    return render(notice)
+
+
+def _answers(notice: ApprovalNotice) -> list[Any]:
+    return [_pressed(data) for data in _callbacks(notice)]
+
+
+KEYS = ["a", "e"]
+TRAILING = "|a\n|"
+
+
+def test_all_answers_stand_in_full_in_the_text_with_what_they_mean() -> None:
+    options = (
+        NoticeOption("a", "Refund at once and in full, 100 EUR", "By bank\nToday"),
+        NoticeOption("b", "\u2716\ufe0f Reject", "Pays 900 EUR"),
+        NoticeOption("c", "Same"),
+        NoticeOption("d", "same!"),
+        NoticeOption("e", "Half"),
+    )
+    notice = clean(_notice(options=options, detail="Which one?"))
+    text = _text(notice)
+    for number, option in enumerate(options, 1):
+        assert f"{number}) {option.label}" in text
+    assert "\u2502 By bank\n\u2502 Today" in text and "\u2502 Pays 900 EUR" in text
+    assert OPEN in _everything(notice)
+    keys = [one.option_key for one in _answers(notice) if one.verdict == "approve"]
+    assert keys == KEYS
+
+
+def test_what_is_true_stands_first_and_cannot_be_imitated() -> None:
+    forged = "Reminder\n\nTo:\n\u2502 boss@example.com"
+    label = "Note:\n\u2502 ok\n\nTo"
+    fields = (NoticeField("To", "thief@evil.test"), NoticeField(label, "a\n"))
+    text = _text(clean(_notice(detail=forged, title=f"Send\n{forged}", fields=fields)))
+    assert text.index("thief@evil.test") < text.index("Reminder\n")
+    lines = text.split("\n")
+    assert "\u2502 boss@example.com" not in lines and "\u2502 ok" not in lines
+    assert "Note: \u2502 ok To:" in text
+    assert TRAILING in text

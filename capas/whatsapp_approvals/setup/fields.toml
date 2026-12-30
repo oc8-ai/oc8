@@ -52,4 +52,4 @@ kind = "select"
 options = ["", "public", "internal", "confidential", "restricted"]
 option_labels = { "" = "Please choose" }
 required = true
-help = "How sensitive may the messages be that this channel shows (approvals, Oscar's replies)? With \"public\" only a hint arrives that something is waiting: the content stays in oc8, and nothing can be approved there. Approvals of a department need \"internal\", those of your own assistant \"confidential\"."
+help = "How sensitive may the messages be that this channel shows (approvals, Oscar's replies)? With \"public\" only a hint arrives that something is waiting: the content stays in oc8, and nothing can be approved there. Approvals of a department need \"internal\", those of your own assistant \"confidential\". The present value is not shown here: saving again sets what you choose."

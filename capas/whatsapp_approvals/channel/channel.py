@@ -55,6 +55,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
+from oc8.channels.shown import button_options
 
 # never __name__: `channel/` is a shared folder name across plugins.
 logger = logging.getLogger("oc8.plugin.whatsapp_approvals.channel")
@@ -99,6 +100,16 @@ def _plain(text: str) -> str:
     return _LIVE.sub(lambda found: found.group(0) + "\u2060", text)
 
 
+def _behind_a_bar(text: str) -> list[str]:
+    return [f"│ {line}" for line in _plain(text).split("\n")]
+
+
+def _units(text: str) -> int:
+    """Characters as Meta may count them: its documentation does not say which, and there are
+    never fewer than of these."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def render(notice: ApprovalNotice) -> str:
     """The message body, plain text."""
     lines = [_plain(notice.title)]
@@ -113,12 +124,17 @@ def render(notice: ApprovalNotice) -> str:
         return "\n".join(lines)
     if notice.amount_text:
         lines.append(_plain(notice.amount_text))
-    if notice.detail:
-        lines += ["", _plain(notice.detail)]
+    # What is true stands before what somebody says about it.
     for field in notice.fields:
         # The bar at every line of a value: no line of it looks like another field.
-        value = _plain(field.value).splitlines() or [""]
-        lines += ["", f"{_plain(field.label)}:", *(f"│ {line}" for line in value)]
+        lines += ["", f"{_plain(field.label)}:", *_behind_a_bar(field.value)]
+    if notice.detail:
+        lines += ["", _plain(notice.detail)]
+    for number, option in enumerate(notice.options, 1):
+        # In full, as a button holds twenty characters.
+        lines += ["", f"{number}) {_plain(option.label)}"]
+        if option.detail:
+            lines += _behind_a_bar(option.detail)
     if notice.record_url:
         # Bare URL, same reasoning as the Telegram renderer: WhatsApp has no
         # markup and auto-links a plain URL.
@@ -129,7 +145,7 @@ def render(notice: ApprovalNotice) -> str:
 
 
 def _size(notice: ApprovalNotice) -> int:
-    return len(render(notice))
+    return _units(render(notice))
 
 
 def _fitting(notice: ApprovalNotice) -> ApprovalNotice:
@@ -173,23 +189,18 @@ def _button(notice: ApprovalNotice, title: str, verdict: str, option: str = "") 
 
 def _offered(notice: ApprovalNotice) -> list[dict[str, Any]]:
     """A button for the options that fit one, with room kept for "Reject". Meta refuses the
-    whole message for a title that is empty, too long or there twice; one cut short would
-    stand for something nobody read."""
+    whole message for a title that is too long; one cut short would stand for something
+    nobody read."""
     out: list[dict[str, Any]] = []
-    taken = {"reject"}
-    for option in notice.options:
+    for option in button_options(notice.options):
         button = _button(notice, option.label, "approve", option.key)
-        title = option.label.strip().lower()
         if (
             len(out) < _MAX_BUTTONS - 1
             and option.key
             and ":" not in option.key
-            and len(button["reply"]["id"]) <= _MAX_BUTTON_ID
-            and title
-            and title not in taken
-            and len(option.label) <= _MAX_BUTTON_TEXT
+            and _units(button["reply"]["id"]) <= _MAX_BUTTON_ID
+            and _units(option.label) <= _MAX_BUTTON_TEXT
         ):
-            taken.add(title)
             out.append(button)
         else:
             logger.info("option %r does not fit WhatsApp's three buttons", option.key)

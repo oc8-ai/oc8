@@ -30,6 +30,7 @@ from oc8.channels.notice import (
     ChannelFreeText,
     ChannelLink,
 )
+from oc8.channels.shown import button_options
 from oc8.net.signed_bearer import SignedBearerRejected, SignedBearerVerifier
 
 # Module logger, never __name__: `channel/` is a shared folder name across
@@ -125,7 +126,11 @@ def _line(text: str, **look: Any) -> dict[str, Any]:
 
 
 def _lines(text: str, **look: Any) -> list[dict[str, Any]]:
-    return [_line(line or " ", **look) for line in text.splitlines() or [""]]
+    return [_line(line or " ", **look) for line in text.split("\n")]
+
+
+def _behind_a_bar(text: str) -> list[dict[str, Any]]:
+    return [_line(f"│ {line}") for line in text.split("\n")]
 
 
 def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[str, Any]]:
@@ -141,12 +146,18 @@ def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[st
         return blocks
     if notice.amount_text:
         blocks += _lines(notice.amount_text, weight="Bolder")
-    if notice.detail:
-        blocks += _lines(notice.detail)
+    # What is true stands before what somebody says about it.
     for field in notice.fields:
         # The bar at every line of a value: no line of it looks like another field.
         blocks += _lines(f"{field.label}:", weight="Bolder")
-        blocks += [_line(f"│ {line}") for line in field.value.splitlines() or [""]]
+        blocks += _behind_a_bar(field.value)
+    if notice.detail:
+        blocks += _lines(notice.detail)
+    for number, option in enumerate(notice.options, 1):
+        # In full, as a phone may shorten a button.
+        blocks += _lines(f"{number}) {option.label}", weight="Bolder")
+        if option.detail:
+            blocks += _behind_a_bar(option.detail)
     if closed:
         pass
     elif not notice.may_approve:
@@ -170,8 +181,8 @@ def _offered(notice: ApprovalNotice) -> list[dict[str, Any]]:
     some are left out, and "Reject"."""
     fitting = [
         action
-        for option in notice.options
-        if option.key and ":" not in option.key and option.label.strip()
+        for option in button_options(notice.options)
+        if option.key and ":" not in option.key
         for action in [_submit(notice, option.label, "approve", option.key)]
         if len(action["data"]["payload"]) <= _MAX_PAYLOAD
     ]
