@@ -14,8 +14,10 @@ from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.preamble import build_run_preamble
 from oc8.config import get_settings
 from oc8.copilot.agent_match import clear_embedding_cache, rank_texts
+from oc8.data_rights.asker import AUTOMATIC
 from oc8.knowledge.retrieval import retrieve_kb_context
-from oc8.memory.router import learned_lessons_for, retrieve_context
+from oc8.learning.proposals import edit_record
+from oc8.memory.router import LOCAL_ONLY_KEY, learned_lessons_for, retrieve_context, write_memory
 from oc8.modelrouter import EmbeddingMustStayLocal, EmbeddingUnavailable
 from oc8.modelrouter.router import embedding_local_tag
 from oc8.models.knowledge import EMBED_DIM
@@ -175,3 +177,115 @@ async def test_a_run_another_session_marked_counts_as_restricted(
         )
     assert embedders.cloud == []
     assert embedders.here == [SECRET]
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_a_note_of_a_restricted_run_is_embedded_here_and_says_so(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, restricted: bool, local: bool
+) -> None:
+    """Whatever the agent's model; also when a person rewords it, with the run gone."""
+    embedders = _Embedders(monkeypatch, local=local)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, _kb = await _world(db, tenant, restricted=restricted)
+        note = await write_memory(
+            db,
+            tenant_id=tenant,
+            agent=agent,
+            tier="agent",
+            content="SECRET heron nests by the river",
+            source_run_id=run.id,
+            model_locality="cloud",
+        )
+        assert bool(note.record_metadata.get(LOCAL_ONLY_KEY)) is restricted
+        assert (note.embedding is None) is (restricted and not local)
+        await db.delete(run)
+        await db.flush()
+        await edit_record(
+            db, agent=agent, record=note, content="SECRET heron moved", member_id=uuid.uuid4()
+        )
+        assert (note.embedding is None) is (restricted and not local)
+        assert len(embedders.cloud) == (0 if restricted else 2)
+        if not restricted:
+            return
+        found = {
+            where: await retrieve_context(
+                db,
+                agent=agent,
+                tenant_id=tenant,
+                frame={},
+                query_text="where does the heron live now?",
+                model_locality=where,
+                asker=AUTOMATIC,
+            )
+            for where in ("local", "cloud")
+        }
+    assert "heron moved" in found["local"]
+    assert "heron" not in found["cloud"]
+
+
+async def test_an_older_note_of_a_restricted_run_gets_the_mark_when_it_is_reworded(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    embedders = _Embedders(monkeypatch, local=True)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, _kb = await _world(db, tenant, restricted=True)
+        store = m.MemoryStore(tenant_id=tenant, tier="agent", owner_id=agent.id)
+        db.add(store)
+        await db.flush()
+        note = m.MemoryRecord(
+            tenant_id=tenant,
+            store_id=store.id,
+            content="SECRET old",
+            written_by=agent.id,
+            source_run_id=run.id,
+        )
+        db.add(note)
+        await db.flush()
+        await edit_record(
+            db, agent=agent, record=note, content="SECRET new", member_id=uuid.uuid4()
+        )
+        assert note.record_metadata[LOCAL_ONLY_KEY] is True
+    assert (embedders.cloud, embedders.here) == ([], ["SECRET new"])
+
+
+async def test_a_note_without_a_vector_is_found_by_its_words_among_many(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Newer notes with a vector would fill every place."""
+    _Embedders(monkeypatch, local=True)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _run, _kb = await _world(db, tenant, restricted=False)
+        store = m.MemoryStore(tenant_id=tenant, tier="agent", owner_id=agent.id)
+        db.add(store)
+        await db.flush()
+        for n in range(60):
+            db.add(
+                m.MemoryRecord(
+                    tenant_id=tenant,
+                    store_id=store.id,
+                    content=f"Other note {n}",
+                    written_by=agent.id,
+                    embedding=[1.0 if i % 2 else -1.0 for i in range(EMBED_DIM)],
+                )
+            )
+        for content in ("The heron nests by the river", "Nothing of the kind"):
+            db.add(
+                m.MemoryRecord(
+                    tenant_id=tenant, store_id=store.id, content=content, written_by=agent.id
+                )
+            )
+        await db.flush()
+        found = await retrieve_context(
+            db,
+            agent=agent,
+            tenant_id=tenant,
+            frame={},
+            query_text="tell me about the heron",
+            asker=AUTOMATIC,
+        )
+    assert "heron nests" in found
+    assert "Nothing of the kind" not in found
