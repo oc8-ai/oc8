@@ -250,7 +250,8 @@ async def test_the_stop_word_still_stops_it(
     app_session: AppSessionFactory, redis_url: str, state: str
 ) -> None:
     w = await _world(app_session, state=state)
-    assert await _write(app_session, w, "stop") == dispatch._STOPPED
+    said = dispatch._STOPPED_ANSWER if state == "running" else dispatch._STOPPED_WAITING
+    assert await _write(app_session, w, "stop") == said.format(to="")
     async with app_session(w.tenant) as db:
         assert (await db.execute(select(m.RunCancellation.run_id))).scalar_one() == w.run
 

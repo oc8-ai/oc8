@@ -16,13 +16,13 @@ import datetime as dt
 import hashlib
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any, Final
 from urllib.parse import urlsplit
 
-from sqlalchemy import Select, String, cast, select
+from sqlalchemy import String, cast, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1052,16 +1052,25 @@ _STEERED = "Got it, this goes to the running answer."
 _STEERED_IN_OC8 = (
     "Got it, this goes to the answer that is running in oc8. You will read it there: {link}"
 )
-#: Sent when a stop word stopped the sender's running answer.
-_STOPPED = "Stopped."
+#: Sent when a stop word stopped a run of the sender's, with which it was. The words it
+#: answers are repeated to them only where they wrote them.
+_STOPPED_ANSWER = "Stopped: the running answer{to}."
+_STOPPED_WAITING = "Stopped: the work{to} that was waiting for an approval."
+_STOPPED_QUESTION = "Stopped: the answer{to} that was waiting for your reply."
+_STOPPED_FOLLOW_UP = "Stopped: the follow-up that was at work."
+#: How much of their words is repeated.
+_WORDS_REPEATED: Final = 80
 #: Sent when the running answer's runtime takes no messages: it can only be
 #: stopped, and a second run beside it would answer the same chat twice.
-_NOT_STEERABLE = 'The running answer takes no messages. Write "stop" if you want to cancel it.'
+_NOT_STEERABLE = (
+    "Your message was not kept: the running answer takes no messages. Please send it again when "
+    'that answer is there, or write "stop" to cancel it.'
+)
 
 #: Sent when the running answer was asked for in oc8 with a role from sign-in.
 _ANSWERING_IN_OC8 = (
-    "An answer is still running in oc8, and it takes no messages from here. "
-    'Write "stop" if you want to cancel it.'
+    "Your message was not kept: an answer is still running in oc8, and it takes no messages "
+    'from here. Please send it again when that answer is there, or write "stop" to cancel it.'
 )
 
 #: Sent when the running answer already holds the most messages it may.
@@ -1090,8 +1099,9 @@ def _input_refusal(exc: Any) -> str:
 
 #: States a run is still writing its answer in. A run parked on a question
 #: (`waiting_for_input`) is not: the question door answers it, and anything
-#: else the sender writes starts a new turn as before.
-_STEERABLE_STATES = ("queued", "running", "waiting_for_approval")
+#: else the sender writes starts a new turn. Nor is one that waits for an
+#: approval, maybe for days: it goes on as it is once that is decided.
+_STEERABLE_STATES = ("queued", "running")
 
 
 async def _steer_running_turn(
@@ -1107,10 +1117,12 @@ async def _steer_running_turn(
     to THAT run (Ruling 52, as in the web composer); a stop word stops it.
 
     `session` is their main conversation, looked at first. Then the run that
-    asked: one in an older chat of theirs that came to them on this channel. A
-    stop word stops it; other words go into it only when it answers what they
-    wrote on a messenger and is at it, not into a follow-up, which answers
-    nothing.
+    asked: one in an older chat of theirs that came to them on this channel, and
+    for other words than a stop word only when it answers what they wrote on a
+    messenger. Words go into a run that is at it alone, never into a follow-up,
+    which answers nothing, nor into one that waits for an approval: beside those
+    they are a turn of their own. A stop word stops those too, once nothing is
+    being answered.
 
     Only the sender's own run (Ruling 58: the same "whose run" rule as Live,
     watch and the web's steer, `whose_run`); one that somebody else wrote into
@@ -1118,66 +1130,72 @@ async def _steer_running_turn(
     (R63). Returns True when the message was consumed; False lets it start a
     new turn (nothing is running, or the run is somebody else's)."""
     stops = text.text.strip().lower() in _ESCAPE_WORDS
-    for run in (
-        await _unfinished_run(db, session),
-        await _unfinished_run_elsewhere(db, session, channel=channel, any_door=stops),
-    ):
-        if run is not None and await _goes_to_run(
+    async for run in _unfinished(db, session, channel=channel, stops=stops):
+        if await _goes_to_run(
             db, impl, run=run, channel=channel, member=member, text=text, stops=stops
         ):
             return True
     return False
 
 
-def _unfinished() -> Select[tuple[m.AgentRun]]:
-    return (
-        select(m.AgentRun)
-        .where(
-            m.AgentRun.source == "chat",
-            m.AgentRun.state.in_((*_STEERABLE_STATES, "waiting_for_input")),
-        )
-        # A parked one only when nothing is being answered.
-        .order_by(m.AgentRun.state == "waiting_for_input", m.AgentRun.created_at.desc())
-    )
-
-
-async def _unfinished_run(db: AsyncSession, session: m.ChatSession) -> m.AgentRun | None:
-    run: m.AgentRun | None = await db.scalar(
-        _unfinished()
-        .where(
-            m.AgentRun.tenant_id == session.tenant_id,
-            m.AgentRun.context["chat_session_id"].astext == str(session.id),
-        )
-        .limit(1)
-    )
-    return run
-
-
-async def _unfinished_run_elsewhere(
-    db: AsyncSession, main: m.ChatSession, *, channel: str, any_door: bool
-) -> m.AgentRun | None:
-    """In another chat of the member of `main`, one that is told on `channel`. `any_door`:
-    a follow-up counts too."""
+async def _unfinished(
+    db: AsyncSession, main: m.ChatSession, *, channel: str, stops: bool
+) -> AsyncIterator[m.AgentRun]:
+    """The runs a message may go to, in the order they are tried: what is being answered in
+    `main`, then in another chat of its member that is told on `channel`. For a stop word
+    also what is not being answered, last: follow-ups at work, then what waits."""
     from oc8.copilot.door import door_of
 
+    def rank(run: m.AgentRun) -> int:
+        if run.state in _STEERABLE_STATES:
+            return 0 if door_of(run.context) != "followup" else 1
+        return 2 if run.state == "waiting_for_approval" else 3
+
+    session_id = m.AgentRun.context["chat_session_id"].astext
+    states = (*_STEERABLE_STATES, *(("waiting_for_approval", "waiting_for_input") if stops else ()))
+    unfinished = (
+        select(m.AgentRun)
+        .where(
+            m.AgentRun.tenant_id == main.tenant_id,
+            m.AgentRun.source == "chat",
+            m.AgentRun.state.in_(states),
+        )
+        .order_by(m.AgentRun.created_at.desc())
+    )
+    here = list(await db.scalars(unfinished.where(session_id == str(main.id))))
+    for run in here:
+        if rank(run) == 0:
+            yield run
     others = select(cast(m.ChatSession.id, String)).where(
         m.ChatSession.tenant_id == main.tenant_id,
         m.ChatSession.member_id == main.member_id,
         m.ChatSession.id != main.id,
     )
-    runs = await db.scalars(
-        _unfinished().where(
-            m.AgentRun.tenant_id == main.tenant_id,
-            m.AgentRun.context["chat_channel"].astext == channel,
-            m.AgentRun.context["chat_session_id"].astext.in_(others),
+    elsewhere = await db.scalars(
+        unfinished.where(
+            m.AgentRun.context["chat_channel"].astext == channel, session_id.in_(others)
         )
     )
-    for run in runs:
-        # One that waits for an approval may do so for days: new words are a new turn.
-        answers = door_of(run.context) == "messenger" and run.state != "waiting_for_approval"
-        if any_door or answers:
-            return run
-    return None
+    rest = [run for run in here if rank(run) > 0]
+    rest += [run for run in elsewhere if stops or door_of(run.context) == "messenger"]
+    for run in sorted(rest, key=rank):
+        if stops or rank(run) == 0:
+            yield run
+
+
+def _what_stops(run: m.AgentRun, channel: str) -> str:
+    """What the sender is told that a stop word stopped."""
+    from oc8.copilot.door import door_of
+    from oc8.runtime.fencing import one_line
+
+    context = run.context or {}
+    if door_of(context) == "followup":
+        return _STOPPED_FOLLOW_UP
+    wrote = ""
+    if context.get("chat_channel") == channel and context.get("turn_role") == "user":
+        wrote = one_line(str(context.get("turn_message") or ""), _WORDS_REPEATED)
+    said = {"waiting_for_approval": _STOPPED_WAITING, "waiting_for_input": _STOPPED_QUESTION}
+    return said.get(run.state, _STOPPED_ANSWER).format(to=f" to “{wrote}”" if wrote else "")
 
 
 async def _goes_to_run(
@@ -1205,20 +1223,19 @@ async def _goes_to_run(
     whose = await whose_run(db, run)
     if not whose.is_own(member.id):
         return False
-    if run.state not in _STEERABLE_STATES and whose.is_steered_by(member.id):
+    if run.state == "waiting_for_input" and whose.is_steered_by(member.id):
         return False  # their own parked question: a new turn, as before
     if stops:
+        said = _what_stops(run, channel)
         await request_stop(db, run=run, actor_member_id=member.id, principal=None, door=channel)
         await db.commit()
-        await tell_sender_gated(impl, text.external_id, _STOPPED)
+        await tell_sender_gated(impl, text.external_id, said)
         return True
     if not whose.is_steered_by(member.id):
         return False
     if member.role_id is None and await goes_on_with_a_sign_in_role(db, run):
         # It would act on their words with a role that may be gone since, and that never
-        # counts here. A parked one may wait for days: a new turn, as for a question.
-        if run.state == "waiting_for_approval":
-            return False
+        # counts here.
         await tell_sender_gated(impl, text.external_id, _ANSWERING_IN_OC8)
         return True
     if not await run_accepts_inputs(db, run):

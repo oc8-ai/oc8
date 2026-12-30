@@ -298,7 +298,7 @@ async def test_new_words_do_not_go_into_a_follow_up_but_the_stop_word_does(desk:
     new = await desk.newest()
     assert new.context["chat_session_id"] == str(await desk.main())
     await desk.answers(new.id, "Gut")
-    assert await desk.writes("stop") == [dispatch._STOPPED]
+    assert await desk.writes("stop") == [dispatch._STOPPED_FOLLOW_UP]
     async with desk.app_session(desk.tenant) as db:
         assert await db.scalar(select(m.RunCancellation.run_id)) == follow_up
 
