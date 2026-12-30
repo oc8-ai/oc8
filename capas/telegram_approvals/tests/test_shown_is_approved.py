@@ -184,3 +184,25 @@ async def test_the_limit_is_what_telegram_counts_in_what_is_sent() -> None:
     await channel.withdraw(over, external_id="5", handle="1", outcome="approved")
     assert "Decided: approved" in sent[-1]["text"]
     assert all(one["link_preview_options"] == {"is_disabled": True} for one in sent)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_hint_no_longer_asks_for_a_decision() -> None:
+    from channel.channel import TelegramChannel
+
+    channel, sent = TelegramChannel(token="t"), []
+
+    async def post(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sent.append(payload)
+        return {"message_id": 1}
+
+    channel._post = post  # type: ignore[method-assign]
+    for more in ({"content_withheld": True}, {"may_approve": False}):
+        for outcome in ("approved", "rejected", "expired"):
+            await channel.withdraw(_notice(**more), external_id="5", handle="1", outcome=outcome)
+            assert "Send a message?" in sent[-1]["text"]
+            assert f"Decided: {outcome}" in sent[-1]["text"]
+            assert "decide there" not in sent[-1]["text"]
+            assert "can only be approved" not in sent[-1]["text"]
+    await channel.deliver(_notice(content_withheld=True), external_id="5")
+    assert "decide there" in sent[-1]["text"]

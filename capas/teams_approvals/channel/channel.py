@@ -104,10 +104,12 @@ async def _verify_activity_jwt(token: str, *, app_id: str) -> dict[str, Any] | N
         return None
 
 
-#: Teams takes a message of about 28 KB, the card and what goes around it. What goes
-#: around it, and the line `withdraw` adds, fit into the difference.
+#: Teams takes about 100 KB, counted in UTF-16, and wants a message kept within 80. A text
+#: is at most twice as long in UTF-16 as in UTF-8, which is what is counted here: 52 KB,
+#: and room for what goes around the card and the line `withdraw` adds. Nobody reads more
+#: on a phone.
 MAX_TEXT: Final = 26 * 1024
-#: Teams shows six actions of a card and drops the others.
+#: Teams supports six primary actions on a card.
 _MAX_ACTIONS: Final = 6
 #: Longer is not one of ours.
 _MAX_PAYLOAD: Final = 512
@@ -126,13 +128,14 @@ def _lines(text: str, **look: Any) -> list[dict[str, Any]]:
     return [_line(line or " ", **look) for line in text.splitlines() or [""]]
 
 
-def render_body(notice: ApprovalNotice) -> list[dict[str, Any]]:
+def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[str, Any]]:
+    """`closed`: it is decided, and nobody is asked to do anything any more."""
     blocks = _lines(notice.title, weight="Bolder", size="Medium")
     if notice.content_withheld:
         blocks.append(
             _line(
-                "The content of this request may not go through Teams. "
-                "Please open it in oc8 and decide there."
+                "The content of this request may not go through Teams."
+                + ("" if closed else " Please open it in oc8 and decide there.")
             )
         )
         return blocks
@@ -144,7 +147,9 @@ def render_body(notice: ApprovalNotice) -> list[dict[str, Any]]:
         # The bar at every line of a value: no line of it looks like another field.
         blocks += _lines(f"{field.label}:", weight="Bolder")
         blocks += [_line(f"│ {line}") for line in field.value.splitlines() or [""]]
-    if not notice.may_approve:
+    if closed:
+        pass
+    elif not notice.may_approve:
         blocks.append(_line("This can only be approved in oc8."))
     elif len(_offered(notice)) < len(notice.options):
         blocks.append(_line("More answers are in oc8."))
@@ -252,7 +257,7 @@ def render_outcome_card(notice: ApprovalNotice, *, outcome: str) -> dict[str, An
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
-        "body": [*render_body(notice), _line(f"Decided: {said}", isSubtle=True)],
+        "body": [*render_body(notice, closed=True), _line(f"Decided: {said}", isSubtle=True)],
     }
 
 

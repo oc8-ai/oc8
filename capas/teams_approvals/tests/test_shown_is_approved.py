@@ -220,3 +220,14 @@ async def test_the_limit_is_the_bytes_of_the_card_that_is_sent() -> None:
     assert ":approve" not in card and ":reject:" in card
     await channel.withdraw(over, external_id=account, handle="1", outcome="approved")
     assert "Decided: approved" in json.dumps(sent[-1])
+
+
+def test_a_closed_hint_no_longer_asks_for_a_decision() -> None:
+    from channel.channel import render_outcome_card
+
+    for more in ({"content_withheld": True}, {"may_approve": False}):
+        for outcome in ("approved", "rejected", "expired"):
+            closed = json.dumps(render_outcome_card(_notice(**more), outcome=outcome))
+            assert "Send a message?" in closed and f"Decided: {outcome}" in closed
+            assert "decide there" not in closed and "can only be approved" not in closed
+    assert "decide there" in str(_lines(_notice(content_withheld=True)))

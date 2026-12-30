@@ -56,8 +56,9 @@ _MAX_LABEL = 64
 #: What a mark may look like when it comes back (`ApprovalNotice.mark`).
 _MARK = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
-#: Telegram's own cap is 4096 UTF-16 units, counted without the markup. Counted
-#: with it here, and with room for the line `withdraw` adds.
+#: Telegram's own cap is 4096 characters after the markup is read. Counted with the
+#: markup here, in UTF-16 units as Telegram counts the parts of a text,
+#: and with room for the line `withdraw` adds.
 MAX_TEXT = 4096 - 96
 
 #: The Bot API's own download limit: `getFile` refuses a bigger file.
@@ -122,15 +123,16 @@ def _plain(text: str) -> str:
     return _escape(_LIVE.sub(lambda found: found.group(0) + "\u200d", text))
 
 
-def render(notice: ApprovalNotice) -> str:
+def render(notice: ApprovalNotice, *, closed: bool = False) -> str:
     """The message body. Readable on a phone, in the reader's own language --
-    which means the text core supplied, untranslated and unsummarised."""
+    which means the text core supplied, untranslated and unsummarised.
+    `closed`: it is decided, and nobody is asked to do anything any more."""
     lines = [f"<b>{_plain(notice.title)}</b>"]
     if notice.content_withheld:
         lines += [
             "",
             "The content of this request may not go through Telegram.",
-            "Please open it in oc8 and decide there.",
+            *(() if closed else ("Please open it in oc8 and decide there.",)),
         ]
         if notice.open_url:
             lines.append(_escape(notice.open_url))
@@ -152,7 +154,7 @@ def render(notice: ApprovalNotice) -> str:
         lines += ["", _plain(notice.hint)]
         if notice.hint_url:
             lines.append(_escape(notice.hint_url))
-    if where := _where_to_decide(notice):
+    if not closed and (where := _where_to_decide(notice)):
         lines += ["", where]
     if notice.expires_at is not None:
         lines += ["", f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}"]
@@ -638,12 +640,13 @@ class TelegramChannel:
         if handle is None or not self.is_direct(external_id):
             return
         said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
+        text = render(_fitting(notice), closed=True)
         await self._post(
             "editMessageText",
             {
                 "chat_id": external_id,
                 "message_id": handle,
-                "text": f"{render(_fitting(notice))}\n\n<i>Decided: {_escape(said)}</i>",
+                "text": f"{text}\n\n<i>Decided: {_escape(said)}</i>",
                 "parse_mode": "HTML",
                 "link_preview_options": {"is_disabled": True},
             },
