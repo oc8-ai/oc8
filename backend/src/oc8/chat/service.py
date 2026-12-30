@@ -687,6 +687,7 @@ async def fitting_agents_for_turn(
     token_role: str | None,
     chat_channel: str | None = None,
     for_person: str | None = None,
+    restricted: bool = False,
 ) -> str:
     """The "agents that fit" block for one Copilot user turn, or "" -- for
     another agent's chat, no person, no match, or any failure: matching never
@@ -723,6 +724,7 @@ async def fitting_agents_for_turn(
                 request=text[:_FIT_REQUEST_LIMIT],
                 copilot=copilot,
                 token_role=token_role,
+                restricted=restricted,
             )
         return agent_fit_text(matches)
     except Exception:
@@ -1461,6 +1463,7 @@ async def regenerate_reply(
         acting_member=acting_member,
         text=user_message.content,
         token_role=operator_role,
+        restricted=bool(await restricted_among(db, [user_message, last])),
     )
     attachments = list(
         (
