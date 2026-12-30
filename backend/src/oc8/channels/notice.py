@@ -38,10 +38,12 @@ def outranks(material: str, ceiling: str) -> bool:
 
 @dataclass(frozen=True)
 class NoticeOption:
-    """One answer the approver may pick. `key` is what comes back."""
+    """One answer the approver may pick. `key` is what comes back. `detail` says what it
+    means: part of what is approved, so a channel shows it in full with its option."""
 
     key: str
     label: str
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -115,6 +117,10 @@ class ApprovalNotice:
             record_url="",
             hint="",
             hint_url="",
+            fields=(),
+            # Nobody approves what they cannot read, and the mark stands for what is shown.
+            mark="",
+            may_approve=False,
         )
 
 
@@ -125,6 +131,10 @@ class ChannelDecision:
     approval_id: uuid.UUID
     verdict: str  # "approve" | "reject"
     option_key: str | None = None
+    #: Instead of `option_key` where a key is too long for a button: the place of the option
+    #: in `ApprovalNotice.options`, from 0. It means something only together with a `mark` that
+    #: is still the right one, as the options may have changed since.
+    option_index: int | None = None
     reason: str | None = None
     #: The far platform's account id, resolved to an oc8 user by the binding.
     external_id: str = ""

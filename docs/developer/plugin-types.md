@@ -128,7 +128,13 @@ offers the approve button only when its capa does all of this
   (characters, UTF-16 units, bytes). Never shorten a message yourself: oc8 does, and then sends
   `may_approve=False`.
 - **Show all of it.** `notice.fields` are label and value of everything the call would do. Escape
-  both: a text from a record must not become markup, a link or a mention.
+  both: a text from a record must not become markup, a link or a mention. Put them before
+  `notice.detail`, which is what somebody says about the request, and set their lines apart
+  from it. oc8 has already made invisible characters visible and labels one line long.
+- **Name every option in the text**, in full and with its `detail`. Only those that
+  `button_options(notice.options)` from `oc8.channels.shown` returns may be a button: it leaves
+  out an answer that reads like your button to reject, or like another answer. Where a key is
+  too long for a button, hand back `option_index` instead of `option_key`, never without the mark.
 - **Obey `may_approve`.** When it is `False`, show the button to reject and `notice.open_url`,
   and nothing that approves, options included.
 
