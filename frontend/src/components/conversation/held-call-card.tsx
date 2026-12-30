@@ -15,6 +15,7 @@ import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { ApiError } from "@/lib/api";
 import { formatReasonContext, ruleLimitText } from "@/lib/approval-reason";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
@@ -174,22 +175,26 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
           setDraft(null);
           setDecided(decision === "approve" ? "approved" : "rejected");
         },
-        onError: (error) =>
+        onError: (error) => {
+          const code = builderRefusalCode(error);
           setProblem(
-            error instanceof ApiError && error.status === 422
-              ? t(
-                  "Only the text and the subject can be changed.",
-                  "Nur Text und Betreff können geändert werden.",
-                )
-              : error instanceof ApiError && error.status === 409
-                ? t("Someone else has decided already.", "Jemand anderes hat schon entschieden.")
-                : error instanceof ApiError && error.status === 403
-                  ? t("You may not decide this.", "Du darfst das nicht entscheiden.")
-                  : t(
-                      "That did not work. Please try again.",
-                      "Das hat nicht geklappt. Bitte versuch es erneut.",
-                    ),
-          ),
+            code
+              ? builderRefusalText(code, null, t)
+              : error instanceof ApiError && error.status === 422
+                ? t(
+                    "Only the text and the subject can be changed.",
+                    "Nur Text und Betreff können geändert werden.",
+                  )
+                : error instanceof ApiError && error.status === 409
+                  ? t("Someone else has decided already.", "Jemand anderes hat schon entschieden.")
+                  : error instanceof ApiError && error.status === 403
+                    ? t("You may not decide this.", "Du darfst das nicht entscheiden.")
+                    : t(
+                        "That did not work. Please try again.",
+                        "Das hat nicht geklappt. Bitte versuch es erneut.",
+                      ),
+          );
+        },
       },
     );
   };
