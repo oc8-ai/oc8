@@ -140,8 +140,15 @@ offers the approve button only when its capa does all of this
   your text, and the line `EACH_APPROVES` above the options there if `may_approve`: a label is text from outside
   and must not be what tells approving from rejecting. Where a key is
   too long for a button, hand back `option_index` instead of `option_key`, never without the mark.
+- **Say if you may only answer.** With `unsolicited=False`, oc8 sends no request or notice to
+  somebody who is known not to have written for 24 hours. If you have
+  `notify_outside_window(external_id=...)`, oc8 calls it then, once per request: it may say
+  that something waits, never what.
 - **Obey `may_approve`.** When it is `False`, show the button to reject and `notice.open_url`,
   and nothing that approves, options included.
+- **Obey `content_withheld`.** When it is `True`, show the title and `notice.open_url` and no
+  button at all, not even the one to reject. oc8 also sends what can only be decided in oc8
+  this way, for example taking on an agent.
 
 A capa without these keeps working: its messages arrive, people can reject there and approve in
 oc8.

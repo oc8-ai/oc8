@@ -2225,7 +2225,20 @@ async def test_a_run_is_stopped_when_it_reaches_past_its_limit(
         # work legitimate can let it continue.
         run = await db.get(m.AgentRun, run_id)
         assert run is not None
-        assert run.context["isolated_result"]["status"] == "waiting_for_approval"
+        marker = run.context["isolated_result"]
+        assert marker["status"] == "waiting_for_approval"
+        assert marker["stopped_for"] == "blast_radius"
+        # A call held before it in the same leg keeps its own: that one can be decided.
+        held = {"status": "waiting_for_approval", "output": "7500"}
+        run.context = {**run.context, "isolated_result": held}
+    await _rpc(
+        tok,
+        "tools/call",
+        {"name": "create_record", "arguments": {"model": "helpdesk.ticket", "record_id": 5}},
+    )
+    async with app_session(tenant) as db:
+        run = await db.get(m.AgentRun, run_id)
+        assert run is not None and run.context["isolated_result"] == held
 
 
 async def test_working_one_record_many_times_never_hits_the_limit(

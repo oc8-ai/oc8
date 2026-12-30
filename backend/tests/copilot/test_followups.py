@@ -695,7 +695,7 @@ async def test_door_and_reserved_extra_context(
             chat_channel="telegram",
             chat_channel_external_id="1",
         )
-        assert tg is not None and tg.context["door"] == "telegram"
+        assert tg is not None and tg.context["door"] == "messenger"
 
 
 async def test_a_caller_cannot_inject_server_read_context_keys(

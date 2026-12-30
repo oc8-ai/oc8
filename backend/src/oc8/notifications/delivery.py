@@ -153,7 +153,7 @@ async def _send_messenger(
     # large part of the app, which itself reaches the notification service.
     from oc8.channels import registry
     from oc8.channels.binding import chosen_links
-    from oc8.channels.dispatch import reaches, tell_sender_gated
+    from oc8.channels.dispatch import may_write_first, reaches, tell_sender_gated
 
     try:
         channels = await registry.channels_for_tenant(db, tenant_id=tenant_id)
@@ -166,6 +166,12 @@ async def _send_messenger(
     )
     for link in links.values():
         try:
+            if not may_write_first(channels[link.channel], link):
+                logger.info(
+                    "a notice stays in oc8: its %s recipient has not written for a day",
+                    link.channel,
+                )
+                continue
             await tell_sender_gated(
                 channels[link.channel],
                 link.external_id or "",

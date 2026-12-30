@@ -93,6 +93,16 @@ export interface BuilderDatasetDTO {
   label: string;
   grain: string;
   fieldCount: number;
+  /** Empty for a reader who does not get the words of the proposal. */
+  fields?: { key: string; label: string; type: string; currency: string | null }[];
+}
+
+/** One block of a proposed dashboard: what it shows, as "dataset.field". */
+export interface BuilderBlockDTO {
+  type: string;
+  title: string | null;
+  shows: string[];
+  artifactRef: string | null;
 }
 
 /** The dashboard a proposal creates or changes. */
@@ -101,12 +111,19 @@ export interface BuilderBoardDTO {
   boardId: string | null;
   mode: "create" | "update";
   title: string;
+  /** Null where a change leaves it as it is. */
+  description?: string | null;
   datasets: BuilderDatasetDTO[];
   blockCount: number;
+  blocks?: BuilderBlockDTO[];
+  /** The earlier version a change brings back. */
+  restoresVersion?: number | null;
 }
 
 export interface AgentBuilderDTO {
   id: string;
+  /** What is shown: sent back with "Send for approval". */
+  revision: number;
   status: BuilderStatus;
   sessionId: string | null;
   /** Null while the agent goes into a department the proposal creates. */
@@ -114,13 +131,20 @@ export interface AgentBuilderDTO {
   departmentName: string;
   /** The proposal creates `departmentName` for its agent. */
   newDepartment: boolean;
+  /** Of the department it creates. */
+  departmentGoal?: string;
+  departmentIcon?: string;
   name: string;
   roleTitle: string;
   mission: string;
+  /** Missions the same proposal sets before that one. */
+  earlierMissions?: string[];
   model: BuilderChoiceDTO | null;
   skills: BuilderChoiceDTO[];
   triggers: BuilderTriggerDTO[];
   systems: string[];
+  /** What else limits what the agent may use. */
+  narrowed?: { key: string; value: string }[];
   /** The agent's basic setting, when the proposal sets one. */
   basic?: string | null;
   rules: BuilderRuleDTO[];
@@ -142,6 +166,8 @@ export interface AgentBuilderDTO {
    *  `roleTitle` and `mission` are empty. */
   kind: "agent" | "board";
   board: BuilderBoardDTO | null;
+  /** The others, where the proposal has more than one. */
+  moreBoards?: BuilderBoardDTO[];
   /** Fixed codes for what was left out on apply, e.g. "trigger_needs_login". */
   notices?: string[];
 }
@@ -205,8 +231,12 @@ export function useAgentBuilder(proposalId: string | null) {
 function useBuilderAction(proposalId: string, action: "apply" | "request") {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () =>
-      api.post<AgentBuilderDTO>(`/copilot/builder/${encodeURIComponent(proposalId)}/${action}`, {}),
+    // `revision`: what the person has before them. A colleague is sent that and nothing else.
+    mutationFn: (revision?: number) =>
+      api.post<AgentBuilderDTO>(
+        `/copilot/builder/${encodeURIComponent(proposalId)}/${action}`,
+        revision === undefined ? {} : { revision },
+      ),
     onSuccess: (dto) => {
       qc.setQueryData(builderKeys.one(proposalId), dto);
       // An applied proposal created or changed a dashboard: read it and the
@@ -408,6 +438,11 @@ export function builderRefusalText(
         "A system is no longer connected or not released for this department.",
         "Ein System ist nicht mehr verbunden oder für diese Abteilung nicht freigegeben.",
       );
+    case "not_shown":
+      return t(
+        "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again.",
+        "Dieser Vorschlag enthält etwas, das diese Karte dir nicht zeigen kann, und wird deshalb nicht verwendet. Bitte Oscar, ihn neu zu machen.",
+      );
     case "model_not_allowed":
       return t(
         "The model is no longer available in the chat.",
@@ -431,6 +466,11 @@ export function builderRefusalText(
         : t("This agent was already created.", "Dieser Agent wurde schon angelegt.");
     case "expired":
       return t("This proposal has expired.", "Dieser Vorschlag ist abgelaufen.");
+    case "changed":
+      return t(
+        "This proposal is no longer as you saw it, so it was not sent. Read it again, then send it.",
+        "Dieser Vorschlag ist nicht mehr so, wie du ihn gesehen hast, und wurde nicht gesendet. Lies ihn noch einmal und sende ihn dann.",
+      );
     case "not_open":
       return t("This proposal is no longer open.", "Dieser Vorschlag ist nicht mehr offen.");
     case "superseded_concurrently":

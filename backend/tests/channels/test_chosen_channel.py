@@ -24,6 +24,7 @@ from oc8.channels.dispatch import process_inbound
 from oc8.channels.notice import ApprovalNotice, ChannelDecision, ChannelFreeText, ChannelLink
 from oc8.notifications import delivery
 from oc8.runtime.queue import RunQueue
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -357,8 +358,10 @@ async def test_an_accepted_tap_makes_its_channel_the_last_used(
     app_session: AppSessionFactory, office: _Office
 ) -> None:
     card = await _card(app_session, office)
+    async with app_session(office.tenant) as db:
+        mark = await mark_of(db, card)
     tap = ChannelDecision(
-        approval_id=card, verdict="approve", external_id=f"anna-{ONE}", direct=True
+        approval_id=card, verdict="approve", external_id=f"anna-{ONE}", direct=True, mark=mark
     )
     assert await _writes(app_session, office, ONE, tap) == ["Recorded: approved."]
     assert await _goes_to(app_session, office) == ONE

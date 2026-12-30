@@ -3,7 +3,8 @@
 A card quotes the work that raised it, so its words are for whoever may read
 that work (`data_rights.results`), and for whoever may decide it while it
 waits: nobody decides blind. The one exception is what is somebody's own, their
-appointments and mails (`in_part_for_one_alone`): that is told to nobody else. Everybody else
+appointments and mails (`in_part_for_one_alone`): that is told to nobody else, unless they
+sent it off themselves (`approvals.repo.SENT_BY_ITS_PERSON`). Everybody else
 who sees the card learns its kind, agent, department, state and times, and who
 decided it. This only withholds; whether somebody sees a card at all is `approvals.repo`'s to say.
 
@@ -20,7 +21,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned
+from oc8.approvals.repo import (
+    SENT_BY_ITS_PERSON,
+    cards_told_of,
+    direct_access_owner,
+    is_member_owned,
+    run_behind,
+)
 from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, for_one_alone, hidden_among
 from oc8.data_rights.touched import (
@@ -73,7 +80,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
         payload = card.payload or {}
         if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
             work.flows[card.id] = flow_run_id
-        elif (run_id := uuid_or_none(payload.get("run_id"))) is not None:
+        elif (run_id := run_behind(payload)) is not None:
             work.runs[card.id] = {run_id}
         elif card.task_id is not None:
             of_task.setdefault(card.task_id, []).append(card.id)
@@ -95,6 +102,19 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
             for card_id in of_task[task_id]:
                 work.runs.setdefault(card_id, set()).add(run_id)
     return work
+
+
+async def work_of(
+    db: AsyncSession, card: m.ApprovalRequest
+) -> tuple[list[m.AgentRun], list[m.FlowRun], bool]:
+    """The run or the flow run `card` names, and whether it is not to be found any more. Not
+    the runs of its task: which of them raised it, nobody can tell."""
+    work = await _work_behind(db, [card])
+    if run_behind(card.payload or {}) is None:
+        return [], list(work.flow_runs.values()), bool(work.lost)
+    named = work.runs.get(card.id, set())
+    runs = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, named)))
+    return list(runs), list(work.flow_runs.values()), bool(work.lost)
 
 
 async def mark_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> Mark:
@@ -134,12 +154,18 @@ async def yes_if_unknown(
         return True
 
 
+def _not_sent(cards: Sequence[m.ApprovalRequest]) -> list[m.ApprovalRequest]:
+    """Those of `cards` whose words nobody sent off as their own."""
+    return [card for card in cards if card.action_type not in SENT_BY_ITS_PERSON]
+
+
 async def withheld_from(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest], *, member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
     """Those of `cards` raised by work whose content the member may not see,
     whether or not they may decide them: what a card says goes to a model, or
-    is about something already decided."""
+    is about something already decided. One its person sent off too: a model is
+    told no more of it than of any other."""
     work = await _work_behind(db, cards)
     runs = await hidden_among(db, set().union(*work.runs.values()), member_id=member_id)
     flows = await flows_hidden(db, list(work.flow_runs.values()), member_id=member_id)
@@ -156,7 +182,7 @@ async def in_part_for_one_alone(
     """Those of `cards` whose work was told of a member's own appointments or mails. Who
     is not that member never reads them, not to decide them either. In at most three
     queries more than `_work_behind`, for all the cards."""
-    work = await _work_behind(db, cards)
+    work = await _work_behind(db, _not_sent(cards))
     of_flows = await flows_agent_runs(db, list(work.flow_runs.values()))
     runs = set().union(*work.runs.values(), *of_flows.values())
     alone = (await for_one_alone(db, runs)).keys()
@@ -211,7 +237,8 @@ async def kept_from(
     for card in cards:
         if card.id not in withheld:
             continue
-        if card.status == "pending":
+        # What was sent off to whoever decides stays theirs to read after that.
+        if card.status == "pending" or card.action_type in SENT_BY_ITS_PERSON:
             alike = (
                 card.department_id,
                 card.action_type,

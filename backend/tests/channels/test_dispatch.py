@@ -70,7 +70,8 @@ async def _approval(db: Any, tenant: uuid.UUID, **payload: Any) -> m.ApprovalReq
         tenant_id=tenant,
         agent_id=uuid.uuid4(),
         action_type="decision",
-        payload=payload,
+        # Nobody finds a run behind it, so who raises it says how sensitive it is.
+        payload={"classification": "internal", **payload},
         status="pending",
         title="Erstattung freigeben?",
         detail="Ticket #42, 249 EUR doppelt abgebucht, Kundin Berger.",
@@ -256,7 +257,7 @@ async def test_a_notice_carries_no_content_it_was_not_given() -> None:
     assert hidden.approval_id == notice.approval_id, "it is still answerable in the inbox"
 
 
-async def test_an_approval_with_no_stated_sensitivity_is_treated_as_internal() -> None:
+async def test_an_approval_with_no_stated_sensitivity_counts_as_the_highest() -> None:
     """Guessing downward here would be the one place an unstated value widens
     what may leave the building."""
     ar = m.ApprovalRequest(
@@ -268,7 +269,7 @@ async def test_an_approval_with_no_stated_sensitivity_is_treated_as_internal() -
         title="t",
         detail="d",
     )
-    assert notice_for(ar).classification == "internal"
+    assert notice_for(ar).classification == "restricted"
 
 
 async def test_an_assistant_reply_above_the_channels_ceiling_is_withheld() -> None:

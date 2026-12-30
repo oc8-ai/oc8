@@ -175,6 +175,12 @@ function formatReason(reasonContext: Approval["reasonContext"], t: Translate): s
         "The agent's guardrails never allow this action.",
         "Die Guardrails des Agenten erlauben diese Aktion nie.",
       );
+    // `b_direct_access.MESSENGER_WORDS`.
+    case "messenger_words":
+      return t(
+        "Something written in a messenger went into this answer, so each use of this access needs an approval.",
+        "In diese Antwort ist etwas eingeflossen, das in einem Messenger geschrieben wurde. Deshalb braucht jede Nutzung dieses Zugriffs eine Freigabe.",
+      );
     default:
       return null;
   }

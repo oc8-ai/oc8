@@ -5,28 +5,36 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.approvals.content import mark_behind, withheld_from
 from oc8.auth import get_identity_provider
 from oc8.authz.authority import authority_for_member, tenant_wide_read
 from oc8.authz.permissions import DEPARTMENT, SEAT_APPROVER, SEAT_VIEWER, VIEW, perm
 from oc8.authz.scope import scope_for_member
+from oc8.channels.replies import classification_of_card
 from oc8.chat.turn_context import NOTICE_PREFIX
 from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.models import CopilotProposal
 from oc8.edition.runtime import RuntimeComposition
 from oc8.main import create_app
 from oc8.runtime.supervision_hook import NOOP_SUPERVISION_RUN_HOOK
+from oc8.world.own import OWN_MARK
 from tests.conftest import AppSessionFactory
-from tests.copilot.builder_helpers import BuilderOffice, builder_office, invoice_checker_ops
+from tests.copilot.builder_helpers import (
+    BuilderOffice,
+    builder_office,
+    copilot_run,
+    invoice_checker_ops,
+)
 from tests.copilot.helpers import copilot_seat
 
 pytestmark = pytest.mark.asyncio
@@ -77,6 +85,13 @@ async def _agents_named(db: AsyncSession, name: str = _NAME) -> int:
 
 def _client(app: FastAPI) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+
+
+async def _send(c: AsyncClient, pid: uuid.UUID, headers: dict[str, str]) -> Response:
+    """ "Zur Freigabe senden", as the card does it: what it shows now."""
+    url = f"/api/v1/copilot/builder/{pid}"
+    shown = (await c.get(url, headers=headers)).json()
+    return await c.post(f"{url}/request", headers=headers, json={"revision": shown.get("revision")})
 
 
 async def test_the_owner_with_agent_manage_creates_the_agent_once(
@@ -130,12 +145,12 @@ async def test_an_employee_requests_instead_and_the_lead_reads_it(
         not_theirs = await c.post(f"/api/v1/copilot/builder/{pid}/request", headers=lead)
         assert not_theirs.status_code == 404
 
-        requested = await c.post(f"/api/v1/copilot/builder/{pid}/request", headers=emp)
+        requested = await _send(c, pid, emp)
         assert requested.status_code == 200, requested.text
         assert requested.json()["status"] == "awaiting_approval"
         assert requested.json()["mayRequest"] is False
 
-        twice = await c.post(f"/api/v1/copilot/builder/{pid}/request", headers=emp)
+        twice = await _send(c, pid, emp)
         assert twice.status_code == 409
         assert twice.json()["detail"] == "agent_builder:not_open"
 
@@ -150,6 +165,101 @@ async def test_an_employee_requests_instead_and_the_lead_reads_it(
         approvals = (await c.get("/api/v1/approvals?status=pending", headers=lead)).json()
         mine = [a for a in approvals if a.get("proposalId") == str(pid)]
         assert mine and mine[0]["actionType"] == "copilot.agent_builder"
+
+
+@pytest.mark.parametrize("body", [None, {}, {"revision": 7}])
+async def test_only_what_was_shown_is_sent(
+    app_session: AppSessionFactory, body: dict[str, int] | None
+) -> None:
+    """An older page, which says nothing of what it showed, did not show all of it."""
+    office, pid = await _seed(app_session, "employee")
+    emp = _headers(office.tenant, "emp")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        refused = await c.post(f"{url}/request", headers=emp, json=body)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == "agent_builder:changed"
+        now = (await c.get(url, headers=emp)).json()
+        assert now["status"] == "draft" and now["mayRequest"] is True
+        lead = _headers(office.tenant, "lead")
+        assert (await c.get(url, headers=lead)).status_code == 404
+        assert (await _send(c, pid, emp)).status_code == 200
+
+
+async def test_a_draft_replaced_meanwhile_is_not_sent(app_session: AppSessionFactory) -> None:
+    office, pid = await _seed(app_session, "employee")
+    emp = _headers(office.tenant, "emp")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        shown = (await c.get(url, headers=emp)).json()
+        async with app_session(office.tenant) as db:
+            member = await db.get_one(m.OrgMember, office.employee.member_id)
+            await create_builder_proposal(
+                db,
+                tenant_id=office.tenant,
+                member=member,
+                scope=await scope_for_member(db, member, token_role="member"),
+                tenant_wide=False,
+                session_id=office.employee.session_id,
+                operations=invoice_checker_ops(office, name="Mahner"),
+                now=dt.datetime.now(tz=dt.UTC),
+            )
+        sent = await c.post(f"{url}/request", headers=emp, json={"revision": shown.get("revision")})
+        assert sent.status_code == 409 and sent.json()["detail"] == "agent_builder:not_open"
+        assert (await c.get(url, headers=emp)).json()["status"] == "superseded"
+        waiting = (await c.get("/api/v1/approvals?status=pending", headers=emp)).json()
+        assert [a for a in waiting if a.get("proposalId")] == []
+
+
+async def test_who_decides_reads_what_was_sent_whatever_oscar_had_read(
+    app_session: AppSessionFactory,
+) -> None:
+    """O84: also where the run that worded it read the sender's own appointments or mails.
+    On a phone, and for a model, the card counts as what that run read."""
+    office, pid = await _seed(app_session, "employee")
+    async with app_session(office.tenant) as db:
+        own = OWN_MARK(office.employee.member_id)
+        run, _ = await copilot_run(
+            db, office, seat=office.employee, role="member", data_areas=[own]
+        )
+        (await db.get_one(CopilotProposal, pid)).run_id = run.id
+        viewer = await copilot_seat(db, office.tenant, "viewer")
+        db.add(
+            m.OrgMemberDepartment(
+                tenant_id=office.tenant,
+                department_id=office.department_id,
+                member_id=viewer.member_id,
+                seat_role=SEAT_VIEWER,
+                agent_manage=False,
+            )
+        )
+    emp, lead = _headers(office.tenant, "emp"), _headers(office.tenant, "lead")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        assert (await _send(c, pid, emp)).status_code == 200
+
+        async def card(status: str, who: dict[str, str] = lead) -> dict[str, Any]:
+            found = (await c.get(f"/api/v1/approvals?status={status}", headers=who)).json()
+            return next(a for a in found if a["actionType"] == "copilot.agent_builder")
+
+        waits = await card("pending")
+        assert not waits["contentHidden"] and not waits["partWithheld"]
+        assert waits["title"] == f"Create agent: {_NAME}" and waits["proposalId"] == str(pid)
+        looks_on = _headers(office.tenant, "viewer")
+        assert (await card("pending", looks_on))["contentHidden"], "who does not decide it"
+        async with app_session(office.tenant) as db:
+            row = await db.get_one(m.ApprovalRequest, uuid.UUID(waits["id"]))
+            assert await withheld_from(db, [row], member_id=office.lead.member_id) == {row.id}
+            assert await classification_of_card(db, row) == "confidential"
+            assert OWN_MARK(office.employee.member_id) in (await mark_behind(db, [row])).entries
+        yes = await c.post(
+            f"/api/v1/approvals/{waits['id']}/decision", headers=lead, json={"decision": "approve"}
+        )
+        assert yes.status_code == 200, yes.text
+        assert not (await card("approved"))["contentHidden"]
+        assert (await card("approved", looks_on))["contentHidden"]
 
 
 async def test_a_department_viewer_reads_a_request_without_its_mission(
@@ -173,7 +283,7 @@ async def test_a_department_viewer_reads_a_request_without_its_mission(
         url = f"/api/v1/copilot/builder/{pid}"
         draft = await c.get(url, headers=_headers(office.tenant, "viewer"))
         assert draft.status_code == 404, "viewers never see a draft"
-        sent = await c.post(f"{url}/request", headers=_headers(office.tenant, "emp"))
+        sent = await _send(c, pid, _headers(office.tenant, "emp"))
         assert sent.status_code == 200, sent.text
 
         read = await c.get(url, headers=_headers(office.tenant, "viewer"))
@@ -208,7 +318,7 @@ async def test_an_approver_through_tenant_wide_agent_manage_reads_the_mission(
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
         url = f"/api/v1/copilot/builder/{pid}"
-        sent = await c.post(f"{url}/request", headers=_headers(office.tenant, "emp"))
+        sent = await _send(c, pid, _headers(office.tenant, "emp"))
         assert sent.status_code == 200, sent.text
         read = await c.get(url, headers=_headers(office.tenant, "boss", "dept_manager"))
         assert read.status_code == 200, read.text
@@ -253,9 +363,7 @@ async def test_an_approval_whose_apply_is_refused_answers_409_and_stays_pending(
     office, pid = await _seed(app_session, "employee")
     app = create_app()
     async with LifespanManager(app), _client(app) as c:
-        sent = await c.post(
-            f"/api/v1/copilot/builder/{pid}/request", headers=_headers(office.tenant, "emp")
-        )
+        sent = await _send(c, pid, _headers(office.tenant, "emp"))
         assert sent.status_code == 200, sent.text
         async with app_session(office.tenant) as db:
             # A colleague took the name meanwhile.
@@ -295,7 +403,7 @@ async def test_an_expired_proposal_reads_as_expired_and_refuses_with_409(
         applied = await c.post(f"/api/v1/copilot/builder/{pid}/apply", headers=admin)
         assert applied.status_code == 409
         assert applied.json()["detail"] == "agent_builder:not_open"
-        sent = await c.post(f"/api/v1/copilot/builder/{pid}/request", headers=admin)
+        sent = await _send(c, pid, admin)
         assert sent.status_code == 409
     async with app_session(office.tenant) as db:
         proposal = await db.get(CopilotProposal, pid)

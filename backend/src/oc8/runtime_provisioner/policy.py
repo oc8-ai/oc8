@@ -6,19 +6,14 @@ only this module decides which image, mount and network reaches Docker.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from oc8.sandbox.mounts import below
+from oc8.sandbox.reaper import RUN_LABEL
 from oc8.sandbox.scratch import validate_scratch
 from oc8.sandbox.types import BindMount, SandboxError, SandboxSpec
-
-
-def _is_within(path: str, root: str) -> bool:
-    try:
-        Path(path).resolve().relative_to(Path(root).resolve())
-    except ValueError:
-        return False
-    return True
 
 
 def _memory_bytes(value: str) -> int:
@@ -33,6 +28,30 @@ def _memory_bytes(value: str) -> int:
     if amount <= 0:
         raise SandboxError("memory limit must be positive")
     return int(amount * suffixes[normalized[-1]])
+
+
+def _is_id(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _in_folder_of(run: str | None, inner: str) -> bool:
+    """Whether a path below the session root lies in the run's folder. There are two places
+    for it: the root itself (`oc8.runtime.workspace.workspace_root`), and a folder for each
+    agent. The id has to be in the run's place; somewhere else in the path it only says that
+    somebody named a folder so."""
+    if not run or not _is_id(run):
+        return False
+    match inner.split("/"):
+        case [first, *rest] if first == run:
+            pass
+        case ["sessions", agent, own, *rest] if own == run and agent != run and _is_id(agent):
+            pass
+        case _:
+            return False
+    return ".." not in rest
 
 
 @dataclass(frozen=True)
@@ -66,7 +85,7 @@ class ProvisionerPolicy:
             raise SandboxError("network is not allowed")
 
         for mount in spec.mounts:
-            self._validate_mount(mount)
+            self._validate_mount(mount, run=spec.labels.get(RUN_LABEL))
         self._validate_scratch(spec)
         if spec.max_lifetime_s is not None and spec.max_lifetime_s <= 0:
             raise SandboxError("max lifetime must be positive")
@@ -82,17 +101,30 @@ class ProvisionerPolicy:
         if sum(entry.size_mb for entry in spec.scratch) > self.max_scratch_mb:
             raise SandboxError("scratch size exceeds policy")
 
-    def _validate_mount(self, mount: BindMount) -> None:
-        if _is_within(mount.host_path, self.session_root):
-            # Inside the session root anything goes, read-only included. The
-            # boundary that matters here is the per-run, UUID-derived path: a
-            # run cannot name another run's directory, and read-only only
-            # narrows what it may do inside its own. Runtimes that generate a
-            # per-run config file (a run-scoped token, the MCP endpoint, an
-            # approval policy) mount it read-only from here on purpose, so the
-            # agent's own file tools cannot rewrite how it is governed; those
-            # files cannot live in `platform_mounts`, which is a static
-            # startup-time registry with no per-request entries.
+    def validate_folder(self, path: str, *, run: str) -> None:
+        inner = below(path, self.session_root)
+        if inner is None or not _in_folder_of(run, inner):
+            raise SandboxError("not a folder of the run")
+
+    def _validate_mount(self, mount: BindMount, *, run: str | None) -> None:
+        inner = below(mount.host_path, self.session_root)
+        if inner is not None:
+            # Inside the session root a run gets what is its own, read-only
+            # included. The boundary that matters here is the per-run,
+            # UUID-derived path, and read-only only narrows what a run may do
+            # inside its own. Runtimes that generate a per-run config file (a
+            # run-scoped token, the MCP endpoint, an approval policy) mount it
+            # read-only from here on purpose, so the agent's own file tools
+            # cannot rewrite how it is governed; those files cannot live in
+            # `platform_mounts`, which is a static startup-time registry with
+            # no per-request entries.
+            #
+            # The path alone does not say where it leads: a container still
+            # alive from an earlier leg can put a link where one of its folders
+            # was. The driver removes such a container first and looks then
+            # (`DockerSandboxDriver.provision`).
+            if not _in_folder_of(run, inner):
+                raise SandboxError("mount is not a folder of the run the sandbox is for")
             return
 
         expected_target = self.platform_mounts.get(str(Path(mount.host_path).resolve()))

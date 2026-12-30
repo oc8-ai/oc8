@@ -86,6 +86,13 @@ class SandboxDriver(Protocol):
         """
         ...
 
+    async def remove_leftovers(self, run_id: str, folder: str) -> None:
+        """Remove what an earlier leg of the run may have left running: every sandbox of
+        ``run_id`` that can write ``folder``, a path below the session root, or something
+        in it. For a caller that is about to write there itself. ``SandboxError`` if one
+        can not be removed; nothing to remove is no error."""
+        ...
+
     async def teardown(self, handle: SandboxHandle) -> None:
         """Remove the sandbox, whether or not its command has exited."""
         ...

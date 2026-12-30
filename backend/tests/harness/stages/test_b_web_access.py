@@ -44,6 +44,7 @@ def _gate(
         rules_decided=False,
         record_label="",
         identity=None,
+        web_consent=frozenset(h.state.web_scopes),
     )
 
 

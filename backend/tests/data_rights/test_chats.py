@@ -663,6 +663,28 @@ async def test_a_pinned_chat_or_card_hands_on_what_its_run_read(office: Office) 
         assert await office.areas(run_id) == [office.accounting], pin
 
 
+async def test_a_pinned_note_hands_on_what_the_run_it_quotes_read(office: Office) -> None:
+    """It names that run only as the one whose words it says."""
+    first = await Chat(office).open(office.accounting)
+    async with first.db as db:
+        run = await db.get_one(m.AgentRun, first.first)
+        card = m.ApprovalRequest(
+            tenant_id=run.tenant_id,
+            department_id=office.team,
+            agent_id=run.agent_id,
+            action_type="memory_write",
+            title=SECRET,
+            payload={"said_by_run": str(run.id)},
+            status="pending",
+        )
+        db.add(card)
+        await db.flush()
+        pin = {"kind": "approval", "id": str(card.id)}
+    chat = await Chat(office).open()
+    run_id = await chat.turn(office.anna, "See this", context_refs=[pin])
+    assert office.accounting in await office.areas(run_id)
+
+
 async def test_an_answered_question_hands_on_what_the_run_that_asked_read(office: Office) -> None:
     """The one trace of that run in the chat: it wrote no answer yet."""
     from oc8.chat.service import record_answer_turn

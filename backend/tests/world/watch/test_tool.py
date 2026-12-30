@@ -232,7 +232,7 @@ async def test_where_there_is_no_card_it_only_lists(chart: Chart) -> None:
     run_id = await _run_of(chart, oscar, anna)
     async with chart.acme.app_session(chart.acme.tenant) as db:
         run = await db.get_one(m.AgentRun, run_id)
-        run.context = {**run.context, "door": "telegram"}
+        run.context = {**run.context, "door": "messenger"}
     for call in (ON_TICKETS, {"do": "end", "watch": made["id"]}):
         said = await _calls(chart, run_id, oscar, **call)
         assert said.output.startswith("ERROR: ") and "My watches" in said.output

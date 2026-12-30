@@ -24,6 +24,7 @@ from oc8.authz.permissions import ORG_ADMIN, SEAT_APPROVER
 from oc8.authz.scope import subject_uuid_for
 from oc8.channels.dispatch import decision_from
 from oc8.main import create_app
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -236,6 +237,7 @@ async def test_a_phone_that_decides_everywhere_still_lifts_no_budget(
                 external_id="chat-hos",
                 approval_id=incident_id,
                 verdict="approve",
+                mark=await mark_of(db, incident_id),
             )
         # Same flat refusal for the same phone against Engineering's held call:
         # the seat is in Vertrieb and this is not Vertrieb.
@@ -247,6 +249,7 @@ async def test_a_phone_that_decides_everywhere_still_lifts_no_budget(
                 external_id="chat-hos",
                 approval_id=held_id,
                 verdict="approve",
+                mark=await mark_of(db, held_id),
             )
 
     async with app_session(tenant) as db:
@@ -258,6 +261,7 @@ async def test_a_phone_that_decides_everywhere_still_lifts_no_budget(
             external_id="chat-boss",
             approval_id=held_id,
             verdict="approve",
+            mark=await mark_of(db, held_id),
         )
         assert result.approval.status == "approved"
 
@@ -276,6 +280,7 @@ async def test_a_phone_that_decides_everywhere_still_lifts_no_budget(
                 external_id="chat-boss",
                 approval_id=incident_id,
                 verdict="approve",
+                mark=await mark_of(db, incident_id),
             )
         still = (
             await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.id == incident_id))

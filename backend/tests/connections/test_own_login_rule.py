@@ -54,7 +54,7 @@ from tests.copilot.test_direct_access_department_stage import _human
 
 pytestmark = pytest.mark.asyncio
 
-DOORS = ["web", "telegram", "followup"]
+DOORS = ["web", "messenger", "followup"]
 _READ = ToolCall(id="r1", name="search_records", arguments={"q": "x"})
 
 
@@ -205,7 +205,7 @@ async def test_own_login_reads_without_department_or_grant(
     assert opened == [(KEY, mine.id, "read" if door == "followup" else "modify")]
 
 
-@pytest.mark.parametrize("door", ["web", "telegram"])
+@pytest.mark.parametrize("door", ["web", "messenger"])
 async def test_own_login_writes_only_after_the_persons_yes(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
@@ -611,7 +611,7 @@ async def test_only_a_turn_of_the_member_themselves_has_a_door(
                 other.context = {**other.context, **spoiled}
                 await db.flush()
                 assert direct_access_run(other, agent) is None
-        assert found == {"web": "web", "telegram": "messenger", "followup": "followup"}
+        assert found == {"web": "web", "messenger": "messenger", "followup": "followup"}
 
 
 async def test_a_member_who_left_has_no_login_here(app_session: AppSessionFactory) -> None:
@@ -643,7 +643,7 @@ async def test_a_wizard_server_keeps_the_old_rule(app_session: AppSessionFactory
             view = await load_direct_access(db, run=run, agent=agent)
             assert view.own == {}
             reached[door] = sorted(view.granted)
-        assert reached == {"web": ["things"], "telegram": [], "followup": []}
+        assert reached == {"web": ["things"], "messenger": [], "followup": []}
 
 
 async def test_a_wizard_server_by_the_name_of_a_shipped_system_is_none_of_ones_own(

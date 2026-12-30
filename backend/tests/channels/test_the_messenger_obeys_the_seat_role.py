@@ -26,6 +26,7 @@ from oc8.channels import ChannelCapabilities
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import announce, decision_from
 from oc8.channels.notice import ApprovalNotice
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -126,6 +127,7 @@ async def test_a_viewer_is_told_and_still_cannot_answer(
                 external_id="chat-watcher",
                 approval_id=approval_id,
                 verdict="approve",
+                mark=await mark_of(db, approval_id),
             )
         with pytest.raises(PermissionError) as stranger:
             await decision_from(
@@ -135,6 +137,7 @@ async def test_a_viewer_is_told_and_still_cannot_answer(
                 external_id="never-seen",
                 approval_id=approval_id,
                 verdict="approve",
+                mark=await mark_of(db, approval_id),
             )
     assert str(viewer.value) == str(stranger.value), (
         "the refusal tells a viewer apart from a stranger, which confirms both "
@@ -154,5 +157,6 @@ async def test_a_viewer_is_told_and_still_cannot_answer(
             external_id="chat-hos",
             approval_id=approval_id,
             verdict="approve",
+            mark=await mark_of(db, approval_id),
         )
         assert result.approval.status == "approved"

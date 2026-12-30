@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import posixpath
 from base64 import b64decode, b64encode
@@ -23,6 +24,7 @@ from oc8.sandbox.provisioner_models import (
     FileReadRequestDTO,
     FileReadResponseDTO,
     FileWriteRequestDTO,
+    LeftoversRequestDTO,
     LogsResponseDTO,
     ReapResponseDTO,
     SandboxHandleDTO,
@@ -34,6 +36,8 @@ from oc8.sandbox.types import ArchiveTooLarge, SandboxError, SandboxHandle, Sand
 
 from .policy import ProvisionerPolicy
 from .store import ProvisionerStore
+
+logger = logging.getLogger(__name__)
 
 #: Room a seeded provision request may take beyond the seed itself: the JSON
 #: spec part and the multipart framing.
@@ -79,23 +83,32 @@ def _default_policy() -> ProvisionerPolicy:
         networked_images={agent_image, nanoclaw_agent} | cli_images | capa_images,
         agent_network=settings.agent_runtime_network,
         session_root=settings.runtime_session_root,
-        platform_mounts={
-            str(Path(path).resolve()): target
-            for path, target in _platform_mounts_from_environment().items()
-        },
+        platform_mounts=_platform_mounts_from_environment(),
     )
 
 
+#: What may be mounted from outside the session root, and where to. The first name is the
+#: one the runtime itself reads the path from; the second is what this service used to read.
+_PLATFORM_MOUNTS = (
+    ("OC8_NANOCLAW_RUNNER_SRC", "OC8_NANOCLAW_RUNNER_ROOT", "/app/src"),
+    ("OC8_NANOCLAW_SKILLS_SRC", "OC8_NANOCLAW_SKILLS_ROOT", "/app/skills"),
+    ("OC8_NANOCLAW_BRIDGE_SRC", "OC8_NANOCLAW_BRIDGE_PATH", "/app/oc8-mcp-bridge.mjs"),
+)
+
+
 def _platform_mounts_from_environment() -> dict[str, str]:
-    return {
-        path: target
-        for path, target in {
-            os.environ.get("OC8_NANOCLAW_RUNNER_ROOT", ""): "/app/src",
-            os.environ.get("OC8_NANOCLAW_SKILLS_ROOT", ""): "/app/skills",
-            os.environ.get("OC8_NANOCLAW_BRIDGE_PATH", ""): "/app/oc8-mcp-bridge.mjs",
-        }.items()
-        if path
-    }
+    """By resolved path. Raises where the two names of one path say different things: with
+    either of them the runs could be refused, and nobody would see why."""
+    mounts: dict[str, str] = {}
+    for name, old, target in _PLATFORM_MOUNTS:
+        paths = {str(Path(p).resolve()) for p in (os.environ.get(name), os.environ.get(old)) if p}
+        if len(paths) > 1:
+            raise ValueError(
+                f"{name} and {old} are both set and differ. {old} is the former name: "
+                "remove it, or set both to the path the runtime mounts"
+            )
+        mounts.update(dict.fromkeys(paths, target))
+    return mounts
 
 
 def create_provisioner_app(
@@ -122,6 +135,15 @@ def create_provisioner_app(
         if archive_max_bytes is not None
         else get_settings().sandbox_archive_max_bytes
     )
+    root = active_policy.session_root
+    if not (os.path.isdir(root) and os.access(root, os.R_OK | os.X_OK)):
+        # Not fatal: only a runtime that mounts a run's folder needs it.
+        logger.error(
+            "the session root %s is not there or can not be read here: every sandbox that "
+            "mounts a run's folder will be refused. Mount it into this service, read-only, "
+            "at the same path as on the host",
+            root,
+        )
     store = ProvisionerStore()
     owner = hashlib.sha256(selected_token.encode("utf-8")).hexdigest()
     app = FastAPI(title="OC8 Runtime Provisioner", docs_url=None, redoc_url=None)
@@ -385,6 +407,27 @@ def create_provisioner_app(
                 status_code=status.HTTP_502_BAD_GATEWAY, detail="sandbox operation failed"
             ) from exc
         return LogsResponseDTO(output=output)
+
+    @app.post("/v1/remove-leftovers", status_code=status.HTTP_204_NO_CONTENT)
+    async def remove_leftovers(
+        request: LeftoversRequestDTO, request_owner: str = Depends(authenticated_owner)
+    ) -> Response:
+        """Remove what an earlier leg of a run left behind in the run's own folder. No handle:
+        whoever had it is gone."""
+        del request_owner  # Authentication is required even though it has no per-handle scope.
+        try:
+            active_policy.validate_folder(request.folder, run=request.run_id)
+        except SandboxError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        try:
+            await active_driver.remove_leftovers(request.run_id, request.folder)
+        except SandboxError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY, detail="sandbox operation failed"
+            ) from exc
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post("/v1/reap-orphans", response_model=ReapResponseDTO)
     async def reap_orphans(request_owner: str = Depends(authenticated_owner)) -> ReapResponseDTO:

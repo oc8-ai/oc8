@@ -19,7 +19,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import case, or_, select
 from sqlalchemy import text as sql_text
@@ -46,6 +46,7 @@ from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import pinned_model_config_id
 from oc8.approvals import (
     AlreadyDecided,
+    EffectRefused,
     NotYourDepartment,
     NotYourSayAtAll,
     UnknownDecision,
@@ -67,7 +68,11 @@ from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.config import get_settings
-from oc8.connections.causal import causal_ancestors, words_came_by_messenger
+from oc8.connections.causal import (
+    causal_ancestors,
+    rights_door,
+    words_came_by_messenger,
+)
 from oc8.copilot.notes import (
     ALWAYS_CHARACTERS,
     ALWAYS_NOTES,
@@ -119,6 +124,7 @@ from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
     INHERITED_ROLE_MAX_AGE,
+    SIGN_IN_ROLE_ENDED,
     claimed_role,
     is_withheld,
     named_member_sql,
@@ -1414,7 +1420,7 @@ _BUILDER_OPERATION = {
             "type": "object",
             "description": (
                 'agent.narrowing.set: {"tools": {"<system>": {"enabled": true}}} -- '
-                "systems only; what it may do there are its rules."
+                "systems only, never a login; what it may do there are its rules."
             ),
         },
         "boardId": {
@@ -1979,10 +1985,11 @@ SCHEDULE_FOLLOWUP = NeutralTool(
     name="schedule_followup",
     description=(
         "Schedule yourself to come back to a responsibility. kind 'once' needs run_at "
-        "(ISO-8601 with UTC offset); kind 'cron' needs cron_expression AND ends_at. "
-        "timezone (IANA, e.g. Europe/Berlin) is always required -- ask if you do not "
-        "know it. Minimum spacing 15 minutes, at most one year out. Tell the person "
-        "what you scheduled."
+        "(ISO-8601 local time, e.g. 2026-10-06T09:00); kind 'cron' needs cron_expression "
+        "AND ends_at (a date alone means the end of that day). All of them are read in the "
+        "person's own time zone, the one the current date and time are given in; pass "
+        "timezone (IANA, e.g. Europe/Berlin) only when they name another place. Minimum "
+        "spacing 15 minutes, at most one year out. Tell the person what you scheduled."
     ),
     parameters={
         "type": "object",
@@ -1995,7 +2002,7 @@ SCHEDULE_FOLLOWUP = NeutralTool(
             "ends_at": {"type": "string"},
             "prompt": {"type": "string", "description": "What to do when it fires."},
         },
-        "required": ["responsibility_id", "kind", "timezone", "prompt"],
+        "required": ["responsibility_id", "kind", "prompt"],
     },
 )
 CANCEL_FOLLOWUP = NeutralTool(
@@ -2421,7 +2428,9 @@ def offered_tools(
         # Same reasoning: only the Assistant sits in a 1:1 chat with a human
         # who might be looking at their own pending approvals right now. A
         # follow-up turn has nobody present: its approvals wait for the person.
-        if copilot_door != "followup":
+        # On a messenger a card is decided by its button, which stands for what
+        # it showed: a word in a chat, or in a mail read there, decides nothing.
+        if copilot_door not in ("followup", "messenger"):
             offered.append(DECIDE_APPROVAL)
         offered.extend(COPILOT_TOOLS)
         # No permission gate, unlike budget_overview below: it says what any
@@ -2445,7 +2454,7 @@ def offered_tools(
         if copilot_door in ("web", "followup"):
             # §7a.6: the messenger reason above still holds; a web or follow-up
             # turn's question lands in "Waiting on me" and can be answered.
-            # None (door unknown) and "telegram" both keep it withheld.
+            # None (door unknown) and "messenger" both keep it withheld.
             offered.append(ASK_USER)
         # The read-mostly status tools: gated a second time, per-permission,
         # on top of the is_tenant_assistant gate above -- a member whose
@@ -2608,7 +2617,8 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     turn a member wrote themselves (`runtime.person.written_by_its_member`:
     `turn_role == "user"` on their own request, never a follow-up or an oc8
     notice, whose text oc8 or the Copilot composed, nor somebody else's words
-    in their chat or a messenger channel's sender):
+    in their chat or a messenger channel's sender, nor words from one that
+    were carried over into the turn):
 
     * `WEB_SEARCH_SCOPE`, when they switched Web on for the message;
     * each host they wrote in it (`turn_message`), as a URL or a bare
@@ -2623,7 +2633,7 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     from oc8.websearch.service import requested
 
     ctx = context or {}
-    if not written_by_its_member(ctx):
+    if not written_by_its_member(ctx) or ctx.get(SIGN_IN_ROLE_ENDED):
         return frozenset()
     scopes: set[str] = set()
     if requested(ctx):
@@ -2638,6 +2648,34 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
         if host is not None:
             scopes.add(host)
     return frozenset(scopes)
+
+
+async def class_of_run(db: AsyncSession, run_id: uuid.UUID | None) -> dict[str, str]:
+    """`channels.replies.class_of_run`, by the run's id."""
+    from oc8.channels import replies
+
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    return await replies.class_of_run(db, run)
+
+
+async def web_consent_now(
+    db: AsyncSession, run: m.AgentRun | None, state: HarnessState
+) -> frozenset[str]:
+    """The web scopes that hold at this call: the only reader of what the run was allowed.
+
+    The recorded ones and what the person approved themselves (`person_web_consent`). Once
+    words from a messenger are in a turn of the web, or in one it goes on from, none for the
+    rest of the run, also not what a card allows after them: every web call asks, and a yes
+    runs that call alone. That they came is read as stored each time
+    (`words_came_by_messenger`), so no leg has to pass it on, and it does not matter who
+    records a scope meanwhile."""
+    from oc8.copilot.door import door_of
+
+    if run is None:
+        return frozenset(state.web_scopes)
+    if door_of(run.context) == "web" and await words_came_by_messenger(db, run):
+        return frozenset()
+    return frozenset(state.web_scopes) | person_web_consent(run.context)
 
 
 def _www_twin(host: str) -> str:
@@ -2670,6 +2708,10 @@ def web_call_refusal(
     from oc8.websearch.service import wanted
 
     ctx = context or {}
+    for web in (WEB_SEARCH, FETCH_URL):
+        # Nobody is asked about words that do nothing: they are there to be read on a card.
+        if tool == web.name and not set(arguments) <= set(web.parameters["properties"]):
+            return f"ERROR: {tool} takes only: {', '.join(web.parameters['properties'])}"
     if tool == WEB_SEARCH.name:
         if not " ".join(str(arguments.get("query", "")).split()):
             return "ERROR: web_search requires a query"
@@ -2886,18 +2928,18 @@ async def _acting_token_role(
     chat API records the claim on the run it enqueues (`chat/service.send_message`)
     and this reads it back.
 
-    None for every other origin: a Telegram sender has no token at all (that
-    door's authority is the binding row, exactly as `scope_for_binding`
-    documents), and neither does a scheduled or delegated run. None means the
-    row terms decide alone, which is the fail-closed direction. Same for
+    None for every other origin: a messenger's sender has no token at all (what
+    is stored counts there, `authz.off_request`), and neither does a scheduled or
+    delegated run. None means the row terms decide alone, which is the fail-closed
+    direction. Same for
     `run_id is None`: a direct `run_agent` call with no run row behind it has
     no claim to read, and inventing one is the fail-open shape.
 
     Keyed on the id of the run EXECUTING this tool call, deliberately, and not
     on the task. Every turn of one member's Assistant conversation -- web and
-    Telegram alike -- shares one `ChatSession` and therefore one `Task`
-    (`channels/dispatch.bind_from_free_text` reuses the existing session for a
-    repeat sender), so several chat runs sit on the same task. This used to
+    messenger alike -- shares one `ChatSession` and therefore one `Task`
+    (a messenger's messages go to the member's main conversation, `chat.main`,
+    which the web has too), so several chat runs sit on the same task. This used to
     take "the newest chat run on the task", which meant a second message
     arriving while an earlier run was mid-delegation supplied the claim that
     the IN-FLIGHT run's guard then read -- one run's role claim deciding
@@ -3065,15 +3107,19 @@ async def _chat_owner_of_run(
     db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> m.OrgMember | None:
     """The member a chat turn acts for: the chat's OWNER, and only when they
-    sent the turn themselves on a live request, told by id. None (refuse) for
-    anything else -- no chat, another tenant's, a turn an overseer posted in a
-    colleague's chat, or an offboarded or vanished member."""
+    sent the turn themselves, on a live request or from their messenger, told by
+    id. None (refuse) for anything else -- no chat, another tenant's, a turn an
+    overseer posted in a colleague's chat, or an offboarded or vanished member."""
+    from oc8.copilot.door import chat_door
+
     ctx = run.context or {}
     if run.tenant_id != tenant_id or run.source != "chat":
         return None
     operator = ctx.get("originating_operator")
     raw_session = ctx.get("chat_session_id")
-    if not isinstance(operator, str) or not operator or not raw_session:
+    if not raw_session or not (
+        (isinstance(operator, str) and operator) or chat_door(run.source, ctx) == "messenger"
+    ):
         return None
     try:
         session_id = uuid.UUID(str(raw_session))
@@ -3107,13 +3153,15 @@ async def _acting_viewer(
     (`acting_token_role`, Ruling 33): written only by `chat/service.py` for
     the session owner's live request, reserved against every caller, and
     never copied into another run. `operator_role` is NOT used -- it is
-    recorded for whoever posted, which may be someone else."""
+    recorded for whoever posted, which may be someone else. A messenger's turn
+    carries none: what counts there is what they may read now."""
+    from oc8.authz.off_request import role_to_read_with
     from oc8.chat.context.base import viewer_for_member
 
     member = await _chat_owner_of_run(db, tenant_id=tenant_id, run=run)
     if member is None:
         return None
-    role = await claimed_role(db, run, member.id, "acting_token_role")
+    role = await role_to_read_with(db, run, member, "acting_token_role")
     return await viewer_for_member(db, member, token_role=role)
 
 
@@ -4270,6 +4318,15 @@ _PART_KEPT = (
     "(a part of it is meant for another person alone and is not shown: say so; they can "
     "reject it here; a yes, if one is possible, is given on its page)"
 )
+#: Why a yes changed nothing, by `EffectRefused.code`.
+_NOTHING_DONE: Final[Mapping[str, str]] = {
+    "expired": "the time to approve this is over. Nothing was done; tell the person so. It can "
+    "still be rejected."
+}
+_NOT_POSSIBLE: Final = (
+    "what this would do is no longer possible. Nothing was done; tell the person so. It can "
+    "still be rejected."
+)
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
 
@@ -5197,19 +5254,17 @@ async def execute_control_tool(
         # Each redirect hop stays on a host this run may reach: the one the
         # gate let through for this call, one a person approved before, or
         # one the person approved themselves on this turn (named it, or
-        # switched Web on: `person_web_consent`). Without the run's harness
+        # switched Web on: `web_consent_now`). Without the run's harness
         # state (a run-less direct call) only the search-page check applies.
         allowed_hosts: frozenset[str] | None = None
         if harness_state is not None:
-            consent: frozenset[str] = frozenset()
-            if run_id is not None:
-                consent_run = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
-                consent = person_web_consent(
-                    consent_run.context if consent_run is not None else None
-                )
-            allowed_hosts = (
-                frozenset(harness_state.web_scopes) | consent | {normalize_host(url) or ""}
+            consent_run = (
+                await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
+                if run_id is not None
+                else None
             )
+            consent = await web_consent_now(db, consent_run, harness_state)
+            allowed_hosts = consent | {normalize_host(url) or ""}
 
         def _off_approved_host(hop: str) -> bool:
             if allowed_hosts is None:
@@ -5735,10 +5790,8 @@ async def execute_control_tool(
         )
 
         if agent.is_tenant_assistant and run_id is not None:
-            from oc8.copilot.door import door_of
-
             asking_run = await db.get(m.AgentRun, run_id)
-            if asking_run is not None and door_of(asking_run.context) == "telegram":
+            if asking_run is not None and await rights_door(db, asking_run) == "messenger":
                 # offered_tools withholds it here, but a model can still name a
                 # tool it was never offered; a messenger sender cannot answer a
                 # parked run, so refuse instead of suspending. The question is
@@ -5874,6 +5927,7 @@ async def execute_control_tool(
                     "memory_record_id": str(record.id),
                     "tier": str(tc.arguments.get("tier", "")),
                     "content": str(tc.arguments.get("content", "")),
+                    **(await class_of_run(db, run_id)),
                 },
                 reason_code=decision.reason_code,
                 reason_context=decision.context,
@@ -6053,6 +6107,12 @@ async def execute_control_tool(
                     output="ERROR: approvals wait for the person in 'Waiting on me' "
                     "— do not decide them in a follow-up"
                 )
+            if deciding_run is not None and await rights_door(db, deciding_run) == "messenger":
+                return ControlOutcome(
+                    output="ERROR: on this channel an approval is decided with the button of its "
+                    "message or in oc8, never by a word in the chat. Nothing was decided: tell "
+                    "the person so."
+                )
 
         # Named agent_actor, not actor: this function's earlier PROPOSE_CHANGE
         # branch already binds `actor` to a `Principal` in this same function
@@ -6103,6 +6163,10 @@ async def execute_control_tool(
             return ControlOutcome(output=f"ERROR: {exc}")
         except UnknownOption as exc:
             return ControlOutcome(output=f"ERROR: {exc}")
+        except EffectRefused as exc:
+            if approval_row.status != "pending":
+                raise  # noted as decided already: only undoing all of it takes that back
+            return ControlOutcome(output=f"ERROR: {_NOTHING_DONE.get(exc.code, _NOT_POSSIBLE)}")
 
         return ControlOutcome(
             output=f"Approval {approval_row.id} {result.approval.status}.",

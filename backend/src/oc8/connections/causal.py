@@ -23,6 +23,7 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.copilot.door import Door, chat_door, door_of
 from oc8.runtime.person import keeps_a_sign_in_role, took_words_from_a_messenger
 
 #: How old the run at the root of a chain may be for a run further down to
@@ -112,6 +113,19 @@ async def words_came_by_messenger(db: AsyncSession, run: m.AgentRun) -> bool:
         if await took_words_from_a_messenger(db, last):
             return True
     return has_causal_link(last, through_decisions=True)
+
+
+async def rights_door(db: AsyncSession, run: m.AgentRun) -> Door:
+    """The door whose rules hold for what `run` may do. Its own, but words from a messenger
+    open nothing that is the web's alone: with some in it, a turn of the web is taken as one
+    of theirs from then on. Where its answer goes is `door_of`'s to tell."""
+    door = door_of(run.context)
+    return "messenger" if door == "web" and await words_came_by_messenger(db, run) else door
+
+
+async def rights_chat_door(db: AsyncSession, run: m.AgentRun) -> Door | None:
+    """The same of a chat run's stamp, None without one: `copilot.door.chat_door`."""
+    return None if chat_door(run.source, run.context) is None else await rights_door(db, run)
 
 
 async def goes_on_with_a_sign_in_role(db: AsyncSession, run: m.AgentRun) -> bool:

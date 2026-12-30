@@ -295,7 +295,8 @@ async def test_a_messenger_turn_neither_inherits_nor_sets_the_sticky_mode(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     """Ruling A7: the chip and its ✕ exist only on the web, so a messenger
-    sender must never be stuck read-only -- `/agent` there is one turn."""
+    sender must never be stuck read-only -- and `/agent` there opens nothing: the
+    words may be somebody else's, forwarded."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         session = await _session(db, tenant, copilot=True)
@@ -326,8 +327,9 @@ async def test_a_messenger_turn_neither_inherits_nor_sets_the_sticky_mode(
             chat_channel="telegram",
             chat_channel_external_id="42",
         )
-        assert msg.mode == "agent" and session.mode is None
-        assert run is not None and run.context["chat_mode"] == "agent"
+        assert msg.mode is None and session.mode is None
+        assert msg.content == "/agent build me an invoice checker"
+        assert run is not None and "chat_mode" not in run.context
 
 
 async def test_extra_context_cannot_set_the_mode(

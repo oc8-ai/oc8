@@ -567,7 +567,7 @@ def _assistant() -> m.Agent:
     )
 
 
-@pytest.mark.parametrize("door", ["web", "telegram", "followup", None])
+@pytest.mark.parametrize("door", ["web", "messenger", "followup", None])
 def test_guardrail_setup_is_offered_on_the_web_door_only(door: str | None) -> None:
     from oc8.agent.control_tools import offered_tools
 
@@ -644,7 +644,7 @@ async def test_guardrail_setup_answers_only_who_may_change_the_agents_rules(
         }
         admin = await _setup_call(db, office, office.admin, **args)
         viewer = await _setup_call(db, office, office.employee, **args)
-        messenger = await _setup_call(db, office, office.admin, door="telegram", **args)
+        messenger = await _setup_call(db, office, office.admin, door="messenger", **args)
         unknown = await _setup_call(db, office, office.admin, op="agent.guardrails.set")
         await db.refresh(vera)
         assert vera.guardrails == {"schema_version": 1, "basic": "ausgewogen", "rules": []}

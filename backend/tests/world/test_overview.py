@@ -450,6 +450,24 @@ async def test_a_personal_agent_tells_its_owner_only(chart: Chart, whose: str) -
         assert told["open"] == {"invoice": 1, "order": 1}
 
 
+async def test_oscar_tells_the_time_of_the_person_and_names_its_zone(chart: Chart) -> None:
+    firm = await _firm(chart)
+    anna = await _person(chart, "anna", *ALL_ODOO)
+    async with chart.acme.app_session(chart.acme.tenant) as db:
+        zone = "America/New_York"
+        db.add(m.CopilotProfile(tenant_id=chart.acme.tenant, member_id=anna, timezone=zone))
+    for is_oscar in (True, False):
+        agent = await _agent(chart, *ALL_ODOO, is_tenant_assistant=is_oscar)
+        run_id = await _run(chart, agent, anna, "contacts", "sales", "accounting")
+        async with tenant_session(chart.acme.tenant) as db:
+            row = await db.get_one(m.WorldRef, firm)
+            said = await _along(db, chart, run_id, agent, row.entity, int(row.record_id))
+        assert said is not None
+        at = _overview(f"\n{said}")["last"]["at"]  # type: ignore[index]
+        assert (f"Times are in {zone}." in said) == is_oscar
+        assert at.endswith(("-04:00", "-05:00") if is_oscar else "Z")
+
+
 async def test_oscar_tells_what_the_person_may_see(chart: Chart) -> None:
     firm = await _firm(chart)
     agent = await _agent(chart, is_tenant_assistant=True)

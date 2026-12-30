@@ -20,6 +20,7 @@ from httpx import ASGITransport, AsyncClient
 from oc8 import models as m
 from oc8.channels import ChannelCapabilities, ChannelDecision, ChannelLink
 from oc8.channels.binding import issue_code
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -186,10 +187,12 @@ async def test_a_bound_sender_decides_and_the_approval_moves(
         approval = await _approval(db, tenant)
         approval_id = approval.id
         await _bind(db, tenant, "acct-1")
+        mark = await mark_of(db, approval_id)
 
     channel.parsed = ChannelDecision(
         approval_id=approval_id,
         verdict="approve",
+        mark=mark,
         option_key="full",
         external_id="acct-1",
         direct=True,

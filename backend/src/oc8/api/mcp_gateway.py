@@ -115,11 +115,13 @@ from oc8.authz.pdp import (
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
+from oc8.channels.replies import class_of_run
 from oc8.chat.files_kb import chat_has_files
 from oc8.chat.modes import mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.causal import rights_chat_door
 from oc8.connections.runtime_env import (
     McpLaunchEnv,
     integration_connections,
@@ -136,7 +138,6 @@ from oc8.connections.tool_connection import (
 )
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
-from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
@@ -611,14 +612,14 @@ async def _initialize_result(
 
 
 async def _edition_offer(
-    run: m.AgentRun, routes: Mapping[str, Route], skills: Sequence[LoadedSkill]
+    db: DbSession, run: m.AgentRun, routes: Mapping[str, Route], skills: Sequence[LoadedSkill]
 ) -> EditionOffer:
     """The run's edition offer. The agent's own names are taken: every MCP
     route, advertised and real, and every skill tool."""
     taken = set(routes) | {r.tool for r in routes.values()} | {s.tool_name for s in skills}
     return await edition_offer(
         run.tenant_id,
-        door=chat_door(run.source, run.context),
+        door=await rights_chat_door(db, run),
         taken=taken,
         chat_mode=mode_from_context(run.context),
     )
@@ -831,7 +832,7 @@ async def _list_tools(
     # -- never one that would shadow the agent's own tools. _call_tool
     # recomputes the same offer and refuses whatever is not on it.
     assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
-    edition = await _edition_offer(run, routes, assigned)
+    edition = await _edition_offer(db, run, routes, assigned)
     for edition_tool in edition.neutral_tools():
         out.append(
             {
@@ -900,18 +901,27 @@ async def _stop_for_blast_radius(
         action_type="blast_radius",
         title=f"{agent.name} changed {touched} records in one run",
         detail=blast_alarm(agent.name, touched, limit, entity, ref),
-        payload={"entity": entity, "record": ref, "touched": touched, "limit": limit},
-    )
-    await merge_context(
-        db,
-        run,
-        {
-            "isolated_result": {
-                "status": "waiting_for_approval",
-                "output": blast_alarm(agent.name, touched, limit, entity, ref),
-            }
+        payload={
+            **{"entity": entity, "record": ref, "touched": touched, "limit": limit},
+            **(await class_of_run(db, run)),
         },
     )
+    await db.refresh(run, ["context"], with_for_update=True)
+    marker = (run.context or {}).get("isolated_result") or {}
+    # A call that already waits for a person keeps its marker: their decision wakes the
+    # run, and none does for this stop.
+    if marker.get("status") != "waiting_for_approval":
+        await merge_context(
+            db,
+            run,
+            {
+                "isolated_result": {
+                    "status": "waiting_for_approval",
+                    "stopped_for": "blast_radius",
+                    "output": blast_alarm(agent.name, touched, limit, entity, ref),
+                }
+            },
+        )
     await db.commit()
     await _rebind_tenant(db, run.tenant_id)
     await publish_created(db, ar)
@@ -1213,7 +1223,7 @@ async def _call_tool(
     skill_tool_names = frozenset(s.tool_name for s in assigned)
     active_ids = {str(s) for s in run.context.get("active_skill_ids", [])}
     active = [s for s in assigned if str(s.skill_version_id) in active_ids]
-    edition = await _edition_offer(run, routes, assigned)
+    edition = await _edition_offer(db, run, routes, assigned)
 
     core_call = not routed and (name in CONTROL_TOOL_NAMES or name in skill_tool_names)
     if core_call:

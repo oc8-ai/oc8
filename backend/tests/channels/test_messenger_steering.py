@@ -87,7 +87,7 @@ async def messenger_turn(app_session: AppSessionFactory, tenant: uuid.UUID) -> u
     return run.id
 
 
-async def test_a_messenger_turn_is_its_owners_run_without_acting_for_her(
+async def test_a_messenger_turn_carries_its_person_and_no_right(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -95,7 +95,7 @@ async def test_a_messenger_turn_is_its_owners_run_without_acting_for_her(
     [run] = await _runs(app_session, tenant)
     # Whose run (steer, stop, watch) -- and still nobody's authority: the
     # secret gate, the audit trail and the PDP see no operator, as before.
-    assert run.context["for_person"] == "pat"
+    assert run.context["for_person"] == "pat" and run.context["for_member"]
     assert "originating_operator" not in run.context
     assert "operator_role" not in run.context
 
@@ -174,7 +174,7 @@ async def test_abbrechen_stops_the_running_run(
     assert events and events[0].resource["door"] == CHANNEL
     assert inputs == [], "the stop word is not passed on as text"
     sent = impl.say.await_args
-    assert sent is not None and sent.args[1] == "Stopped."
+    assert sent is not None and sent.args[1].startswith("Stopped: the running answer")
 
 
 async def test_somebody_elses_running_run_is_not_steered(
@@ -323,7 +323,7 @@ async def test_a_stop_word_stops_a_run_that_takes_no_messages(
         ).scalar_one_or_none()
     assert cancel is not None
     sent = impl.say.await_args
-    assert sent is not None and sent.args[1] == "Stopped."
+    assert sent is not None and sent.args[1].startswith("Stopped: the running answer")
 
 
 async def test_a_full_queue_is_refused_in_german(

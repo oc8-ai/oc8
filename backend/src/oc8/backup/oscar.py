@@ -65,6 +65,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.approvals.repo import SAID_BY_RUN
 from oc8.backup.tables import table_by_name
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.copilot.privacy import oscar_agent_ids
@@ -330,13 +331,20 @@ def _none_of(name: str, tenant_id: uuid.UUID, ref: ColumnElement[Any]) -> Column
     return ~others.correlate_except(table).exists()
 
 
+def _run_of_card(card: FromClause) -> ColumnElement[str]:
+    """The run a decision goes on with, or the one whose words the card says."""
+    return func.coalesce(
+        card.c.payload["run_id"].astext, card.c.payload[SAID_BY_RUN].astext, type_=String
+    )
+
+
 def _oscars_card(card: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """A card names its run, and a direct-access one its chat, in the payload."""
     task = table_by_name("task")
     his_tasks = select(task.c.id).where(
         task.c.tenant_id == tenant_id, task.c.assigned_agent_id.in_(oscar_agent_ids())
     )
-    run = card.c.payload["run_id"].astext
+    run = _run_of_card(card)
     chat = card.c.payload["direct_access"]["session_id"].astext
     return and_(
         or_(
@@ -386,7 +394,7 @@ def _quoting(tenant_id: uuid.UUID) -> CTE:
     listed = case((func.jsonb_typeof(entries) == "array", entries), else_=cast([], JSONB))
     pin = func.jsonb_array_elements(listed).table_valued(sql_column("value", JSONB)).alias("pin")
     kind, target = pin.c.value["kind"].astext, pin.c.value["id"].astext
-    card_run = card.c.payload["run_id"].astext
+    card_run = _run_of_card(card)
     named = (
         select(
             run.c.id,
@@ -477,7 +485,7 @@ def _summary_of_a_quoting_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElem
 
 
 def _raised_in_a_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    run = table.c.payload["run_id"].astext
+    run = _run_of_card(table)
     return or_(
         _oscars_card(table, tenant_id),
         run.in_(_ids_as_text("agent_run", tenant_id)),

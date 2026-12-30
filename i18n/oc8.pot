@@ -65,6 +65,9 @@ msgstr ""
 msgid "“Who's who” is switched off. You can switch it on under “Manage”."
 msgstr ""
 
+msgid "({count} characters of text)"
+msgstr ""
+
 msgid "(empty)"
 msgstr ""
 
@@ -141,6 +144,9 @@ msgid "{count} tool selected"
 msgstr ""
 
 msgid "{count} tools selected"
+msgstr ""
+
+msgid "{count} with their titles"
 msgstr ""
 
 msgid "{d} (already on its own)"
@@ -1526,6 +1532,9 @@ msgstr ""
 msgid "Arguments (JSON)"
 msgstr ""
 
+msgid "Artifact"
+msgstr ""
+
 msgid "Artifact blocks are available in Enterprise only."
 msgstr ""
 
@@ -1946,6 +1955,9 @@ msgstr ""
 msgid "Blocked without a decision on"
 msgstr ""
 
+msgid "Brings back version {version}"
+msgstr ""
+
 msgid "Browse content →"
 msgstr ""
 
@@ -2178,6 +2190,9 @@ msgid "Changing something in {connection}"
 msgstr ""
 
 msgid "Changing the model takes effect for the next run. Manage model configurations under Models."
+msgstr ""
+
+msgid "Chart"
 msgstr ""
 
 msgid "chat"
@@ -4550,6 +4565,9 @@ msgstr ""
 msgid "Fields of the record"
 msgstr ""
 
+msgid "Figure"
+msgstr ""
+
 msgid "File"
 msgstr ""
 
@@ -4593,6 +4611,9 @@ msgid "Filter skills"
 msgstr ""
 
 msgid "Filter:"
+msgstr ""
+
+msgid "Filters"
 msgstr ""
 
 msgid "Find a price for {{item.article}}."
@@ -4884,6 +4905,9 @@ msgid "Goal"
 msgstr ""
 
 msgid "Goal / OKR"
+msgstr ""
+
+msgid "Goal of the new department"
 msgstr ""
 
 msgid "Goes to the running answer"
@@ -6098,6 +6122,9 @@ msgstr ""
 msgid "Mission"
 msgstr ""
 
+msgid "Mission replaced by the one above"
+msgstr ""
+
 msgid "Model"
 msgstr ""
 
@@ -6162,6 +6189,9 @@ msgid "More entries exist – search more specifically"
 msgstr ""
 
 msgid "More info"
+msgstr ""
+
+msgid "More limits"
 msgstr ""
 
 msgid "More on this"
@@ -9950,6 +9980,9 @@ msgstr ""
 msgid "Something went wrong."
 msgstr ""
 
+msgid "Something written in a messenger went into this answer, so each use of this access needs an approval."
+msgstr ""
+
 msgid "Something you chose is no longer offered. Change it above to go on."
 msgstr ""
 
@@ -10398,6 +10431,9 @@ msgid "Task for each run"
 msgstr ""
 
 msgid "Task not finished by an agent"
+msgstr ""
+
+msgid "Task: {when}"
 msgstr ""
 
 msgid "tasks"
@@ -11931,6 +11967,12 @@ msgid "This person is no longer in oc8."
 msgstr ""
 
 msgid "This proposal has expired."
+msgstr ""
+
+msgid "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again."
+msgstr ""
+
+msgid "This proposal is no longer as you saw it, so it was not sent. Read it again, then send it."
 msgstr ""
 
 msgid "This proposal is no longer open."

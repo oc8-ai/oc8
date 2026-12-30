@@ -38,7 +38,17 @@ from oc8.records.sources import (
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import colleagues, notes, read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
-from oc8.world.calls import MOST_CHARS, Refused, Told, ref_of, time_of, words_of, zone_of
+from oc8.world.calls import (
+    MOST_CHARS,
+    Refused,
+    Told,
+    ref_of,
+    time_of,
+    told_in,
+    told_time,
+    words_of,
+    zone_of,
+)
 from oc8.world.contract import CoreKind, LinkKind
 from oc8.world.looks import Fact
 from oc8.world.own import sources as own_sources
@@ -203,8 +213,11 @@ async def execute_world_tool(
     if tc.name == WORLD_NOTE.name and await holds_private_words(db, run):
         return f"ERROR: {NO_NOTES}"
     about = _ABOUT.get(tc.name, "the company overview")
+    # The person's own clock where Oscar answers them; any other agent is told in UTC.
+    zone = await zone_of(db, run) if agent.is_tenant_assistant else None
     try:
-        asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
+        with told_in(zone):
+            asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
     except Refused as exc:
         return f"ERROR: {exc}"
     except Exception as exc:
@@ -520,7 +533,7 @@ async def _ask(
                 query=key,
                 system=clean(found.system),
                 kind=found.kind,
-                asked_at=_time(dt.datetime.now(dt.UTC)),
+                asked_at=told_time(dt.datetime.now(dt.UTC)),
             ),
             parts={
                 "records": [
@@ -610,9 +623,12 @@ _ABOUT: Final[Mapping[str, str]] = {
 
 
 async def _grant(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> DirectAccessView:
+    """Without what would ask the person first: the map raises no card."""
     from oc8.connections.direct_access import load_direct_access
 
-    return await load_direct_access(db, run=run, agent=agent)
+    view = await load_direct_access(db, run=run, agent=agent)
+    silent = {key: lent for key, lent in view.granted.items() if key not in view.asks}
+    return replace(view, granted=silent)
 
 
 # ------------------------------------------------------------------------ what is asked
@@ -678,14 +694,14 @@ def _entry(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
         open=card.is_open,
         archived=card.archived or None,
         due=clean(card.due_on),
-        changed=_time(card.changed_at),
+        changed=told_time(card.changed_at),
     )
 
 
 def _record(one: Record, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
     found = at.get(one.ref_id)
     return _entry(one, at) | filled(
-        created=_time(one.created_at) if one.created_at else None,
+        created=told_time(one.created_at) if one.created_at else None,
         facts=_within({fact.label: _told(fact) for fact in one.facts}, _MOST_FACTS),
         read_with={"tool": found.tool, "arguments": found.arguments}
         if found and found.tool
@@ -719,7 +735,7 @@ def _live(record: Mapping[str, Any], row: ways.Row, found: ways.QueryResult) -> 
 def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
     by = clean(line.agent) or "an agent" if line.by_agent else None
     return filled(
-        at=_time(line.at),
+        at=told_time(line.at),
         what=line.what,
         field=clean(line.field),
         old=clean(line.old),
@@ -734,7 +750,7 @@ def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any
 def _noted(one: read.Note) -> dict[str, Any]:
     return filled(
         note=one_line(one.text, _MOST_NOTE),
-        at=_time(one.at),
+        at=told_time(one.at),
         by_agent=clean(one.agent) or "an agent" if one.by_agent else None,
         by_person=None if one.by_agent else clean(one.person) or "a person",
         shared_out_of=shared_out_of(one.shared_from),
@@ -756,10 +772,6 @@ def _within(fields: Mapping[str, Any], most: int) -> dict[str, Any]:
             return kept | {"more_fields": True}
         kept |= one
     return kept
-
-
-def _time(at: dt.datetime) -> str:
-    return at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%MZ")
 
 
 def _seconds(card: Card) -> float:

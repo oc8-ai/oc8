@@ -185,7 +185,7 @@ LIVE_CHAT = {
 }
 TELEGRAM_CHAT = {
     **LIVE_CHAT,
-    "door": "telegram",
+    "door": "messenger",
     "chat_channel": "telegram",
     "chat_channel_external_id": "4711",
 }

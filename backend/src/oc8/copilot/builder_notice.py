@@ -166,6 +166,10 @@ REASONS: Final[dict[str, str]] = {
     ),
     "model_not_allowed": "the model is no longer available. Pick one from builder_options",
     "skill_not_allowed": "a skill is no longer available. Pick one from builder_options",
+    "not_shown": (
+        "a step carries something its card cannot show, such as a login. Propose it again "
+        "without that; the person chooses a login in the agent's settings"
+    ),
     "name_taken": "an agent with this name already exists. Pick another name",
     "department_unknown": "the department no longer exists. Pick one from builder_options",
     "department_exists": (

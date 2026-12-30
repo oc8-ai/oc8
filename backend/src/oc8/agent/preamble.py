@@ -36,7 +36,6 @@ from oc8.agent.control_tools import (
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.harness.prompts import (
     render_system_prompt,
-    resolve_timezone,
     run_context_block,
 )
 from oc8.agent.provenance import RULE as PROVENANCE_RULE
@@ -85,6 +84,7 @@ from oc8.modelrouter.types import ImagePart, TextPart
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.fencing import profile_line
 from oc8.skills.runtime import LoadedSkill, catalog_block, load_assigned_skills
+from oc8.triggers.zones import zone_of_run
 
 logger = logging.getLogger(__name__)
 
@@ -222,8 +222,8 @@ class RunPreamble:
     has_web_search: bool = False
     #: The tools of the map that are offered (`oc8.world.tools.world_tools_for`).
     world_tools: frozenset[str] = frozenset()
-    #: The tenant's resolved timezone label (resolve_timezone's first return
-    #: value) -- read back by engine.py/internal_agent.py after this call so
+    #: The label of the zone the run goes by (`triggers.zones.zone_of_run`) -- read
+    #: back by engine.py/internal_agent.py after this call so
     #: C3's step stamp (format_step_stamp) uses the SAME resolved zone as A2's
     #: "Now" line, rather than re-resolving it a second time.
     tz: str = "UTC"
@@ -549,7 +549,7 @@ async def run_context(
     run_id: uuid.UUID | None,
     now: dt.datetime | None = None,
 ) -> str:
-    """`cli_run_context_block` for a run, in the organisation's timezone, with
+    """`cli_run_context_block` for a run, in the zone of `zone_of_run`, with
     the person resolved through the same fail-closed seam as
     `build_run_preamble` (`_resolve_agent_actor`, then `_member_to_name`):
     nobody for a scheduled or delegated run, nobody when someone other than
@@ -558,17 +558,16 @@ async def run_context(
     (`world.given`), as `build_run_preamble` has them."""
     from oc8.world.given import given_text
 
-    org = await db.get(m.Organization, tenant_id)
-    tz_label, tz = resolve_timezone(org.timezone if org is not None else "UTC")
     actor = (
         await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
         if task is not None
         else None
     )
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    tz = await zone_of_run(db, tenant_id=tenant_id, run=run)
     block = cli_run_context_block(
         now=(now or dt.datetime.now(dt.UTC)).astimezone(tz),
-        tz_label=tz_label,
+        tz_label=tz.key,
         member=await _member_to_name(db, actor=actor, run=run),
     )
     given = await given_text(db, run)
@@ -664,9 +663,6 @@ async def build_run_preamble(
     org = await db.get(m.Organization, tenant_id)
     tenant_name = org.name if org is not None else "the organization"
 
-    tz_label, tz = resolve_timezone(org.timezone if org is not None else "UTC")
-    now = dt.datetime.now(tz)
-
     # _resolve_agent_actor requires a real Task (it dereferences task.id); a
     # delegated/scheduled run passes task=None, in which case there is no
     # chat-driven human behind this run at all, the same fail-closed shape as
@@ -677,6 +673,8 @@ async def build_run_preamble(
         else None
     )
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    tz = await zone_of_run(db, tenant_id=tenant_id, run=run)
+    now = dt.datetime.now(tz)
     acting_for = await _acting_for(db, actor=actor, run=run, task=task)
     origin = await _origin_label(db, run=run)
     history = await _conversation_history(db, tenant_id=tenant_id, run=run)
@@ -984,7 +982,7 @@ async def build_run_preamble(
 
     run_context = run_context_block(
         now=now,
-        tz_label=tz_label,
+        tz_label=tz.key,
         acting_for=acting_for,
         origin=origin,
         department=department_name,
@@ -1052,5 +1050,5 @@ async def build_run_preamble(
         produces_board=boards_text is not None,
         has_web_search=has_web_search,
         world_tools=await world_tools_for(db, run=run, agent=agent, asker=asker),
-        tz=tz_label,
+        tz=tz.key,
     )

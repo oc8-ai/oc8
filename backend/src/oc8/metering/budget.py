@@ -381,6 +381,8 @@ async def trigger_budget_hard_stop(
             "department_id": str(scope_department_id) if scope_department_id else None,
             "usage_tokens": usage,
             "hard_limit_tokens": hard_limit,
+            # Its words are oc8's, and figures.
+            "classification": "internal",
         },
         title=f"Token budget exceeded — {scope_label}",
         detail=(

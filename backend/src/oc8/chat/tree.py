@@ -244,6 +244,22 @@ async def paths_with(
     return {end for end in ends if not wanted.isdisjoint(_ancestry(parents, end))}
 
 
+async def path_until(
+    db: AsyncSession,
+    *,
+    session: m.ChatSession,
+    until: uuid.UUID,
+    own: uuid.UUID | None,
+) -> list[m.ChatMessage]:
+    """What a turn is given of the conversation: root to `until`, the last message
+    when it was sent. That one may be gone since (the prompt of a follow-up with
+    nothing to report): then what now stands before the turn's `own` message."""
+    path = await path_to(db, session=session, message_id=until)
+    if path or own is None:
+        return path
+    return (await path_to(db, session=session, message_id=own))[:-1]
+
+
 async def append_person_write(
     db: AsyncSession, *, session: m.ChatSession, message: m.ChatMessage
 ) -> None:
@@ -379,7 +395,8 @@ async def remove_message(
     db: AsyncSession, *, session: m.ChatSession, message_id: uuid.UUID
 ) -> None:
     """Delete one message without breaking the tree: its children move up to
-    its parent, and when it was the leaf, the leaf moves to its parent."""
+    its parent, and when it was the leaf, the leaf moves to its parent. A turn
+    that was to read up to it finds its place by its own message (`path_until`)."""
     if not _has_tree(session):
         await db.execute(
             delete(m.ChatMessage).where(

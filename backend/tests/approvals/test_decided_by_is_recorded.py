@@ -28,6 +28,7 @@ from oc8.auth import get_identity_provider
 from oc8.authz.permissions import SEAT_APPROVER
 from oc8.channels.dispatch import decision_from
 from oc8.main import create_app
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -139,6 +140,7 @@ async def test_both_doors_name_the_member_who_decided(
             external_id="chat-1",
             approval_id=chat_approval,
             verdict="approve",
+            mark=await mark_of(db, chat_approval),
         )
 
     async with app_session(chat_tenant) as db:

@@ -40,6 +40,7 @@ import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
 
 const draft: AgentBuilderDTO = {
   id: "p1",
+  revision: 4,
   status: "draft",
   sessionId: "s1",
   departmentId: "d1",
@@ -497,17 +498,161 @@ describe("AgentBuilderCard for a dashboard", () => {
   });
 });
 
+/** A proposal with every text there can be, each with a word of its own. */
+const everything = {
+  ...draft,
+  departmentName: "Neuabteilung",
+  newDepartment: true,
+  departmentGoal: "Zielworte",
+  departmentIcon: "rakete",
+  earlierMissions: ["Auftrag davor"],
+  triggers: [
+    draft.triggers[0],
+    {
+      kind: "event",
+      cronExpression: null,
+      timezone: null,
+      eventSource: "zz_quelle",
+      eventType: "zz_ereignis",
+      taskText: "Aufgabe zwei",
+      settings: [{ key: "k1", label: "Ordner", labelTranslations: {}, value: "Postfach" }],
+      precondition: "Bedingung eins",
+    },
+    {
+      kind: "event",
+      cronExpression: null,
+      timezone: null,
+      eventSource: "zz_quelle",
+      eventType: "zz_anderes",
+      taskText: "Aufgabe drei",
+      settings: [{ key: "k2", label: "Absender", labelTranslations: {}, value: "Nora" }],
+      precondition: "Bedingung zwei",
+    },
+  ],
+  narrowed: [{ key: "memory", value: '["nur_lesen"]' }],
+  ownActions: [
+    {
+      id: "own1",
+      label: "Eigenname",
+      connection: "odoo",
+      tool: "zz_tool",
+      match: { weg: "wert" },
+      check: "checkable",
+      reason: null,
+      understoodAs: { de: "Eigenname: zz_tool", en: 'Eigenname: zz_tool with weg = "wert"' },
+    },
+  ],
+  board: {
+    boardId: null,
+    mode: "create",
+    title: "Tafel eins",
+    description: "Beschreibung eins",
+    datasets: [
+      {
+        key: "ds_key",
+        label: "Satzname",
+        grain: "day",
+        fieldCount: 1,
+        fields: [{ key: "feld_key", label: "Feldname", type: "money", currency: "CHF" }],
+      },
+    ],
+    blockCount: 1,
+    blocks: [
+      { type: "kpi", title: "Blocktitel", shows: ["ds_key.feld_key"], artifactRef: "artefakt-7" },
+    ],
+    restoresVersion: 12,
+  },
+  moreBoards: [
+    {
+      boardId: "b2",
+      mode: "update",
+      title: "Tafel zwei",
+      description: "Beschreibung zwei",
+      datasets: [],
+      blockCount: 0,
+      blocks: [],
+      restoresVersion: null,
+    },
+  ],
+} satisfies AgentBuilderDTO;
+
+/** Codes and ids, which the card says in words or not at all. */
+const NOT_TEXT = new Set([
+  ...["id", "status", "sessionId", "departmentId", "kind", "state", "check", "reason", "mode"],
+  ...["boardId", "expiresAt", "basic", "cronExpression", "type", "de"],
+]);
+
+function texts(value: unknown, key = ""): string[] {
+  if (NOT_TEXT.has(key)) return [];
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap((each) => texts(each, key));
+  if (value && typeof value === "object") {
+    return Object.entries(value).flatMap(([name, each]) =>
+      // A setting is named by its label, a match by what it was understood as.
+      name === "key" && /^k\d$/.test(String(each)) ? [] : texts(each, name),
+    );
+  }
+  return [];
+}
+
+describe("what is sent to a colleague", () => {
+  // Fails for a text of `everything` without a place in the card. That the server sends all
+  // of them is `test_builder_shown.py`; a new field has to be put into `everything` by hand.
+  it.each([false, true])("is all in the card, for who sends and who decides (%s)", (readOnly) => {
+    m.card = { ...everything, mayCreate: false, readOnly };
+    const { container } = render(<AgentBuilderCard proposalId="p1" readOnly={readOnly} />);
+    const shown = container.textContent ?? "";
+    const all = texts(everything);
+    expect(all.length).toBeGreaterThan(40);
+    expect(all.filter((text) => !shown.includes(text))).toEqual([]);
+    expect(shown).toContain("version 12");
+    expect(screen.queryByRole("button", { name: "Send for approval" }) === null).toBe(readOnly);
+  });
+
+  it("says of every fold that there is text in it", () => {
+    m.card = { ...everything, mission: "Zehn Worte" };
+    const { container } = render(<AgentBuilderCard proposalId="p1" />);
+    const folds = [...container.querySelectorAll("summary")].map((s) => s.textContent ?? "");
+    expect(folds).toContain("Mission (10 characters of text)");
+    expect(folds.filter((f) => f.startsWith("Task: "))).toHaveLength(3);
+    for (const fold of folds) expect(fold).toMatch(/characters of text|with their titles/);
+  });
+
+  it("is sent as the card shows it", () => {
+    m.card = { ...draft, mayCreate: false };
+    render(<AgentBuilderCard proposalId="p1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Send for approval" }));
+    expect(m.request).toHaveBeenCalledWith(4);
+  });
+
+  it("shows no empty fold to somebody who does not get the words", () => {
+    const triggers = draft.triggers.map((tr) => ({ ...tr, taskText: "" }));
+    m.card = { ...draft, triggers, mission: "", readOnly: true };
+    const { container } = render(<AgentBuilderCard proposalId="p1" readOnly />);
+    expect(container.querySelectorAll("summary")).toHaveLength(0);
+  });
+});
+
+it("shows a trigger setting that is named and left empty", () => {
+  const settings = [{ key: "k", label: "Ordner", labelTranslations: {}, value: "" }];
+  m.card = { ...draft, triggers: [{ ...draft.triggers[0], kind: "event", settings }] };
+  const { container } = render(<AgentBuilderCard proposalId="p1" />);
+  expect(container.textContent).toContain("Ordner: ");
+});
+
 describe("builderRefusalText", () => {
   const t = (en: string) => en;
   const codes = [
     "name_taken",
     "department_unknown",
     "connection_not_allowed",
+    "not_shown",
     "model_not_allowed",
     "skill_not_allowed",
     "secret_value",
     "already_applied",
     "expired",
+    "changed",
     "not_open",
     "superseded_concurrently",
     "step_failed",

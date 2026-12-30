@@ -70,7 +70,7 @@ def test_a_read_only_mode_offers_neither_the_door_nor_the_proposal(mode_key: str
     assert not names & {"enter_agent_mode", "propose_agent", "builder_options"}
 
 
-@pytest.mark.parametrize("door", ["telegram", "followup", None])
+@pytest.mark.parametrize("door", ["messenger", "followup", None])
 def test_builder_tools_stay_off_every_other_door(door: str | None) -> None:
     for mode in (None, MODES["agent"]):
         names = _names(offered_tools(_copilot(), copilot_door=door, chat_mode=mode, **COMMON))
@@ -231,7 +231,7 @@ async def test_enter_agent_mode_is_refused_on_a_messenger_turn(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, door="telegram")
+        run, task = await _run(db, office, door="messenger")
         outcome = await _call(db, office, run, task, "enter_agent_mode")
         assert outcome is not None and outcome.output.startswith("ERROR")
         session = await db.get(m.ChatSession, office.admin.session_id)
@@ -377,7 +377,7 @@ async def test_propose_agent_named_on_a_messenger_turn_is_refused(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await _run(db, office, chat_mode="agent", door="telegram")
+        run, task = await _run(db, office, chat_mode="agent", door="messenger")
         outcome = await _call(
             db, office, run, task, "propose_agent", operations=invoice_checker_ops(office)
         )
@@ -679,7 +679,7 @@ def test_propose_board_is_offered_in_agent_mode_only() -> None:
         mode = MODES[mode_key] if mode_key else None
         names = _names(offered_tools(_copilot(), copilot_door="web", chat_mode=mode, **COMMON))
         assert "propose_board" not in names, mode_key
-    for door in ("telegram", "followup", None):
+    for door in ("messenger", "followup", None):
         names = _names(
             offered_tools(_copilot(), copilot_door=door, chat_mode=MODES["agent"], **COMMON)
         )

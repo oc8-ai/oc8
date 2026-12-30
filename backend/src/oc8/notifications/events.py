@@ -292,12 +292,21 @@ async def _of_a_chat_with_oscar(db: AsyncSession, run: m.AgentRun) -> list[uuid.
     return list(found.all())
 
 
+def _of_a_card(text: str) -> str:
+    """The words of a card as every notice may quote them: like the card on a messenger
+    (`channels.content`), without credentials and with nothing hidden in them."""
+    from oc8.channels.secrets_shown import safe_text
+    from oc8.channels.shown import one_line
+
+    return one_line(safe_text(text))
+
+
 async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Tell the person behind the run that raised it, unless they decided it."""
 
     async def _hook() -> None:
         from oc8.approvals.content import read_data, withheld_from, yes_if_unknown
-        from oc8.channels.dispatch import _classification_of
+        from oc8.channels.replies import classification_of_card
 
         if approval.task_id is None:
             return
@@ -321,13 +330,14 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         decider = await db.get(m.OrgMember, approval.decided_by) if approval.decided_by else None
         name = decider.display_name if decider is not None else ""
         body: Localized = (name, name) if name else ("Someone", "Jemand")
+        asked = _of_a_card(approval.title or "")
         if approval.status == "approved":
-            title: Localized = (f"Approved: {approval.title}", f"Genehmigt: {approval.title}")
+            title: Localized = (f"Approved: {asked}", f"Genehmigt: {asked}")
             # What push and an uncleared messenger get: the request's title
             # can quote whatever the agent wrote.
             neutral = "Genehmigt: eine Anfrage"
         else:
-            title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
+            title = (f"Rejected: {asked}", f"Abgelehnt: {asked}")
             neutral = "Abgelehnt: eine Anfrage"
         # Whose run it is need not see all it read: a schedule's, say.
         if await yes_if_unknown(
@@ -346,7 +356,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title=title,
             body=body,
             link=link,
-            classification=_classification_of(approval),
+            classification=await classification_of_card(db, approval),
             neutral_text=neutral,
             quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
         )
@@ -471,13 +481,14 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
 
     async def _hook() -> None:
         from oc8.approvals.content import read_data, yes_if_unknown
-        from oc8.channels.dispatch import _classification_of
+        from oc8.channels.replies import classification_of_card
 
         if approval.status != "pending":
             return
         members = await approval_deciders(db, approval)
-        title = approval.title or "Approval requested"
-        body = _short(approval.detail)
+        title = _of_a_card(approval.title or "") or "Approval requested"
+        # Cut last: what is cut off a credential would no longer be known for one.
+        body = _short(_of_a_card(approval.detail or ""))
         await notify(
             db,
             tenant_id=approval.tenant_id,
@@ -487,7 +498,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title=(f"New approval: {title}", f"Neue Freigabe: {title}"),
             body=(body, body),
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
-            classification=_classification_of(approval),
+            classification=await classification_of_card(db, approval),
             neutral_text=_NEUTRAL_APPROVAL,
             quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
             # `channels.dispatch.announce` already tells each decider's

@@ -49,6 +49,12 @@ describe("formatReasonContext", () => {
     expect(formatReasonContext(context, de)).toContain("Ein anderes System heißt genauso");
   });
 
+  it("says that words from a messenger are why a read asks", () => {
+    const context = { code: "messenger_words", right: "read" };
+    expect(formatReasonContext(context, en)).toContain("written in a messenger");
+    expect(formatReasonContext(context, de)).toContain("in einem Messenger geschrieben");
+  });
+
   it("leaves every other call's reason as it was, and an unknown one to the detail", () => {
     expect(formatReasonContext(rule, en)).toBe(
       "The agent's guardrails require approval for this action.",

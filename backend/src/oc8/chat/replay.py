@@ -23,6 +23,7 @@ from oc8.agent.harness.caps import ModelCaps
 from oc8.chat import tree
 from oc8.chat.told import AS_STORED, HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.chat.turn_context import _speaker
+from oc8.ids import uuid_or_none
 from oc8.modelrouter import NeutralMessage
 
 #: What a restricted answer becomes for a model that is not local (spec
@@ -46,6 +47,8 @@ class ChatReplay:
 
     session_id: uuid.UUID
     until_id: uuid.UUID | None
+    #: The turn's own message, for when `until_id` is gone (`tree.path_until`).
+    own_id: uuid.UUID | None = None
 
 
 def chat_replay_of(run_context: Mapping[str, Any]) -> ChatReplay | None:
@@ -59,6 +62,7 @@ def chat_replay_of(run_context: Mapping[str, Any]) -> ChatReplay | None:
     return ChatReplay(
         session_id=uuid.UUID(str(session_id)),
         until_id=uuid.UUID(str(until)) if until is not None else None,
+        own_id=uuid_or_none(run_context.get("reply_to_message_id")),
     )
 
 
@@ -122,7 +126,7 @@ async def replay_path(db: AsyncSession, *, replay: ChatReplay) -> list[m.ChatMes
     session = await db.get(m.ChatSession, replay.session_id)
     if session is None:
         return []
-    return await tree.path_to(db, session=session, message_id=replay.until_id)
+    return await tree.path_until(db, session=session, until=replay.until_id, own=replay.own_id)
 
 
 def last_answer(

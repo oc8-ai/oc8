@@ -460,7 +460,7 @@ async def test_an_authorized_senders_secret_looking_message_is_refused_not_acked
         assert runs == [], "the secret gate must never enqueue a run"
 
 
-async def test_a_second_message_from_the_same_sender_reuses_the_session(
+async def test_the_messages_of_one_sender_share_their_main_conversation(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -507,15 +507,14 @@ async def test_a_second_message_from_the_same_sender_reuses_the_session(
             .scalars()
             .all()
         )
-        assert len(sessions) == 1, "the second message must reuse the session, not open a new one"
+        assert [s.main for s in sessions] == [True], "both messages go to the main conversation"
 
 
-async def test_messenger_text_goes_to_the_latest_chat_not_a_pinned_older_one(
+async def test_messenger_text_goes_to_no_chat_begun_on_the_web(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """Pinning is how the web UI orders the member's list; it must not move
-    where a messenger message lands, which is the most recent Assistant chat
-    -- and never the Live session, however recent."""
+    """Not to the latest, not to a pinned one and not to the Live session: to
+    the main conversation, which is made for it."""
     from oc8.agent.assistant import get_or_create_assistant
 
     tenant = uuid.uuid4()
@@ -579,8 +578,9 @@ async def test_messenger_text_goes_to_the_latest_chat_not_a_pinned_older_one(
                 )
             ).scalars()
         )
-    assert landed == {latest_id}
-    assert old_id not in landed
+        main_id = await db.scalar(select(m.ChatSession.id).where(m.ChatSession.main.is_(True)))
+    assert landed == {main_id}
+    assert not landed & {old_id, latest_id}
 
 
 async def test_channel_free_text_of_an_inactive_organisation_starts_no_run(

@@ -356,7 +356,7 @@ HARNESS_TOOL_SURFACE = (
 #: * `send_message` DOES reach the operator here -- `write_routing` creates the
 #:   `operator` destination, and `messages.to_agent_message` turns the resulting
 #:   `chat` row into a real agent message. Offered.
-#: * `send_card` likewise: `messages._text_of` has a branch for exactly its
+#: * `send_card` likewise: `messages.text_of` has a branch for exactly its
 #:   `fallbackText`/`card.description`/`card.title` shape. Offered.
 #: * `create_agent`, `install_packages`, `add_mcp_server` all write a `system`
 #:   row and answer "you will be notified when admin approves". `system` is in
@@ -693,8 +693,8 @@ async def provision_session(
     # leg): the Claude Agent SDK writes its transcript there from the first
     # turn onward, so a resume has something to find.
     # On a resume leg the last container had them too: what it made a link of would
-    # be mounted, so it is refused. Nothing of this run is running now that could
-    # still change it before the mount.
+    # be mounted, so it is refused. If that container still runs, it could change them
+    # afterwards: the Docker driver removes it, and looks again, before it mounts.
     for path in (session, group, claude_home):
         fd = open_folder(session, path[len(session) + 1 :], create=True)
         try:

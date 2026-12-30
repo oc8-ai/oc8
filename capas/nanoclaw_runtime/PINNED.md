@@ -13,8 +13,22 @@ bumping this pin.
 
 At a new pin, check the session schema too: `session_db.py` refuses triggers, views, defaults
 and columns that calculate, and partial indexes. The statements the agent-runner runs at its
-start (`container/agent-runner/src/db/connection.ts`) belong to it, and
-`test_schema_contract.py` only sees the provisioner's.
+start (`container/agent-runner/src/db/connection.ts`) belong to it;
+`test_schema_contract.py` runs them if the agent image is there, and skips if not.
+
+And check what `transcript.py` takes for granted, which no test sees:
+
+- the transcript of the CLI in the agent image (claude-code 2.1.197): its place
+  (`~/.claude/projects/<folder>/<session>.jsonl`, side agents in `subagents/`) and the lines
+  named in the module's docstring;
+- the first words of the reminder the harness sends once after an answer without an envelope
+  (`<system>Your response was not delivered`, `poll-loop.ts`), and its rule when to send it
+  (`stripInternalTags` in `formatter.ts` takes out only closed blocks, an empty envelope counts
+  as sent). With other words, a second answer without an envelope costs every such run two
+  minutes, and nothing says why;
+- the names and the input of its tools that write to the operator:
+  `mcp__nanoclaw__send_message` (`text`) and `mcp__nanoclaw__send_card` (`card`,
+  `fallbackText`).
 
 ## Provisioner image (`capas/nanoclaw_runtime/provisioner`)
 

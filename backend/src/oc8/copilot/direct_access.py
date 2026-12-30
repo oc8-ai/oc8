@@ -34,6 +34,7 @@ from oc8.connections.access import (
     resolve_direct_access,
 )
 from oc8.connections.blocked import blocked_for_member, blocked_systems
+from oc8.connections.causal import rights_door
 from oc8.connections.direct_access import (
     DirectAccessRun,
     active_grant,
@@ -265,7 +266,7 @@ async def execute_direct_access_tool(
         return ControlOutcome(output="ERROR: only Oscar offers direct access")
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     direct = direct_access_run(run, agent)
-    if run is None or direct is None or direct.door != "web":
+    if run is None or direct is None or await rights_door(db, run) != "web":
         return ControlOutcome(
             output="ERROR: direct access is offered only in the web chat, to the person "
             "whose conversation it is"
@@ -468,7 +469,7 @@ async def direct_access_block(
         if offers_direct(view, connection_key=key, tool=None, scopes=None, narrowing=narrowing)
     ]
     own_block = await _own_logins_block(db, own, may_change=direct.may_change)
-    if direct.door != "web":
+    if view.door != "web":
         return own_block
     offers = await _offers_block(db, direct, narrowing, besides=view.own.keys())
     return "\n\n".join(part for part in (own_block, offers) if part) or None

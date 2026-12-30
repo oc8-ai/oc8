@@ -15,7 +15,7 @@ from oc8 import models as m
 from oc8.ids import uuid_or_none
 from oc8.world import read
 from oc8.world.asking import AsAsked, Asked, ask_map
-from oc8.world.calls import Refused, Told, ref_of, words_of
+from oc8.world.calls import Refused, Told, ref_of, told_time, words_of
 from oc8.world.own import OWN_MARK
 from oc8.world.sight import WorldSight
 from oc8.world.telling import clean, filled
@@ -37,12 +37,12 @@ async def answer(
     agent: m.Agent,
     arguments: Mapping[str, Any],
 ) -> Asked[Told | None]:
-    from oc8.copilot.door import door_of  # it reaches modules that import the map
+    from oc8.connections.causal import rights_door  # it reaches modules that import the map
 
     do = words_of(arguments.get("do"))
     if do not in _DOES:
         raise Refused(f"`do` takes only these: {', '.join(_DOES)}")
-    if do in ("create", "end") and door_of(run.context) != "web":
+    if do in ("create", "end") and await rights_door(db, run) != "web":
         raise Refused(
             "there is no card in a messenger. The person does it in the web chat, or on the "
             f"page: a watch starts at the thing or the list there, and ends in {_ON_THE_PAGE}"
@@ -110,7 +110,7 @@ def _entry(one: store.Watch) -> dict[str, Any]:
         only_while_linked={"kind": link.kind, "open": link.open} if link is not None else None,
         called=clean(one.name),
         state=one.state,
-        news_since=one.new_since.isoformat(timespec="minutes") if one.new_since else None,
+        news_since=told_time(one.new_since) if one.new_since else None,
         starts_agent=_agent(one.agent) if one.agent is not None else None,
         rests=one.agent_rests,
         by_own_login=one.own_login or None,

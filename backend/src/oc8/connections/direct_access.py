@@ -29,6 +29,7 @@ from oc8.authz.pdp import Decision, ToolPolicy
 from oc8.chat.main import MAIN_SUGGEST_AGAIN_AFTER
 from oc8.connections.acting import ACTING_PERSON_WITHHELD
 from oc8.connections.blocked import blocked_systems
+from oc8.connections.causal import rights_door
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import (
@@ -86,12 +87,11 @@ def direct_access_run(run: m.AgentRun | None, agent: m.Agent) -> DirectAccessRun
     follows_up = isinstance(ctx.get("followup"), dict)
     if came_by is None or follows_up != (came_by == "followup"):
         return None
-    door: Door = came_by if came_by in ("web", "followup") else "messenger"
-    member_id = uuid_or_none(ctx.get("on_behalf_of" if door == "web" else FOR_MEMBER))
+    member_id = uuid_or_none(ctx.get("on_behalf_of" if came_by == "web" else FOR_MEMBER))
     session_id = uuid_or_none(ctx.get("chat_session_id"))
     if member_id is None or session_id is None:
         return None
-    return DirectAccessRun(member_id=member_id, session_id=session_id, door=door)
+    return DirectAccessRun(member_id=member_id, session_id=session_id, door=came_by)
 
 
 async def own_chat_turn(db: AsyncSession, run: m.AgentRun | None) -> DirectAccessRun | None:
@@ -247,7 +247,7 @@ async def load_direct_access(
     disconnected or blocked since the last call is gone from this view. Never cache it
     for the run."""
     direct = direct_access_run(run, agent)
-    if direct is None or not await is_members_session(db, direct):
+    if run is None or direct is None or not await is_members_session(db, direct):
         return NO_DIRECT_ACCESS
     if direct.door == "followup" and not await lends_own_logins(db, run):
         return DirectAccessView(direct.member_id, door=direct.door)
@@ -257,7 +257,8 @@ async def load_direct_access(
         key: tuple(await member_departments_for(db, member_id=direct.member_id, tool_key=key))
         for key in own
     }
-    view = DirectAccessView(direct.member_id, own=own, lending=lending, door=direct.door)
+    door = await rights_door(db, run)
+    view = DirectAccessView(direct.member_id, own=own, lending=lending, door=door)
     return await _with_grants(db, view, direct, run) if direct.door == "web" else view
 
 
@@ -295,8 +296,12 @@ async def _with_grants(
         ):
             granted[row.tool_key] = tuple(departments)
     # A call on the person's own login needs no grant, so none of its has ended.
+    lent = granted.keys() - view.own.keys()
     return replace(
-        view, granted=granted, ended=frozenset((ended & granted.keys()) - view.own.keys())
+        view,
+        granted=granted,
+        ended=frozenset(ended & lent),
+        asks=frozenset() if view.door == "web" else frozenset(lent),
     )
 
 
@@ -585,8 +590,7 @@ async def web_hold(
             "decider": "member",
             "department_id": str(holding) if holding is not None else None,
             # What makes this the person's WEB card (`approvals.repo.
-            # is_member_web_card`): it names an agent, a host and a URL and
-            # no chat text, so it may reach the person's own messenger.
+            # is_member_web_card`).
             "web_scope": scope,
         },
         "i18n": {"de": {"title": title_de}},

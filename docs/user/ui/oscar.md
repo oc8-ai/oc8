@@ -100,6 +100,18 @@ has to lend you the system for that.
   too: it has one login for everybody.
 - **A system your administrators have blocked** he does not use at all.
 
+## Send a proposal for approval
+
+If you may not create agents in the department yourself, the card of a proposed agent or
+dashboard has **Send for approval** (German: **Zur Freigabe senden**) instead of a button to
+create it. Whoever decides then reads **everything on the card**, also where Oscar worded it
+from your own appointments or mails. So open what is folded before you send it: the mission,
+the task of every trigger, the goal of a new department and the texts of a dashboard. Each
+fold says how much text is in it. If something should not go to your colleague, tell Oscar what to change.
+
+Only what you have before you is sent. If the proposal was replaced meanwhile, or the
+dashboard it changes was changed by somebody else, oc8 says so and sends nothing.
+
 ## Let Oscar build a solution
 
 (In the German interface: *Lösungen bauen lassen*.)
@@ -494,8 +506,9 @@ Once approved, further pages from that site pass for the rest of that
 answer. On the card, **Always allow example.com** lets Oscar read that
 site for you from then on without asking; review and revoke these rules
 under **Profile → Always-allowed tools**. If you have connected a messenger,
-the card also reaches your phone, and only yours, where you can approve or
-reject it once. A page that redirects between
+the card also reaches your phone, and only yours, with the whole address or the
+search words if the channel may show confidential content. There you can approve
+or reject it once. A page that redirects between
 `example.com` and `www.example.com` counts as the same site; one that
 redirects anywhere else is not read until Oscar asks for it.
 
@@ -562,6 +575,14 @@ When your organisation runs the Telegram or WhatsApp approval channel and you
 have linked your account there, you can also **write or speak to the
 Assistant** in that chat:
 
+- What you write or say there goes to your **main conversation** with Oscar,
+  not to the chat you used last on the web. If an answer is running there, your
+  message goes into it, and you are told when that answer appears in oc8 only.
+  An answer you asked for from the messenger in an older chat still takes your
+  words while it runs.
+- He may do **no more there than for you on the web**. Agent mode, his
+  questions with buttons and the set-up of guardrails exist on the web only, and
+  `/agent` on a messenger is plain text.
 - A **voice message** is turned into text, and the words come back to you as
   **🎤 your words**, so you can see what was understood. The Assistant then
   answers them like a typed message.

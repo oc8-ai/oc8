@@ -28,13 +28,14 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.approvals import expire_approval
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
+from oc8.authz.off_request import off_request_rights
 from oc8.chat import tree
 from oc8.chat.audience import session_audience_or_nobody
 from oc8.chat.audio_files import transcripts_pending, wait_for_transcripts
@@ -85,7 +86,7 @@ from oc8.realtime.emit import publish_chat_message_created, publish_chat_session
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, claimed_role
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SIGN_IN_ROLE_ENDED, claimed_role
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.storage.attachments import (
     attachment_text,
@@ -452,13 +453,14 @@ async def _turn_manifest(
     message_refs: Sequence[Mapping[str, Any]],
 ) -> Manifest | None:
     """The turn's pinned context, resolved with the acting member's rights --
-    or None when the turn has no member of its own behind it (a channel
-    sender, a follow-up) or the member is not the chat's owner (an overseer
-    replying in a colleague's chat must not release the owner's pins, nor
-    read them back under their own rights).
+    or None when the turn has no member of its own behind it (a follow-up) or
+    the member is not the chat's owner (an overseer replying in a colleague's
+    chat must not release the owner's pins, nor read them back under their own
+    rights).
 
     `token_role` MUST be the role on THIS member's live request token
-    (`viewer_for_member`)."""
+    (`viewer_for_member`), or for a messenger what `off_request_rights` lets
+    them read with now."""
     if acting_member is None or acting_member.id != session.member_id:
         return None
     viewer = await viewer_for_member(db, acting_member, token_role=token_role)
@@ -581,7 +583,7 @@ def _build_turn_context(
     elif role == "followup":
         context["door"] = "followup"
     elif chat_channel is not None and chat_channel_external_id is not None:
-        context["door"] = "telegram"
+        context["door"] = "messenger"
     else:
         context["door"] = "web"
     if session.model_override_id is not None:
@@ -813,6 +815,7 @@ async def send_message(
     followup: Mapping[str, str] | None = None,
     author_member_id: uuid.UUID | None = None,
     acting_member: m.OrgMember | None = None,
+    messenger_member: m.OrgMember | None = None,
     notice: Mapping[str, object] | None = None,
     edit_of: m.ChatMessage | None = None,
     web_search: bool = False,
@@ -838,11 +841,16 @@ async def send_message(
     Teams, ...): that door carries no token, and its authority is the
     binding row.
 
-    `for_person` is whose turn it is when nobody acts for it: the messenger
-    door passes the chat owner's subject (Ruling 58), so the owner -- and only
-    the owner -- may steer and stop the run. It grants nothing: the secret
-    gate, the audit trail and every policy decision still see no operator.
-    Ignored when `originating_operator` is set.
+    `for_person` is whose turn it is when nobody acts for it (Ruling 58), so
+    that person -- and nobody else -- may steer and stop the run. It grants
+    nothing: the secret gate, the audit trail and every policy decision still
+    see no operator. Ignored when `originating_operator` is set.
+
+    `messenger_member` is the member who wrote this turn on a messenger
+    (`chat_channel`), authorized there. The turn is theirs by id and by
+    `for_person`, and gets its context manifest with what they may read now
+    (`authz.off_request`). Nobody acts for it: no operator, no account and no
+    role is stored on the run, whose later steps ask again.
 
     `attachment_ids` are `FileAttachment` rows uploaded via
     `POST /chat/sessions/{id}/attachments` while still owned by this
@@ -871,7 +879,7 @@ async def send_message(
     `operator_role` then MUST be the role on that member's live token. With
     both, the turn gets its context manifest (`chat.context.manifest`): every
     kind of `context_refs` plus the chat's and its project's pins, resolved
-    under the member's rights. Without it (a channel sender, a follow-up)
+    under the member's rights. Without it and `messenger_member` (a follow-up)
     only knowledge-base refs count, as before.
 
     A leading slash command is parsed out of `message` here (`chat.modes`) and
@@ -892,6 +900,11 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
+    if messenger_member is not None:
+        if chat_channel is None or acting_member is not None or originating_operator is not None:
+            raise ValueError("a messenger's turn comes by a channel, and nobody acts for it")
+        for_person, operator_role = messenger_member.subject, None
+        sender_id = author_member_id = messenger_member.id
     if acting_member is not None:
         sender_id = acting_member.id
     if (
@@ -947,18 +960,22 @@ async def send_message(
         mode, body = None, message
     else:
         mode, body = parse_command(message)
-        if mode is not None and mode.assistant_only and not await _is_assistant(db, session):
-            # Agent mode is the Copilot's alone (its tools exist nowhere else).
-            # A sender at the web composer is told; any other door (a carried-
-            # over run input) gets what it wrote sent as plain text, the way an
-            # unknown command is a message.
+        if (
+            mode is not None
+            and mode.assistant_only
+            and (chat_channel is not None or not await _is_assistant(db, session))
+        ):
+            # Agent mode is the Copilot's alone (its tools exist nowhere else),
+            # and on the web alone: its cards are there, and a message on a
+            # phone may be somebody else's, forwarded. A sender at the web
+            # composer is told; any other door gets what it wrote sent as plain
+            # text, the way an unknown command is a message.
             if acting_member is not None:
                 raise ModeNotAvailable(ASSISTANT_ONLY_REFUSAL)
             mode, body = None, message
         # A sticky mode lives only on the web door (Ruling A7): the chip and
         # its ✕ exist nowhere else, so a messenger turn neither inherits it
-        # (its sender could never leave it) nor sets it (`/agent` there is
-        # one turn).
+        # (its sender could never leave it) nor sets it.
         if chat_channel is None:
             if mode is not None and mode.sticky:
                 # `/agent ...` switches the chat, not just this turn.
@@ -971,11 +988,15 @@ async def send_message(
                 if mode is not None and mode.assistant_only:
                     if not await _is_assistant(db, session):
                         mode = None
+    reader, read_role = acting_member, operator_role
+    if messenger_member is not None:
+        reader = messenger_member
+        read_role = (await off_request_rights(db, messenger_member)).read_role
     manifest = await _turn_manifest(
         db,
         session=session,
-        acting_member=acting_member if role == "user" else None,
-        token_role=operator_role,
+        acting_member=reader if role == "user" else None,
+        token_role=read_role,
         message_refs=context_refs or [],
     )
     restricted_ids: set[str] = set()
@@ -986,8 +1007,8 @@ async def send_message(
             db,
             tenant_id=tenant_id,
             refs=context_refs,
-            acting_member=acting_member if role == "user" else None,
-            token_role=operator_role,
+            acting_member=reader if role == "user" else None,
+            token_role=read_role,
         )
     user_message = m.ChatMessage(
         tenant_id=tenant_id,
@@ -1392,8 +1413,9 @@ async def regenerate_reply(
     as they stand now, under the member's rights as they stand now. A pin
     removed, or a right lost, since the first answer does not come back.
 
-    Serves the web door only: a messenger turn is never regenerated, so the
-    fit block here is the web owner's (`acting_member`) alone.
+    Serves the web door only, so the fit block here is the web owner's
+    (`acting_member`) alone. The turn itself may have been written in a messenger:
+    asked again here, its words still open nothing that is the web's alone.
 
     COMMITS `db` (via `enqueue_run`) and re-binds the RLS tenant afterwards,
     like `send_message`. Takes the session lock itself, just before the
@@ -1521,6 +1543,8 @@ async def regenerate_reply(
         context["contains_restricted"] = True
     if web_search:
         context[WEB_SEARCH_CONTEXT_KEY] = True
+    if await _was_written_in_a_messenger(db, session, user_message):
+        context[SIGN_IN_ROLE_ENDED] = True
     _apply_acting_person(context, acting)
     # Lock late: after the fit block and the manifest (embeddings, network),
     # shortly before the commit -- audit lock, then the row (`chat.tree`).
@@ -1537,6 +1561,28 @@ async def regenerate_reply(
         text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
     )
     return run
+
+
+async def _was_written_in_a_messenger(
+    db: AsyncSession, session: m.ChatSession, message: m.ChatMessage
+) -> bool:
+    """Whether a run that answered `message` had it from one, or was marked as having words
+    from one."""
+    context = m.AgentRun.context
+    found = await db.scalar(
+        select(m.AgentRun.id)
+        .where(
+            m.AgentRun.tenant_id == session.tenant_id,
+            context["chat_session_id"].astext == str(session.id),
+            context["reply_to_message_id"].astext == str(message.id),
+            or_(
+                func.coalesce(context["chat_channel"].astext, "") != "",
+                context[SIGN_IN_ROLE_ENDED].astext == "true",
+            ),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 #: At most this many templates on one suggestion card; the first is the primary.

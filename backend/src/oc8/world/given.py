@@ -146,11 +146,10 @@ def _pinned(run: m.AgentRun) -> list[uuid.UUID]:
 
 async def _may_open(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
     """Whether the person may still open the map, as its pages ask it. Without an assigned
-    role their token says which they have, and only a web turn keeps that; nobody has less
-    than a member."""
+    role the one they sign in with says it; nobody has less than a member."""
     from oc8.authz.authority import authority_for_member
+    from oc8.authz.off_request import role_to_read_with
     from oc8.data_rights.releases import live_member
-    from oc8.runtime.person import claimed_role
 
     if asker.kind == "automatic":
         return await _is_by_a_watch(db, run) is True
@@ -159,7 +158,7 @@ async def _may_open(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
     member = await live_member(db, asker.member_id)
     if member is None:
         return False
-    role = await claimed_role(db, run, member.id) or MEMBER_ROLE
+    role = await role_to_read_with(db, run, member) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return perm(WORLD, VIEW) in authority.tenant_wide
 

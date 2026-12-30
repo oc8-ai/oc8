@@ -221,6 +221,31 @@ async def test_a_person_finds_and_reads_their_own(desk: Desk, through: Through) 
     ]
 
 
+async def test_from_a_messenger_it_is_as_on_the_web(desk: Desk, through: Through) -> None:
+    """Theirs is found, a colleague's is not, and what it was made from decides what may be
+    said there."""
+    anna, bert = await _person(desk, "anna"), await _person(desk, "bert")
+    read_of = {"content": "The heron is ill", "run_id": await desk.run(CONFIDENTIAL_KNOWLEDGE)}
+    await desk.chat(anna, "How is it?", read_of)
+    await desk.chat(bert, "How is my heron?", "Your heron is well")
+    now = await desk.turn(anna)
+    async with desk.acme.app_session(desk.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, now)
+        kept = {k: v for k, v in run.context.items() if k != "originating_operator"}
+        run.context = kept | {
+            "door": "messenger",
+            "for_person": "anna",
+            FOR_MEMBER: str(anna),
+            "chat_channel": SYSTEM,
+            "chat_channel_external_id": "1",
+        }
+    found = _inside(await desk.says(now, through, action="search", text="heron"))
+    assert [hit["text"] for hit in found["hits"]] == ["The heron is ill"]
+    async with tenant_session(desk.acme.tenant) as db:
+        run = await db.get_one(m.AgentRun, now)
+        assert await classification_of(db, run) == "confidential"
+
+
 async def test_nobody_finds_a_colleagues_chat(desk: Desk, through: Through) -> None:
     anna, ben = await _person(desk, "anna"), await _person(desk, "ben")
     admins = m.Role(tenant_id=desk.acme.tenant, name=ORG_ADMIN, builtin=True, kind="human")

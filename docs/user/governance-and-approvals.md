@@ -447,10 +447,42 @@ save it anew. Oscar's own words count as sensitive as what he read for them:
 |-----------------|---------------------------|
 | Nothing of the kinds below | internal or higher |
 | Data that needs a release, or that was read with your own login; confidential knowledge | confidential or higher |
-| Restricted or local-only content | never, except on an approval card |
+| Restricted or local-only content | never |
 
-Approval cards follow the channel's setting alone: on a channel set to restricted they
-show everything. What the request would do stands first, then the possible answers, and what
+Approval cards count the same way, by what the agent had read when it asked. **Your own**
+cards, for something Oscar wants to do with your login or on the web, need "confidential" at
+least and go to your own phone alone. If a department has to agree afterwards, its approvers
+get a card of their own, at the same level or higher, that says whose login it is. If it
+cannot be told what an agent had read, its card counts as restricted. Above the channel's
+setting you get a hint with a link, without buttons.
+
+**You approve on the phone exactly what the message shows.** It names the system, the tool,
+the files and every value in full, a web address and search words too. If something of it
+cannot be shown there, because it is too long, may contain a password or an access code, or
+because oc8 cannot tell which system or file is meant, you can only reject there and approve
+in oc8. The same goes for a call with a name in it that is not what it looks like, for
+example with a letter of another script. Two names that look alike are shown in quotes and
+with a number. Some calls with unusual names in them, for example with an emoji, a line break
+or letters of two scripts, can therefore only be approved in oc8.
+
+A secret in a field with a harmless name is shown, so what really protects is how sensitive
+the things are that a channel may show. If the request has changed since the message, or the
+message is from before 0.92.0, an old button approves nothing: you get the request again as
+it is now, the same one at most once a minute.
+
+A request whose time is over can only be rejected, on the phone and in oc8. Writing "yes,
+approve it" to Oscar decides nothing there either; use the button. A request to use a login
+of the organisation in a chat is only sent to you in oc8.
+
+**Some requests are decided in oc8 only:** to let a run go on that was stopped because it
+changed too many records, to lift a budget stop, to take on an agent, and a new agent or
+dashboard somebody planned with Oscar. For these you get the title and a link, without buttons.
+
+On a messenger that lets a bot only answer, such as WhatsApp, a request reaches you within 24
+hours after you last wrote there. Later you are told only that something waits in oc8, if your
+administrator has set up a message template for it; other notices wait in oc8.
+
+What the request would do stands first, then the possible answers, and what
 somebody wrote about it last, under **Text of the request:**. Where a request offers several
 answers, the message lists them with a number and in full. The buttons begin with ✅ and the
 same number, for example **✅ 2 · Refund half**: each of them approves the request. Only
@@ -458,7 +490,7 @@ same number, for example **✅ 2 · Refund half**: each of them approves the req
 a button or reads like **Reject** or like another answer, the message says so, and you find
 it in oc8. A character that is invisible or turns the reading direction is shown as a code
 like `[U+202E]`, a long gap as `[300 line breaks]`. Rejecting is always possible there,
-except on a hint.
+except on a hint and for what is decided in oc8 only.
 
 Messages from your agents and the reason why a flow failed count the same way. That a
 dashboard is new or was shared with you is told without its title.

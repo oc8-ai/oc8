@@ -28,9 +28,54 @@ import { resolveTranslation, useLang, useT } from "@/lib/i18n";
 import type { Translate } from "@/lib/tool-labels";
 import { cn } from "@/lib/utils";
 
-/** What a proposal does to a dashboard: its title, datasets and block count,
+/** A text of the proposal, folded; the line above says that there is one, and how much of it:
+ *  whoever sends the proposal sends this too. */
+function Fold({ label, text, t }: { label: string; text: string; t: Translate }) {
+  const length = Array.from(text).length;
+  return (
+    <details className="text-sm">
+      <summary className="min-h-9 cursor-pointer text-muted-foreground">
+        {label}{" "}
+        <span className="text-xs">
+          {t("({count} characters of text)", "({count} Zeichen Text)").replace("{count}", () =>
+            String(length),
+          )}
+        </span>
+      </summary>
+      <p className="mt-1 whitespace-pre-wrap break-words">{text}</p>
+    </details>
+  );
+}
+
+function blockLabel(type: string, t: Translate): string {
+  switch (type) {
+    case "kpi":
+      return t("Figure", "Kennzahl");
+    case "line":
+    case "bar":
+    case "area":
+      return t("Chart", "Diagramm");
+    case "table":
+      return t("Table", "Tabelle");
+    case "filter_bar":
+      return t("Filters", "Filter");
+    case "note":
+      return t("Note", "Notiz");
+    case "artifact":
+      return t("Artifact", "Artefakt");
+    default:
+      return type;
+  }
+}
+
+/** What a proposal does to a dashboard: its texts, datasets and blocks,
  *  and whether it is new or a change. */
 function BoardSection({ board, t }: { board: BuilderBoardDTO; t: Translate }) {
+  const blocks = board.blocks ?? [];
+  const count =
+    board.blockCount === 1
+      ? t("1 block", "1 Block")
+      : t(`${board.blockCount} blocks`, `${board.blockCount} Blöcke`);
   return (
     <section className="space-y-1 text-sm" aria-label={t("Dashboard", "Dashboard")}>
       <div className="flex flex-wrap items-center gap-2">
@@ -43,25 +88,64 @@ function BoardSection({ board, t }: { board: BuilderBoardDTO; t: Translate }) {
         </span>
       </div>
       <div className="font-medium">{board.title}</div>
+      {board.restoresVersion != null && (
+        <p className="text-xs">
+          {t("Brings back version {version}", "Stellt Version {version} wieder her").replace(
+            "{version}",
+            () => String(board.restoresVersion),
+          )}
+        </p>
+      )}
+      {board.description && (
+        <Fold label={t("Description", "Beschreibung")} text={board.description} t={t} />
+      )}
       {board.datasets.length > 0 && (
         <ul className="text-xs text-muted-foreground">
           {board.datasets.map((d) => (
             <li key={d.key}>
+              {d.label && d.label !== d.key && <span>{d.label} · </span>}
               {d.fieldCount === 1
                 ? t(`${d.key} · ${d.grain} · 1 field`, `${d.key} · ${d.grain} · 1 Feld`)
                 : t(
                     `${d.key} · ${d.grain} · ${d.fieldCount} fields`,
                     `${d.key} · ${d.grain} · ${d.fieldCount} Felder`,
                   )}
+              {!!d.fields?.length && (
+                <span className="block break-words pl-3">
+                  {d.fields
+                    .map(
+                      (f) =>
+                        `${f.label} (${[f.key, f.type, f.currency].filter(Boolean).join(", ")})`,
+                    )
+                    .join(" · ")}
+                </span>
+              )}
             </li>
           ))}
         </ul>
       )}
-      <div className="text-xs text-muted-foreground">
-        {board.blockCount === 1
-          ? t("1 block", "1 Block")
-          : t(`${board.blockCount} blocks`, `${board.blockCount} Blöcke`)}
-      </div>
+      {blocks.length === 0 ? (
+        <div className="text-xs text-muted-foreground">{count}</div>
+      ) : (
+        <details className="text-xs text-muted-foreground">
+          <summary className="min-h-9 cursor-pointer">
+            {t("{count} with their titles", "{count} mit ihren Titeln").replace(
+              "{count}",
+              () => count,
+            )}
+          </summary>
+          <ol className="list-decimal space-y-1 pl-5">
+            {blocks.map((block, i) => (
+              <li key={i} className="break-words">
+                {[blockLabel(block.type, t), block.title, block.artifactRef]
+                  .filter(Boolean)
+                  .join(": ")}
+                {block.shows.length > 0 && <span className="block">{block.shows.join(", ")}</span>}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </section>
   );
 }
@@ -153,6 +237,9 @@ export function AgentBuilderCard({
           ? t(`New department: ${card.departmentName}`, `Neue Abteilung: ${card.departmentName}`)
           : card.departmentName,
     },
+    ...(card.newDepartment && card.departmentIcon && card.departmentIcon !== "building"
+      ? [{ label: t("Icon", "Symbol"), value: card.departmentIcon }]
+      : []),
     ...(!isBoard && card.model ? [{ label: t("Model", "Modell"), value: card.model.label }] : []),
     ...(!isBoard && card.skills.length
       ? [{ label: t("Skills", "Skills"), value: card.skills.map((s) => s.label).join(", ") }]
@@ -197,6 +284,12 @@ export function AgentBuilderCard({
     ...(!isBoard && card.systems.length
       ? [{ label: t("Connected systems", "Systeme"), value: card.systems.join(", ") }]
       : []),
+    ...(isBoard
+      ? []
+      : (card.narrowed ?? []).map((n) => ({
+          label: t("More limits", "Weitere Grenzen"),
+          value: `${n.key}: ${n.value}`,
+        }))),
     ...(!isBoard && card.basic
       ? [{ label: t("Basic setting", "Grundeinstellung"), value: builderBasicText(card.basic, t) }]
       : []),
@@ -244,23 +337,50 @@ export function AgentBuilderCard({
             </div>
           </>
         )}
-        {card.board && <BoardSection board={card.board} t={t} />}
+        {[...(card.board ? [card.board] : []), ...(card.moreBoards ?? [])].map((board, i) => (
+          <BoardSection key={i} board={board} t={t} />
+        ))}
         <dl className="grid grid-cols-1 gap-x-3 gap-y-1 text-sm sm:grid-cols-[minmax(0,10rem)_1fr]">
-          {rows.map((row) => (
-            <div key={row.label} className="contents">
+          {rows.map((row, i) => (
+            // By place: two triggers have two rows of one label.
+            <div key={i} className="contents">
               <dt className="text-micro sm:pt-0.5">{row.label}</dt>
               <dd className="min-w-0">{row.value}</dd>
             </div>
           ))}
         </dl>
-        {!isBoard && card.mission && (
-          <details className="text-sm">
-            <summary className="min-h-9 cursor-pointer text-muted-foreground">
-              {t("Mission", "Auftrag")}
-            </summary>
-            <p className="mt-1 whitespace-pre-wrap">{card.mission}</p>
-          </details>
+        {!isBoard && card.departmentGoal && (
+          <Fold
+            label={t("Goal of the new department", "Ziel der neuen Abteilung")}
+            text={card.departmentGoal}
+            t={t}
+          />
         )}
+        {!isBoard && card.mission && (
+          <Fold label={t("Mission", "Auftrag")} text={card.mission} t={t} />
+        )}
+        {!isBoard &&
+          (card.earlierMissions ?? []).map((text, i) => (
+            <Fold
+              key={i}
+              label={t("Mission replaced by the one above", "Auftrag, den der obige ersetzt")}
+              text={text}
+              t={t}
+            />
+          ))}
+        {!isBoard &&
+          card.triggers.map((tr, i) =>
+            tr.taskText ? (
+              <Fold
+                key={i}
+                label={t("Task: {when}", "Aufgabe: {when}").replace("{when}", () =>
+                  builderTriggerWhenText(tr, t),
+                )}
+                text={tr.taskText}
+                t={t}
+              />
+            ) : null,
+          )}
         {refusal && card.status === "draft" && (
           <p role="alert" className="text-xs text-status-error">
             {builderRefusalText(refusal, card.failedStep, t, card.failedReason, card.kind)}
@@ -349,7 +469,7 @@ export function AgentBuilderCard({
           <div className="space-y-2">
             <div className="flex flex-wrap gap-2">
               {card.mayCreate ? (
-                <Button disabled={apply.isPending} onClick={() => apply.mutate()}>
+                <Button disabled={apply.isPending} onClick={() => apply.mutate(undefined)}>
                   {!isBoard
                     ? t("Create this agent", "Anlegen")
                     : card.board?.mode === "update"
@@ -358,7 +478,10 @@ export function AgentBuilderCard({
                 </Button>
               ) : (
                 card.mayRequest && (
-                  <Button disabled={request.isPending} onClick={() => request.mutate()}>
+                  <Button
+                    disabled={request.isPending}
+                    onClick={() => request.mutate(card.revision)}
+                  >
                     {t("Send for approval", "Zur Freigabe senden")}
                   </Button>
                 )

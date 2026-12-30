@@ -49,6 +49,7 @@ from oc8.chat.modes import (
     mode_from_context,
     mode_refusal,
 )
+from oc8.connections.causal import rights_door
 from oc8.connections.usable import department_systems, system_tool_scopes
 from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.builder_ops import (
@@ -59,7 +60,6 @@ from oc8.copilot.builder_ops import (
     proposal_operations,
 )
 from oc8.copilot.capabilities import new_department_frame
-from oc8.copilot.door import door_of
 from oc8.copilot.guardrail_rules import (
     OWN_ACTION_OP,
     RECORD_FIELDS_OP,
@@ -95,6 +95,13 @@ _REFUSALS: dict[str, str] = {
     "type_not_allowed": "only agent settings may follow agent.create",
     "department_unknown": "pick a department from builder_options",
     "secret_value": "remove the credential value; secrets are set up elsewhere",
+    "not_shown": (
+        "the step carries something its card cannot show the person; nothing was saved. A "
+        'system takes only "enabled": true, "read" and "modify" (true or false), never a '
+        "login: the person chooses that in the agent's settings. A schedule takes no event "
+        "fields and an event no schedule. A rule given as text takes no except_tools, and a "
+        "condition only the path or the key its source uses. Propose it again without the rest"
+    ),
     "name_taken": "an agent with this name exists; pick another name",
     "model_not_allowed": "pick a model from builder_options",
     "skill_not_allowed": "pick a skill from builder_options",
@@ -947,7 +954,7 @@ async def execute_builder_tool(
         )
     run = await db.get(m.AgentRun, run_id) if run_id else None
     context: dict[str, Any] = (run.context or {}) if run is not None else {}
-    if run is None or door_of(context) != "web":
+    if run is None or await rights_door(db, run) != "web":
         return ControlOutcome(
             output="ERROR: agents are set up in the web chat; tell the person to open Oscar there"
         )
