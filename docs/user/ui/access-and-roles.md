@@ -31,6 +31,24 @@ A role you built yourself opens the company overview only with the right
 `world:view`. No role shows records there: see
 [Company overview, Rights](../company-overview.md#rights).
 
+## On a messenger
+
+Whoever may use Oscar can [link a messenger](profile.md#link-a-messenger). Linking gives no
+rights: oc8 asks at every message and every button what the person may do at that moment.
+
+| Their role | Talk to Oscar | Decide cards of a department |
+|------------|---------------|------------------------------|
+| Given in oc8, with the right to use Oscar | yes | if the role lets them decide there |
+| Only from the sign-in | for 30 days after they last opened oc8 | no, not as an administrator either |
+| A seat that may approve, or **All departments** | only with the right to use Oscar | yes, there |
+| Sees everything, decides nothing (an auditor) | with the right to use Oscar | no; they are told of them |
+
+Whoever may talk to Oscar there also decides the cards that are theirs alone.
+
+What lifts a stop or brings in a new agent is decided in oc8 only, whoever asks.
+
+When you remove a member, their links, their open codes and their main conversation are deleted.
+
 ## What you do here
 
 1. Decide on the agents under **Agents that need a decision**, if the list is

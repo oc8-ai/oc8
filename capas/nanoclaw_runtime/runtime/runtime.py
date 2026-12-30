@@ -726,8 +726,8 @@ class NanoclawRuntime:
         in-process. That is an honest gap rather than a quiet leak: KB retrieval
         admits restricted material based on the model locality AT THE MOMENT OF
         RETRIEVAL, and this file would carry it into a resumed leg whose
-        ModelConfig has since become a cloud model -- which nothing downstream
-        can catch, since the LLM gateway passes contains_restricted=False. Doing
+        ModelConfig has since become a cloud model -- which the LLM gateway could
+        only answer by refusing the whole run (`contains_restricted`). Doing
         it right needs a locality-aware channel, re-evaluated on every leg, that
         does not exist yet. Until it does, the agent reaches knowledge through its
         tools, over the MCP gateway, where the PEP still sees every call.

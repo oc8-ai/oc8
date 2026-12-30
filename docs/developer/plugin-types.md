@@ -153,6 +153,27 @@ offers the approve button only when its capa does all of this
 A capa without these keeps working: its messages arrive, people can reject there and approve in
 oc8.
 
+### A runtime mounts only the folder of its run
+
+A runtime whose sandbox mounts a folder below the session root (`OC8_RUNTIME_SESSION_ROOT`)
+may mount only what belongs to its own run. Since 0.92.0 the runtime provisioner refuses
+everything else:
+
+- **Label the sandbox** with `oc8.run` and the run's id (`RUN_LABEL` in
+  `backend/src/oc8/sandbox/reaper.py`).
+- **Use one of two places:** `<session root>/<run id>` or
+  `<session root>/sessions/<agent id>/<run id>`, or a path below one of them.
+- **Mount what is there, and no link.** A folder or file that does not exist yet, or is reached
+  through a link, is refused.
+- **Clean up before you write.** If your runtime writes to a run's folder itself when the run
+  goes on, call `remove_leftovers(run_id, folder)` of the sandbox driver first. A container of
+  an earlier leg may still be alive there. A driver of your own has to offer this method.
+
+oc8 collects the files in `<session root>/<run id>/output` when a leg of the run ends: regular
+files only, at most 1,000 of them, 25 MB each and 64 MB in all, from at most 7 folders below
+`output`. What is beyond that is left out, and the log says so. A sandbox without mounts is read
+another way and has no need of all this.
+
 ### A feed of a member's own appointments, mails or chats
 
 `contrib.add_own_feed(key, feed, provider=... or credential_type=...)` lets oc8

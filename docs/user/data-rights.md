@@ -50,6 +50,10 @@ logins](ui/oscar.md#oscar-and-your-own-logins). An administrator can
 [block a system](ui/settings-general.md#blocked-systems). Then nobody's own login is used for it,
 neither by Oscar nor by an agent.
 
+**If your organisation removes its own login of a system**, nobody can tell any more who may see
+the messages that came in on it. They can look empty from then on, and so can what Oscar or an
+agent wrote from them.
+
 Your login is not lent without end. Work an agent hands on to another agent
 uses it for 24 hours, longer only where the agent is set to use each person's
 own login, and a handoff to another department never does.

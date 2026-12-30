@@ -107,7 +107,16 @@ You see switches here, never anybody's chats or notes.
 
 **Oscar → Oscar on messengers** shows for each messenger whether it sends text or only a hint
 that something waits. You change that in the setup of its capa, with
-[Highest allowed confidentiality](../governance-and-approvals.md#approval-channels).
+[Highest allowed confidentiality](../governance-and-approvals.md#approval-channels):
+
+| Set to | Arrives as text |
+|--------|-----------------|
+| public | nothing, only a hint with a link |
+| internal | answers and cards that rest on nothing sensitive |
+| confidential | also what rests on people's own logins, business data or confidential knowledge |
+| restricted | the same as confidential: restricted content is never sent |
+
+Nobody can approve on the phone what arrives there as a hint.
 
 ## Who decides everywhere through linking
 
