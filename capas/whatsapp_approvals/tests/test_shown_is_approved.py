@@ -205,3 +205,13 @@ def test_the_ceiling_is_read_and_it_never_speaks_first() -> None:
     channel = build({"bot_token": "t", "phone_number_id": "1", "max_classification": "internal"})
     assert channel.capabilities().max_classification == "internal"
     assert channel.capabilities().unsolicited is False
+
+
+@pytest.mark.parametrize("line", ["- one", "* one", "> one", "7. one", "  - one"])
+def test_a_line_does_not_become_a_list_or_a_quotation(line: str) -> None:
+    """WhatsApp takes the sign away and shows a bullet, a bar or a number of its own."""
+    from channel.channel import render
+
+    text = render(_notice(detail=f"First\n{line}"))
+    assert line not in text
+    assert line in text.replace("\u2060", "")

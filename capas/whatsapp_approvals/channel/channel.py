@@ -86,12 +86,16 @@ _MEDIA_ID = re.compile(r"[0-9A-Za-z_-]{1,128}")
 #: What WhatsApp reads as formatting or makes a link of on its own.
 _FORMATTING = re.compile(r"[*_~`]")
 _LIVE = re.compile(r"@(?=\w)|:(?=//)|\.(?=[^\W\d])")
+#: A list, a numbered list or a quotation. `*` is taken care of above.
+_LINE_START = re.compile(r"^([^\S\n]*(?:[->]|\d+\.))(?=\s)", re.MULTILINE)
 
 
 def _plain(text: str) -> str:
-    """A text from outside as it reads: no formatting, nothing to tap on. WhatsApp has no
-    escaping, so a word joiner, which nobody sees, takes the signs their meaning."""
+    """A text from outside as it reads: no formatting, nothing to tap on. WhatsApp documents
+    no way to switch either off, so a word joiner, which nobody sees, takes the signs
+    their meaning."""
     text = _FORMATTING.sub(lambda found: f"\u2060{found.group(0)}\u2060", text)
+    text = _LINE_START.sub(lambda found: found.group(0) + "\u2060", text)
     return _LIVE.sub(lambda found: found.group(0) + "\u2060", text)
 
 
