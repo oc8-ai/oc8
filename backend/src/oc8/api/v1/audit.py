@@ -191,9 +191,10 @@ def _without_words(resource: dict[str, Any], shown: frozenset[str]) -> dict[str,
     }
 
 
-#: Oscar's own bookkeeping for one member, named as `member_id`: the event
-#: names no chat and no run, and its reason is free text.
-_OF_A_MEMBER: Final = ("copilot.responsibility_", "copilot.followup_")
+#: What is one member's own, named as `member_id`: Oscar's bookkeeping for them,
+#: whose event names no chat and no run and whose reason is free text, and their
+#: always-allow rules, whose event names the web host they had a page read on.
+_OF_A_MEMBER: Final = ("copilot.responsibility_", "copilot.followup_", "approval.allow_rule_")
 
 
 def _of_oscars_tools(ev: m.AuditEvent) -> bool:
@@ -344,6 +345,8 @@ async def _events_to_dtos(
             if ev.actor_type != "system" and ev.id not in kept_reasons:
                 dto.reason = None
         if ev.id in withheld:
+            if isinstance(dto.resource, dict):
+                dto.resource = _without_words(dto.resource, _RUN_SHOWN_KEYS)
             dto.reason = None
         out.append(dto)
     return out
@@ -357,7 +360,7 @@ async def _of_others_chats(
     and what a person did that names the chat or its run. An event of Oscar's
     that names none the reader owns is a colleague's (fail closed), and so is
     one of an agent that names neither itself nor any but a chat of Oscar's. A
-    responsibility is the named member's, whoever closed it. Not: what
+    responsibility or a rule of theirs is the named member's, whoever closed it. Not: what
     an agent Oscar delegated to did, a change to Oscar's configuration, or an
     approval's decision, whose words are the approver's."""
     named = {
@@ -430,8 +433,8 @@ async def _of_hidden_cards(
     db: DbSession, events: Sequence[m.AuditEvent], reader: _Reader
 ) -> set[uuid.UUID]:
     """The events of one page about an approval whose content is not the
-    reader's (`approvals.content`): why it was decided so is part of it. That
-    it was, by whom and when stays."""
+    reader's (`approvals.content`): why it was decided so is part of it, and so
+    are the words beside its ids. That it was, by whom and when stays."""
     about = {
         ev.id: approval_id
         for ev in events
