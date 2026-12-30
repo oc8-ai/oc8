@@ -352,6 +352,34 @@ describe("stage 2 in the browser", () => {
     });
   });
 
+  it("knows the kinds an action has depending on its arguments", () => {
+    const conn = {
+      ...ODOO_FIXTURE,
+      actions: ODOO_FIXTURE.actions.map((a) =>
+        a.tool === "invoice_send" ? { ...a, skippedTier: "write" as const } : a,
+      ),
+    };
+    const of = (kind: ActionKind | null) => ({
+      ...RECORD_RULE,
+      state: "auto" as const,
+      conditions: [],
+      scope: { connection: "odoo", tool: "invoice_send", kind },
+    });
+    expect(checkRule(of("write"), [conn]).check).toBe("checkable");
+    expect(checkRule(of("outward"), [conn]).check).toBe("checkable");
+    expect(checkRule(of("delete"), [conn]).detail.reason).toBe("kind_not_of_tool");
+    // The whole action is wider than what of it goes outward.
+    const whole = { connection: "odoo", tool: "invoice_send" };
+    expect(scopeWithin(whole, { connection: "odoo", kind: "outward" }, [conn])).toBe(false);
+    expect(scopeWithin(whole, { connection: "odoo", kind: "change" }, [conn])).toBe(true);
+    expect(scopeWithin(whole, { connection: "odoo", kind: "outward" }, [ODOO_FIXTURE])).toBe(true);
+    // The words name the part of the action the rule is for, and only then.
+    expect(understoodAs(of("write"), [conn])[0]).toContain("nur was schreibt");
+    expect(understoodAs(of("write"), [conn])[1]).toContain("only what writes");
+    expect(understoodAs(of("change"), [conn])[0]).not.toContain("nur");
+    expect(understoodAs(of("outward"), [ODOO_FIXTURE])[0]).not.toContain("nur");
+  });
+
   it("refuses a read action the connection does not offer as a read", () => {
     const rule = {
       ...RECORD_RULE,

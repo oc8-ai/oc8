@@ -912,7 +912,7 @@ async def test_onto_own_action_never_widens_while_the_listing_is_unknown(
 
 
 def test_a_rule_read_from_words_on_one_action_carries_no_kind() -> None:
-    """The kind says nothing more there, and a card could not be sent with it."""
+    """Every call of it is of that kind, which says nothing more there."""
     from oc8.copilot.guardrail_rules import RuleInput, _read
     from oc8.guardrails.instant import RuleDraft
     from tests.guardrails.test_instant import _catalog
@@ -928,3 +928,29 @@ def test_a_rule_read_from_words_on_one_action_carries_no_kind() -> None:
 
     assert (read("outward").scope.tool, read("outward").scope.kind) == ("mail_send", None)
     assert read("delete").scope.kind == "delete", "never made to apply where it did not"
+
+
+def test_a_rule_read_from_words_keeps_the_kind_of_an_action_with_several() -> None:
+    """Without it, a rule on what goes outward would hold the notes too. The
+    card names the kind, so the rule can be sent."""
+    from oc8.copilot.builder import _rule_is_shown
+    from oc8.copilot.guardrail_rules import RuleInput, _read
+    from oc8.guardrails.instant import RuleDraft, understood_as
+    from tests.guardrails.test_status import _shipped
+
+    def read(kind: str) -> RuleInput:
+        scope = {"connection": "odoo", "tool": "post_message", "kind": kind}
+        item = RuleInput.model_validate(
+            {"id": "r1", "scope": {"connection": "odoo"}, "text": "frag mich", "state": None}
+        )
+        rule = RuleInput.model_validate({"id": "r1", "scope": scope, "state": "approval"}).rule(
+            accepted=False
+        )
+        said = understood_as(rule, [_shipped()])
+        return _read(item, RuleDraft(rule, *said, "model"), [_shipped()], [])[0]
+
+    outward = read("outward")
+    assert outward.scope.kind == "outward"
+    assert "nur was nach außen geht" in (outward.understood_as or "")
+    assert _rule_is_shown(outward)
+    assert read("change").scope.kind is None

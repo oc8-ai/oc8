@@ -52,7 +52,7 @@ grant never reads it (`tightening`, ruling I2).
   hold, or a tool its connection does not offer (scope, `except_tools` or
   the limit's tools);
 - `limit_scope_unsupported`: it has a limit on a kind or on every action;
-- `kind_not_of_tool`: it names an action and a kind that action is not of, so
+- `kind_not_of_tool`: it names an action and a kind no call of it is of, so
   no call could ever be meant (`evaluate.rule_applies`);
 - `field_not_offered`: **any** condition's field is not one the scope
   offers with that type (`catalog.scope_fields`) -- a capa key the

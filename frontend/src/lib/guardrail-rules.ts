@@ -190,6 +190,9 @@ export interface ActionEntry {
   kind: ActionKind;
   tier: RiskTier;
   right: string;
+  /** The tier some calls of the action have instead of `tier`, depending on
+   *  their arguments (`catalog.ActionEntry.skipped_tier`). */
+  skippedTier?: RiskTier | null;
   fields: FieldOption[];
   /** From the API: the state the action has now, and why. `shared_name`: a
    *  rule allows it, but another system has the connection's name too. */
@@ -414,13 +417,40 @@ export function kindsOf(tier: RiskTier, right: string): Set<ActionKind> {
   return kinds;
 }
 
-/** The actions of `conn` a rule on `scope` covers (`catalog.scope_actions`). */
+type Tiered = Pick<ActionEntry, "tier" | "skippedTier" | "right">;
+
+/** Every tier a call of the action can have (`ActionEntry.tiers`). */
+function tiersOf(action: Tiered): RiskTier[] {
+  return action.skippedTier ? [action.tier, action.skippedTier] : [action.tier];
+}
+
+/** Whether some call of the action is of `kind` (`ActionEntry.has_kind`). */
+function hasKind(action: Tiered, kind: ActionKind): boolean {
+  return tiersOf(action).some((tier) => kindsOf(tier, action.right).has(kind));
+}
+
+/** Whether every call of it is (`ActionEntry.always_has_kind`). */
+function alwaysHasKind(action: Tiered, kind: ActionKind): boolean {
+  return tiersOf(action).every((tier) => kindsOf(tier, action.right).has(kind));
+}
+
+/** The calls a rule on `scope` covers, as action and tier. */
+function scopeCalls(scope: RuleScope, conn: ConnectionActions): string[] {
+  return scopeActions(scope, conn).flatMap((action) =>
+    tiersOf(action)
+      .filter((tier) => scope.kind == null || kindsOf(tier, action.right).has(scope.kind))
+      .map((tier) => `${action.tool}\u0000${tier}`),
+  );
+}
+
+/** The actions of `conn` a rule on `scope` covers, all their calls or those
+ *  of its kind (`catalog.scope_actions`). */
 export function scopeActions(scope: RuleScope, conn: ConnectionActions): ActionEntry[] {
   const except = scope.exceptTools ?? [];
   return conn.actions.filter((action) => {
     if (scope.tool != null && action.tool !== scope.tool) return false;
     if (except.includes(action.tool)) return false;
-    if (scope.kind != null && !kindsOf(action.tier, action.right).has(scope.kind)) return false;
+    if (scope.kind != null && !hasKind(action, scope.kind)) return false;
     return true;
   });
 }
@@ -503,16 +533,16 @@ export function scopeFields(
     .map(([, option]) => option);
 }
 
-/** Whether `rule` applies to an action (`evaluate.rule_applies`). */
+/** Whether `rule` applies to some call of an action (`evaluate.rule_applies`). */
 export function ruleApplies(
   rule: GuardrailRule,
   connection: string,
-  action: Pick<ActionEntry, "tool" | "tier" | "right">,
+  action: Pick<ActionEntry, "tool"> & Tiered,
 ): boolean {
   const scope = rule.scope;
   if (scope.connection != null && scope.connection !== connection) return false;
   if (scope.tool != null && scope.tool !== action.tool) return false;
-  if (scope.kind != null && !kindsOf(action.tier, action.right).has(scope.kind)) return false;
+  if (scope.kind != null && !hasKind(action, scope.kind)) return false;
   return !(scope.exceptTools ?? []).includes(action.tool);
 }
 
@@ -589,12 +619,12 @@ export function scopeWithin(
     );
   }
   for (const conn of conns) {
-    const outerTools = new Set(
+    const outerCalls = new Set(
       outer.connection == null || outer.connection === conn.connection
-        ? scopeActions(outer, conn).map((a) => a.tool)
+        ? scopeCalls(outer, conn)
         : [],
     );
-    if (scopeActions(inner, conn).some((a) => !outerTools.has(a.tool))) return false;
+    if (scopeCalls(inner, conn).some((call) => !outerCalls.has(call))) return false;
   }
   return true;
 }
@@ -739,7 +769,7 @@ export function checkRule(
       return { check: "uncheckable", detail: { reason: "unknown_tool", tool: missing[0] } };
     }
     const own = conn.actions.find((a) => a.tool === scope.tool);
-    if (own && scope.kind != null && !kindsOf(own.tier, own.right).has(scope.kind)) {
+    if (own && scope.kind != null && !hasKind(own, scope.kind)) {
       return { check: "uncheckable", detail: { reason: "kind_not_of_tool" } };
     }
   }
@@ -927,6 +957,21 @@ const KIND_EN: Record<ActionKind, string> = {
   outward: "Everything that goes outward",
   delete: "Everything that deletes",
 };
+/** Beside an action whose calls are not all of the rule's kind. */
+const ONLY_DE: Record<ActionKind, string> = {
+  read: "nur was liest",
+  change: "nur was etwas ändert",
+  write: "nur was schreibt",
+  outward: "nur was nach außen geht",
+  delete: "nur was löscht",
+};
+const ONLY_EN: Record<ActionKind, string> = {
+  read: "only what reads",
+  change: "only what changes something",
+  write: "only what writes",
+  outward: "only what goes outward",
+  delete: "only what deletes",
+};
 
 function isNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -996,7 +1041,9 @@ export function scopeText(
       (scope.ownAction != null
         ? conn?.actions.find((a) => a.ownActionId === scope.ownAction)
         : undefined) ?? conn?.actions.find((a) => a.tool === scope.tool && !a.ownActionId);
-    return `${action ? action.label : scope.tool} (${connLabel})`;
+    text = `${action ? action.label : scope.tool} (${connLabel})`;
+    if (scope.kind == null || (action && alwaysHasKind(action, scope.kind))) return text;
+    return `${text}, ${(de ? ONLY_DE : ONLY_EN)[scope.kind]}`;
   }
   if (scope.kind != null) {
     const kind = (de ? KIND_DE : KIND_EN)[scope.kind];

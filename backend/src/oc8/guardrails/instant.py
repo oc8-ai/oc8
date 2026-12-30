@@ -97,7 +97,7 @@ from oc8.guardrails.addresses import (
     normalised_address,
 )
 from oc8.guardrails.catalog import ConnectionActions, FieldOption, scope_actions, scope_fields
-from oc8.guardrails.evaluate import condition_loosens
+from oc8.guardrails.evaluate import condition_loosens, kinds_of
 from oc8.guardrails.facts import VALUE_EUR
 from oc8.guardrails.model import (
     STATE_RANK,
@@ -613,7 +613,13 @@ def _limit_scope(
     if hint.kind is None and not hint.except_tools:
         return scope, None
     conn = next((c for c in catalog if c.connection == hint.connection), None)
-    tools = [a.tool for a in scope_actions(hint, conn)] if conn is not None else []
+    # A limit counts every call of a tool: only those whose calls are of the kind
+    # by themselves, not one that has it with certain arguments only.
+    tools = [
+        a.tool
+        for a in (scope_actions(hint, conn) if conn is not None else [])
+        if hint.kind is None or hint.kind in kinds_of(a.tier, a.right)
+    ]
     return (scope, tools) if tools else None
 
 
@@ -687,6 +693,21 @@ _KIND_EN: dict[ActionKind, str] = {
     "outward": "Everything that goes outward",
     "delete": "Everything that deletes",
 }
+#: Beside an action whose calls are not all of the rule's kind.
+_ONLY_DE: dict[ActionKind, str] = {
+    "read": "nur was liest",
+    "change": "nur was etwas ändert",
+    "write": "nur was schreibt",
+    "outward": "nur was nach außen geht",
+    "delete": "nur was löscht",
+}
+_ONLY_EN: dict[ActionKind, str] = {
+    "read": "only what reads",
+    "change": "only what changes something",
+    "write": "only what writes",
+    "outward": "only what goes outward",
+    "delete": "only what deletes",
+}
 
 
 def _euro(value: Any, *, de: bool) -> str:
@@ -759,7 +780,10 @@ def _scope_text(
             if conn is not None
             else None
         )
-        return f"{action.label if action else scope.tool} ({conn_label})"
+        text = f"{action.label if action else scope.tool} ({conn_label})"
+        if scope.kind is not None and not (action and action.always_has_kind(scope.kind)):
+            text += f", {(_ONLY_DE if de else _ONLY_EN)[scope.kind]}"
+        return text
     if scope.kind is not None:
         kind = (_KIND_DE if de else _KIND_EN)[scope.kind]
         text = f"{kind} ({conn_label})" if scope.connection else kind

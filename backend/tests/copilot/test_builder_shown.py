@@ -455,9 +455,12 @@ _OUT_OF_PLACE: Final = [
     # Not on the card, and creation would refuse it: that is said as a rule.
     _entry(read=False),
     _entry(modify=False),
-    # Named by its action alone; of another kind than that it would never apply.
-    _guards(scope={"connection": "odoo", "tool": "search", "kind": "delete"}, state="never"),
-    _guards(scope={"connection": "odoo", "tool": "search", "kind": "read"}, state="never"),
+    # In the person's words the card names the system alone.
+    _guards(
+        state=None,
+        text="Frag mich",
+        scope={"connection": "odoo", "tool": "search", "kind": "delete"},
+    ),
 ]
 _IN_BOARDS: Final = [
     _board(lambda spec: spec.update(note=WORD)),

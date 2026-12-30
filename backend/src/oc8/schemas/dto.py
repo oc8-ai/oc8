@@ -3800,7 +3800,8 @@ class ActionDTO(CamelModel):
     `basic`, `row`, `rule`, `admin`, `strict`, or `shared_name` (a rule allows
     it, but another system has the connection's name too). An own action's row carries
     its id (`own_action_id`) and label, with its tool's kind, tier and
-    right."""
+    right. `skipped_tier`: the tier some calls of it have instead of `tier`
+    (`guardrails.catalog.ActionEntry`)."""
 
     tool: str
     label: str
@@ -3813,6 +3814,7 @@ class ActionDTO(CamelModel):
     locked: bool = False
     fields: list[FieldOptionDTO] = []
     own_action_id: str | None = None
+    skipped_tier: str | None = None
 
 
 class SuggestionDTO(CamelModel):

@@ -431,8 +431,10 @@ def _read(
 ) -> tuple[RuleInput, dict[str, Any]]:
     rule = draft.rule
     scope = rule.scope
-    if scope.tool is not None and check_rule(rule, catalog, own_actions).check == "checkable":
-        # The action is of that kind, which the card does not name beside it.
+    conn = next((c for c in catalog if c.connection == scope.connection), None)
+    action = next((a for a in conn.actions if a.tool == scope.tool), None) if conn else None
+    if action is not None and scope.kind is not None and action.always_has_kind(scope.kind):
+        # Every call of the action is of that kind; where only some are, it stays.
         scope = scope.model_copy(update={"kind": None})
     read = RuleInput(
         id=item.id,

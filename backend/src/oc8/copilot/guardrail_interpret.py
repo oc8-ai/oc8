@@ -72,7 +72,7 @@ from oc8.config import get_settings
 from oc8.copilot.redaction import redact_text
 from oc8.guardrails.addresses import ascii_lower
 from oc8.guardrails.catalog import ActionEntry, ConnectionActions, internal_domains, scope_fields
-from oc8.guardrails.evaluate import condition_loosens, kinds_of
+from oc8.guardrails.evaluate import condition_loosens
 from oc8.guardrails.instant import (
     MAX_AMOUNT,
     RuleDraft,
@@ -352,7 +352,7 @@ def _within(scope: RuleScope, outer: RuleScope, catalog: Sequence[ConnectionActi
             return False
         conn = next((c for c in catalog if c.connection == scope.connection), None)
         action = next((a for a in conn.actions if a.tool == scope.tool), None) if conn else None
-        if action is None or outer.kind not in kinds_of(action.tier, action.right):
+        if action is None or not action.always_has_kind(outer.kind):
             return False
     if outer.except_tools:
         if scope.tool is not None:

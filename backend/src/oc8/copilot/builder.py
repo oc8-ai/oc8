@@ -307,10 +307,12 @@ def is_system_entry(entry: object, *, may_be_off: bool = False) -> bool:
 
 def _rule_is_shown(rule: RuleInput) -> bool:
     """A rule still in the person's words is shown with those and its system, one that is read
-    in oc8's words, which name one place for each condition, and an action without its kind."""
-    if rule.scope.tool is not None and rule.scope.kind is not None:
+    in oc8's words, which name one place for each condition, and the kind beside an action
+    (`instant.understood_as`)."""
+    unread = is_text_only(rule.rule(accepted=False))
+    if unread and (rule.scope.except_tools or (rule.scope.tool and rule.scope.kind)):
         return False
-    return not (rule.scope.except_tools and is_text_only(rule.rule(accepted=False))) and all(
+    return all(
         not (where.source == "arg" and where.key is not None)
         and not (where.source == "capa" and where.path is not None)
         for where in (condition.field for condition in rule.conditions)
