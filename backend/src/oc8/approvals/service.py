@@ -938,6 +938,8 @@ async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest)
     read-before-write proof the person's card carried, and the person's card
     it follows (`member_approval_id`) -- which is what tells the person's
     listing that their card now waits for the department."""
+    from oc8.channels.replies import classification_of_card
+
     department_id = department_after_person(approval)
     if department_id is None:
         # Never tenant-wide: a stage with no department would be a card only
@@ -965,6 +967,8 @@ async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest)
         "decider": "department",
         "member_approval_id": str(approval.id),
     }
+    # No less sensitive than the card before it.
+    payload["classification"] = await classification_of_card(db, approval)
     reason = dict(approval.reason_context or {})
     code = reason.pop("code", None)
     stage = await raise_approval(

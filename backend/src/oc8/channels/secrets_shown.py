@@ -19,8 +19,9 @@ HIDDEN: Final = "[redacted]"
 #: Names of a parameter whose value lets somebody in, or may. "code" and "state" are a sign-in's.
 _NAMES: Final = frozenset(
     {
-        *("auth", "authorization", "bearer", "code", "cred", "credential", "credentials"),
-        *("hash", "hmac", "jwt", "key", "nonce", "otp", "pass", "passcode", "passwd"),
+        *("auth", "authorization", "bearer", "code", "cookie", "cred", "credential"),
+        *("credentials", "cvc", "cvv", "hash", "hmac", "jwt", "kennwort", "key", "nonce"),
+        *("otp", "pass", "passcode", "passwd", "totp"),
         *("passphrase", "password", "passwort", "pin", "pw", "pwd", "secret", "session"),
         *("sid", "sig", "sign", "signature", "state", "ticket", "token"),
     }
@@ -96,8 +97,8 @@ def safe_text(text: str) -> str:
 
 
 def safe_value(value: Any) -> Any:
-    """The same for the arguments of a call: every text in them, and what stands under a name
-    that says it is a credential."""
+    """The same for the arguments of a call: every text in them, the names too, and what
+    stands under a name that says it is a credential, whatever it looks like."""
 
     def each(inner: Any) -> Any:
         if isinstance(inner, str):
@@ -105,7 +106,11 @@ def safe_value(value: Any) -> Any:
         if isinstance(inner, list):
             return [each(item) for item in inner]
         if isinstance(inner, Mapping):
-            return {key: each(item) for key, item in inner.items()}
+            return {safe_text(str(key)): under(str(key), item) for key, item in inner.items()}
         return inner
+
+    def under(name: str, item: Any) -> Any:
+        empty = item is None or item in ("", [], {})
+        return each(item) if empty or not _names_a_secret(name) else HIDDEN
 
     return redact_value(each(value))

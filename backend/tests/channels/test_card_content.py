@@ -104,13 +104,28 @@ def test_a_preview_stands_on_top_and_replaces_nothing() -> None:
     assert "a@kunde.example" in [f.value for f in shown.fields]
 
 
+@pytest.mark.parametrize("decider", ["member", "department"])
 @pytest.mark.parametrize(
-    ("account", "said"), [("own", "your own"), ("organisation", "the organisation's")]
+    ("account", "name", "said"),
+    [
+        ("own", "Anna", "Anna's own"),
+        ("organisation", "Anna", "the organisation's"),
+        ("own", "", None),
+        (None, "Anna", None),
+        ("zz_later", "Anna", None),
+    ],
 )
-def test_an_own_card_names_the_system_and_whose_login(account: str, said: str) -> None:
-    info = {"decider": "member", "tool_key": "zz", "label": "Post von Zz", "account": account}
-    fields = _shown(_card(payload={"direct_access": info})).fields
-    assert [(f.label, f.value) for f in fields[:2]] == [("System", "Post von Zz"), ("Login", said)]
+def test_an_own_card_names_the_system_and_whose_login(
+    account: str | None, name: str, said: str | None, decider: str
+) -> None:
+    """To everybody who reads it alike: the department's approvers get one too."""
+    info = {"decider": decider, "tool_key": "zz", "label": "Post von Zz", "account": account}
+    shown = _shown(_card(payload={"direct_access": {**info, "member_name": name}}))
+    assert [(f.label, f.value) for f in shown.fields[:2]] == [
+        ("System", "Post von Zz"),
+        ("Login", said or "not known"),
+    ]
+    assert shown.may_approve is (said is not None)
 
 
 @pytest.mark.parametrize(
@@ -125,6 +140,38 @@ def test_a_secret_is_not_shown_and_nothing_with_one_is_approved(secret: dict[str
     shown = _shown(_card(payload=secret))
     assert "hunter2" not in repr(shown) and "sk-1234" not in repr(shown)
     assert not shown.may_approve and shown.mark == ""
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        *("passwd", "pwd", "passphrase", "private_key", "accessKey", "otp", "PIN", "session"),
+        *("sessionId", "cookie", "kennwort", "totp", "to%6ben"),
+    ],
+)
+@pytest.mark.parametrize("value", ["blau", 4711, ["blau", 4711], {"x": {"y": "blau"}}])
+def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
+    key: str, value: Any
+) -> None:
+    for arguments in ({key: value}, {"tief": [{"to": "a", key: value}]}):
+        shown = _shown(_card(payload={"arguments": arguments}))
+        assert "blau" not in repr(shown.fields) and "4711" not in repr(shown.fields)
+        assert key in repr(shown.fields), "that there is one is told"
+        assert not shown.may_approve and shown.mark == ""
+
+
+def test_a_name_that_is_a_credential_itself_is_hidden_too() -> None:
+    for arguments in (
+        {"https://zz.example/r?token=geheim7": "a"},
+        {"tief": {"https://zz.example/r?token=geheim7": 1}},
+    ):
+        shown = _shown(_card(payload={"arguments": arguments}))
+        assert "geheim7" not in repr(shown) and not shown.may_approve
+
+
+def test_an_empty_credential_hides_nothing() -> None:
+    shown = _shown(_card(payload={"arguments": {"to": "a", "session": None, "pin": ""}}))
+    assert shown.may_approve
 
 
 def test_a_note_for_the_company_is_shown() -> None:
@@ -149,8 +196,11 @@ def test_an_answer_says_what_it_means() -> None:
     ]
 
 
-def _web(arguments: dict[str, Any], scope: str = "zz.example") -> ApprovalNotice:
-    info = {"decider": "member", "tool_key": "", "label": scope, "web_scope": scope}
+def _web(
+    arguments: dict[str, Any], scope: str = "zz.example", decider: str = "member"
+) -> ApprovalNotice:
+    info = {"decider": decider, "tool_key": "", "label": scope, "web_scope": scope}
+    info["account"] = None  # type: ignore[assignment]
     card = _card()
     card.payload = {"tool": "zz_open", "arguments": arguments, "direct_access": info}
     return _shown(card)
@@ -163,6 +213,13 @@ def test_an_own_web_card_shows_the_whole_address_and_the_search_words() -> None:
     words = _web({"query": "lohn von anna"}, "web_search")
     assert words.may_approve and words.fields[-1].value == "lohn von anna"
     assert words.fields[-1].label == "Search words"
+
+
+def test_a_departments_web_card_after_it_says_the_same_and_needs_no_login() -> None:
+    url = "https://zz.example/a"
+    shown = _web({"url": url}, decider="department")
+    assert shown.may_approve and "Login" not in [f.label for f in shown.fields]
+    assert ("Address", url) in [(f.label, f.value) for f in shown.fields]
 
 
 @pytest.mark.parametrize(

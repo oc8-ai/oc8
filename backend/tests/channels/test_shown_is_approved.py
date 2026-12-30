@@ -16,12 +16,13 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.approvals import raise_approval
-from oc8.approvals.service import expire_approval
+from oc8.approvals.service import _raise_department_stage, expire_approval
 from oc8.authz.permissions import APPROVAL_DECIDE_ANY, COPILOT_USE, SEAT_APPROVER
 from oc8.channels import ChannelCapabilities, dispatch
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import apply_decision
 from oc8.channels.notice import ApprovalNotice, ChannelDecision
+from oc8.channels.replies import classification_of_card
 from tests.channels.test_what_a_phone_may_do import _role, _with_a_phone
 from tests.conftest import AppSessionFactory
 
@@ -250,6 +251,51 @@ async def test_an_own_card_is_confidential(office: Office) -> None:
     await office.writes()
     ((_, shown),) = office.phone.shown
     assert shown.content_withheld and not shown.fields and "Nora" not in shown.title
+
+
+@pytest.mark.parametrize(
+    ("stated", "restricted", "expected"),
+    [
+        (None, False, "confidential"),
+        ("internal", False, "confidential"),
+        ("restricted", False, "restricted"),
+        (None, True, "restricted"),
+    ],
+)
+async def test_the_departments_card_after_an_own_one_is_no_less_sensitive(
+    office: Office, stated: str | None, restricted: bool, expected: str
+) -> None:
+    """It is about the same call on Anna's login, and tells the approver that it is hers."""
+    card = await office.writes()
+    async with office.app_session(office.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        info = {**row.payload["direct_access"], "department_id": str(office.department)}
+        row.payload = {**row.payload, "direct_access": info}
+        if stated:
+            row.payload = {**row.payload, "classification": stated}
+        if restricted:
+            run = await db.get_one(m.AgentRun, office.run)
+            run.context = {**run.context, "contains_restricted": True}
+    async with office.app_session(office.tenant) as db:
+        await _raise_department_stage(db, await db.get_one(m.ApprovalRequest, card))
+    async with office.app_session(office.tenant) as db:
+        stage = (
+            await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.id != card))
+        ).scalar_one()
+        assert stage.department_id == office.department
+        assert await classification_of_card(db, stage) == expected
+        # What its run is told to have read may change; the card's class does not fall.
+        (await db.get_one(m.AgentRun, office.run)).context = {"task": "t"}
+        await db.flush()
+        assert await classification_of_card(db, stage) == expected
+        stage.payload = {k: v for k, v in stage.payload.items() if k != "classification"}
+        assert await classification_of_card(db, stage) == "confidential", "one from before"
+    (shown,) = [shown for who, shown in office.phone.shown if who == "phone-boss"]
+    assert shown.classification == expected
+    if expected == "confidential":
+        assert ("Login", "Anna's own") in [(f.label, f.value) for f in shown.fields]
+    else:
+        assert shown.content_withheld
 
 
 async def test_an_offer_of_an_organisations_login_goes_to_no_phone(office: Office) -> None:

@@ -451,8 +451,10 @@ save it anew. Oscar's own words count as sensitive as what he read for them:
 
 Approval cards count the same way, by what the agent had read when it asked. **Your own**
 cards, for something Oscar wants to do with your login or on the web, need "confidential" at
-least and go to your own phone alone. If it cannot be told what an agent had read, its card
-counts as restricted. Above the channel's setting you get a hint with a link, without buttons.
+least and go to your own phone alone. If a department has to agree afterwards, its approvers
+get a card of their own, at the same level or higher, that says whose login it is. If it
+cannot be told what an agent had read, its card counts as restricted. Above the channel's
+setting you get a hint with a link, without buttons.
 
 **You approve on the phone exactly what the message shows.** It names the system, the tool
 and every value in full, a web address and search words too. If something of it cannot be

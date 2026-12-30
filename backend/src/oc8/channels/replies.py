@@ -77,7 +77,8 @@ async def classification_of_flow(db: AsyncSession, flow_run: m.FlowRun) -> str:
 async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> str:
     """How sensitive what an approval says is: by what the run or the flow that raised it
     read. Whoever raises one that names neither says it (`payload.classification`). A
-    person's own card is confidential at least. `restricted` when it cannot be told."""
+    person's own card is confidential at least, and so is every one about a call for them,
+    whoever decides it. `restricted` when it cannot be told."""
     from oc8.approvals.content import work_of
     from oc8.approvals.repo import is_member_owned
 
@@ -93,7 +94,7 @@ async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> s
     except Exception:
         logger.warning("card %s: could not tell what it was raised for", card.id, exc_info=True)
         return _NEVER_LEAVES
-    if is_member_owned(card):
+    if is_member_owned(card) or (card.payload or {}).get("direct_access") is not None:
         found.append(_BY_RIGHT)
     return max(found, key=CLASSIFICATIONS.index)
 

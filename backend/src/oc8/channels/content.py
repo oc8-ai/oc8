@@ -21,7 +21,7 @@ from typing import Any, Final
 
 from oc8 import models as m
 from oc8.agent.decision_followup import option_labels
-from oc8.approvals.repo import HELD_ON_NAME, is_member_web_card
+from oc8.approvals.repo import HELD_ON_NAME
 from oc8.channels.notice import (
     ApprovalNotice,
     ChannelCapabilities,
@@ -92,8 +92,13 @@ def _system(payload: Mapping[str, Any]) -> str:
     return str(label or payload.get(HELD_ON_NAME) or "oc8")
 
 
-#: Whose login a call of somebody's own runs on (`connections.access.account_of`).
-_LOGINS: Final[Mapping[str, str]] = {"own": "your own", "organisation": "the organisation's"}
+def _login(info: Mapping[str, Any]) -> str | None:
+    """Whose login a call of somebody's own runs on (`connections.access.account_of`), said so
+    that it is true for whoever reads it: the department's approvers may too. None: not known."""
+    name = str(info.get("member_name") or "").strip()
+    if info.get("account") == "own" and name:
+        return f"{name}'s own"
+    return "the organisation's" if info.get("account") == "organisation" else None
 
 
 def _web_labels(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -103,22 +108,27 @@ def _web_labels(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 def card_content(approval: m.ApprovalRequest) -> CardContent:
     """What `approval` would do, for a messenger: of a held call the system, the tool and
-    every argument in its order. A value that carries a secret is not shown."""
+    every argument in its order. A value that carries a secret is not shown. Whose login it
+    runs on is part of it, if it is a person's call: not known, it is not all there."""
     payload = _payload(approval)
     if approval.action_type == "tool_send":
         arguments = payload.get("arguments")
         shown = safe_value(arguments)
         info = payload.get("direct_access")
-        login = _LOGINS.get(str(info.get("account"))) if isinstance(info, Mapping) else None
-        if is_member_web_card(approval) and isinstance(arguments, Mapping):
+        # The web needs no login. The department's card after a person's is one too.
+        web = isinstance(info, Mapping) and bool(info.get("web_scope"))
+        if web and isinstance(arguments, Mapping):
             shown, arguments = _web_labels(shown), _web_labels(arguments)
+        on_a_login = isinstance(info, Mapping) and not web
+        login = _login(info) if isinstance(info, Mapping) and on_a_login else None
         fields = (
             NoticeField("System", _system(payload)),
-            *((NoticeField("Login", login),) if login else ()),
+            *((NoticeField("Login", login or "not known"),) if on_a_login else ()),
             NoticeField("Tool", str(payload.get("tool") or "")),
             *(_flat(shown, "" if isinstance(shown, Mapping) else "Arguments") if arguments else ()),
         )
-        return CardContent(fields, bool(payload.get("tool")) and shown == arguments)
+        known = bool(payload.get("tool")) and (login is not None or not on_a_login)
+        return CardContent(fields, known and shown == arguments)
     if approval.action_type == "memory_write":
         note = str(payload.get("content") or "")
         shown_note = safe_text(note)
