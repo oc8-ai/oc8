@@ -375,7 +375,8 @@ you see it, no administrator does. You can write, change and delete notes there.
 - **From a blocked system:** while your administrators block a system for personal
   logins, a note Oscar made from your own login there is hidden. Neither you nor Oscar
   sees its title or text, and it takes no room among the notes that are always present.
-  You can delete it. It is back when the block ends.
+  You can delete it. It is back when the block ends. Until then you cannot restore an
+  older version of it.
 - **Valid until:** after that day, in your organisation's timezone, Oscar is no longer
   given the note. You still see it, marked as expired, and can set a new day.
 - **Similar notes** are shown before anything is saved, to you and to Oscar. A note

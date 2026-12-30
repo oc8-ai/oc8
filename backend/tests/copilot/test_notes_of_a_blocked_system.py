@@ -171,7 +171,10 @@ async def test_an_older_version_does_not_put_it_aside(page: Page) -> None:  # no
     old = (await page.save("sailing on sunday"))["id"]
     [newer] = await _hidden(page, TEXT, replaces=[old])
     refused = await page.call("POST", f"/{old}/restore")
-    assert (refused.status_code, refused.json()["detail"]["code"]) == (409, "note_blocked")
+    detail = refused.json()["detail"]
+    assert (refused.status_code, detail["code"], detail["notes"]) == (409, "newer_note_blocked", [])
+    # It is about the other one: this one can be read, and is not the one to delete.
+    assert "newer version" in detail["message"] and "delete" not in detail["message"]
     assert "heron" not in refused.text
     listed = {n["id"]: n["archived"] for n in (await page.call("GET")).json()}
     assert listed == {old: True, newer: False}
