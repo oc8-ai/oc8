@@ -10,10 +10,11 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.blocked import blocked_systems
 from oc8.copilot.notes import ALWAYS_NOTES
-from oc8.data_rights.touched import AREAS_KEY, CONFIDENTIAL_KNOWLEDGE
+from oc8.data_rights.touched import AREAS_KEY, CONFIDENTIAL_KNOWLEDGE, system_key
 from oc8.tenants.settings import change_settings
-from tests.api.test_copilot_member import _member_id
+from tests.api.test_copilot_member import _headers, _member_id
 from tests.api.test_copilot_notes import Page, page  # noqa: F401
 from tests.copilot.test_better_notes import Desk, _embedder, desk  # noqa: F401
 
@@ -23,13 +24,15 @@ SYSTEM = "zz_unknown"
 TEXT = "heron budget is 4,200"
 
 
-async def _system(db: AsyncSession, tenant: uuid.UUID) -> None:
+async def _system(db: AsyncSession, tenant: uuid.UUID, *, by_hand: bool = False) -> m.McpConnection:
     named = {"slug": f"t{tenant.hex[:10]}", "name": "T", "tier": "standard", "region": "eu"}
-    config = {"_plugin_name": SYSTEM, "_connection_key": "primary"}
+    config = {} if by_hand else {"_plugin_name": SYSTEM, "_connection_key": "primary"}
     if await db.get(m.Organization, tenant) is None:
         db.add(m.Organization(id=tenant, settings={}, **named))
-    db.add(m.McpConnection(tenant_id=tenant, name=SYSTEM, server_url="", config=config))
+    conn = m.McpConnection(tenant_id=tenant, name=SYSTEM, server_url="", config=config)
+    db.add(conn)
     await db.flush()
+    return conn
 
 
 async def _block(db: AsyncSession, tenant: uuid.UUID, *systems: str) -> None:
@@ -143,6 +146,42 @@ async def test_the_list_shows_neither_text_nor_title(page: Page) -> None:  # noq
         titled: ("The heron", TEXT, None),
         untitled: ("osprey is late", "osprey is late", None),
     }
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+async def test_it_stays_hidden_when_the_system_gets_another_name(
+    page: Page,  # noqa: F811
+    by_hand: bool,
+) -> None:
+    """A block names the system, a note what does not change with the name."""
+    note = (await page.save(TEXT))["id"]
+    me = await _member_id(page.sessions, page.tenant, "op")
+    async with page.sessions(page.tenant) as db:
+        conn = await _system(db, page.tenant, by_hand=by_hand)
+        connection, read = conn.id, f"{system_key(conn)}:member:{me}"
+        stored = await db.get_one(m.MemoryRecord, uuid.UUID(note))
+        stored.record_metadata = {**stored.record_metadata, AREAS_KEY: [read]}
+        await _block(db, page.tenant, SYSTEM)
+
+    async def shown() -> tuple[str, str, str | None]:
+        [listed] = (await page.call("GET")).json()
+        return listed["title"], listed["content"], listed["hidden"]
+
+    assert await shown() == ("", "", "blocked")
+    for name in ("Renamed", "Third name"):
+        renamed = await page.client.patch(
+            f"/api/v1/mcp/connections/{connection}",
+            json={"name": name},
+            headers=_headers(page.tenant, "op"),
+        )
+        assert renamed.status_code == 200, renamed.text
+        async with page.sessions(page.tenant) as db:
+            assert await blocked_systems(db, page.tenant) == {name}
+        assert await shown() == ("", "", "blocked")
+        refused = await page.call("PATCH", f"/{note}", {"kind": "always"})
+        assert refused.json()["detail"]["code"] == "note_blocked"
+    await _open_again(page)
+    assert await shown() == (TEXT, TEXT, None)
 
 
 async def test_it_can_be_neither_changed_nor_replaced(page: Page) -> None:  # noqa: F811
