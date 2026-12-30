@@ -222,9 +222,11 @@ def safe_value(value: Any) -> Any:
         return None
 
     def under_any(names: list[str], item: Any) -> Any:
-        """Hidden as soon as one of the names says so."""
-        shown = [under(name, item) for name in names]
-        return next((each for each in shown if each != item), item)
+        """What one of the names leaves of it, the next one looks at: nothing any of them hides
+        is shown, whatever their order."""
+        for name in names:
+            item = under(name, item)
+        return item
 
     def under(name: str, item: Any) -> Any:
         if item is None or item in ("", [], {}) or _is_a_count(name, item):

@@ -252,6 +252,19 @@ def test_what_looks_like_a_secret_in_an_ordinary_field_is_hidden(arguments: dict
         assert "redacted" in repr(shown.fields) and not shown.may_approve
 
 
+@pytest.mark.parametrize("names", [("password", "x"), ("x", "password"), ("password", "")])
+@pytest.mark.parametrize("value_first", [False, True])
+def test_the_whole_value_is_hidden_whatever_else_would_hide_a_part_of_it(
+    names: tuple[str, str], value_first: bool
+) -> None:
+    value = {"value": {"old": "blau", "token": "x"}}
+    labels = dict(zip(("name", "key"), names, strict=True))
+    pair = {**value, **labels} if value_first else {**labels, **value}
+    shown = _shown(_card(payload={"arguments": {"fields": [pair]}}))
+    assert "blau" not in repr(shown.fields) and not shown.may_approve
+    assert "[redacted]" in [f.value for f in shown.fields if f.label == "fields 1.value"]
+
+
 def test_a_name_that_is_a_credential_itself_is_hidden_too() -> None:
     for arguments in (
         {"https://zz.example/r?token=geheim7": "a"},
