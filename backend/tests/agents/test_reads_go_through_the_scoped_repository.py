@@ -252,6 +252,15 @@ ALLOWED: dict[str, str] = {
         "board's producing agent live for that agent's department (target_department), "
         "after propose checked the agent through visible_agent"
     ),
+    "backup/at_rest.py": (
+        "the agent of a restored hire nobody had decided, to ask for it again: a restore works "
+        "on the whole organisation, for whoever may restore, and shows nothing of the row"
+    ),
+    "copilot/proposals.py": (
+        "whether the author a proposal names is an agent, of any department or archived: such "
+        "a proposal is its person's alone, and one the reader could not see would otherwise "
+        "count as written by a person and be shown; nothing of the row is kept or shown"
+    ),
     "copilot/solutions.py": (
         "a solution's parts are checked through visible_department/visible_agent when "
         "proposed; verdicts and apply then re-read those departments, agents and flows "
