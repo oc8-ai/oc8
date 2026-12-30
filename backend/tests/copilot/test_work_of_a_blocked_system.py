@@ -46,7 +46,12 @@ async def _planned(
     now = dt.datetime.now(tz=dt.UTC)
     async with one.app_session(one.tenant) as db:
         clean, _ = await copilot_run(db, one.office, says_private_words=True)
-        runs = {"clean": clean.id, "closed": one.run_id, "nobody knows": None}
+        runs = {
+            "clean": clean.id,
+            "closed": one.run_id,
+            "nobody knows": None,
+            "gone": uuid.uuid4(),
+        }
         seat = one.office.admin
         member = await db.get_one(m.OrgMember, seat.member_id)
         if member.role_id is None:
@@ -168,6 +173,54 @@ async def test_words_nobody_can_place_wait_for_every_turn_that_may_have_written_
         duty.created_at = read.created_at
     await one.block()
     assert await _fire(one, once) == "system_blocked"
+
+
+@pytest.mark.parametrize("candidate", ["hers", "nobody's", "none"])
+@pytest.mark.parametrize("writer", ["gone", "nobody knows"])
+async def test_where_the_writer_is_not_known(
+    app_session: AppSessionFactory, writer: Writer, candidate: str
+) -> None:
+    one = await closed_words(app_session)
+    duty_id, once = await _planned(one, title_by=writer)
+    async with one.app_session(one.tenant) as db:
+        duty = await db.get_one(m.Responsibility, duty_id)
+        read = await db.get_one(m.AgentRun, one.run_id)
+        duty.created_at = read.created_at
+        if candidate == "nobody's":
+            # Of a chat that was deleted, from before a run said whose it is.
+            left = {k: v for k, v in read.context.items() if k != "for_member"}
+            read.context = {**left, "chat_session_id": str(uuid.uuid4())}
+        elif candidate == "none":
+            for run in await db.scalars(select(m.AgentRun)):
+                await db.delete(run)
+
+    async def shown() -> tuple[str, str | None]:
+        async with one.client() as http:
+            [said] = (await http.get("/copilot/responsibilities")).json()
+        return said["title"], said["hiddenBecause"]
+
+    assert await shown() == (WORDS, None)
+    await one.block()
+    assert await shown() == ("", "blocked")
+    assert await _fire(one, once) == "system_blocked"
+    await one.unblock()
+    assert await shown() == (WORDS, None)
+
+
+async def test_a_known_writer_answers_alone(app_session: AppSessionFactory) -> None:
+    """Not a run nobody can tell the member of, which may be a colleague's."""
+    one = await closed_words(app_session)
+    duty_id, once = await _planned(one)
+    async with one.app_session(one.tenant) as db:
+        read = await db.get_one(m.AgentRun, one.run_id)
+        (await db.get_one(m.Responsibility, duty_id)).created_at = read.created_at
+        left = {k: v for k, v in read.context.items() if k != "for_member"}
+        read.context = {**left, "chat_session_id": str(uuid.uuid4())}
+    await one.block()
+    async with one.client() as http:
+        [said] = (await http.get("/copilot/responsibilities")).json()
+    assert (said["title"], said["hiddenBecause"]) == (WORDS, None)
+    assert await _fire(one, once) == "fired"
 
 
 async def test_it_cannot_be_pinned_or_found(app_session: AppSessionFactory) -> None:

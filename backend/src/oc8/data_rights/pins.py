@@ -178,7 +178,9 @@ async def closed_duties(
 ) -> frozenset[uuid.UUID]:
     """Those of the responsibilities with words of a run that `results.closed_runs` names, or
     with this `follow_up` of one that is. Where nobody can tell which run wrote them, or it is
-    gone, any that may have counts, as for `told_by_responsibility`."""
+    gone, any that may have counts, also one nobody can tell the member of; if there is none
+    left, nothing can be told, and it is one of them while anything is blocked."""
+    from oc8.connections.blocked import blocked_systems
     from oc8.data_rights.results import closed_runs
 
     wrote = {duty.id: _wrote(duty) for duty in duties}
@@ -189,14 +191,19 @@ async def closed_duties(
     named = {run_id for each in wrote.values() for run_id, _ in each if run_id is not None}
     there = set(await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, named))))
     writers: dict[uuid.UUID, set[uuid.UUID]] = {}
+    untold: set[uuid.UUID] = set()
     for duty in duties:
         writers[duty.id] = {run_id for run_id, _ in wrote[duty.id] if run_id is not None}
         unknown = [until for run_id, until in wrote[duty.id] if run_id not in there]
         if unknown:
-            theirs, _ = await _oscars_runs_for(db, duty, until=max(unknown))
-            writers[duty.id] |= theirs
+            theirs, nobodys = await _oscars_runs_for(db, duty, until=max(unknown))
+            writers[duty.id] |= theirs | nobodys
+            if not theirs | nobodys:
+                untold.add(duty.id)
     closed = await closed_runs(db, set().union(*writers.values()), tenant_id=tenant_id)
-    return frozenset(duty_id for duty_id, runs in writers.items() if runs & closed)
+    if untold and not await blocked_systems(db, tenant_id):
+        untold = set()
+    return frozenset(duty_id for duty_id, runs in writers.items() if runs & closed) | untold
 
 
 async def words_restricted(
