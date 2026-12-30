@@ -189,7 +189,7 @@ def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
             for name in ("default_code", "promo_code", "article_code", "sku_code", "barcode")
         ),
         {"reference_code": "AB12-CD34"},
-        {"max_tokens": 4096, "output_tokens": 1.5},
+        {"max_tokens": 4096, "output_tokens": 1.5, "maxTokens": "100", "tokens_limit": 7},
         {"headers": [{"name": "Accept", "value": "blau"}], "pairs": [["Accept", "blau"]]},
     ],
 )
@@ -204,6 +204,17 @@ def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, A
     [
         {"code": "123456"},
         {"max_tokens": "blau"},
+        {"max_tokens": "12 34"},
+        {"tokens": 4096},
+        {"access_tokens": 123456},
+        {"passwords": 123456},
+        {"max_passwords": 123456},
+        {"secret_max_tokens": 123456},
+        {"api_key_max_tokens": 123456},
+        {"fields": [{"Name": "password", "Value": "blau"}]},
+        {"fields": [{"KEY": "session", "VALUE": "blau"}]},
+        {"fields": [{"name": "x", "key": "password", "value": "blau"}]},
+        {"fields": [{"field": "Kennwort", "header": "x", "value": {"tief": "blau"}}]},
         {"token": 4096},
         {"token_of_mine": "blau"},
         {"fields": [{"name": "password", "value": "blau"}]},

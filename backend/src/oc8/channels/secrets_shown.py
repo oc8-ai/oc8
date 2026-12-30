@@ -49,11 +49,14 @@ _DIGITS: Final = re.compile(r"[0-9]{4,10}")
 #: Letters and digits together, too short for `_looks_random`.
 _SHORT_MIX: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]{4,15}")
 _BETWEEN: Final = re.compile(r"[\s_-]")
-#: In the name of an argument these say it wherever they stand; in the plural a number under
-#: it is how many (`max_tokens`).
+#: In the name of an argument these say it wherever they stand.
 _ANYWHERE: Final = re.compile(
-    r"(?:apikey|authorization|credential|kennwort|password|passwort|secret|token)(s?)"
+    r"(?:apikey|authorization|credential|kennwort|password|passwort|secret|token)"
 )
+#: Beside "tokens" they say that a number is how many of them.
+_HOW_MANY: Final = frozenset({"max", "min", "input", "output", "total", "limit", "count"})
+#: Where a name stands beside its "value", as in a list of headers or form fields.
+_LABELS: Final = frozenset({"name", "key", "field", "header"})
 _WORD: Final = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 _SPACES: Final = re.compile(r"(\s+)")
 #: What parts one parameter from the next, and the address from its first.
@@ -98,10 +101,17 @@ def _argument_names_a_secret(name: str) -> bool:
 
 
 def _is_a_count(name: str, value: Any) -> bool:
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    """A number under a name like `max_tokens`, that names no other secret."""
+    number = isinstance(value, int | float) and not isinstance(value, bool)
+    if not number and not (isinstance(value, str) and re.fullmatch("[0-9]+", value)):
         return False
-    found = _ANYWHERE.findall(_letters(name))
-    return bool(found) and all(found)
+    words = _words(name)
+    if words.count("tokens") != 1:
+        return False
+    at = words.index("tokens")
+    beside = {*words[max(at - 1, 0) : at], *words[at + 1 : at + 2]}
+    others = "_".join(words[:at] + words[at + 1 :])
+    return not _HOW_MANY.isdisjoint(beside) and not _argument_names_a_secret(others)
 
 
 def _code_of(name: str) -> str | None:
@@ -177,14 +187,6 @@ def safe_text(text: str) -> str:
     return redact_text("".join(_safe_word(word) for word in _SPACES.split(text)))
 
 
-def _name_beside(pair: Mapping[Any, Any]) -> str | None:
-    """The name that stands beside a "value", as in a list of headers or form fields."""
-    if "value" not in pair:
-        return None
-    names = (pair.get(key) for key in ("name", "key", "field", "header"))
-    return next((name for name in names if isinstance(name, str) and name), None)
-
-
 def safe_value(value: Any) -> Any:
     """The same for the arguments of a call: every text in them, the names too, and what
     stands under a name that says it is a credential, whatever it looks like. Under a name
@@ -198,9 +200,17 @@ def safe_value(value: Any) -> Any:
         if isinstance(inner, list):
             return [pair(item) or each(item, name) for item in inner]
         if isinstance(inner, Mapping):
-            said = _name_beside(inner)
+            labels = [
+                name
+                for key, name in inner.items()
+                if str(key).lower() in _LABELS and isinstance(name, str)
+            ]
             return {
-                safe_text(str(key)): under(said if said and key == "value" else str(key), item)
+                safe_text(str(key)): (
+                    under_any([str(key), *labels], item)
+                    if str(key).lower() == "value"
+                    else under(str(key), item)
+                )
                 for key, item in inner.items()
             }
         return inner
@@ -210,6 +220,11 @@ def safe_value(value: Any) -> Any:
         if isinstance(inner, list) and len(inner) == 2 and isinstance(inner[0], str):
             return [each(inner[0]), under(inner[0], inner[1])]
         return None
+
+    def under_any(names: list[str], item: Any) -> Any:
+        """Hidden as soon as one of the names says so."""
+        shown = [under(name, item) for name in names]
+        return next((each for each in shown if each != item), item)
 
     def under(name: str, item: Any) -> Any:
         if item is None or item in ("", [], {}) or _is_a_count(name, item):
