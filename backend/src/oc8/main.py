@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
@@ -98,21 +100,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from oc8.agent import mcp_warmup
 
         await mcp_warmup.cancel_all()
-        # Decisions' usage and audit writes still in the background (Auto):
-        # a short wait before the pool goes away.
+        # Before the pool goes away, what is still in the background: decisions' usage and
+        # audit writes (Auto), pushes and messages of what was just stored, and sign-ins
+        # being renewed, for longer than the provider may take to answer. All at the same
+        # time: whoever stops the process does not wait for long.
         from oc8.decide import service as decide_service
-
-        await decide_service.wait_for_recordings(
-            within_s=decide_service.SHUTDOWN_RECORDING_TIMEOUT_S
-        )
-        # Pushes and messages of what was just stored.
         from oc8.notifications import service as notifications
-
-        await notifications.wait_for_deliveries(within_s=notifications.SHUTDOWN_DELIVERY_TIMEOUT_S)
-        # Sign-ins being renewed: longer than the provider may take to answer.
         from oc8.oauth import tokens
 
-        await tokens.wait_for_renewals(within_s=tokens.BUSY_AFTER_S)
+        end = time.monotonic() + tokens.BUSY_AFTER_S
+        await asyncio.gather(
+            decide_service.wait_for_recordings(
+                within_s=decide_service.SHUTDOWN_RECORDING_TIMEOUT_S
+            ),
+            notifications.wait_for_deliveries(within_s=notifications.SHUTDOWN_DELIVERY_TIMEOUT_S),
+            tokens.wait_for_renewals(within_s=tokens.BUSY_AFTER_S),
+        )
+        # One that a delivery began meanwhile.
+        await tokens.wait_for_renewals(within_s=max(0, end - time.monotonic()))
         await dispose_engine()
         shutdown_observability()
 

@@ -64,6 +64,8 @@ _PENDING_KEY = "oc8_pending_notifications"
 _background_tasks: set[asyncio.Task[None]] = set()
 #: How long the app waits for them when it stops.
 SHUTDOWN_DELIVERY_TIMEOUT_S: Final = 5.0
+#: How often one that is late is told to stop, a second apart: it has three steps.
+_STOP_ROUNDS: Final = 3
 
 
 @dataclass(eq=False)
@@ -204,11 +206,22 @@ def _start(item: _Staged) -> None:
 
 async def wait_for_deliveries(*, within_s: float) -> None:
     """Before the connections are closed: a delivery still running would open new ones, on a
-    loop that ends. Whom it had not reached by then has the notice in oc8 only."""
-    if _background_tasks:
-        _, late = await asyncio.wait(set(_background_tasks), timeout=within_s)
-        if late:
-            logger.warning("%d notification deliveries still running at the end", len(late))
+    loop that ends. After `within_s` it is stopped; whom it had not reached by then has the
+    notice in oc8 only."""
+    if not _background_tasks:
+        return
+    _, late = await asyncio.wait(set(_background_tasks), timeout=within_s)
+    if not late:
+        return
+    logger.warning("%d notification deliveries were stopped at the end", len(late))
+    # Again for one that takes it for the failure of a step and goes on with the next.
+    for _ in range(_STOP_ROUNDS):
+        for task in late:
+            task.cancel()
+        _, late = await asyncio.wait(late, timeout=1)
+        if not late:
+            return
+    logger.warning("%d notification deliveries could not be stopped", len(late))
 
 
 @event.listens_for(Session, "after_commit")

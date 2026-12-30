@@ -300,17 +300,66 @@ async def test_the_app_ends_after_the_deliveries_it_began(
     assert engine._engine is None
 
 
-async def test_the_wait_for_deliveries_has_an_end(caplog: pytest.LogCaptureFixture) -> None:
-    gate = asyncio.Event()
+async def test_the_wait_for_deliveries_stops_the_late_ones(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Also one that takes being stopped for a failed step and goes on with the next."""
+    steps: list[str] = []
 
     async def stuck() -> None:
-        await gate.wait()
+        for step in ("push", "messenger"):
+            steps.append(step)
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                if step == "messenger":
+                    raise
 
-    task = asyncio.create_task(stuck())
-    service._background_tasks.add(task)
-    task.add_done_callback(service._background_tasks.discard)
+    async def stuck_at_once() -> None:
+        await asyncio.sleep(60)
+
+    late = [asyncio.create_task(work()) for work in (stuck, stuck_at_once)]
+    for task in late:
+        service._background_tasks.add(task)
+        task.add_done_callback(service._background_tasks.discard)
     with caplog.at_level("WARNING", logger="oc8.notifications.service"):
         await service.wait_for_deliveries(within_s=0.05)
-    assert "1 notification deliveries still running" in caplog.text
-    gate.set()
-    await task
+    assert steps == ["push", "messenger"]
+    assert all(task.cancelled() for task in late)
+    assert not service._background_tasks
+    assert "2 notification deliveries were stopped" in caplog.text
+
+
+async def test_the_waits_at_the_end_of_the_app_run_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One after the other they could outlast the time a container is given to stop."""
+    from asgi_lifespan import LifespanManager
+
+    from oc8.decide import service as decide_service
+    from oc8.main import create_app
+    from oc8.oauth import tokens
+
+    waiting: set[str] = set()
+    together = asyncio.Event()
+    limits: list[float] = []
+
+    def wait(name: str) -> Any:
+        async def _wait(*, within_s: float) -> None:
+            if name == "renewals":
+                limits.append(within_s)
+            waiting.add(name)
+            if len(waiting) == 3:
+                together.set()
+            await asyncio.wait_for(together.wait(), 2)
+
+        return _wait
+
+    monkeypatch.setattr(decide_service, "wait_for_recordings", wait("recordings"))
+    monkeypatch.setattr(service, "wait_for_deliveries", wait("deliveries"))
+    monkeypatch.setattr(tokens, "wait_for_renewals", wait("renewals"))
+    async with LifespanManager(create_app()):
+        assert not waiting
+    assert waiting == {"recordings", "deliveries", "renewals"}
+    # Once more for a sign-in that one of the others began to renew, in what is left.
+    assert limits[0] == tokens.BUSY_AFTER_S and limits[1] <= tokens.BUSY_AFTER_S
