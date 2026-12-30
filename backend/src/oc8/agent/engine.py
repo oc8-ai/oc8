@@ -425,9 +425,10 @@ _APPROVAL_USED = (
 )
 
 #: Put before the error of an oc8 tool that ran on an approval: it is spent, and
-#: a repeat is a new question. First, because the record keeps only the start.
+#: what failed may have acted first. At the start, which is all the record keeps.
 _APPROVAL_SPENT = (
-    "this did not work, and the approval given for it is used up: another try asks again. Reason: "
+    "this call failed, and the approval given for it is used up; another try may need a new "
+    "one. Check first whether it took effect. Reason: "
 )
 
 

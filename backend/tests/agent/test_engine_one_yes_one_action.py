@@ -5,6 +5,7 @@ and decided by `resolve_tool_approval`, then the run goes on."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -285,6 +286,7 @@ async def test_a_call_that_fails_says_that_the_yes_is_used_up(
         failed = next(c for c in result.tool_calls if c["id"] == "c1")
         assert failed["state"] == "failed"
         assert "the approval given for it is used up" in failed["result"]
+        assert "Check first whether it took effect" in failed["result"]
         assert "is paused" in failed["result"]
 
 
@@ -301,6 +303,78 @@ async def test_a_call_that_needed_no_yes_fails_as_before(
         result = await held.leg([held.call("c1")])
         assert "is paused" in result.tool_calls[-1]["result"]
         assert "approval" not in result.tool_calls[-1]["result"]
+
+
+async def _page(db: Any, tenant: uuid.UUID, monkeypatch: pytest.MonkeyPatch) -> _Held:
+    """`fetch_url` on a host that is asked for and never answers."""
+    from oc8.knowledge.connectors.base import ConnectorError
+
+    tried: list[str] = []
+
+    async def down(url: str, **_kw: Any) -> tuple[str, str]:
+        tried.append(url)
+        raise ConnectorError("HTTP 503")
+
+    monkeypatch.setattr("oc8.knowledge.connectors.fetcher.safe_fetch", down)
+    agent, run = await _careful_run(db, tenant)
+
+    async def done() -> int:
+        return len(tried)
+
+    arguments = {"url": "https://example.com/a"}
+    return _Held(db, tenant, agent, run, "fetch_url", arguments, done, monkeypatch)
+
+
+@pytest.mark.parametrize("make_one", [_file, _page], ids=["file", "page"])
+async def test_two_sessions_at_once_share_one_yes(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, make_one: Any
+) -> None:
+    """Two workers on one stored run, each with its own copy of the approval:
+    one carries the call out, the other asks."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        held = await make_one(db, tenant, monkeypatch)
+        await held.hold_and_approve()
+        agent_id, run_id = held.agent.id, held.run.id
+        await db.commit()
+
+    read = asyncio.Barrier(2)
+
+    def stream(*args: Any, **kw: Any) -> Any:
+        messages = kw.get("messages") or next(a for a in args if isinstance(a, list))
+        called = any(message.role == "tool" for message in messages)
+        turn = _turn("Done.") if called else _turn("", held.call(f"c{uuid.uuid4().hex}"))
+        return _ScriptedStream([turn])(*args, **kw)
+
+    monkeypatch.setattr("oc8.agent.engine.stream_completion_with_fallback", stream)
+
+    async def worker() -> str:
+        async with app_session(tenant) as db:
+            run = await db.get_one(m.AgentRun, run_id)
+            agent = await db.get_one(m.Agent, agent_id)
+            decided = Decisions(run.context)
+            await read.wait()
+            result = await run_agent(
+                db,
+                agent=agent,
+                task_text=f"go {uuid.uuid4()}",
+                tenant_id=tenant,
+                mcp_conn=None,
+                run_id=run_id,
+                pre_decided=decided,
+            )
+            return result.status
+
+    ended = await asyncio.wait_for(asyncio.gather(worker(), worker()), 60)
+    assert sorted(ended) == ["done", "waiting_for_approval"]
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert len(run.context["consumed_tool_approvals"]) == 1
+        if make_one is _file:
+            files = select(func.count()).select_from(m.FileAttachment)
+            assert await db.scalar(files.where(m.FileAttachment.tenant_id == tenant)) == 1
+        else:
+            assert await held.done() == 1
 
 
 @pytest.mark.parametrize("fails", [False, True])
