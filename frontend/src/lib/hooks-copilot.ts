@@ -44,6 +44,8 @@ export interface ResponsibilityDTO {
   lastUpdateAt: string | null;
   createdAt: string;
   chatSessionId: string;
+  /** Set, with its words left out, while a system they come from is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export interface FollowupDTO {
@@ -57,6 +59,8 @@ export interface FollowupDTO {
   endsAt: string | null;
   enabled: boolean;
   lastSkipReason: string | null;
+  /** As of its responsibility, whose title it bears. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export interface CopilotNoteDTO {

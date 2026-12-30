@@ -138,6 +138,8 @@ export interface SolutionDTO {
   issues: SolutionIssueDTO[];
   /** Fixed codes per part for what apply left to do. */
   notices: Record<string, string[]>;
+  /** Set, with nothing of its content beside it, while its system is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export const solutionKeys = {
@@ -350,7 +352,7 @@ export function solutionWarningText(code: string, t: Translate): string | null {
     case "trigger_needs_login":
       return t(
         "Its email trigger needs a login first: the agent is created without it, then you pick its mailbox and add the trigger.",
-        "Sein E-Mail-Auslöser braucht erst ein Login: Der Agent wird ohne ihn angelegt, danach wählst du sein Postfach und legst den Auslöser an.",
+        "Sein E-Mail-Auslöser braucht erst einen Login: Der Agent wird ohne ihn angelegt, danach wählst du sein Postfach und legst den Auslöser an.",
       );
     default:
       return null;

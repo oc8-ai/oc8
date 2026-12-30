@@ -55,14 +55,45 @@ agents first.
 Other work that Oscar handed on is in the export. What stays out is **gone after a
 restore into an empty system**. A database backup (`pg_dump`) holds everything.
 
-For that reason `backup:export` belongs to the organisation administrator role
+**What was under way at the backup does not go on after a restore.** Nobody can tell what
+happened since, and a request approved in between would otherwise be carried out twice. So open
+requests come back as expired, and runs that waited, were queued or at work as ended, with
+their flows, lists and tests. Each says that it was restored and may already have been carried
+out: ask for it again if you still need it. The result of the restore counts them. An agent
+whose hire was not decided gets a new request. A list that a person had paused is ended as well:
+it may have been finished since, and resuming it would do every row again.
+Schedules and triggers go on: a schedule whose time passed since the backup runs **once** right
+after the restore, not once for each missed time. A trigger on events starts from the restore
+and catches nothing up.
+
+**What a member ended since the backup stays ended**: the link to a messenger, for instance of
+a lost phone, and an own login. They are left out if the member is in the organisation today
+and the link or login is not. A link somebody else has today stays with them. Whoever
+disconnected an account and connected it again keeps today's login. The preview and
+the result say how many, not whose. On a new installation, where nobody is there yet, they come
+along. After losing data inside the same organisation, members link and connect again.
+
+**A standing permission somebody took back since the backup stays taken back**: an "always
+allow" answer, direct access in a chat, an API key that was deleted or switched off, the
+sharing of a board, data areas released for a department or an agent, a sentence somebody
+shared, and deciding in every department. The same rule holds: whom or what it belongs to is
+there today, and the permission is not. They are counted with the others.
+
+**Members removed since the backup are in the organisation again after a restore**, with the
+role and the departments they had. The result names them: remove again whoever should not be
+there. Roles, seats in departments, access to knowledge and to components, triggers that were
+switched off and the logins chosen for an agent also come back as they were in the backup:
+check them after a restore.
+
+As an export holds so much, `backup:export` belongs to the organisation administrator role
 (`org_admin`) only. It cannot be added to a custom role. Treat an export
 archive like the personal content and credentials it contains: encrypt it,
 limit who can read it, and delete copies you no longer need.
 
 A [sentence somebody shared](user/company-overview.md#share-a-sentence) out of their own
 mail, appointment or chat is a note and **is in the export**, in full. If it was taken
-back since, restoring an older export brings it back.
+back since, a restore inside the same organisation leaves it out; on a new installation it
+is back.
 
 Of [Who's who](user/company-overview.md#whos-who) the export has the entries an
 administrator typed, and who is hidden, as ids without a name. A restore replaces the

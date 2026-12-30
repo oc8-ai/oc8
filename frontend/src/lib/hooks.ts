@@ -4754,6 +4754,8 @@ export interface CopilotProposal {
   /** Applied, but held in these agents' pending drafts: runs keep the
    *  published version until somebody publishes the draft. */
   awaitingPublish?: { agentId: string; name: string }[];
+  /** Set, with nothing of its content beside it, while its system is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 // The tenant's single standing Assistant agent (GET /assistant,

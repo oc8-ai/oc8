@@ -56,11 +56,11 @@ export function blockedText(label: string, t: T, blockedAs: string[] = []): stri
   if (names)
     return t(
       `Your administrators do not allow personal logins to ${label} here. It is blocked under the name “${names}”.`,
-      `Persönliche Zugänge zu ${label} sind hier von der Administration gesperrt, unter dem Namen „${names}“.`,
+      `Persönliche Logins zu ${label} sind hier von der Administration gesperrt, unter dem Namen „${names}“.`,
     );
   return t(
     `Your administrators do not allow personal logins to ${label} here.`,
-    `Persönliche Zugänge zu ${label} sind hier von der Administration gesperrt.`,
+    `Persönliche Logins zu ${label} sind hier von der Administration gesperrt.`,
   );
 }
 
@@ -326,25 +326,25 @@ export function effectiveLoginText(
   if (login.reason === "ambiguous") {
     return t(
       "Several logins are enabled — choose one for this agent",
-      "Mehrere Zugänge freigegeben – wähle einen für diesen Agenten",
+      "Mehrere Logins freigegeben – wähle einen für diesen Agenten",
     );
   }
   if (login.reason === "login_unusable") {
     return t(
       "The chosen login is gone or a person's own — choose another one",
-      "Der gewählte Zugang ist gelöscht oder gehört einer Person – wähle einen anderen",
+      "Der gewählte Login ist gelöscht oder gehört einer Person – wähle einen anderen",
     );
   }
   if (login.reason === "not_connected") {
     return t(
       "Uses the login of the person in the chat — you have none yet",
-      "Nutzt den Zugang der Person im Chat – du hast noch keinen",
+      "Nutzt den Login der Person im Chat – du hast noch keinen",
     );
   }
   if (login.reason === "binding_needs_confirmation") {
     return t(
       "The login chosen for this agent is not confirmed — runs refuse it",
-      "Der für diesen Agenten gewählte Zugang ist nicht bestätigt – Läufe lehnen ihn ab",
+      "Der für diesen Agenten gewählte Login ist nicht bestätigt – Läufe lehnen ihn ab",
     );
   }
   if (login.reason === "needs_reauth") {
@@ -354,12 +354,12 @@ export function effectiveLoginText(
     );
   }
   if (login.reason === "not_configured" || (!login.reason && !login.source)) {
-    return t("No login set up yet", "Noch kein Zugang eingerichtet");
+    return t("No login set up yet", "Noch kein Login eingerichtet");
   }
   if (login.reason) {
     return t(
       "This tool cannot use a login in your chats right now",
-      "Dieses Werkzeug kann in deinen Chats gerade keinen Zugang nutzen",
+      "Dieses Werkzeug kann in deinen Chats gerade keinen Login nutzen",
     );
   }
   switch (login.source) {
@@ -372,7 +372,7 @@ export function effectiveLoginText(
       return fill(
         t(
           "Uses your own login {name} in your chats",
-          "Nutzt in deinen Chats deinen eigenen Zugang {name}",
+          "Nutzt in deinen Chats deinen eigenen Login {name}",
         ),
         { name },
       );
@@ -386,7 +386,7 @@ export function effectiveLoginText(
       );
     case "organisation":
       return fill(
-        t("Uses {name} — the organisation's login", "Nutzt {name} – den Zugang der Organisation"),
+        t("Uses {name} — the organisation's login", "Nutzt {name} – den Login der Organisation"),
         { name },
       );
     default:
@@ -394,7 +394,7 @@ export function effectiveLoginText(
         ? fill(
             t(
               "Uses {name} — set up for the department before logins were shared",
-              "Nutzt {name} – für die Abteilung eingerichtet, bevor Zugänge geteilt wurden",
+              "Nutzt {name} – für die Abteilung eingerichtet, bevor Logins geteilt wurden",
             ),
             { name },
           )
@@ -451,7 +451,7 @@ export function inUseDescription(t: T, name: string, usedBy: CredentialUsedBy | 
   return fill(
     t(
       "{name} is still in use ({what}). Delete it anyway? Agents that chose it then have no login until someone chooses another.",
-      "{name} wird noch genutzt ({what}). Trotzdem löschen? Agenten, die ihn gewählt haben, haben dann keinen Zugang, bis jemand einen anderen wählt.",
+      "{name} wird noch genutzt ({what}). Trotzdem löschen? Agenten, die ihn gewählt haben, haben dann keinen Login, bis jemand einen anderen wählt.",
     ),
     { name, what: what || t("by a setup", "von einer Einrichtung") },
   );

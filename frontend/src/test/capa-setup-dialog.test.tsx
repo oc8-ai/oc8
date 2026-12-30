@@ -117,7 +117,7 @@ describe("CapaSetupDialog", () => {
       "true",
     );
     expect(toastError).toHaveBeenCalledWith(
-      "Der gewählte Zugang ist unvollständig. Vervollständige ihn zuerst.",
+      "Der gewählte Login ist unvollständig. Vervollständige ihn zuerst.",
     );
     expect(testMock).not.toHaveBeenCalled();
   });

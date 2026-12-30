@@ -234,8 +234,3 @@ def pieces_of(message: str) -> frozenset[str]:
 
 def is_among(wording: str, pieces: frozenset[str]) -> bool:
     return says_something(wording) and _plain(wording) in pieces
-
-
-def stands_in(wording: str, message: str) -> bool:
-    """Whether `wording` is a whole piece of `message`."""
-    return is_among(wording, pieces_of(message))

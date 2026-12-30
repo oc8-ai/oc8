@@ -9,6 +9,7 @@ import { Check } from "lucide-react";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { ApiError } from "@/lib/api";
 import { useDecideApproval, type Approval } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -50,7 +51,11 @@ export function DecisionCard({
       onSuccess,
       onError: (e: unknown) => {
         const status = e instanceof ApiError ? e.status : null;
-        if (status === 409) {
+        const code = builderRefusalCode(e);
+        if (code) {
+          // Nobody decided: it can be answered again later.
+          setError(builderRefusalText(code, null, t));
+        } else if (status === 409) {
           setClosed(true);
           setError(t("Somebody already decided this.", "Das hat schon jemand entschieden."));
         } else if (status === 403) {
@@ -81,7 +86,7 @@ export function DecisionCard({
         </span>
       </div>
       {withheld ? (
-        <ContentWithheld part={onlyReject} />
+        <ContentWithheld part={onlyReject} because={approval.hiddenBecause} />
       ) : (
         <h3 className="text-base font-semibold">{approval.title}</h3>
       )}

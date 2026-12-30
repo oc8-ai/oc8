@@ -182,6 +182,16 @@ describe("HeldCallCard", () => {
     expect(screen.getByRole("status")).toHaveTextContent("nichts wurde gesendet");
   });
 
+  it("says that a yes is refused while its system is blocked", async () => {
+    const { ApiError } = await import("@/lib/api");
+    const refused = new ApiError("agent_builder:system_blocked", 409);
+    state.mutate.mockImplementation((_body, opts) => opts.onError(refused));
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(screen.getByText(/das die Administration gesperrt hat/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Senden" })).toBeEnabled();
+  });
+
   it("sends the message as the person edited it", async () => {
     state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
     renderCard();

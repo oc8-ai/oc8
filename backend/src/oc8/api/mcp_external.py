@@ -56,6 +56,7 @@ from oc8.authz.permissions import (
 from oc8.authz.scope import DepartmentScope, scope_for_principal
 from oc8.connections.limit_tools import connection_tool_names
 from oc8.connections.tool_connection import not_retired
+from oc8.copilot.builder import closed_proposals, is_blocked
 from oc8.copilot.capabilities import InvalidOperation, operation_references
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
@@ -202,7 +203,17 @@ def _parse_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
-async def _proposal_payload(db: AsyncSession, proposal: CopilotProposal) -> dict[str, Any]:
+async def _proposal_payload(
+    db: AsyncSession, proposal: CopilotProposal, *, blocked: bool = False
+) -> dict[str, Any]:
+    if blocked:
+        return {
+            "id": str(proposal.id),
+            "status": proposal.status,
+            "revision": proposal.revision,
+            "operations": [],
+            "hiddenBecause": "blocked",
+        }
     operations = (
         (
             await db.execute(
@@ -222,6 +233,7 @@ async def _proposal_payload(db: AsyncSession, proposal: CopilotProposal) -> dict
             {"label": op.operation_type, "references": operation_references(op.configuration)}
             for op in operations
         ],
+        "hiddenBecause": None,
     }
 
 
@@ -412,10 +424,9 @@ async def _call_tool(
             .scalars()
             .all()
         )
-        payload = [
-            await _proposal_payload(db, row)
-            for row in await readable_proposals(db, rows, principal)
-        ]
+        readable = await readable_proposals(db, rows, principal)
+        closed = await closed_proposals(db, readable)
+        payload = [await _proposal_payload(db, row, blocked=row.id in closed) for row in readable]
         return _tool_result(json.dumps(payload))
 
     if name == "copilot_review_proposal":
@@ -430,7 +441,8 @@ async def _call_tool(
             or not await readable_proposals(db, [found], principal)
         ):
             return _tool_result("proposal not found", is_error=True)
-        return _tool_result(json.dumps(await _proposal_payload(db, found)))
+        blocked = await is_blocked(db, found)
+        return _tool_result(json.dumps(await _proposal_payload(db, found, blocked=blocked)))
 
     if name == "copilot_apply_proposal":
         await _require(request, db, principal, perm(COPILOT, MANAGE))
@@ -454,7 +466,8 @@ async def _call_tool(
             proposal = await reject_proposal(db, proposal_id, principal)
         except ProposalNotRejectable:
             return _tool_result("proposal from Oscar cannot be rejected", is_error=True)
-        return _tool_result(json.dumps(await _proposal_payload(db, proposal)))
+        blocked = await is_blocked(db, proposal)
+        return _tool_result(json.dumps(await _proposal_payload(db, proposal, blocked=blocked)))
 
     if name == "copilot_list_departments":
         await _require(request, db, principal, perm(COPILOT, VIEW))

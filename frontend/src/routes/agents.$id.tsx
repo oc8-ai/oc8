@@ -115,6 +115,7 @@ import {
   RawParamsEditor,
   type RawParamPair,
 } from "@/components/raw-params-editor";
+import { storedReason } from "@/lib/failure-text";
 import { downloadFileAttachment } from "@/lib/api";
 import {
   toolNarrowing,
@@ -3970,7 +3971,10 @@ function RunHistoryRow({
     lang === "de" ? "de-DE" : "en-US",
     { dateStyle: "medium", timeStyle: "short" },
   );
-  const excerpt = run.taskExcerpt ?? run.outputExcerpt ?? run.failureReason;
+  const excerpt =
+    run.taskExcerpt ??
+    run.outputExcerpt ??
+    (run.failureReason && storedReason(run.failureReason, t));
   return (
     <li data-testid="run-history-row">
       <button

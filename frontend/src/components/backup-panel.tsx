@@ -26,6 +26,35 @@ const ORGANIZATION_SETTINGS = "organization_settings";
 const SAID_IN_WORDS = [OSCAR_CHATS, ORGANIZATION_SETTINGS];
 const tablesOf = (excluded: string[]) => excluded.filter((one) => !SAID_IN_WORDS.includes(one));
 
+/** Counts only: whose they are is nobody else's business. */
+function LeftOut({
+  links,
+  logins,
+  permissions,
+  className,
+}: {
+  links: number;
+  logins: number;
+  permissions: number;
+  className: string;
+}) {
+  const t = useT();
+  if (links + logins + permissions === 0) return null;
+  return (
+    <p className={`${className} text-muted-foreground`}>
+      {t(
+        "Not restored, as people have ended them since the backup. Messenger links:",
+        "Nicht wiederhergestellt, weil sie seit der Sicherung jemand beendet hat. Messenger-Verknüpfungen:",
+      )}{" "}
+      {links}
+      {", "}
+      {t("own logins:", "eigene Logins:")} {logins}
+      {", "}
+      {t("permissions taken back:", "zurückgenommene Erlaubnisse:")} {permissions}
+    </p>
+  );
+}
+
 export function BackupPanel() {
   const t = useT();
   const { data: organization } = useOrganizationSettings();
@@ -301,21 +330,38 @@ export function BackupPanel() {
             )}
             <div className="mt-2">
               <Warning>
-                {"blocked_systems" in preview.data.manifest
-                  ? t(
-                      "The blocked systems of this archive are added to yours.",
-                      "Die gesperrten Systeme dieses Archivs kommen zu deinen dazu.",
-                    )
-                  : t(
-                      "This archive has no list of blocked systems. What is blocked here stays blocked; on a new installation block them again.",
-                      "Dieses Archiv enthält keine Liste gesperrter Systeme. Was hier gesperrt ist, bleibt gesperrt; auf einer neuen Installation musst du sie neu sperren.",
-                    )}{" "}
+                {t(
+                  "The blocked systems of this archive are added to yours.",
+                  "Die gesperrten Systeme dieses Archivs kommen zu deinen dazu.",
+                )}{" "}
                 {t(
                   "The other settings stay as they are here. On a new installation check them afterwards: two-factor authentication, approval of new agents, learning, web search and the others.",
                   "Die übrigen Einstellungen bleiben, wie sie hier sind. Prüfe sie danach auf einer neuen Installation: Zwei-Faktor-Authentifizierung, Freigabe neuer Agenten, Lernen, Websuche und die übrigen.",
                 )}
               </Warning>
             </div>
+            <div className="mt-2">
+              <Warning>
+                {t(
+                  "What was waiting or under way at the backup does not go on: open requests come back as expired, runs, flows and lists as ended. Whoever still needs one asks for it again.",
+                  "Was bei der Sicherung offen oder in Arbeit war, läuft nicht weiter: Offene Freigaben kommen als abgelaufen zurück, Läufe, Flows und Listen als beendet. Wer etwas davon noch braucht, fragt es neu an.",
+                )}
+              </Warning>
+            </div>
+            <div className="mt-2">
+              <Warning>
+                {t(
+                  "Members removed since the backup are in the organisation again afterwards, and everybody has the role and the departments they had then. The result names who came back.",
+                  "Wer seit der Sicherung entfernt wurde, ist danach wieder in der Organisation, und alle haben die Rolle und die Abteilungen von damals. Das Ergebnis nennt, wer zurückgekommen ist.",
+                )}
+              </Warning>
+            </div>
+            <LeftOut
+              links={preview.data.links_left_out}
+              logins={preview.data.logins_left_out}
+              permissions={preview.data.permissions_left_out}
+              className="mt-2"
+            />
             {tablesOf(manifestExcluded(preview.data.manifest)).length > 0 && (
               <p className="mt-2 text-[11px] text-muted-foreground">
                 {t("Not part of any backup:", "Nicht Teil einer Sicherung:")}{" "}
@@ -429,6 +475,17 @@ export function BackupPanel() {
                 {t("Dismiss", "Schließen")}
               </button>
             </div>
+            {restore.data.members_back.length > 0 && (
+              <div className="mt-2">
+                <Warning>
+                  {t(
+                    "In the organisation again, with the access they had. Remove whoever should not be:",
+                    "Wieder in der Organisation, mit dem Zugang von damals. Entferne, wer es nicht sein soll:",
+                  )}{" "}
+                  {restore.data.members_back.join(", ")}
+                </Warning>
+              </div>
+            )}
             <ul className="mt-2 space-y-0.5">
               {Object.entries(restore.data.tables).map(([table, count]) => (
                 <li key={table} className="flex justify-between font-mono text-[11px]">
@@ -448,6 +505,23 @@ export function BackupPanel() {
                   "Einträge aus „Wer ist wer“, die fehlen, weil ihr Name nicht gezeigt werden kann:",
                 )}{" "}
                 {restore.data.directory_left_out}
+              </p>
+            )}
+            <LeftOut
+              links={restore.data.links_left_out}
+              logins={restore.data.logins_left_out}
+              permissions={restore.data.permissions_left_out}
+              className="mt-1"
+            />
+            {restore.data.requests_expired + restore.data.runs_ended > 0 && (
+              <p className="mt-1 text-muted-foreground">
+                {t(
+                  "Ended, as it may already have been carried out since the backup. Ask for it again if you still need it. Open requests:",
+                  "Beendet, weil es seit der Sicherung schon ausgeführt sein kann. Frag es neu an, wenn du es noch brauchst. Offene Freigaben:",
+                )}{" "}
+                {restore.data.requests_expired}
+                {", "}
+                {t("runs:", "Läufe:")} {restore.data.runs_ended}
               </p>
             )}
             {restore.data.excluded.includes(OSCAR_CHATS) && (

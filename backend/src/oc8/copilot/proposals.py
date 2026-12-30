@@ -16,6 +16,7 @@ from oc8.audit import append_event
 from oc8.auth import Principal
 from oc8.authz.authority import resolve_authority
 from oc8.authz.scope import scope_for_principal
+from oc8.copilot.builder import is_blocked
 from oc8.copilot.capabilities import (
     AWAITING_PUBLISH_KEY,
     BOARD_OPERATION_TYPES,
@@ -355,9 +356,16 @@ async def readable_proposals(
 
 
 async def refusal_of(
-    db: AsyncSession, proposal: CopilotProposal, operations: Collection[CopilotOperation]
+    db: AsyncSession,
+    proposal: CopilotProposal,
+    operations: Collection[CopilotOperation],
+    *,
+    blocked: bool,
 ) -> str | None:
-    """Why an older draft cannot be applied, whoever asks; it can still be rejected."""
+    """Why a draft cannot be applied, whoever asks; it can still be rejected. `blocked`:
+    whether it is among the `closed_proposals`, asked once for a list."""
+    if blocked:
+        return "system_blocked"
     if any(carries_secret(operation.configuration) for operation in operations):
         return "secret_value"
     if any(
@@ -417,7 +425,7 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
         proposal.status = "rejected"
         await db.flush()
         raise ProposalRejected()
-    refusal = await refusal_of(db, proposal, operations)
+    refusal = await refusal_of(db, proposal, operations, blocked=await is_blocked(db, proposal))
     if refusal is not None:
         raise ProposalRejected(refusal)
     stale = [await _is_stale(db, operation) for operation in operations]

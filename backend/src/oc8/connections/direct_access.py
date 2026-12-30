@@ -326,6 +326,7 @@ async def direct_connections(
     view = await load_direct_access(db, run=run, agent=agent)
     if run is None:
         return []
+    blocks = await load_blocks(db, run.tenant_id) if view.granted else None
     out: list[m.McpConnection] = []
     for key, policy in view.own.items():
         if right is not None and not policy.has_right(right):
@@ -346,7 +347,7 @@ async def direct_connections(
             )
         )
         # Another one of the name may be open, which is why the grant counts.
-        if conn is not None and not await blocked_by(db, conn):
+        if conn is not None and not await blocked_by(db, conn, blocks=blocks):
             out.append(conn)
     return out
 

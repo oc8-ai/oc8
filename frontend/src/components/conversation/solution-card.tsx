@@ -8,6 +8,7 @@ import { Lightbulb, Workflow } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { ChangeLines } from "@/components/conversation/change-lines";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -116,6 +117,8 @@ function refusalText(
         );
   }
   switch (code) {
+    case "system_blocked":
+      return builderRefusalText(code, null, t);
     case "already_applied":
       return t("This solution was already applied.", "Diese Lösung wurde schon angelegt.");
     case "expired":
@@ -169,6 +172,17 @@ export function SolutionCard({
       <p className="text-xs text-muted-foreground">
         {t("Replaced by a newer proposal", "Durch einen neueren Vorschlag ersetzt")}
       </p>
+    );
+  }
+
+  if (card.hiddenBecause) {
+    return (
+      <section className="space-y-2 rounded-lg border border-border bg-card p-4">
+        <div className="flex justify-end">
+          <StatusLine status={card.status} t={t} />
+        </div>
+        <ContentWithheld because={card.hiddenBecause} />
+      </section>
     );
   }
 
@@ -410,7 +424,7 @@ export function SolutionCard({
           <p className="text-xs text-status-warning">
             {t(
               "Someone published a newer version of this flow since. Check the draft in the editor before you publish it.",
-              "Inzwischen wurde eine neuere Version dieses Flows veröffentlicht. Prüf den Entwurf im Editor, bevor du ihn veröffentlichst.",
+              "Inzwischen wurde eine neuere Version dieses Flows veröffentlicht. Prüfe den Entwurf im Editor, bevor du ihn veröffentlichst.",
             )}
           </p>
         )}

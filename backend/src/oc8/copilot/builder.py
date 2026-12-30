@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -1513,13 +1513,23 @@ async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMem
     return session is not None and session.member_id == member.id
 
 
-async def is_blocked(db: AsyncSession, proposal: CopilotProposal) -> bool:
-    """Whether an administrator blocks a system the proposal was worded from: until the block
-    ends nobody reads it, and it is neither sent nor applied, only rejected."""
+async def closed_proposals(
+    db: AsyncSession, proposals: Collection[CopilotProposal]
+) -> frozenset[uuid.UUID]:
+    """Those of one organisation's proposals worded from a system an administrator blocks: until
+    the block ends nobody reads them, and they are neither sent nor applied, only rejected."""
     # Deferred: `data_rights` imports the connections, which import this package.
     from oc8.data_rights.results import closed_runs
 
-    return bool(await closed_runs(db, [proposal.run_id], tenant_id=proposal.tenant_id))
+    if not proposals:
+        return frozenset()
+    [tenant_id] = {proposal.tenant_id for proposal in proposals}
+    runs = await closed_runs(db, [p.run_id for p in proposals], tenant_id=tenant_id)
+    return frozenset(p.id for p in proposals if p.run_id in runs)
+
+
+async def is_blocked(db: AsyncSession, proposal: CopilotProposal) -> bool:
+    return bool(await closed_proposals(db, [proposal]))
 
 
 async def request_builder_approval(

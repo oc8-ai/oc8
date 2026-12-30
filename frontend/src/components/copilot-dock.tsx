@@ -34,6 +34,7 @@ import { useChatSessions } from "@/lib/hooks-chat";
 import { useLiveConnectionStatus } from "@/lib/live/provider";
 import { ChatTitleText } from "@/components/conversation/chat-title";
 import { ChangeLines } from "@/components/conversation/change-lines";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { useChatLabel, useTemporaryChatText } from "@/components/conversation/new-chat-label";
 import { TemporaryChatLease } from "@/components/conversation/temporary-chat";
 import { SessionPicker } from "@/components/conversation/session-picker";
@@ -202,7 +203,10 @@ export function PendingProposals({ de }: { de: boolean }) {
                 </li>
               ))}
             </ul>
-            {proposal.refusal && (
+            {proposal.hiddenBecause && (
+              <ContentWithheld because={proposal.hiddenBecause} className="text-xs" />
+            )}
+            {proposal.refusal && !proposal.hiddenBecause && (
               <p className="mt-2 text-[11px] text-status-warning">
                 {proposalRefusalText(proposal.refusal, t) ?? proposalFailedText(de)}
               </p>

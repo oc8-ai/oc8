@@ -20,6 +20,7 @@ from docker.utils.socket import STDOUT, consume_socket_output, demux_adaptor
 
 _FRAME_HEADER_BYTES = 8
 _READ_BYTES = 64 * 1024
+_OVER_SSH = "http+docker://ssh"
 
 
 def _frames(reader: Any, tty: bool) -> Iterator[tuple[int, bytes]]:
@@ -42,7 +43,7 @@ class _BufferedExecAPIClient(APIClient):  # type: ignore[misc]
     def _read_from_socket(
         self, response: Any, stream: bool, tty: bool = True, demux: bool = False
     ) -> Any:
-        if self.base_url.startswith("http+docker://ssh"):
+        if self.base_url.startswith(_OVER_SSH):
             # Another response object, without the buffered reader used here.
             return super()._read_from_socket(response, stream, tty=tty, demux=demux)
         # A command may print nothing for longer than the client's timeout.
@@ -63,3 +64,8 @@ class SandboxDockerClient(docker.DockerClient):  # type: ignore[name-defined,mis
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.api = _BufferedExecAPIClient(*args, **kwargs)
+
+
+def goes_over_ssh(client: Any) -> bool:
+    """Whether the loss described above can still happen."""
+    return str(client.api.base_url).startswith(_OVER_SSH)

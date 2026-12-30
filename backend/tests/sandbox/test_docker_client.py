@@ -16,11 +16,13 @@ import threading
 import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from oc8.sandbox import reaper
+from oc8.sandbox.docker_client import SandboxDockerClient
 from oc8.sandbox.docker_driver import DockerSandboxDriver
 from oc8.sandbox.types import SandboxHandle
 
@@ -165,3 +167,16 @@ async def test_a_command_may_stay_silent_longer_than_the_client_timeout(
     daemon.late_frames = _frame(1, b"second\n")
     daemon.late_after_s = 1.0
     assert (await driver.exec(_HANDLE, ["x"])).output == "first\nsecond\n"
+
+
+@pytest.mark.parametrize(
+    ("address", "said"), [("http+docker://ssh", 1), ("http+docker://localhost", 0)]
+)
+async def test_the_driver_says_once_that_the_loss_is_there_over_ssh(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, address: str, said: int
+) -> None:
+    client = SimpleNamespace(api=SimpleNamespace(base_url=address))
+    monkeypatch.setattr(SandboxDockerClient, "from_env", lambda: client)
+    with caplog.at_level("WARNING"):
+        DockerSandboxDriver()
+    assert sum("over ssh" in r.getMessage() for r in caplog.records) == said

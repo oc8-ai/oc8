@@ -44,6 +44,7 @@ from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 if TYPE_CHECKING:
     from oc8.connections.access import ToolAccess
+    from oc8.connections.blocked import Blocks
 
 #: The reasons an agent shows somebody more than their own departments and
 #: login do.
@@ -201,6 +202,8 @@ async def member_reach(
         for key, system in (await data_systems(db, member.tenant_id)).items()
         if await _in_use(db, system)
     }
+    from oc8.connections.blocked import load_blocks
+
     seats = await member_departments(db, member=member, seats_only=True)
     teams = {team.id: team for team in seats}
     agents = await askable_agents(db, member, for_themselves=for_themselves)
@@ -211,6 +214,7 @@ async def member_reach(
     )
     in_review = await agents_in_review(db, ids)
     asker = Asker("person", member.id)
+    blocks = await load_blocks(db, member.tenant_id)
 
     found: dict[str, SystemReach] = {}
     for key, system in systems.items():
@@ -222,7 +226,8 @@ async def member_reach(
             ]
             for area in system.areas
         }
-        found[key] = SystemReach(system, await _has_own_login(db, system, member), released_by)
+        own = await _has_own_login(db, system, member, blocks)
+        found[key] = SystemReach(system, own, released_by)
 
     for agent in agents:
         for conn, owner in await _logins(db, agent, systems, member):
@@ -292,7 +297,9 @@ async def _in_use(db: AsyncSession, system: System) -> bool:
     return False
 
 
-async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) -> bool:
+async def _has_own_login(
+    db: AsyncSession, system: System, member: m.OrgMember, blocks: Blocks
+) -> bool:
     """Whether calls the member asks for can run on a login of their own: one
     they connected, or the one the system's connection is pinned to."""
     from oc8.connections.access import ToolAccess
@@ -304,7 +311,7 @@ async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) 
             continue
         integration = integration_for_connection(row)
         if integration is not None:
-            if await own_login(db, integration, member.id) is not None:
+            if await own_login(db, integration, member.id, blocks=blocks) is not None:
                 return True
         else:
             try:

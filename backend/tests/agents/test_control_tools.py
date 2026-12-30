@@ -1658,6 +1658,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         "builder_options",
         # Exactly one of agentId/boardId, enforced by the handler like ask_user.
         "propose_board",
+        # The agent's fields or `operations`, enforced by the handler as well.
+        "propose_agent",
         # Every section optional, like builder_options.
         "solution_options",
     }
@@ -2452,7 +2454,7 @@ async def test_propose_change_is_refused_for_a_non_assistant_agent(app_session: 
             },
         )
         assert outcome.output.startswith("ERROR")
-        assert "Assistant" in outcome.output
+        assert "only Oscar can" in outcome.output
 
 
 @pytest.mark.asyncio
@@ -2510,7 +2512,7 @@ async def test_a_rejected_proposal_leaves_no_orphan_draft_behind(app_session: An
                 task,
                 {"operation_type": "department.create", "payload": {"name": "Support EU"}},
             )
-        ).output.startswith("Vorschlag")
+        ).output.startswith("Proposal created")
 
 
 # ------------------------------------------ the Assistant's decide_approval seam
@@ -2779,7 +2781,7 @@ async def test_decide_approval_dispatch_is_refused_for_a_non_assistant_agent(
             db, tenant, agent, task, {"approval_id": str(approval.id), "decision": "approve"}
         )
         assert outcome.output.startswith("ERROR")
-        assert "Assistant" in outcome.output
+        assert "only Oscar can" in outcome.output
 
 
 # --------------------------------------------- the 5 status tools' offer gate

@@ -21,6 +21,7 @@ from sqlalchemy.pool import Pool
 
 from oc8 import models as m
 from oc8.agent.engine import RunResult
+from oc8.agent.harness.wrap_up import fallback_terms, person_language
 from oc8.agent.preamble import Resume
 from oc8.agent.rehearsal import (
     REHEARSAL_SOURCE,
@@ -62,7 +63,11 @@ from oc8.connections.tool_connection import (
 from oc8.data_rights.asker import member_asker, record_text_author
 from oc8.data_rights.touched import hand_up, inherit_areas
 from oc8.db.session import tenant_session
-from oc8.modelrouter.router import LOCAL_MODEL_NEEDED, ClassificationViolation
+from oc8.modelrouter.router import (
+    LOCAL_MODEL_NEEDED,
+    LOCAL_MODEL_NEEDED_DE,
+    ClassificationViolation,
+)
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import (
     keep_off_the_feed,
@@ -811,6 +816,12 @@ _CHAT_WAITING_FOR_APPROVAL = "This needs an approval before I can continue -- se
 #: where an operator can read it, and a chat transcript is the one place it
 #: would be shown to whoever happens to be in the conversation.
 _CHAT_RUN_FAILED = "That didn't work out \u2013 see the run in oc8 for what happened."
+_CHAT_RUN_FAILED_DE = "Das hat nicht geklappt \u2013 im Lauf in oc8 steht, was passiert ist."
+
+
+def _reads_german(run: m.AgentRun) -> bool:
+    """By the person's own words of the turn, as every line a turn ends with."""
+    return person_language(fallback_terms(run.context)[0]) == "de"
 
 
 def _needs_local_model(run: m.AgentRun) -> bool:
@@ -821,14 +832,28 @@ def _chat_run_failed_line(run: m.AgentRun) -> str:
     """What a channel sender is told of a crashed chat run: the one cause the
     person can end themselves by name, else `_CHAT_RUN_FAILED`. A follow-up is not named:
     its title may be restricted itself, and any channel shows this line."""
+    german = _reads_german(run)
     if not _needs_local_model(run):
-        return _CHAT_RUN_FAILED
+        return _CHAT_RUN_FAILED_DE if german else _CHAT_RUN_FAILED
     if isinstance((run.context or {}).get("followup"), dict):
-        return _followup_refused("A planned follow-up") + " Oscar's work panel shows which one."
-    return LOCAL_MODEL_NEEDED
+        where = (
+            " Welche, steht in Oscars Arbeitsbereich."
+            if german
+            else " Oscar's work panel shows which one."
+        )
+        return _followup_refused(None, german=german) + where
+    return LOCAL_MODEL_NEEDED_DE if german else LOCAL_MODEL_NEEDED
 
 
-def _followup_refused(which: str) -> str:
+def _followup_refused(title: str | None, *, german: bool) -> str:
+    if german:
+        which = f"Die Wiedervorlage „{title}“" if title else "Eine geplante Wiedervorlage"
+        return (
+            f"{which} wurde nicht erledigt: Es geht um eingeschränkte Inhalte, die nur ein "
+            "lokales Modell lesen darf, und es war keines verfügbar. Wähle in oc8 ein lokales "
+            "Modell für diesen Chat oder lass sie ohne diese Inhalte neu planen."
+        )
+    which = f"The follow-up “{title}”" if title else "A planned follow-up"
     return (
         f"{which} was not done: it involves restricted content that only a local model may "
         "read, and none was available. Choose a local model for this chat in oc8, or have it "
@@ -843,11 +868,10 @@ async def _refused_in_chat(db: AsyncSession, run: m.AgentRun) -> str:
     from oc8.runtime.fencing import one_line
 
     if not isinstance((run.context or {}).get("followup"), dict):
-        return LOCAL_MODEL_NEEDED
+        return LOCAL_MODEL_NEEDED_DE if _reads_german(run) else LOCAL_MODEL_NEEDED
     duty = await load_responsibility_for_run(db, run=run)
-    if duty is None:
-        return _followup_refused("A planned follow-up")
-    return _followup_refused(f"The follow-up “{one_line(duty.title, 120)}”")
+    title = one_line(duty.title, 120) if duty is not None else None
+    return _followup_refused(title, german=_reads_german(run))
 
 
 async def _chat_run_failed_answer(db: AsyncSession, run: m.AgentRun) -> str:
@@ -856,6 +880,10 @@ async def _chat_run_failed_answer(db: AsyncSession, run: m.AgentRun) -> str:
     `_CHAT_RUN_FAILED`: they cannot open an oc8 link."""
     if _needs_local_model(run):
         return await _refused_in_chat(db, run)
+    if _reads_german(run):
+        return (
+            f"Das hat nicht geklappt \u2013 [im Lauf](oc8://run/{run.id}) steht, was passiert ist."
+        )
     return f"That didn't work out \u2013 [see the run](oc8://run/{run.id}) for what happened."
 
 

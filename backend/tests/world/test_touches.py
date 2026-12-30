@@ -1852,7 +1852,7 @@ async def test_after_a_restore_the_work_is_added_again(one: Office) -> None:
         )
     assert (await _backfilled(one), await one.touched()) == (False, set())
     [organisation] = await one.rows(m.Organization)
-    assert organisation.settings == {"kept": 1}
+    assert organisation.settings["kept"] == 1
     await one.on_the_map(one.conn, one.org_login, "7")
     for _ in range(2):
         await touches.backfill_touches()

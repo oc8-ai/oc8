@@ -15,6 +15,7 @@ import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { ApiError } from "@/lib/api";
 import { formatReasonContext, ruleLimitText } from "@/lib/approval-reason";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
@@ -111,9 +112,11 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
   const [sentEdit, setSentEdit] = useState<Record<string, unknown> | null>(null);
   const withheld = !!approval.contentHidden;
-  const mayDecide =
-    (!withheld || !!approval.partWithheld) &&
-    mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
+  // Of a hidden card the server says who decides it all the same.
+  const mayDecide = withheld
+    ? !!approval.partWithheld
+    : mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
+  const blocked = approval.hiddenBecause === "blocked";
   const held = approval.toolArguments ?? {};
   const message = messageShape(held);
   // Once approved with an edit, the card shows what was actually approved.
@@ -172,22 +175,26 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
           setDraft(null);
           setDecided(decision === "approve" ? "approved" : "rejected");
         },
-        onError: (error) =>
+        onError: (error) => {
+          const code = builderRefusalCode(error);
           setProblem(
-            error instanceof ApiError && error.status === 422
-              ? t(
-                  "Only the text and the subject can be changed.",
-                  "Nur Text und Betreff können geändert werden.",
-                )
-              : error instanceof ApiError && error.status === 409
-                ? t("Someone else has decided already.", "Jemand anderes hat schon entschieden.")
-                : error instanceof ApiError && error.status === 403
-                  ? t("You may not decide this.", "Du darfst das nicht entscheiden.")
-                  : t(
-                      "That did not work. Please try again.",
-                      "Das hat nicht geklappt. Bitte versuch es erneut.",
-                    ),
-          ),
+            code
+              ? builderRefusalText(code, null, t)
+              : error instanceof ApiError && error.status === 422
+                ? t(
+                    "Only the text and the subject can be changed.",
+                    "Nur Text und Betreff können geändert werden.",
+                  )
+                : error instanceof ApiError && error.status === 409
+                  ? t("Someone else has decided already.", "Jemand anderes hat schon entschieden.")
+                  : error instanceof ApiError && error.status === 403
+                    ? t("You may not decide this.", "Du darfst das nicht entscheiden.")
+                    : t(
+                        "That did not work. Please try again.",
+                        "Das hat nicht geklappt. Bitte versuch es erneut.",
+                      ),
+          );
+        },
       },
     );
   };
@@ -279,7 +286,13 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
         )
       )}
 
-      {withheld && <ContentWithheld part={approval.partWithheld} className="mt-3" />}
+      {withheld && (
+        <ContentWithheld
+          part={approval.partWithheld}
+          because={approval.hiddenBecause}
+          className="mt-3"
+        />
+      )}
       <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (
@@ -291,14 +304,16 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {status === null && mayDecide && (
           <>
-            <Button
-              size="sm"
-              disabled={decide.isPending}
-              onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
-            >
-              {message ? <Send /> : <Check />}
-              {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
-            </Button>
+            {!blocked && (
+              <Button
+                size="sm"
+                disabled={decide.isPending}
+                onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
+              >
+                {message ? <Send /> : <Check />}
+                {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
+              </Button>
+            )}
             {message && !draft && (
               <Button
                 size="sm"

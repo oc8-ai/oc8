@@ -48,6 +48,8 @@ _ARGS: dict[str, dict[str, Any]] = {
     "offer_direct_access": {"connection": "things", "purpose": "find the quotation"},
     "propose_board": {"agentId": str(uuid.uuid4()), "title": "Kennzahlen"},
     "propose_solution": {"summary": "Angebote aus Anfragen"},
+    "propose_agent": {"operations": []},
+    "enter_agent_mode": {},
     "board_write": {
         "board": str(uuid.uuid4()),
         "dataset": "sales",
@@ -237,6 +239,26 @@ async def _live(
         copilot = await db.get(m.Agent, builder.assistant_id)
         assert copilot is not None
         return copilot, solution_task, solution_run_row.id, one_agent_solution(builder)
+
+    if tool in ("propose_agent", "enter_agent_mode"):
+        # The same web chat, before and in Agent mode.
+        from tests.copilot.builder_helpers import (
+            builder_office,
+            copilot_run,
+            invoice_checker_ops,
+        )
+
+        builder = await builder_office(db, tenant)
+        entering = tool == "enter_agent_mode"
+        builder_run, builder_task = await copilot_run(
+            db, builder, chat_mode=None if entering else "agent"
+        )
+        return (
+            await db.get_one(m.Agent, builder.assistant_id),
+            builder_task,
+            builder_run.id,
+            {} if entering else {"operations": invoice_checker_ops(builder)},
+        )
 
     if tool == "propose_board":
         # The Copilot in its owner's web chat in Agent mode, and a real agent

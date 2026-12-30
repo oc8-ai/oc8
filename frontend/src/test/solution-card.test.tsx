@@ -461,6 +461,24 @@ describe("SolutionCard", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
+  it("shows only that its system is blocked while it is", () => {
+    m.card = { ...draft, parts: [], summary: "", mayApply: false, hiddenBecause: "blocked" };
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByRole("status")).toHaveTextContent("Proposal");
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/blocked/);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+  });
+
+  it("says why when an apply meets a block", () => {
+    m.card = draft;
+    m.applyError = new ApiError("Conflict", 409, {
+      detail: { error: "solution:system_blocked", issues: [] },
+    });
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/administrators have blocked/);
+  });
+
   it("offers to propose an expired solution again", () => {
     const propose = vi.fn();
     m.card = { ...draft, status: "expired", mayApply: false };

@@ -1145,7 +1145,8 @@ async def decide_approval(
         if decision == "approve" and labels:
             from oc8.approvals.content import kept_from
 
-            if (await kept_from(db, [approval], reader=actor)).part:
+            kept = await kept_from(db, [approval], reader=actor)
+            if kept.part - kept.blocked:
                 raise OnlyReject
         if option is not None and option not in labels:
             raise UnknownOption(f"unknown option {option!r} for this decision")
@@ -1176,6 +1177,12 @@ async def decide_approval(
             # The run would refuse the call: said now, instead of "approved". One that ended
             # by itself is no reason (`connections.direct_access.on_a_yes`). "No" stays possible.
             raise EffectRefused("direct_access_revoked")
+    if decision == "approve":
+        from oc8.approvals.content import closed_cards
+
+        # Nobody reads it now, so nobody can say yes to what it says. "No" stays possible.
+        if await closed_cards(db, [approval]):
+            raise EffectRefused("system_blocked")
     edited: dict[str, Any] | None = None
     if arguments is not None:
         from oc8.runtime.approval_resume import InvalidEdit as BadEdit

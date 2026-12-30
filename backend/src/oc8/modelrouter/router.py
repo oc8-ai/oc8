@@ -129,6 +129,11 @@ LOCAL_MODEL_NEEDED: Final = (
     "read, and none was available. Choose a local model for this chat in oc8, or ask your "
     "administrator. You can go on with other questions here."
 )
+LOCAL_MODEL_NEEDED_DE: Final = (
+    "Das konnte ich nicht beantworten: Es geht um eingeschränkte Inhalte, die nur ein lokales "
+    "Modell lesen darf, und es war keines verfügbar. Wähle in oc8 ein lokales Modell für "
+    "diesen Chat oder frag deinen Administrator. Mit anderen Fragen kannst du hier weitermachen."
+)
 
 
 class ClassificationViolation(RuntimeError):

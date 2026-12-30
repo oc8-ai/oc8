@@ -169,6 +169,17 @@ describe("DecisionCard states", () => {
     for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
   });
 
+  it("says why a yes is refused for now, and stays open", () => {
+    const refused = new ApiError("agent_builder:system_blocked", 409);
+    decide.mockImplementation((_vars, opts) => opts.onError(refused));
+    render(<DecisionCard approval={decision as never} />);
+    fireEvent.click(screen.getByRole("button", { name: "Decide: Refund (recommended)" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /a system your administrators have blocked/,
+    );
+    for (const button of screen.getAllByRole("button")) expect(button).toBeEnabled();
+  });
+
   it("says inline when the decision is not theirs to make", () => {
     decide.mockImplementation((_vars, opts) => opts.onError(new ApiError("forbidden", 403)));
     render(<DecisionCard approval={decision as never} />);

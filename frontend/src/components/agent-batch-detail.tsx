@@ -11,6 +11,7 @@ import { MyWorkSheet } from "@/components/my-work-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { downloadBatch, downloadBatchSource, type BatchDownload } from "@/lib/api";
+import { storedReason } from "@/lib/failure-text";
 import { saveDownload } from "@/lib/save-download";
 import { useAuth } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
@@ -265,7 +266,7 @@ export function AgentBatchDetail({
             </Button>
           </div>
         )}
-        {batch.error && <p className="text-sm text-destructive">{batch.error}</p>}
+        {batch.error && <p className="text-sm text-destructive">{storedReason(batch.error, t)}</p>}
         <div className="flex flex-wrap gap-2">
           {editable && (
             <Button size="sm" onClick={() => onContinue(batch)}>

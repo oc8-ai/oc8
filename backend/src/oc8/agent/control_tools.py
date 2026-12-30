@@ -4338,7 +4338,7 @@ _PART_KEPT = (
     "(a part of it is meant for another person alone and is not shown: say so; they can "
     "reject it here; a yes, if one is possible, is given on its page)"
 )
-#: The same while nobody reads it (`approvals.content.sent_and_blocked`).
+#: The same while nobody reads it (`approvals.content.closed_cards`).
 _BLOCKED_KEPT = (
     "(it comes from a system an administrator has blocked, so nobody reads it now: say so; "
     "until the block ends they can only reject it)"

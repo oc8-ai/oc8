@@ -93,6 +93,7 @@ from oc8.copilot.builder import (
     check_selections,
     create_step,
     expire_if_due,
+    is_blocked,
     is_system_entry,
     lock_agent_name,
     operation_texts,
@@ -195,7 +196,14 @@ FLOW_AGENT_AWAITING_HIRE: Final = "flow_agent_awaiting_hire"
 _REFUSAL_KEYS: Final = ("refusal", "failedPart", "failedStep", "failedReason", "issues")
 #: Refusals about the proposal's state, not its content.
 STATE_REFUSALS: Final = frozenset(
-    {"not_found", "expired", "already_applied", "not_open", "superseded_concurrently"}
+    {
+        "not_found",
+        "expired",
+        "already_applied",
+        "not_open",
+        "superseded_concurrently",
+        "system_blocked",
+    }
 )
 
 #: How each refusal reads to the model, in words it can act on.
@@ -1703,6 +1711,8 @@ async def apply_solution(
         raise SolutionInvalid("already_applied")
     if proposal.status != "draft":
         raise SolutionInvalid("not_open")
+    if await is_blocked(db, proposal):
+        raise SolutionInvalid("system_blocked")
     solution = await load_solution(db, proposal)
     keys = solution.keys()
     chosen = list(keys) if include is None else list(dict.fromkeys(include))

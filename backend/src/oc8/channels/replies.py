@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.channels.notice import CLASSIFICATIONS
 from oc8.config import get_settings
+from oc8.data_rights.results import closed_runs
 from oc8.data_rights.touched import (
     CONFIDENTIAL_KNOWLEDGE,
     RESTRICTED_KNOWLEDGE,
@@ -41,7 +42,19 @@ _NEVER_LEAVES: Final = "restricted"
 async def classification_of(db: AsyncSession, run: m.AgentRun) -> str:
     """How sensitive what `run` says is, by what it read and was told: the earlier
     answers in its chat and those of the work it handed on are on it too
-    (`data_rights.touched`). `restricted` also when that cannot be found out."""
+    (`data_rights.touched`). `restricted` also when that cannot be found out, and while an
+    administrator blocks a system it holds something of (`results.closed_runs`)."""
+    try:
+        async with contained(db):
+            if await closed_runs(db, [run.id], tenant_id=run.tenant_id):
+                return _NEVER_LEAVES
+    except Exception:
+        logger.warning("run %s: could not tell what is blocked", run.id, exc_info=True)
+        return _NEVER_LEAVES
+    return await _class_by_reads(db, run)
+
+
+async def _class_by_reads(db: AsyncSession, run: m.AgentRun) -> str:
     if (run.context or {}).get("contains_restricted"):
         return _NEVER_LEAVES
     try:
@@ -75,12 +88,12 @@ async def classification_of_flow(db: AsyncSession, flow_run: m.FlowRun) -> str:
 
 
 async def class_of_run(db: AsyncSession, run: m.AgentRun | None) -> dict[str, str]:
-    """For the payload of such a card."""
+    """For the payload of such a card. It outlasts a block, which is asked when it is sent."""
     from oc8.approvals.repo import SAID_BY_RUN
 
     if run is None:
         return {}
-    return {"classification": await classification_of(db, run), SAID_BY_RUN: str(run.id)}
+    return {"classification": await _class_by_reads(db, run), SAID_BY_RUN: str(run.id)}
 
 
 async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> str:

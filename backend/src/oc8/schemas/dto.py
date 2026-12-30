@@ -3169,6 +3169,8 @@ class ResponsibilityDTO(CamelModel):
     last_update_at: datetime | None = None
     created_at: datetime
     chat_session_id: str
+    #: Set, with its words left out, while a system they come from is blocked.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class FollowupDTO(CamelModel):
@@ -3182,6 +3184,8 @@ class FollowupDTO(CamelModel):
     ends_at: datetime | None = None
     enabled: bool
     last_skip_reason: str | None = None
+    #: As of its responsibility, whose title it bears.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class CopilotNoteDTO(CamelModel):
@@ -3550,6 +3554,8 @@ class SolutionDTO(CamelModel):
     #: Fixed codes per part for what apply left to do, e.g.
     #: `{"flow": ["flow_agent_awaiting_hire"]}`.
     notices: dict[str, list[str]] = {}
+    #: Set, with nothing of its content beside it, while a system it was worded from is blocked.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class FlowDraftDTO(CamelModel):

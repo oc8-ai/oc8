@@ -549,6 +549,38 @@ describe("CopilotDock", () => {
     expect(screen.getByRole("button", { name: /^reject$/i })).toBeInTheDocument();
   });
 
+  it("one from a blocked system says so and offers only Reject", () => {
+    const closed = {
+      ...draft,
+      operations: [],
+      refusal: "system_blocked",
+      hiddenBecause: "blocked",
+    };
+    proposalsMock.mockReturnValue({ data: [closed] });
+    renderDock();
+    openDock();
+    const card = screen.getByRole("region", { name: /pending proposals/i });
+    expect(card).toHaveTextContent(/administrators have blocked/);
+    expect(card).not.toHaveTextContent(/could not be answered/i);
+    expect(screen.queryByRole("button", { name: /^apply$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^reject$/i })).toBeInTheDocument();
+  });
+
+  it("an Apply that meets a block says why", () => {
+    proposalsMock.mockReturnValue({ data: [draft] });
+    applyProposalMock.mockImplementation(
+      (_id: string, options: { onError: (error: unknown) => void }) => {
+        options.onError(
+          new ApiError("Conflict", 409, { detail: "proposal cannot be applied: system_blocked" }),
+        );
+      },
+    );
+    renderDock();
+    openDock();
+    fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/administrators have blocked/);
+  });
+
   it("an Apply held in an agent's draft says to publish it", () => {
     proposalsMock.mockReturnValue({ data: [draft] });
     applyProposalMock.mockImplementation(

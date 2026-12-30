@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { storedReason } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import {
   useAgentTests,
@@ -355,7 +356,9 @@ function CaseDetails({
         </div>
       )}
       {full && !hidden && full.reason && (
-        <Field label={t("Judge's reason", "Begründung des Prüfers")}>{full.reason}</Field>
+        <Field label={t("Judge's reason", "Begründung des Prüfers")}>
+          {storedReason(full.reason, t)}
+        </Field>
       )}
       {!full && (
         <p className="text-sm text-muted-foreground">
@@ -530,7 +533,7 @@ export function AgentTestsTab({ agentId, mayManage }: { agentId: string; mayMana
                   <div className="truncate text-sm font-medium">{c.title}</div>
                   {c.lastResult?.reason && (
                     <div className="mt-0.5 text-xs text-muted-foreground">
-                      {c.lastResult.reason}
+                      {storedReason(c.lastResult.reason, t)}
                     </div>
                   )}
                 </button>

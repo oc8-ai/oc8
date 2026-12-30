@@ -9,9 +9,13 @@ from contextlib import contextmanager
 
 import pytest
 
-from oc8.copilot.wording import says_something, stands_in
+from oc8.copilot.wording import is_among, pieces_of, says_something
 
 ANNA = "Send invoices to Anna"
+
+
+def stands_in(wording: str, message: str) -> bool:
+    return is_among(wording, pieces_of(message))
 
 
 @pytest.mark.parametrize(

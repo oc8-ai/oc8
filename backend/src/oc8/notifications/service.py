@@ -104,6 +104,7 @@ async def notify(
     push_body: str | None = None,
     messenger: bool = True,
     quiet_push: bool = False,
+    run_id: uuid.UUID | None = None,
 ) -> None:
     """Write one unread notification per member and stage its delivery.
 
@@ -119,6 +120,7 @@ async def notify(
     `quiet_push`: push gets the neutral text whatever the classification, for
     what quotes data somebody's right decides on: it shows on a locked phone
     and passes through the browser vendor's service.
+    `run_id`: the run whose own words these are, where the subject does not name it.
 
     A member who still has an unread notification of this `kind` about this
     `subject_id` gets that row refreshed (newer `created_at`, new text) rather
@@ -140,6 +142,7 @@ async def notify(
                 "title": title_json,
                 "body": body_json,
                 "link": link,
+                "run_id": run_id,
             }
             for member_id in members
         ]
@@ -152,6 +155,7 @@ async def notify(
             "title": stmt.excluded.title,
             "body": stmt.excluded.body,
             "link": stmt.excluded.link,
+            "run_id": stmt.excluded.run_id,
         },
     )
     await db.execute(stmt)

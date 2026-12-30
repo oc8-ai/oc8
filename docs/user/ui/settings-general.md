@@ -76,8 +76,14 @@ You see switches here, never anybody's chats or notes.
 - **While it is blocked,** nobody can use a login of their own for it, and Oscar does not use it
   at all. Agents go on with the organisation's login.
 - **Hidden until you open it again:** Oscar's earlier answers and notes from it, also answers
-  that drew on several systems and a second connection of the same capa. So is a proposed agent
-  or dashboard worded from it, also for whoever decides it: an open request can only be rejected.
+  that drew on several systems and a second connection of the same capa. In the notifications
+  too, a question or message with something from it only says that.
+- **Requests and proposals worded from it** are hidden as well, also from whoever decides them,
+  in oc8 and on a messenger. An open request or a proposed change can only be rejected until the
+  block ends; a proposed solution waits. Then they are whole again.
+- **Follow-ups:** one with something from the system is skipped and says so in Oscar's work
+  panel. A recurring one goes on at its next time after the block; a single one is over.
+  Responsibilities stay, and only say that their system is blocked.
 - **Not hidden:** what Oscar told from the company overview, or from a person's own mails,
   appointments and chats. It stays in their chat.
 - **Company overview:** Oscar leaves out the entries of the system. People and agents still see
@@ -92,7 +98,7 @@ You see switches here, never anybody's chats or notes.
   another as soon as its command or settings differ, as they may lead it to another system.
 - **A backup does not end a block.** The list is in the backup of the organisation. A restore adds
   it to today's list, also on a new installation. So a block you ended since the backup is back:
-  switch it off once more. A backup from an older version has no list, then today's stays.
+  switch it off once more.
 - **Two systems of one name:** Oscar uses only the one that is open. The entry says here that
   one of them is blocked, and by which entry.
 - **Not covered:** oc8 still asks the system who may see a document of the company.

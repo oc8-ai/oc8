@@ -256,9 +256,11 @@ async def is_blocked(db: AsyncSession, conn: m.McpConnection) -> bool:
     return bool(await blocked_by(db, conn))
 
 
-async def blocked_by(db: AsyncSession, conn: m.McpConnection) -> frozenset[str]:
-    """`Blocks.of`."""
-    return (await load_blocks(db, conn.tenant_id)).of(conn)
+async def blocked_by(
+    db: AsyncSession, conn: m.McpConnection, *, blocks: Blocks | None = None
+) -> frozenset[str]:
+    """`Blocks.of`. `blocks`: read already for this very check."""
+    return (blocks or await load_blocks(db, conn.tenant_id)).of(conn)
 
 
 async def integration_blocked_by(

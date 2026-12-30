@@ -23,6 +23,7 @@ from oc8.copilot.proposals import (
     ProposalRejected,
     apply_proposal,
     create_proposal,
+    readable_proposals,
     reject_proposal,
 )
 from oc8.main import create_app
@@ -358,3 +359,24 @@ async def test_a_flag_and_a_kind_of_token_are_no_credentials(
 
     assert carries_secret(config) is secret
     assert (hide_secrets(config) != config) is secret
+
+
+@pytest.mark.parametrize("author", ["another agent", "a person", "an outside program"])
+async def test_only_what_a_person_or_a_program_wrote_is_read_by_others(
+    app_session: AppSessionFactory, author: str
+) -> None:
+    """An agent that is not Oscar wrote one before runs were kept: nobody's, as his are."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        agent = await _target(db, office)
+        subject = {
+            "another agent": str(agent.id),
+            "a person": office.employee.subject,
+            "an outside program": f"mcp:{uuid.uuid4()}",
+        }[author]
+        proposal = await create_proposal(
+            db, Principal(subject=subject, tenant_id=tenant, role="agent"), [_mission(agent)]
+        )
+        read = await readable_proposals(db, [proposal], _principal(office, office.admin))
+        assert read == ([] if author == "another agent" else [proposal])

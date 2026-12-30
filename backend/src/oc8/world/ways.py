@@ -1088,11 +1088,13 @@ async def _login(
         resolve_direct_access,
         resolve_tool_access,
     )
+    from oc8.connections.blocked import load_blocks
     from oc8.data_rights.asker import UNIDENTIFIED
 
     conn = caller.conn
+    blocks = await load_blocks(db, sight.tenant_id) if own_login else None
     if sight.member_id is not None and own_login:
-        choice = await logins.own_login(db, integration, sight.member_id)
+        choice = await logins.own_login(db, integration, sight.member_id, blocks=blocks)
         own = choice and (choice.credential or choice.oauth_connection)
         if own and (source is None or leads_to(conn, own, source)):
             return own
@@ -1100,7 +1102,7 @@ async def _login(
         if caller.rules is None or caller.agent is None:
             assert caller.member_id is not None
             access = await resolve_direct_access(
-                db, member_id=caller.member_id, conn=conn, right="read"
+                db, member_id=caller.member_id, conn=conn, right="read", blocks=blocks
             )
         else:
             run = live_chat(caller.agent, sight.member_id if own_login else None)

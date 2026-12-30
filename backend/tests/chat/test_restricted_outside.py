@@ -14,7 +14,11 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.agent.engine import RunResult
 from oc8.chat.replay import RESTRICTED_ANSWER_PLACEHOLDER, RESTRICTED_PLACEHOLDER
-from oc8.modelrouter.router import LOCAL_MODEL_NEEDED, ClassificationViolation
+from oc8.modelrouter.router import (
+    LOCAL_MODEL_NEEDED,
+    LOCAL_MODEL_NEEDED_DE,
+    ClassificationViolation,
+)
 from oc8.runtime.executor import execute_run
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.run_context import LOCAL_MODEL_NEEDED_KEY, merge_context
@@ -203,14 +207,20 @@ async def test_the_refusal_of_a_follow_up_says_which_and_that_planning_anew_help
 
 
 @pytest.mark.parametrize("how", ["raised", "noted", "reported", "other"])
+@pytest.mark.parametrize("german", [False, True], ids=["en", "de"])
 async def test_the_person_reads_why_no_model_may_answer(
-    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, how: str
+    app_session: AppSessionFactory,
+    redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+    german: bool,
 ) -> None:
-    """Refused in the process, or by the gateway a container calls."""
+    """Refused in the process, or by the gateway a container calls. In the language they
+    asked in."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         session = await _session(db, tenant)
-        _u, run = await _send(db, session, "How is Anna?")
+        _u, run = await _send(db, session, "Wie geht es der Anna?" if german else "How is Anna?")
         member = await db.get_one(m.OrgMember, session.member_id)
         db.add(
             m.ApprovalChannelBinding(
@@ -240,9 +250,10 @@ async def test_the_person_reads_why_no_model_may_answer(
     await _run(run, runtime)
     answer = await _answer(app_session, run)
     [(_to, sent)] = fake.said
+    refusal = LOCAL_MODEL_NEEDED_DE if german else LOCAL_MODEL_NEEDED
     if how == "other":
-        assert LOCAL_MODEL_NEEDED not in answer.content
-        assert LOCAL_MODEL_NEEDED not in sent
+        assert refusal not in answer.content and refusal not in sent
+        for text in (answer.content, sent):
+            assert text.startswith("Das hat nicht geklappt" if german else "That didn't work out")
     else:
-        assert answer.content == LOCAL_MODEL_NEEDED
-        assert sent == LOCAL_MODEL_NEEDED
+        assert answer.content == sent == refusal

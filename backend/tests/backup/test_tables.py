@@ -13,6 +13,114 @@ from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables
 from oc8.db.base import Base
 from tests.conftest import AppSessionFactory
 
+#: What a backup of a company carries.
+EXPORTED = frozenset(
+    {
+        "activity_event",
+        "agent",
+        "agent_batch",
+        "agent_batch_row",
+        "agent_data_release",
+        "agent_guardrail_legacy",
+        "agent_guardrail_rule_status",
+        "agent_rule_signal",
+        "agent_rule_suggestion",
+        "agent_run",
+        "agent_test_case",
+        "agent_test_result",
+        "agent_test_suite_run",
+        "agent_tool_access",
+        "agent_version",
+        "api_key",
+        "approval_channel_binding",
+        "approval_request",
+        "budget",
+        "capa",
+        "capa_installation",
+        "capa_version",
+        "channel_poll_cursor",
+        "chat_checkpoint",
+        "chat_message",
+        "chat_project",
+        "chat_session",
+        "clarification",
+        "component_grant",
+        "contract_binding",
+        "conversation_messages",
+        "copilot_member_skill",
+        "copilot_member_skill_choice",
+        "copilot_operation",
+        "copilot_profile",
+        "copilot_proposal",
+        "credential",
+        "credential_agent",
+        "credential_department",
+        "dashboard_preset",
+        "data_area_release",
+        "data_board",
+        "data_board_batch",
+        "data_board_record",
+        "data_board_share",
+        "data_board_spec_version",
+        "data_source",
+        "department",
+        "direct_access_grant",
+        "directory_hidden",
+        "directory_person",
+        "file_attachment",
+        "flow",
+        "flow_run",
+        "flow_version",
+        "guardrail_modify_legacy",
+        "handoff",
+        "handoff_type",
+        "imported_skill_file",
+        "ingestion_job",
+        "integration",
+        "kb_chunk",
+        "kb_document_access",
+        "knowledge_base",
+        "knowledge_grant",
+        "lost_system_name",
+        "mcp_connection",
+        "member_dashboard_layout",
+        "member_notification_setting",
+        "memory_record",
+        "memory_store",
+        "model_config",
+        "model_cost_reconciliation",
+        "oauth_connection",
+        "org_member",
+        "org_member_department",
+        "permission",
+        "provider_budget",
+        "record_claim",
+        "record_link",
+        "responsibility",
+        "role",
+        "role_permission",
+        "run_cancellation",
+        "run_input",
+        "run_message",
+        "run_outcome",
+        "run_state_transition",
+        "second_factor",
+        "skill",
+        "skill_assignment",
+        "skill_version",
+        "task",
+        "tool_allow_rule",
+        "tool_invocation",
+        "totp_credential",
+        "trigger",
+        "world_correction",
+        "world_note",
+    }
+)
+#: The company itself (its archive's manifest says what of it comes along), and prices that are
+#: the same for all.
+OF_NO_COMPANY = frozenset({"organization", "model_price"})
+
 
 def test_excluded_tables_all_exist() -> None:
     """A renamed table breaks the build rather than silently re-entering the export."""
@@ -24,39 +132,15 @@ def test_exported_tables_excludes_the_denylist() -> None:
     exported = exported_tables()
     assert exported.isdisjoint(EXCLUDED_TABLES)
     assert "agent_run" in exported and "run_message" in exported and "task" in exported
-    # 62 TenantMixin tables minus the 7-name denylist (channel_poll_cursor,
-    # added by migration 0079, is legitimate company operational state,
-    # portable like data_source.cursor; account_verification_token, added by
-    # migration 0078, joins the denylist -- see EXCLUDED_TABLES docstring;
-    # run_state_transition, added by migration 0080, stays INCLUDED -- it is a
-    # run's own state history and the only source the live KPI aggregation
-    # computes task/execution durations from, so restoring agent_run without it
-    # would silently report wrong durations for every restored run rather than
-    # no durations at all; imported_skill_file, added by migration 0085, stays
-    # INCLUDED -- it is a directly-imported skill's own bundled reference
-    # files, portable company data exactly like the skill_version it is
-    # pinned to, not instance-bound like secret/tenant_dek; file_attachment,
-    # added by migration 0086, stays INCLUDED -- a chat/instruction
-    # attachment's row is portable company data exactly like
-    # kb_chunk.raw_object_key, not instance-bound;
-    # member_dashboard_layout, added by migration 0088, stays INCLUDED too --
-    # unlike push_subscription, its rows carry no instance-bound cryptographic
-    # material (just widget positions/sizes/config), so a restore into another
-    # instance is fully meaningful; the model docstring's "same ownership
-    # pattern as push_subscription" is about access control, not portability;
-    # dashboard_preset, added by migration 0089, stays INCLUDED for the same
-    # reason as member_dashboard_layout -- a saved arrangement is portable
-    # company data, not instance-bound; api_key, added by migration 0093,
-    # stays INCLUDED too -- unlike push_subscription/secret/tenant_dek, its
-    # token_hash carries no instance-bound key material, just sha256 of a
-    # random secret the member already holds, so it still validates
-    # correctly after a restore into another instance; chat_project (a
-    # member's named group of chat sessions) and run_input (a message queued
-    # for a running agent), added by this branch's migrations (0111-0113), stay INCLUDED --
-    # both are portable company data with no instance-bound key material.
-    # The count is a tripwire for a new table, not a statement about this list:
-    # it also covers the tables earlier migrations added since the last update.
-    assert len(exported) == 63
+
+
+def test_every_table_is_put_on_one_side() -> None:
+    """The export takes a new table along by itself. Whoever adds one says here that it may:
+    whoever makes a backup reads it, and it means something in another installation. Else it
+    belongs in `EXCLUDED_TABLES`, with the reason."""
+    assert exported_tables() == EXPORTED
+    assert EXPORTED | EXCLUDED_TABLES | OF_NO_COMPANY == set(Base.metadata.tables)
+    assert not OF_NO_COMPANY & (EXPORTED | EXCLUDED_TABLES)
 
 
 def test_board_shares_and_settings_export_but_the_inbox_does_not() -> None:

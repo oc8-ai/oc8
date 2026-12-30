@@ -12,6 +12,7 @@ import { Download } from "lucide-react";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { MyWorkSheet } from "@/components/my-work-sheet";
 import { DEFAULT_TOKENS_PER_ITEM, displayName, kindLabel } from "@/components/flows/flow-draft";
+import { storedReason } from "@/lib/failure-text";
 import { downloadFlowStageTable } from "@/lib/api";
 import { pausedText, stageFailureText, stageStatusColor, stageStatusText } from "@/lib/flows";
 import type { FlowStageDTO, FlowStageRoundDTO, FlowStageStatus, FlowTableRow } from "@/lib/hooks";
@@ -346,7 +347,9 @@ function History({ stage, runEnded }: { stage: FlowStageDTO; runEnded: boolean }
               {decided && <p className="mt-0.5 text-muted-foreground">{decided}</p>}
               {preview && <p className="mt-0.5 break-words">{preview}</p>}
               {entry.error && entry.error !== entry.reason && (
-                <p className="mt-0.5 text-[color:var(--status-error)]">{entry.error}</p>
+                <p className="mt-0.5 text-[color:var(--status-error)]">
+                  {storedReason(entry.error, t)}
+                </p>
               )}
               {entry.reason ? (
                 <p className="mt-0.5 whitespace-pre-wrap">

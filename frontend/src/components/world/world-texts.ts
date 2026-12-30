@@ -74,7 +74,7 @@ function whatToDo(problem: WorldProblem | string | null, t: T): string {
     case "place_changed":
       return t(
         "The login now leads to another address or database. Check it under Connections.",
-        "Der Zugang führt jetzt zu einer anderen Adresse oder Datenbank. Prüf ihn unter Verbindungen.",
+        "Der Zugang führt jetzt zu einer anderen Adresse oder Datenbank. Prüfe ihn unter Verbindungen.",
       );
     case "unreachable":
       return t(
@@ -104,7 +104,7 @@ function whatToDo(problem: WorldProblem | string | null, t: T): string {
     case "login_refused":
       return t(
         "The system does not accept the login. Check the username and password under Connections.",
-        "Das System nimmt den Zugang nicht an. Prüf Benutzer und Passwort unter Verbindungen.",
+        "Das System nimmt den Zugang nicht an. Prüfe Benutzer und Passwort unter Verbindungen.",
       );
     case "incomplete":
       return t(
