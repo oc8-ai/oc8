@@ -21,7 +21,7 @@ import hmac
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +41,7 @@ from oc8.api.v1._template_preview import (
     trigger_settings_by_position,
     triggers_off_dtos,
 )
+from oc8.api.v1.connections import may_manage_integrations
 from oc8.api.v1.departments import (
     DepartmentToolsDTO,
     DepartmentToolsWriteRequest,
@@ -67,7 +68,12 @@ from oc8.capas.service import (
     instantiate_agent,
     template_scope,
 )
-from oc8.departments.frames import FrameChangeRefused, deviation_counts, validate_frame_tools
+from oc8.departments.frames import (
+    FrameChangeRefused,
+    deviation_counts,
+    refuse_unavailable_defaults,
+    validate_frame_tools,
+)
 from oc8.departments.owner_confirmation import (
     ConfirmationChanged,
     NotTheOwner,
@@ -844,11 +850,21 @@ async def get_personal_default_frame(
     dependencies=[Depends(require_permission(perm(DEPARTMENT, MANAGE)))],
 )
 async def put_personal_default_frame(
-    body: DepartmentToolsWriteRequest, db: DbSession, principal: CurrentPrincipal
+    body: DepartmentToolsWriteRequest,
+    request: Request,
+    db: DbSession,
+    principal: CurrentPrincipal,
 ) -> DepartmentToolsDTO:
     try:
         new_tools = await validate_frame_tools(
             db, tenant_id=principal.tenant_id, tools=frame_tools_of(body)
+        )
+        await refuse_unavailable_defaults(
+            db,
+            new_tools,
+            stored=[(await personal_defaults(db, tenant_id=principal.tenant_id)).frame_tools],
+            department_id=None,
+            may_manage=await may_manage_integrations(request, db, principal),
         )
         resynced = await resync_frames(db, tenant_id=principal.tenant_id, new_tools=new_tools)
     except FrameChangeRefused as exc:

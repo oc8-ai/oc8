@@ -27,6 +27,7 @@ from oc8.agents.versioning import (
 from oc8.authz.pdp import RIGHTS, ToolPolicy, narrowing_within_frame
 from oc8.capas.discovery import connection_supports_value_spec, resolve_tool_pack_connection
 from oc8.connections.limit_tools import unknown_limit_tools
+from oc8.connections.pins import ConnectionNotAvailable, check_connections
 from oc8.connections.tool_connection import not_retired
 from oc8.guardrails.assignment import assignment_entry
 
@@ -291,6 +292,26 @@ async def cascade_department_tools_change(
                     "reason": str(exc.cause),
                 }
             ) from exc
+
+
+async def refuse_unavailable_defaults(
+    db: AsyncSession,
+    tools: Mapping[str, Any],
+    *,
+    stored: Sequence[Any],
+    department_id: uuid.UUID | None,
+    may_manage: bool,
+) -> None:
+    """Raise `FrameToolsInvalid` (`connection_not_available`) for a default
+    connection `tools` newly names that may not be the department's
+    (`connections.pins`). `stored`: the tools as they are now.
+    `department_id` None: the default frame of every personal department."""
+    try:
+        await check_connections(
+            db, tools, stored=stored, department_id=department_id, may_manage=may_manage
+        )
+    except ConnectionNotAvailable as exc:
+        raise FrameToolsInvalid(exc.detail) from exc
 
 
 async def validate_frame_tools(

@@ -10841,6 +10841,9 @@ msgstr ""
 msgid "The configuration version this run is pinned to"
 msgstr ""
 
+msgid "The connection chosen for {tool} can't be used here. Choose another one, or ask an administrator."
+msgstr ""
+
 msgid "The connection did not answer"
 msgstr ""
 

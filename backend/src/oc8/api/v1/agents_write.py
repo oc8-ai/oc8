@@ -50,6 +50,7 @@ from oc8.api.deps import (
 )
 from oc8.api.v1._serializers import agent_to_dto, agent_version_to_dto
 from oc8.api.v1.agents import _agent_detail_dto
+from oc8.api.v1.connections import may_manage_integrations
 from oc8.api.v1.files import _attachment_dto, _store_upload
 from oc8.audit import append_event
 from oc8.auth import Principal
@@ -73,6 +74,7 @@ from oc8.connections.connect import (
 )
 from oc8.connections.limit_tools import unknown_limit_tools
 from oc8.connections.login import login_chosen
+from oc8.connections.pins import ConnectionNotAvailable, agent_tools_now, check_connections
 from oc8.connections.value_spec import check_agent_narrowing
 from oc8.departments.frames import clip_narrowing_to_frame
 from oc8.departments.owner_confirmation import (
@@ -253,6 +255,31 @@ def reject_malformed_policies(narrowing: Any) -> None:
             ) from exc
 
 
+async def refuse_unavailable_connections(
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    narrowing: Any,
+    frame: dict[str, Any] | None,
+    may_manage: bool,
+) -> None:
+    """422 `connection_not_available` for a connection `narrowing` newly
+    names that may not be this agent's (`connections.pins`). Read before
+    `agent.narrowing` is written: what it names now is not new."""
+    try:
+        await check_connections(
+            db,
+            narrowing.get("tools") if isinstance(narrowing, dict) else None,
+            stored=await agent_tools_now(db, agent),
+            department_id=agent.department_id,
+            may_manage=may_manage,
+            agent=agent,
+            defaults=(frame or {}).get("tools"),
+        )
+    except ConnectionNotAvailable as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.detail) from exc
+
+
 async def enforce_narrowing_logins(
     db: DbSession,
     *,
@@ -260,8 +287,13 @@ async def enforce_narrowing_logins(
     agent: m.Agent,
     narrowing: dict[str, Any],
     frame: dict[str, Any],
+    may_manage: bool,
 ) -> None:
-    """Shared by `create_agent` and `set_narrowing`. A tool key can name a
+    """The connections a narrowing names (`refuse_unavailable_connections`;
+    `may_manage`: whether the caller manages the organisation's
+    integrations), and the ones it must name.
+
+    Shared by `create_agent` and `set_narrowing`. A tool key can name a
     Credential-backed login (an `McpConnection` row with `credential_id` set
     -- Task 3's `POST /mcp/logins`, tenant-global, no manifest lookup
     involved). Enabling that key without saying which login to use would
@@ -290,6 +322,9 @@ async def enforce_narrowing_logins(
     which the cascade also writes into and is provably not a reliable signal
     on its own (agent tool login selection design, Task 5 fix round 2).
     """
+    await refuse_unavailable_connections(
+        db, agent=agent, narrowing=narrowing, frame=frame, may_manage=may_manage
+    )
     raw_tools = narrowing.get("tools", {}) if isinstance(narrowing, dict) else {}
     if isinstance(raw_tools, dict):
         for key, raw in raw_tools.items():
@@ -549,6 +584,7 @@ async def create_agent(
             agent=agent,
             narrowing=narrowing,
             frame=dept.frame or {},
+            may_manage=await may_manage_integrations(request, db, principal),
         )
     hired = await _hire_guardrails(db, agent, body, dept, narrowing)
     db.add(agent)
@@ -801,6 +837,7 @@ async def set_narrowing(
         agent=agent,
         narrowing=narrowing,
         frame=frame,
+        may_manage=await may_manage_integrations(request, db, principal),
     )
     agent.narrowing = narrowing
     await db.flush()
@@ -1597,6 +1634,9 @@ async def rollback_agent_version(
       Restoring it would re-create the dangling grant `delete_base` removes as
       an authz hazard; dropping it would publish a version that is not the one
       asked for. See `versioning.missing_references`.
+    * **422 `connection_not_available`** -- the restored narrowing names a
+      connection the agent does not use now and the caller may not choose
+      for it, or one that is gone (`refuse_unavailable_connections`).
     * **422 subscription model** -- the restored `model_config_id` is one
       `switch_model` would refuse for this agent (a ChatGPT subscription with
       an enabled trigger). Same one-door reasoning as the frame check.
@@ -1605,9 +1645,9 @@ async def rollback_agent_version(
     rolled-back value already passed them when first written: `set_narrowing`'s
     `value_spec` check and `enforce_narrowing_logins`. The latter also MUTATES
     `narrowing_overridden_keys`, a versioned field this rollback is restoring,
-    so running it would corrupt the provenance being recovered. Residual risk:
-    a login or runtime the restored version names that has since been removed
-    fails at run time, not here.
+    so running it would corrupt the provenance being recovered; its check of
+    the connections is run on its own. Residual risk: a runtime the restored
+    version names that has since been removed fails at run time, not here.
     """
     agent = await _load_agent(db, agent_id)
     # Before the target is even loaded, and long before `dept.frame` is read:
@@ -1683,6 +1723,13 @@ async def rollback_agent_version(
             {"error": "narrowing_exceeds_frame", "violations": [v.__dict__ for v in violations]},
         )
 
+    await refuse_unavailable_connections(
+        db,
+        agent=agent,
+        narrowing=payload.get("narrowing"),
+        frame=frame,
+        may_manage=await may_manage_integrations(request, db, principal),
+    )
     missing = await missing_references(db, payload)
     if missing:
         raise HTTPException(

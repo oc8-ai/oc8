@@ -25,7 +25,7 @@ from oc8.connections.confirmation import only_the_card_confirms
 from oc8.departments.personal import _apply_frame, apply_held_tools
 from oc8.main import create_app
 from tests.conftest import AppSessionFactory
-from tests.departments.owned import OwnedWorld, owned_world
+from tests.departments.owned import OwnedWorld, connection_row, owned_world
 from tests.factories import _make_agent
 
 pytestmark = pytest.mark.asyncio
@@ -204,7 +204,7 @@ async def test_a_change_the_policy_does_not_read_applies_and_breaks_the_confirma
     closed instead of holding a change it never saw."""
     w = await owned_world(app_session, tools={"a": _R}, tool_key="a")
     assert await _reason(app_session, w, "a") is None
-    login = str(uuid.uuid4())
+    login = await connection_row(app_session, w.tenant, "a")
 
     await _put_tools(w.tenant, w.department_id, {"a": {**_R, "defaultConnectionId": login}})
 
@@ -230,9 +230,8 @@ async def test_a_broken_confirmation_is_confirmed_on_the_owners_card(
         assert agent is not None and row is not None
         assert not await only_the_card_confirms(db, row, agent)
 
-    await _put_tools(
-        w.tenant, w.department_id, {"a": {**_R, "defaultConnectionId": str(uuid.uuid4())}}
-    )
+    login = await connection_row(app_session, w.tenant, "a")
+    await _put_tools(w.tenant, w.department_id, {"a": {**_R, "defaultConnectionId": login}})
 
     assert await _reason(app_session, w, "a") == "agent_changed"
     async with app_session(w.tenant) as db:

@@ -49,6 +49,15 @@ export function describeGuardrailSaveError(
         `Das Department erlaubt das nicht für ${first.tool_key}: ${first.reason}`,
       );
     }
+    if (kind === "connection_not_available") {
+      return fill(
+        t(
+          "The connection chosen for {tool} can't be used here. Choose another one, or ask an administrator.",
+          "Die für {tool} gewählte Verbindung kann hier nicht genutzt werden. Wähl eine andere oder frag einen Administrator.",
+        ),
+        { tool: String((detail as { tool?: unknown }).tool ?? "") },
+      );
+    }
     if (kind === "value_spec_not_supported" && Array.isArray(violations) && violations.length > 0) {
       const first = violations[0] as { connection?: string; field?: string };
       // A missing amount counts as zero, so €0 still asks every time there;

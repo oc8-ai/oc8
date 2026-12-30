@@ -59,6 +59,7 @@ from oc8.connections.integrations import (
 )
 from oc8.connections.login import asker_with_own_login, holds_copied_login, offer_problem
 from oc8.connections.own_launch import require_own_launch
+from oc8.connections.pins import login_unusable
 from oc8.connections.tool_connection import tool_connections
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required
@@ -211,6 +212,20 @@ async def require_enabled(db: AsyncSession, conn: m.McpConnection) -> None:
         raise ConnectionRequired(integration, "not_configured")
 
 
+async def require_usable_login(db: AsyncSession, conn: m.McpConnection) -> None:
+    """Refuse a row whose own login is gone or a person's own, for a call that
+    would use it. A row that names no login is not touched."""
+    if not await login_unusable(db, conn):
+        return
+    integration = integration_for_connection(conn)
+    if integration is not None:
+        raise ConnectionRequired(integration, "not_configured")
+    raise RuntimeError(
+        f"the login of the connection {conn.name!r} is gone or a person's own: "
+        "choose another connection for this system"
+    )
+
+
 async def _effective(
     db: AsyncSession, cfg: dict[str, Any], access: ToolAccess, tenant_id: Any
 ) -> dict[str, Any]:
@@ -259,8 +274,11 @@ async def _require_complete(
 ) -> None:
     """Refuse a chosen login that leaves a required field empty -- before any
     bridge starts -- naming the fields. A department's own copied login
-    (`legacy`, unconsolidated) is checked the same way."""
+    (`legacy`, unconsolidated) is checked the same way. A row's own login that
+    is gone or a person's own is refused too, a tool pack's or not."""
     integration = access.integration
+    if access.kind == "legacy" and conn is not None:
+        await require_usable_login(db, conn)
     if (
         access.kind == "legacy"
         and conn is not None
@@ -400,6 +418,7 @@ async def run_mcp_env(
         raise
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
+        await require_usable_login(db, conn)
         env = await resolve_mcp_env(
             db,
             tenant_id=run.tenant_id,

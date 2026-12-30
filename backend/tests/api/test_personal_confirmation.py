@@ -34,7 +34,7 @@ from oc8.main import create_app
 from oc8.skills.runtime import load_assigned_skills
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import member
-from tests.departments.owned import OwnedWorld, owned_world
+from tests.departments.owned import OwnedWorld, connection_row, owned_world
 from tests.skills.test_held_back_skills import _assign, _skill
 
 pytestmark = pytest.mark.asyncio
@@ -575,10 +575,11 @@ async def test_a_removed_key_is_never_listed_as_loosened() -> None:
 async def test_a_default_connection_change_is_shown(app_session: AppSessionFactory) -> None:
     """A field the policy does not read applies at once and breaks the
     confirmation: the agent's tools are shown with it, as the grant has them."""
-    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    first = str(uuid.uuid4())
     w = await owned_world(
         app_session, tools={"a": {**_RW, "default_connection_id": first}}, tool_key="a"
     )
+    second = await connection_row(app_session, w.tenant, "a")
     async with _http() as c:
         r = await c.put(
             f"/api/v1/departments/{w.department_id}/tools",

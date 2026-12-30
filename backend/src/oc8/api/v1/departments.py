@@ -52,6 +52,7 @@ from oc8.agents.repo import visible_agents
 from oc8.agents.retire import delete_or_archive_agent
 from oc8.api.deps import CurrentPrincipal, DbSession, require_departmental, require_permission
 from oc8.api.v1._serializers import agent_to_dto, department_to_dto, task_to_dto, task_withheld
+from oc8.api.v1.connections import may_manage_integrations
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
@@ -64,6 +65,7 @@ from oc8.departments.frames import (
     FrameChangeRefused,
     cascade_department_tools_change,
     deviation_counts,
+    refuse_unavailable_defaults,
     typed_frame,
     validate_frame_tools,
 )
@@ -663,6 +665,7 @@ def _refuse_guardrails_on_shared(
 async def set_department_tools(
     dept_id: uuid.UUID,
     body: DepartmentToolsWriteRequest,
+    request: Request,
     db: DbSession,
     _p: CurrentPrincipal,
 ) -> DepartmentToolsDTO:
@@ -681,6 +684,13 @@ async def set_department_tools(
     try:
         new_tools = await validate_frame_tools(
             db, tenant_id=_p.tenant_id, tools=frame_tools_of(body)
+        )
+        await refuse_unavailable_defaults(
+            db,
+            new_tools,
+            stored=[old_tools, dept.pending_frame_tools],
+            department_id=dept.id,
+            may_manage=await may_manage_integrations(request, db, _p),
         )
     except FrameChangeRefused as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.detail) from exc
@@ -844,6 +854,7 @@ async def set_department_limits(
 async def reset_department_tool(
     dept_id: uuid.UUID,
     key: str,
+    request: Request,
     db: DbSession,
     _p: CurrentPrincipal,
 ) -> DepartmentToolsDTO:
@@ -887,6 +898,13 @@ async def reset_department_tool(
         .all()
     )
     try:
+        await refuse_unavailable_defaults(
+            db,
+            new_tools,
+            stored=[old_tools, dept.pending_frame_tools],
+            department_id=dept.id,
+            may_manage=await may_manage_integrations(request, db, _p),
+        )
         new_tools = apply_held_tools(
             dept,
             new_tools,
