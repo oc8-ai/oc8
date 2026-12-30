@@ -209,7 +209,8 @@ async def after_rename(
 
     await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
     # Before the loss is stored: this one did not go, it only has another name.
-    await carry_block(db, conn, old_name=old_name, principal=principal)
+    led_to = () if was.capa else was.target
+    await carry_block(db, conn, old_name=old_name, led_to=led_to, principal=principal)
     await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
 
 

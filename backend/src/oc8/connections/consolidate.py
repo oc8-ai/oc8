@@ -57,7 +57,7 @@ from oc8.connections.access import (
     trigger_fingerprint,
 )
 from oc8.connections.access_write import write_tool_access
-from oc8.connections.blocked import keep_names
+from oc8.connections.blocked import keep_blocked, keep_names
 from oc8.connections.confirmation import (
     confirmation_holds,
     stamp_binding,
@@ -942,6 +942,8 @@ async def consolidate_tenant(
     report = ConsolidationReport(tenant_id=tenant_id, dry_run=dry_run)
     if not dry_run:
         await _consolidate(db, tenant_id, report)
+        # A capa on the disk may have changed since the last start.
+        await keep_blocked(db, tenant_id)
         return report
     savepoint = await db.begin_nested()
     try:

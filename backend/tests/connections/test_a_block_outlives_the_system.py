@@ -3,6 +3,7 @@ hidden when its connection is deleted or its capa is gone, and comes back with t
 
 from __future__ import annotations
 
+import random
 import shutil
 import uuid
 from collections.abc import AsyncIterator, Collection, Iterator
@@ -22,12 +23,11 @@ from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.capas.materialise import tool_pack_row
 from oc8.config import get_settings
 from oc8.connections.blocked import (
-    BLOCKED_SYSTEMS_SETTING,
     GONE_SETTING,
     blocked_among,
     blocked_systems,
 )
-from oc8.connections.consolidate import RETIRED_KEY
+from oc8.connections.consolidate import RETIRED_KEY, consolidate_tenant
 from oc8.connections.integrations import enabled_tool_pack_connection
 from oc8.data_rights.touched import system_key
 from oc8.main import create_app
@@ -253,29 +253,39 @@ async def test_a_name_that_is_blocked_only_later(acme: Office) -> None:
 # ------------------------------------------------- deleted before a block was kept
 
 
-async def _as_before(acme: Office, conn: uuid.UUID, name: str = NAME) -> None:
-    """Deleted by the version before: only the lost name tells of it."""
+async def _as_before(acme: Office, conn: uuid.UUID) -> None:
+    """Deleted by the version before, which had no blocks: only the lost name tells of it."""
     await acme.delete(conn)
     async with acme.sessions(acme.tenant) as db:
-        await change_settings(
-            db, acme.tenant, {BLOCKED_SYSTEMS_SETTING: [name]}, without=[GONE_SETTING]
-        )
+        await change_settings(db, acme.tenant, {}, without=[GONE_SETTING])
 
 
 async def test_what_was_deleted_before_is_told_by_the_name_it_lost(acme: Office) -> None:
     conn = await acme.by_hand()
     system = await acme.key_of(conn)
-    await acme.block(NAME)
     await _as_before(acme, conn)
+    await acme.by_hand(url="https://b.test/mcp")
+    assert await acme.closed(system) == frozenset()
+    await acme.block(NAME)
     assert await acme.closed(system) == {system}
     elsewhere = f"/{uuid.uuid4()}#0123456789abcdef"
     assert await acme.closed(elsewhere) == frozenset()
-    # The same server again: the lost name is forgotten, but it leads where the old one did.
+    await acme.block(NAME, False)
+    assert await acme.closed(system) == frozenset()
+
+
+async def test_the_same_server_again_tells_of_the_one_deleted_before(acme: Office) -> None:
+    """The lost name is forgotten with it, but it leads where the old one did."""
+    conn = await acme.by_hand()
+    system = await acme.key_of(conn)
+    await _as_before(acme, conn)
     again = await acme.by_hand()
     async with acme.sessions(acme.tenant) as db:
         await db.execute(delete(m.LostSystemName))
+    await acme.block(NAME)
     assert await acme.closed(system) == {system}
     await acme.call("PATCH", f"/mcp/connections/{again}", {"name": "Third"})
+    assert await acme.names() == {"Third"}
     assert await acme.closed(system) == {system}
     await acme.block("Third", False)
     assert await acme.closed(system) == frozenset()
@@ -288,15 +298,17 @@ async def test_the_name_it_had_last_counts(acme: Office, blocked_last: bool) -> 
     system = await acme.key_of(conn)
     await acme.call("PATCH", f"/mcp/connections/{conn}", {"name": last})
     await _as_before(acme, conn)
+    await acme.by_hand(url="https://b.test/mcp")
+    await acme.block(NAME)
     assert await acme.closed(system) == ({system} if blocked_last else frozenset())
 
 
 async def test_a_new_name_does_not_open_what_was_deleted_before(acme: Office) -> None:
     conn = await acme.by_hand()
     system = await acme.key_of(conn)
-    await acme.block(NAME)
     await _as_before(acme, conn)
     again = await acme.by_hand(url="https://b.test/mcp")
+    await acme.block(NAME)
     await acme.call("PATCH", f"/mcp/connections/{again}", {"name": "Third"})
     assert await acme.closed(system) == {system}
 
@@ -311,3 +323,151 @@ async def test_a_lost_name_closes_nothing_of_a_server_that_goes_by_another(acme:
     async with acme.sessions(acme.tenant) as db:
         assert await db.scalar(select(m.LostSystemName.name)) == NAME
     assert await acme.closed(system) == frozenset()
+
+
+# ------------------------------------------------------ nothing but its end opens it
+
+
+async def test_a_rename_opens_nothing_of_one_that_is_live_again_elsewhere(acme: Office) -> None:
+    """The old name stays as long as anything is closed by it alone."""
+    first, second = await acme.by_hand(), await acme.by_hand(url="https://b.test/mcp")
+    old, other = await acme.key_of(first), await acme.key_of(second)
+    await acme.block(NAME)
+    await acme.call("PATCH", f"/mcp/connections/{first}", {"name": "Third"})
+    assert await acme.closed(old, other) == {old, other}
+    await acme.delete(second)
+    await acme.call("PATCH", f"/mcp/connections/{first}", {"name": NAME})
+    await acme.call("PATCH", f"/mcp/connections/{first}", {"name": "Fourth"})
+    assert await acme.closed(old, other) == {old, other}
+    assert NAME in await acme.names()
+
+
+async def test_a_lost_name_goes_and_what_it_closed_stays(acme: Office) -> None:
+    """Another server at the same address, and one that takes the name and lets it go."""
+    conn = await acme.by_hand()
+    system = await acme.key_of(conn)
+    await _as_before(acme, conn)
+    second = await acme.by_hand(url="https://b.test/mcp")
+    await acme.block(NAME)
+    await acme.delete(await acme.by_hand("Free"))
+    assert await acme.closed(system) == {system}
+    body = {"name": NAME, "transport": "http", "serverUrl": "https://a.test/mcp", "scopes": []}
+    await acme.call("POST", "/mcp/connections", body)
+    async with acme.sessions(acme.tenant) as db:
+        lost = select(m.LostSystemName.id).where(m.LostSystemName.name == NAME)
+        assert await db.scalar(lost) is None
+    moved = {"name": "Third", "env": {"A": "1"}}
+    await acme.call("PATCH", f"/mcp/connections/{second}", moved)
+    assert await acme.closed(system) == {system}
+
+
+async def test_a_rename_beside_one_that_is_live_again(acme: Office) -> None:
+    """What was deleted under the blocked name is there again under a free one: only the old
+    name closes it, whoever else gives that name up."""
+    gone = await acme.of_the_capa(NAME)
+    system = await acme.key_of(gone)
+    await acme.delete(gone)
+    await acme.of_the_capa("Free")
+    other = await acme.by_hand()
+    await acme.block(NAME)
+    assert await acme.closed(system) == {system}
+    await acme.call("PATCH", f"/mcp/connections/{other}", {"name": "Third"})
+    assert await acme.names() == {NAME, "Third"}
+    assert await acme.closed(system) == {system}
+
+
+async def test_a_capa_that_calls_its_system_by_another_name(acme: Office, pack: Path) -> None:
+    conn = await acme.of_the_capa()
+    system = await acme.key_of(conn)
+    await acme.delete(conn)
+    async with acme.sessions(acme.tenant) as db:
+        await change_settings(db, acme.tenant, {}, without=[GONE_SETTING])
+        await db.execute(delete(m.LostSystemName))
+    await acme.block(KEY)
+    declared = pack / "tool_pack.toml"
+    declared.write_text(declared.read_text().replace(f'name = "{KEY}"', 'name = "zz_new"'))
+    invalidate_discovery_cache()
+    assert await acme.closed(system) == {system}
+
+
+@pytest.mark.parametrize("seed", range(8))
+async def test_only_an_administrator_opens_a_system(acme: Office, pack: Path, seed: int) -> None:
+    """Whatever else is done to connections and capas, nothing that is closed opens."""
+    chance = random.Random(seed)
+    names = [NAME, "Second", "Third", KEY]
+    urls = [f"https://{one}.test/mcp" for one in "ab"]
+    declared, whole = pack / "tool_pack.toml", (pack / "tool_pack.toml").read_text()
+    hidden = pack.parent.parent / "aside"
+    on_disk = True
+    ever: set[str] = set()
+
+    async def started() -> None:
+        """What is on the disk changes with a new start only."""
+        invalidate_discovery_cache()
+        async with acme.sessions(acme.tenant) as db:
+            await consolidate_tenant(db, acme.tenant)
+
+    async def rows() -> list[tuple[uuid.UUID, str]]:
+        async with acme.sessions(acme.tenant) as db:
+            found = list(await db.scalars(select(m.McpConnection)))
+            ever.update(map(system_key, found))
+            return [(row.id, row.name) for row in found]
+
+    # Some that the version before deleted, of which only the lost names tell.
+    for name in names[:2]:
+        await acme.by_hand(name, chance.choice(urls))
+    for conn, _name in await rows():
+        await acme.delete(conn)
+    async with acme.sessions(acme.tenant) as db:
+        await change_settings(db, acme.tenant, {}, without=[GONE_SETTING])
+
+    closed: frozenset[str] = frozenset()
+    for step in range(60):
+        live = await rows()
+        do = chance.choice(
+            ["rename", "rename", "move", "delete", "delete", "make", "make", "capa", "capa"]
+            if step % 2
+            else ["block", "block", "consolidate", "disk", "update", "open", "rename", "delete"]
+        )
+        said = do
+        if do in ("rename", "move", "delete") and live:
+            conn, was = chance.choice(live)
+            if do == "delete":
+                await acme.delete(conn)
+            else:
+                body: dict[str, Any] = {"name": chance.choice(names)} if do == "rename" else {}
+                if do == "move" or chance.random() < 0.3:
+                    body["env"] = {"A": str(step)}
+                await acme.call("PATCH", f"/mcp/connections/{conn}", body)
+                said = f"{do} {was} {body}"
+        elif do == "make":
+            body = {"name": chance.choice(names), "transport": "http", "scopes": []}
+            body |= {"serverUrl": chance.choice(urls)}
+            await acme.call("POST", "/mcp/connections", body)
+        elif do == "capa" and on_disk:
+            await acme.of_the_capa(chance.choice(names))
+        elif do == "consolidate":
+            async with acme.sessions(acme.tenant) as db:
+                for row in await db.scalars(select(m.McpConnection)):
+                    if chance.random() < 0.3:
+                        row.config = {**row.config, RETIRED_KEY: str(uuid.uuid4())}
+                await db.flush()
+                await consolidate_tenant(db, acme.tenant)
+        elif do == "disk":
+            shutil.move(*((pack, hidden) if on_disk else (hidden, pack)))
+            on_disk = not on_disk
+            await started()
+        elif do == "update" and on_disk:
+            name = chance.choice([KEY, "zz_new"])
+            declared.write_text(whole.replace(f'name = "{KEY}"', f'name = "{name}"'))
+            await started()
+        elif do in ("block", "open"):
+            listed = await acme.call("GET", "/settings/copilot/systems")
+            known = [one["toolKey"] for one in listed if one["blocked"] == (do == "open")]
+            if known:
+                await acme.block(chance.choice(known), do == "block")
+        await rows()
+        now = await acme.closed(*ever)
+        assert do == "open" or closed <= now, (step, said, closed - now)
+        closed = now
+    assert ever

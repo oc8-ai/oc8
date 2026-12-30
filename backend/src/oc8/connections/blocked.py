@@ -28,8 +28,11 @@ from oc8.tenants.settings import change_settings, locked_organization
 
 #: In `organization.settings`: a list of tool keys.
 BLOCKED_SYSTEMS_SETTING: Final = "blocked_systems"
-#: By name, which systems went by it when their connection was deleted (`releases.system_of`,
-#: joined by "/"). It counts only while the name is blocked.
+#: By name, which systems a block of it closes though no connection says so: those that went
+#: by it when their connection was deleted (`releases.system_of`, joined by "/"), and what
+#: `_told_by_now` finds when it is blocked. Of a server added by hand that was deleted before
+#: this was kept only "#" and the digest of where it led. It counts only while the name is
+#: blocked, and nothing is taken away: else a system would open that nobody opened.
 GONE_SETTING: Final = "blocked_systems_gone"
 #: How much of the digest of its target the key of a server added by hand ends with
 #: (`touched.system_key`).
@@ -92,96 +95,135 @@ async def blocked_among(
 ) -> frozenset[str]:
     """Those of `systems`, by the key that marks what was read there
     (`data_rights.touched.system_key`), that are blocked. The one place that says which tool
-    key such a key belongs to. Also of a system whose connection or capa is gone by now:
-    its name was kept when it went (`keep_names`), or is told by what else is stored."""
-    from oc8.data_rights.releases import system_of
-
+    key such a key belongs to. Also of a system whose connection or capa is gone by now."""
     # Without the part that changes with the address of a server added by hand.
     places = {
         system: system.partition("#")[0] for system in systems if not system.startswith("oc8/")
     }
     if not places:
         return frozenset()
-    settings = await db.scalar(
-        select(m.Organization.settings).where(m.Organization.id == tenant_id)
-    )
+    settings = await _settings(db, tenant_id)
     if not (blocked := _named(settings)):
         return frozenset()
-    row = m.McpConnection
-    named = list(
-        await db.scalars(select(row).where(row.tenant_id == tenant_id, one_of(row.name, blocked)))
-    )
-    closed = {"/".join(system_of(conn)) for conn in named}
     kept = _gone_by_name(settings)
-    for name, gone in kept.items():
-        if name in blocked:
-            closed |= gone
-    keys: dict[str, set[str]] = {}
-    for place in {*places.values()} - closed:
-        capa, _, key = place.partition("/")
-        if capa:
-            keys.setdefault(capa, set()).add(key)
-    for (capa, key), name in (await _names_by_capa(db, keys)).items():
-        if name in blocked:
-            closed.add(f"{capa}/{key}")
-    known = closed.union(*kept.values())
-    unknown = {system: place for system, place in places.items() if place not in known}
-    return frozenset(
-        system for system, place in places.items() if place in closed
-    ) | await _told_by_a_lost_name(db, tenant_id, unknown, blocked=blocked, named=named)
+    capas = {capa for place in places.values() if (capa := place.partition("/")[0])}
+    closed = await _closed_by(db, tenant_id, blocked, kept=kept, capas=capas)
+    found = {system for system, place in places.items() if place in closed}
+    # A server added by hand of which nothing is known but where it led. Of two that led to
+    # one place both are closed.
+    known = frozenset().union(*kept.values())
+    by_target = {
+        system
+        for system, place in places.items()
+        if place.startswith("/") and place not in known and "#" + system.partition("#")[2] in closed
+    } - found
+    if by_target:
+        # Of one that is still there its name says it.
+        here = {_place(conn) for conn in await _connections(db, tenant_id)}
+        found |= {system for system in by_target if places[system] not in here}
+    return frozenset(found)
 
 
-async def _told_by_a_lost_name(
+async def _closed_by(
     db: AsyncSession,
     tenant_id: uuid.UUID,
-    places: Mapping[str, str],
+    names: Collection[str],
     *,
-    blocked: Collection[str],
-    named: Collection[m.McpConnection],
+    kept: Mapping[str, Collection[str]],
+    capas: Collection[str],
 ) -> frozenset[str]:
-    """Those of `places` whose connection was deleted before `keep_names` was there. A capa's
-    by the blocked name it lost. A server added by hand by where it led, which its key ends
-    with: as the one that lost the name, or one that has it now. Of two that led to one place
-    both are closed."""
-    from oc8.data_rights.releases import system_place
-
-    if not places:
-        return frozenset()
+    """What a block of `names` closes, in the terms of `GONE_SETTING`: the connections of these
+    names, what is kept by them, and what `capas` declare by them."""
     row = m.McpConnection
-    capa, key = row.config["_plugin_name"].astext, row.config["_connection_key"].astext
-    # Of one that is still there the name says it.
-    here = await db.execute(select(row.id, capa, key).where(row.tenant_id == tenant_id))
-    there = {"/".join(system_place(*one)) for one in here.tuples()}
-    gone = {system: place for system, place in places.items() if place not in there}
-    if not gone:
-        return frozenset()
-    last = await _last_names(db, tenant_id)
-    # One that has the name now and leads there has it from the one that is gone, whose loss
-    # is forgotten with that (`lost_names.claim_for_connection`).
-    closed = {where for conn in named for where in _where(conn)}
-    closed |= {where for where, name in last.items() if name in blocked}
-    return frozenset(system for system, place in gone.items() if _told_by(system, place) in closed)
+    named = await db.scalars(select(row).where(row.tenant_id == tenant_id, one_of(row.name, names)))
+    closed = {_place(conn) for conn in named}
+    for name in names:
+        closed.update(kept.get(name, ()))
+    for capa, manifest in (await _manifests(db, capas)).items():
+        closed |= {f"{capa}/{key}" for key, name, _ in _connections_in(manifest) if name in names}
+    return frozenset(closed)
 
 
-def _told_by(system: str, place: str) -> str:
-    """What `_last_names` has it by."""
-    return system.partition("#")[2] if place.startswith("/") else place
+async def _settings(db: AsyncSession, tenant_id: uuid.UUID) -> Any:
+    return await db.scalar(select(m.Organization.settings).where(m.Organization.id == tenant_id))
 
 
-def _where(conn: m.McpConnection) -> frozenset[str]:
-    """As `_last_names` has the system of the connection."""
+async def _connections(db: AsyncSession, tenant_id: uuid.UUID) -> list[m.McpConnection]:
+    row = m.McpConnection
+    return list(await db.scalars(select(row).where(row.tenant_id == tenant_id)))
+
+
+async def _capas(db: AsyncSession, tenant_id: uuid.UUID) -> set[str]:
+    """Those the organisation has, and those a connection or a lost name is from."""
+    lost = m.LostSystemName
+    found = set(await db.scalars(select(m.Capa.name).where(m.Capa.tenant_id == tenant_id)))
+    found |= set(await db.scalars(select(lost.capa).where(lost.tenant_id == tenant_id)))
+    found |= {_made_by(conn)[0] for conn in await _connections(db, tenant_id)}
+    return found - {""}
+
+
+def _place(conn: m.McpConnection) -> str:
     from oc8.data_rights.releases import system_of
+
+    return "/".join(system_of(conn))
+
+
+def _by_target(digests: Collection[str]) -> frozenset[str]:
+    """As `GONE_SETTING` has a server of which only the digest of where it led is known."""
+    return frozenset(f"#{digest[:_DIGEST]}" for digest in digests)
+
+
+async def _told_by_now(
+    db: AsyncSession, tenant_id: uuid.UUID, names: Collection[str]
+) -> dict[str, frozenset[str]]:
+    """What `GONE_SETTING` is to have once `names` are blocked: what it has, and what a block of
+    them closes by something that may change or go while it lasts. That is what the capas
+    declare, and which system lost a name, for one deleted before `keep_names` was there. Its
+    loss is forgotten when a connection of the name leads where it did
+    (`lost_names.claim_for_connection`), so that one tells of it as well."""
     from oc8.data_rights.systems import target_of
 
-    if _made_by(conn)[0]:
-        return frozenset({"/".join(system_of(conn))})
-    digests = (hashlib.sha256(part.encode()).hexdigest() for part in target_of(conn))
-    return frozenset(digest[:_DIGEST] for digest in digests)
+    found = _gone_by_name(await _settings(db, tenant_id))
+    if not names:
+        return found
+    here = await _connections(db, tenant_id)
+    live = {_place(conn) for conn in here}
+    more: list[tuple[str, Collection[str]]] = [
+        (name, {where})
+        for where, name in (await _last_names(db, tenant_id)).items()
+        if where not in live
+    ]
+    for conn in here:
+        if not _made_by(conn)[0]:
+            digests = [hashlib.sha256(part.encode()).hexdigest() for part in target_of(conn)]
+            more.append((conn.name, _by_target(digests)))
+    for capa, manifest in (await _manifests(db, await _capas(db, tenant_id))).items():
+        more += [(name, {f"{capa}/{key}"}) for key, name, _ in _connections_in(manifest)]
+    for name, places in more:
+        if name in names and places:
+            found[name] = found.get(name, frozenset()).union(places)
+    return found
+
+
+def _stored(gone: Mapping[str, Collection[str]]) -> dict[str, Any]:
+    return {GONE_SETTING: {name: sorted(places) for name, places in gone.items()}}
+
+
+async def keep_blocked(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """Where a capa may declare another name than before: what is closed by the one it declares
+    now stays closed when it declares yet another. Holds the organisation only if there is
+    something new to keep."""
+    names = await blocked_systems(db, tenant_id)
+    if await _told_by_now(db, tenant_id, names) == _gone_by_name(await _settings(db, tenant_id)):
+        return
+    await locked_organization(db, tenant_id)
+    names = await blocked_systems(db, tenant_id)
+    await change_settings(db, tenant_id, _stored(await _told_by_now(db, tenant_id, names)))
 
 
 async def _last_names(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, str]:
-    """The name a system lost last, which one that is gone had to its end: by its capa and
-    connection key, or for a server added by hand by the digest of where it led."""
+    """The name a system lost last, which one that is gone had to its end, by the system as in
+    `GONE_SETTING`."""
     lost = m.LostSystemName
     rows = await db.scalars(
         select(lost).where(lost.tenant_id == tenant_id).order_by(lost.lost_at, lost.id)
@@ -191,7 +233,7 @@ async def _last_names(db: AsyncSession, tenant_id: uuid.UUID) -> dict[str, str]:
         if row.capa:
             found[f"{row.capa}/{row.connection_key}"] = row.name
         else:
-            found |= {digest[:_DIGEST]: row.name for digest in row.target}
+            found |= dict.fromkeys(_by_target(row.target), row.name)
     return found
 
 
@@ -201,8 +243,6 @@ async def keep_names(
     """After connections were deleted: keep which systems they were, by each name they went by.
     Nothing else says it of a server added by hand. Also of a name that is not blocked: a new
     system of that name may be blocked later. Late, as it holds the organisation."""
-    from oc8.data_rights.releases import system_of
-
     organization = await locked_organization(db, tenant_id)
     if organization is None:
         return
@@ -210,10 +250,9 @@ async def keep_names(
     gone = dict(known)
     for conn in deleted:
         for name in await _goes_by(db, conn):
-            gone[name] = gone.get(name, frozenset()) | {"/".join(system_of(conn))}
+            gone[name] = gone.get(name, frozenset()) | {_place(conn)}
     if gone != known:
-        stored = {name: sorted(places) for name, places in gone.items()}
-        await change_settings(db, tenant_id, {GONE_SETTING: stored})
+        await change_settings(db, tenant_id, _stored(gone))
 
 
 async def _names_by_capa(
@@ -228,26 +267,30 @@ async def _declared_by(
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """By capa and connection key the tool key and the label the capa declares: from the
     disk, else from what the organisation installed."""
+    return {
+        (capa, key): (name, label)
+        for capa, manifest in (await _manifests(db, keys)).items()
+        for key, name, label in _connections_in(manifest)
+        if key in keys[capa]
+    }
+
+
+async def _manifests(db: AsyncSession, capas: Collection[str]) -> dict[str, Any]:
     from oc8.capas.discovery import find_plugin
 
     manifests: dict[str, Any] = {}
-    for capa in keys:
+    for capa in capas:
         found = find_plugin(capa)
         if found is not None and found.manifest is not None:
             manifests[capa] = found.manifest
-    if lost := keys.keys() - manifests.keys():
+    if lost := set(capas) - manifests.keys():
         installed = await db.execute(
             select(m.Capa.name, m.CapaVersion.manifest)
             .join(m.CapaVersion, m.Capa.current_version_id == m.CapaVersion.id)
             .where(one_of(m.Capa.name, lost))
         )
         manifests |= dict(installed.tuples().all())
-    return {
-        (capa, key): (name, label)
-        for capa, manifest in manifests.items()
-        for key, name, label in _connections_in(manifest)
-        if key in keys[capa]
-    }
+    return manifests
 
 
 def _connections_in(manifest: Any) -> list[tuple[str, str, str]]:
@@ -342,9 +385,14 @@ async def set_blocked_systems(
     db: AsyncSession, *, tenant_id: uuid.UUID, tool_keys: Collection[str]
 ) -> None:
     """These and no others. The caller records who did it."""
-    kept = sorted({key.strip() for key in tool_keys} - {""})
-    if await change_settings(db, tenant_id, {BLOCKED_SYSTEMS_SETTING: kept}) is None:
+    names = {key.strip() for key in tool_keys} - {""}
+    if await locked_organization(db, tenant_id) is None:
         raise LookupError("organization not found")
+    changed: dict[str, Any] = {BLOCKED_SYSTEMS_SETTING: sorted(names)}
+    gone = await _told_by_now(db, tenant_id, names)
+    if gone != _gone_by_name(await _settings(db, tenant_id)):
+        changed |= _stored(gone)
+    await change_settings(db, tenant_id, changed)
 
 
 async def change_blocked_systems(
@@ -373,24 +421,42 @@ async def change_blocked_systems(
 
 
 async def carry_block(
-    db: AsyncSession, conn: m.McpConnection, *, old_name: str, principal: Principal
+    db: AsyncSession,
+    conn: m.McpConnection,
+    *,
+    old_name: str,
+    led_to: Collection[str],
+    principal: Principal,
 ) -> None:
     """After `conn` got another name: blocked before, it is blocked now. A block that named it
     by the old one names it by the new one. The old name stays blocked as well while another
-    system goes by it, or one did that is gone: what was read there stays hidden."""
+    system goes by it, or anything would open without it: a rename ends no block.
+    `led_to`: for a server added by hand the digests of where it led under the old name."""
     # Also when it is not blocked: whoever blocks it now must find the new name.
-    await locked_organization(db, conn.tenant_id)
-    before = await blocked_systems(db, conn.tenant_id)
+    tenant_id = conn.tenant_id
+    await locked_organization(db, tenant_id)
+    before = await blocked_systems(db, tenant_id)
     if old_name not in before:
         # Blocked by what its capa calls it, it still is.
         return
-    needed = await _another_goes_by(db, conn, old_name) or await _another_went_by(
-        db, conn, old_name
-    )
-    after = before if needed else before - {old_name}
-    # Last, and against what is going to be stored.
-    if (await _goes_by(db, conn)).isdisjoint(after):
-        after = after | {conn.name}
+    goes_by = await _goes_by(db, conn)
+
+    def closing(names: frozenset[str]) -> frozenset[str]:
+        # Last, and against what is going to be stored.
+        return names | {conn.name} if goes_by.isdisjoint(names) else names
+
+    kept = _gone_by_name(await _settings(db, tenant_id))
+    if told_by_it := kept.get(old_name, frozenset()) & _by_target(led_to):
+        # What is closed because this one led there goes with it.
+        kept[conn.name] = kept.get(conn.name, frozenset()) | told_by_it
+        await change_settings(db, tenant_id, _stored(kept))
+    after = closing(before - {old_name})
+    capas = await _capas(db, tenant_id)
+    closed, still = [
+        await _closed_by(db, tenant_id, names, kept=kept, capas=capas) for names in (before, after)
+    ]
+    if closed - still or await _another_goes_by(db, conn, old_name):
+        after = closing(before)
     if after != before:
         await change_blocked_systems(db, principal=principal, before=before, after=after)
 
@@ -413,24 +479,6 @@ async def _another_goes_by(db: AsyncSession, conn: m.McpConnection, name: str) -
     return name in (await _names_by_capa(db, keys)).values()
 
 
-async def _another_went_by(db: AsyncSession, conn: m.McpConnection, name: str) -> bool:
-    """Whether a system that is gone was blocked by `name`, as `blocked_among` tells it."""
-    from oc8.data_rights.releases import system_of
-
-    settings = await db.scalar(
-        select(m.Organization.settings).where(m.Organization.id == conn.tenant_id)
-    )
-    here = list(
-        await db.scalars(select(m.McpConnection).where(m.McpConnection.tenant_id == conn.tenant_id))
-    )
-    places = {"/".join(system_of(row)) for row in here}
-    if _gone_by_name(settings).get(name, frozenset()) - places:
-        return True
-    still = {where for row in here for where in _where(row)}
-    last = await _last_names(db, conn.tenant_id)
-    return any(lost == name and where not in still for where, lost in last.items())
-
-
 __all__ = [
     "BLOCKED_SYSTEMS_SETTING",
     "GONE_SETTING",
@@ -442,6 +490,7 @@ __all__ = [
     "carry_block",
     "change_blocked_systems",
     "is_blocked",
+    "keep_blocked",
     "keep_names",
     "set_blocked_systems",
     "unknown_systems",

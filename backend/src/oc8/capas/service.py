@@ -35,6 +35,7 @@ from oc8.capas.manifest import (
     server_address_problem,
 )
 from oc8.capas.registry import enabled_capability_registry
+from oc8.connections.blocked import keep_blocked
 from oc8.constants import CORE_VERSION
 from oc8.data_rights.systems import claim_capa_names, withdraw_for_new_version
 from oc8.departments.frames import fit_narrowing_to_frame, typed_frame
@@ -378,6 +379,8 @@ async def install_plugin(
     await db.flush()
     plugin.current_version_id = version.id
     await db.flush()
+    if shipped is None:
+        await keep_blocked(db, tenant_id)
     return version
 
 

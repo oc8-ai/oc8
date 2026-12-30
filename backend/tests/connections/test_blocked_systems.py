@@ -24,7 +24,12 @@ from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.chat.service import _automatic_mode
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired, resolve_tool_access
-from oc8.connections.blocked import BLOCKED_SYSTEMS_SETTING, blocked_systems, is_blocked
+from oc8.connections.blocked import (
+    BLOCKED_SYSTEMS_SETTING,
+    GONE_SETTING,
+    blocked_systems,
+    is_blocked,
+)
 from oc8.connections.direct_access import direct_connections, load_direct_access
 from oc8.connections.usable import own_login_keys
 from oc8.copilot.direct_access import direct_access_block, execute_direct_access_tool
@@ -480,7 +485,11 @@ async def test_the_block_survives_a_write_of_another_setting(
             assert (await third.scalars(waits.with_for_update(skip_locked=True))).all() == []
     async with app_session(tenant) as db:
         organisation = await db.get_one(m.Organization, tenant)
-        assert organisation.settings == {"zz_other": 1, BLOCKED_SYSTEMS_SETTING: [KEY]}
+        assert organisation.settings == {
+            "zz_other": 1,
+            BLOCKED_SYSTEMS_SETTING: [KEY],
+            GONE_SETTING: {KEY: [f"{KEY}/primary"]},
+        }
 
 
 async def test_a_renamed_connection_is_blocked_by_its_system(
