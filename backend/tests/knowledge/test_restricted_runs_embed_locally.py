@@ -289,3 +289,50 @@ async def test_a_note_without_a_vector_is_found_by_its_words_among_many(
         )
     assert "heron nests" in found
     assert "Nothing of the kind" not in found
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_an_external_index_gets_no_question_of_a_restricted_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, restricted: bool
+) -> None:
+    asked: list[Any] = []
+
+    class _Index:
+        async def search(self, *_a: Any, **kw: Any) -> list[Any]:
+            asked.append(kw)
+            return []
+
+    async def resolve(*_a: Any, **_kw: Any) -> _Index:
+        return _Index()
+
+    embedders = _Embedders(monkeypatch, local=True)
+    monkeypatch.setattr("oc8.knowledge.retrieval.resolve_vector_index", resolve)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, kb = await _world(db, tenant, restricted=restricted)
+        kb.index_type, kb.credential_id = "fake_remote", uuid.uuid4()
+        kb.embedding_model = LOCAL  # its vector may be made here, and still not leave
+        await db.flush()
+        skipped: list[str] = []
+        await retrieve_kb_context(
+            db, agent=agent, tenant_id=tenant, query_text=SECRET, run=run, skipped_local=skipped
+        )
+    assert len(asked) == (0 if restricted else 1)
+    assert skipped == (["Handbook"] if restricted else [])
+    assert len(embedders.here) == (0 if restricted else 1)
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_a_base_searched_by_words_in_vain_counts_as_skipped(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, restricted: bool
+) -> None:
+    _Embedders(monkeypatch, local=True)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run, _kb = await _world(db, tenant, restricted=restricted)
+        skipped: list[str] = []
+        found, _ = await retrieve_kb_context(
+            db, agent=agent, tenant_id=tenant, query_text="greeting", run=run, skipped_local=skipped
+        )
+    assert ("says hello" in found) is not restricted
+    assert skipped == (["Handbook"] if restricted else [])

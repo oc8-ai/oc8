@@ -719,7 +719,8 @@ async def retrieve_kb_context(
 
     `skipped_local`, when given, receives the name of every base that was not
     searched because the question must stay local and the base embeds with a
-    cloud model.
+    cloud model or is an external index, or in which a search by words alone
+    found nothing.
 
     A chat's own base (`kind='chat'`, spec §5.4) is searched ONLY when the
     caller names it in `only_kb_ids` (`search_chat_files`). Not through a
@@ -747,9 +748,9 @@ async def retrieve_kb_context(
     context ends with `UNCONFIRMED_NOTE`.
 
     `run` is the run that asks: one that holds restricted content has its question
-    embedded on a local model only, and searches a base with a cloud model by words
-    (`restricted`: the caller knows of such content before the run is marked). It
-    is also the run that is told the text: the strictest class of what it gets
+    embedded on a local model only, searches a base with a cloud model by words, and
+    no external index (`restricted`: the caller knows of such content before the run
+    is marked). It is also the run that is told the text: the strictest class of what it gets
     is kept on it (`data_rights.touched.note_knowledge`), and with it on
     whatever quotes the run."""
     own_kb_ids = await _own_kb_ids(db, agent=agent)
@@ -824,6 +825,11 @@ async def retrieve_kb_context(
             )
             continue
         index_type = kb.index_type or INTERNAL_INDEX_TYPE
+        if restricted_run and index_type != INTERNAL_INDEX_TYPE:
+            # Somebody else's index gets neither the words nor the vector.
+            if skipped_local is not None:
+                skipped_local.append(kb.name)
+            continue
         # A restricted run finds a cloud-embedded base by its words, which stay here.
         kept_here: list[str] = []
         query_embedding = await _embed_for_kb(
@@ -836,24 +842,24 @@ async def retrieve_kb_context(
             skipped_local=kept_here,
             embedded=embedded,
         )
-        if query_embedding is None and not (
-            restricted_run and kept_here and index_type == INTERNAL_INDEX_TYPE
-        ):
+        if query_embedding is None and not (restricted_run and kept_here):
             if skipped_local is not None:
                 skipped_local.extend(kept_here)
             continue
         if index_type == INTERNAL_INDEX_TYPE:
-            ranked_lists.extend(
-                await _search_internal(
-                    db,
-                    tenant_id=tenant_id,
-                    kb=kb,
-                    query_embedding=query_embedding,
-                    query_text=query_text,
-                    only_sources=only_sources,
-                    access=access,
-                )
+            found = await _search_internal(
+                db,
+                tenant_id=tenant_id,
+                kb=kb,
+                query_embedding=query_embedding,
+                query_text=query_text,
+                only_sources=only_sources,
+                access=access,
             )
+            ranked_lists.extend(found)
+            if query_embedding is None and skipped_local is not None and not any(found):
+                # Words alone find less: nothing found does not say that there is nothing.
+                skipped_local.extend(kept_here)
         elif query_embedding is not None:
             ranked_lists.append(
                 await _search_external(
