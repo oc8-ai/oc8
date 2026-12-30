@@ -108,14 +108,18 @@ def direct_access_owner(approval: ApprovalRequest) -> uuid.UUID | None:
         return None
 
 
+def goes_to_its_persons_phone(approval: ApprovalRequest) -> bool:
+    """A member-owned card that may reach that member's own messenger. Not an offer to use an
+    organisation's login in a conversation: what it opens never counts for words from a
+    messenger, so a yes from there would open nothing."""
+    return is_member_owned(approval) and approval.action_type != DIRECT_ACCESS_ACTION
+
+
 def is_member_web_card(approval: ApprovalRequest) -> bool:
     """A member-owned card that asks for a web host or a web search on the
     person's own chat turn (`connections.direct_access.web_hold`, which sets
-    `direct_access.web_scope`). The one member-owned card that may reach the
-    person's own messenger: it names the agent, the host and the URL, never
-    the chat's text. Every other member-owned card (a direct-access offer,
-    the person's stage of a direct write) carries the person's private
-    purpose and stays off the messenger."""
+    `direct_access.web_scope`). On the person's own messenger it shows the
+    whole address or the search words (`channels.content.card_content`)."""
     info = (approval.payload or {}).get("direct_access")
     if (
         approval.action_type != "tool_send"

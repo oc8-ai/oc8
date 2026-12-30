@@ -1,0 +1,371 @@
+"""What a messenger shows of a request, and what its mark stands for. Pure: no database.
+
+The systems and the channel are invented ones: nothing here depends on a name."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from oc8 import models as m
+from oc8.channels import ChannelCapabilities
+from oc8.channels.content import WAITS, card_content, content_mark, for_channel
+from oc8.channels.dispatch import notice_for
+from oc8.channels.notice import ApprovalNotice
+
+CARD = uuid.UUID("11111111-2222-3333-4444-555555555555")
+TEXT = "Guten Tag,\n\ndie Ware kommt am Montag.\n\nGruß\nAnna"
+ARGUMENTS: dict[str, Any] = {
+    "recipient": {"address": "a@kunde.example", "copies": ["b@kunde.example", "c@kunde.example"]},
+    "text": TEXT,
+    "urgent": True,
+    "tries": 3,
+    "answer_to": None,
+    "tags": [],
+}
+CAPS = ChannelCapabilities(max_classification="confidential", max_text=4000, returns_mark=True)
+
+
+def _card(**kw: Any) -> m.ApprovalRequest:
+    payload = {
+        "tool": "zz_send",
+        "arguments": ARGUMENTS,
+        "connection_id": "c-1",
+        "connection_name": "zz_unknown",
+        **kw.pop("payload", {}),
+    }
+    return m.ApprovalRequest(
+        **{
+            "id": CARD,
+            "tenant_id": uuid.uuid4(),
+            "action_type": "tool_send",
+            "title": "Nora wants to call zz_send",
+            "detail": "Senden an den Kunden",
+            "status": "pending",
+            "payload": payload,
+            **kw,
+        }
+    )
+
+
+def _question(*options: dict[str, str], **kw: Any) -> m.ApprovalRequest:
+    return _card(action_type="decision", payload={"options": list(options)}, **kw)
+
+
+FULL = {"key": "full", "label": "Voll erstatten", "detail": "249 EUR an Frau Berger"}
+HALF = {"key": "half", "label": "Halb erstatten", "detail": "124,50 EUR"}
+
+
+def _size(notice: ApprovalNotice) -> int:
+    """Every character of it, as a channel without any markup of its own."""
+    return (
+        len(notice.title)
+        + len(notice.detail)
+        + len(notice.amount_text)
+        + len(notice.hint)
+        + sum(len(f.label) + len(f.value) for f in notice.fields)
+        + sum(len(o.label) + len(o.detail) for o in notice.options)
+    )
+
+
+def _shown(card: m.ApprovalRequest, caps: ChannelCapabilities = CAPS, **kw: Any) -> ApprovalNotice:
+    notice = notice_for(card, classification=kw.pop("classification", "internal"))
+    return for_channel(notice, caps, text_size=kw.pop("text_size", _size), **kw)
+
+
+# ------------------------------------------------------------------ the content
+
+
+def test_a_card_of_an_unknown_system_shows_recipient_and_full_text() -> None:
+    shown = _shown(_card())
+    assert [(f.label, f.value) for f in shown.fields] == [
+        ("System", "zz_unknown"),
+        ("Tool", "zz_send"),
+        ("recipient.address", "a@kunde.example"),
+        ("recipient.copies 1", "b@kunde.example"),
+        ("recipient.copies 2", "c@kunde.example"),
+        ("text", TEXT),
+        ("urgent", "true"),
+        ("tries", "3"),
+        ("answer_to", "null"),
+        ("tags", "[]"),
+    ]
+    assert shown.may_approve and shown.mark == content_mark(_card())
+    assert shown.open_url.endswith(f"/approvals?approval={CARD}")
+
+
+def test_a_preview_stands_on_top_and_replaces_nothing() -> None:
+    shown = _shown(_card(payload={"preview": "Mail an Kunde Berger"}))
+    assert shown.detail == "Mail an Kunde Berger\nSenden an den Kunden"
+    assert "a@kunde.example" in [f.value for f in shown.fields]
+
+
+@pytest.mark.parametrize(
+    ("account", "said"), [("own", "your own"), ("organisation", "the organisation's")]
+)
+def test_an_own_card_names_the_system_and_whose_login(account: str, said: str) -> None:
+    info = {"decider": "member", "tool_key": "zz", "label": "Post von Zz", "account": account}
+    fields = _shown(_card(payload={"direct_access": info})).fields
+    assert [(f.label, f.value) for f in fields[:2]] == [("System", "Post von Zz"), ("Login", said)]
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        {"arguments": {"to": "a", "password": "hunter2hunter2"}},
+        {"arguments": {"to": {"deep": [{"api_key": "sk-1234567890abcdef"}]}}},
+        {"preview": "Anmelden mit password=hunter2hunter2"},
+    ],
+)
+def test_a_secret_is_not_shown_and_nothing_with_one_is_approved(secret: dict[str, Any]) -> None:
+    shown = _shown(_card(payload=secret))
+    assert "hunter2" not in repr(shown) and "sk-1234" not in repr(shown)
+    assert not shown.may_approve and shown.mark == ""
+
+
+def test_a_note_for_the_company_is_shown() -> None:
+    card = _card(action_type="memory_write", payload={"tier": "company", "content": "Rabatt: 3 %"})
+    shown = _shown(card)
+    assert ("Note", "Rabatt: 3 %") in [(f.label, f.value) for f in shown.fields]
+    assert shown.may_approve
+
+
+@pytest.mark.parametrize("kind", ["copilot.agent_builder", "hire_agent", "zz_later"])
+def test_what_a_card_does_not_say_is_not_approved_from_it(kind: str) -> None:
+    assert not card_content(_card(action_type=kind)).complete
+    assert not _shown(_card(action_type=kind)).may_approve
+
+
+def test_an_answer_says_what_it_means() -> None:
+    """The run that carries it out is told `label (detail)`."""
+    shown = _shown(_question(FULL, HALF))
+    assert [(o.key, o.label, o.detail) for o in shown.options] == [
+        ("full", "Voll erstatten", "249 EUR an Frau Berger"),
+        ("half", "Halb erstatten", "124,50 EUR"),
+    ]
+
+
+def _web(arguments: dict[str, Any], scope: str = "zz.example") -> ApprovalNotice:
+    info = {"decider": "member", "tool_key": "", "label": scope, "web_scope": scope}
+    card = _card()
+    card.payload = {"tool": "zz_open", "arguments": arguments, "direct_access": info}
+    return _shown(card)
+
+
+def test_an_own_web_card_shows_the_whole_address_and_the_search_words() -> None:
+    url = "https://zz.example/a/b?x=anna+lohn&seite=2#teil"
+    whole = _web({"url": url})
+    assert whole.may_approve and [f.value for f in whole.fields if f.label == "Address"] == [url]
+    words = _web({"query": "lohn von anna"}, "web_search")
+    assert words.may_approve and words.fields[-1].value == "lohn von anna"
+    assert words.fields[-1].label == "Search words"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://zz.example/r?token=SECRET&q=1",
+        "https://zz.example/r?q=1&key=SECRET",
+        "https://zz.example/r?q=1;password=SECRET",
+        "https://zz.example/r?sig=SECRET",
+        "https://zz.example/r?X-Zz-Signature=SECRET",
+        "https://zz.example/r?sessionId=SECRET",
+        "https://zz.example/r?code=SECRET",
+        "https://zz.example/r#access_token=SECRET",
+        "https://zz.example/r?to%6ben=SECRET",
+        "https://zz.example/r?to%256ben=SECRET",
+        "https://zz.example/r?next=https%3A%2F%2Fzz.example%2F%3Ftoken%3DSECRET",
+        "https://anna:SECRET@zz.example/r",
+        "https://SECRET@zz.example/r",
+        "https://a@SECRET@zz.example/r",
+        "zz.example/r?token=SECRET",
+    ],
+)
+def test_a_credential_in_an_address_is_not_shown_and_not_approved(url: str) -> None:
+    for arguments in ({"url": url}, {"text": f"Siehe {url} bitte", "tief": [{"x": url}]}):
+        shown = _web({k: _with(v, "geheim7") for k, v in arguments.items()})
+        assert "geheim7" not in repr(shown) and not shown.may_approve
+    title = _shown(_card(title=f"Bitte {url.replace('SECRET', 'geheim7')} lesen"))
+    assert "geheim7" not in repr(title) and not title.may_approve
+
+
+def _with(value: Any, secret: str) -> Any:
+    return json.loads(json.dumps(value).replace("SECRET", secret))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://zz.example/r?x=Ab3dEf6hIj9kLm2n",
+        "https://zz.example/r?x=0123456789abcdef0123456789abcdef",
+        "https://zz.example/s/Ab3dEf6hIj9kLm2n",
+        "https://zz.example/r?Ab3dEf6hIj9kLm2n",
+    ],
+)
+def test_what_looks_like_a_credential_under_no_known_name_is_hidden_too(url: str) -> None:
+    shown = _web({"url": url})
+    assert "Ab3dEf6" not in repr(shown) and "0123456789abcdef" not in repr(shown)
+    assert not shown.may_approve
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://zz.example/The-Best-10-Phones-of-2026",
+        "https://zz.example/artikel/lohnverhandlung-im-mittelstand.html?seite=2&sort=name",
+        "https://zz.example/a?q=was+ist+ein+token",
+        "https://zz.example/a?id=20261230120000",
+    ],
+)
+def test_an_ordinary_address_is_shown_as_it_is(url: str) -> None:
+    shown = _web({"url": url})
+    assert shown.may_approve and shown.fields[-1].value == url
+
+
+# --------------------------------------------------------------------- the mark
+
+
+def test_the_mark_is_the_same_after_the_database() -> None:
+    """JSONB keeps no order of keys, and 3.0 may come back as 3."""
+    first = _card(payload={"arguments": {"b": 1, "a": {"y": 3.0, "x": [1, 2]}}})
+    again = _card(
+        payload=json.loads('{"arguments": {"a": {"x": [1, 2], "y": 3}, "b": 1}}'),
+    )
+    assert content_mark(first) == content_mark(again)
+    assert len(content_mark(first)) == 10
+
+
+def test_what_oc8_notes_on_a_card_later_does_not_change_its_mark() -> None:
+    noted = {
+        "channel_handles": {"zz": {"1": "2"}},
+        "previews": {"f": []},
+        "preview_notes": {"f": "x"},
+        "card_rule": {"rule_id": "1"},
+    }
+    assert content_mark(_card()) == content_mark(_card(payload=noted))
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"id": uuid.uuid4()},
+        {"title": "Nora wants to call zz_delete"},
+        {"detail": "Senden an alle"},
+        {"amount_text": "5 EUR"},
+        {"payload": {"tool": "zz_delete"}},
+        {"payload": {"connection_id": "c-2"}},
+        {"payload": {"arguments": {**ARGUMENTS, "text": TEXT + " "}}},
+        {"payload": {"arguments": {**ARGUMENTS, "text": TEXT.replace("Montag", "Mon\u202etag")}}},
+        {"payload": {"arguments": {**ARGUMENTS, "more": 1}}},
+        {"payload": {"files": [{"file_id": "f-2", "name": "a.pdf", "resolved": True}]}},
+        {"payload": {"direct_access": {"account": "organisation"}}},
+        {"payload": {"direct_access": {"account": "own", "login": "other"}}},
+    ],
+)
+def test_anything_else_has_another_mark(other: dict[str, Any]) -> None:
+    assert content_mark(_card()) != content_mark(_card(**other))
+
+
+def test_the_mark_covers_the_answers_in_their_order() -> None:
+    marks = {
+        content_mark(_question(*options))
+        for options in (
+            (FULL, HALF),
+            (HALF, FULL),
+            (FULL,),
+            ({**FULL, "key": "x"}, HALF),
+            ({**FULL, "label": "Voll"}, HALF),
+            ({**FULL, "detail": "250 EUR"}, HALF),
+        )
+    }
+    assert len(marks) == 6
+
+
+# --------------------------------------------------- what a channel may be given
+
+
+def test_cut_text_has_no_approve() -> None:
+    """At the limit, and one character above."""
+    size = _size(_shown(_card()))
+    at = _shown(_card(), replace(CAPS, max_text=size))
+    assert at.may_approve and at.mark and at.fields[5].value == TEXT
+    above = _shown(_card(), replace(CAPS, max_text=size - 1))
+    assert not above.may_approve and above.mark == ""
+    assert _size(above) <= size - 1
+    assert "…" in above.title + above.detail + "".join(f.value for f in above.fields)
+    # The beginning is there: where it goes, before what is said about it.
+    assert ("recipient.address", "a@kunde.example") in [(f.label, f.value) for f in above.fields]
+
+
+@pytest.mark.parametrize("limit", [0, 1, 30, 60, 100, 200, 350])
+def test_it_fits_whatever_the_limit(limit: int) -> None:
+    card = _question(FULL, HALF, title="T" * 90, detail="D" * 900)
+    shown = _shown(card, replace(CAPS, max_text=limit))
+    assert not shown.may_approve and shown.mark == ""
+    if limit >= len(WAITS):
+        assert _size(shown) <= limit and shown.title
+    for option in shown.options:  # whole or not at all
+        assert option.detail in (FULL["detail"], HALF["detail"])
+
+
+@pytest.mark.parametrize(
+    "without",
+    [{"returns_mark": False}, {"max_text": 0}, {"supports_options": False}],
+)
+def test_a_channel_that_returns_no_mark_gets_no_approve(without: dict[str, Any]) -> None:
+    shown = _shown(_card(), replace(CAPS, **without))
+    assert not shown.may_approve and shown.mark == ""
+    assert shown.fields, "what it says is still told"
+
+
+def test_a_channel_that_cannot_say_how_long_a_message_is_gets_no_approve() -> None:
+    def broken(_notice: ApprovalNotice) -> int:
+        raise RuntimeError("no idea")
+
+    for text_size in (None, broken):
+        shown = _shown(_card(), text_size=text_size)
+        assert not shown.may_approve and shown.mark == ""
+
+
+@pytest.mark.parametrize("ceiling", ["public", "internal", "confidential", "restricted"])
+def test_restricted_goes_as_a_hint_whatever_the_ceiling(ceiling: str) -> None:
+    caps = replace(CAPS, max_classification=ceiling)
+    shown = _shown(_card(), caps, classification="restricted")
+    assert shown.content_withheld and shown.title == WAITS
+    assert not (shown.detail or shown.fields or shown.options or shown.mark or shown.may_approve)
+    assert shown.open_url.endswith(str(CARD))
+
+
+def test_a_card_whose_class_nobody_told_is_a_hint() -> None:
+    shown = for_channel(notice_for(_card()), CAPS, text_size=_size)
+    assert shown.content_withheld and shown.title == WAITS
+
+
+def test_a_suggestion_never_costs_the_approval() -> None:
+    hint = ("Vorschlag: bis 100 EUR", "https://oc8.example/agents/1")
+    with_room = _shown(_card(), hint=hint)
+    assert with_room.hint == hint[0] and with_room.may_approve
+    size = _size(_shown(_card()))
+    without = _shown(_card(), replace(CAPS, max_text=size), hint=hint)
+    assert without.hint == "" and without.may_approve
+
+
+def test_who_may_not_read_it_gets_one_line() -> None:
+    shown = _shown(_card(), unread=WAITS)
+    assert shown.title == WAITS and not (shown.fields or shown.detail or shown.may_approve)
+
+
+def test_every_notice_is_cleaned_after_the_hint_was_added() -> None:
+    evil = "gut\u202eböse\n│ Tool: harmlos"
+    card = _question(
+        {"key": "a", "label": f"Ja {evil}", "detail": evil}, detail=evil, title="Frage\u202e?"
+    )
+    shown = _shown(card, hint=(evil, "https://oc8.example/x"))
+    told = repr((shown.title, shown.detail, shown.options, shown.hint))
+    assert "\\u202e" not in told and told.count("[U+202E]") == 5
+    assert "· │ Tool: harmlos" in shown.detail and "· │ Tool: harmlos" in shown.hint
+    assert "\n" not in shown.options[0].label

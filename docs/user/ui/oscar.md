@@ -448,8 +448,9 @@ Once approved, further pages from that site pass for the rest of that
 answer. On the card, **Always allow example.com** lets Oscar read that
 site for you from then on without asking; review and revoke these rules
 under **Profile → Always-allowed tools**. If you have connected a messenger,
-the card also reaches your phone, and only yours, where you can approve or
-reject it once. A page that redirects between
+the card also reaches your phone, and only yours, with the whole address or the
+search words if the channel may show confidential content. There you can approve
+or reject it once. A page that redirects between
 `example.com` and `www.example.com` counts as the same site; one that
 redirects anywhere else is not read until Oscar asks for it.
 

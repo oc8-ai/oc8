@@ -35,6 +35,7 @@ from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import close_out, decision_from
 from oc8.channels.notice import ApprovalNotice
 from oc8.connections.direct_access import DirectAccessRun, web_hold
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -59,12 +60,18 @@ class _FakeChannel:
     delivered: list[str] = field(default_factory=list)
     notices: list[ApprovalNotice] = field(default_factory=list)
     withdrawn: list[tuple[str, str | None]] = field(default_factory=list)
+    ceiling: str = "confidential"
 
     def is_direct(self, external_id: str) -> bool:
         return True
 
     def capabilities(self) -> ChannelCapabilities:
-        return ChannelCapabilities(max_classification="internal")
+        return ChannelCapabilities(
+            max_classification=self.ceiling, max_text=4000, returns_mark=True, supports_options=True
+        )
+
+    def text_size(self, notice: ApprovalNotice) -> int:
+        return len(repr(notice))
 
     async def deliver(self, notice: ApprovalNotice, *, external_id: str) -> str | None:
         self.delivered.append(external_id)
@@ -198,6 +205,8 @@ async def _raise_web_card(
                 "preview": verdict.preview,
                 "scope": verdict.scope,
                 "risk_tier": verdict.tier,
+                # No run stands behind it here.
+                "classification": "internal",
                 **extra,
             },
             **kwargs,
@@ -235,14 +244,33 @@ async def test_a_persons_web_card_reaches_their_own_phone_only(
     row = await _row(app_session, w, card)
     assert row.department_id is None
     assert row.payload["channel_handles"] == {_CHANNEL: {"phone-anna": "msg-phone-anna"}}
-    # The phone gets the host and scheme://host/path: no query string, no
-    # fragment -- the in-app card keeps the gate's full preview.
+    # The whole address, but for the credential in it, which the card in oc8 keeps: so a yes
+    # has to be given there.
     assert "token=s3cret" in row.detail
     (notice,) = channel.notices
     assert notice.title == "Nora wants to open example.com"
-    assert notice.detail == "example.com — https://example.com/reports/q3"
-    for text in (notice.title, notice.detail, notice.amount_text, notice.record_url):
-        assert "s3cret" not in text and "salary" not in text and "section-2" not in text
+    assert {f.label: f.value for f in notice.fields} == {
+        "System": "example.com",
+        "Tool": "fetch_url",
+        "Address": "https://Example.com/reports/q3?token=[redacted]&q=anna+salary#section-2",
+    }
+    assert "s3cret" not in repr(notice)
+    assert notice.classification == "confidential" and not notice.may_approve
+
+
+async def test_a_channel_below_confidential_gets_the_hint_of_an_own_web_card(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = await _world(app_session)
+    channel = _spy(monkeypatch)
+    channel.ceiling = "internal"
+    await _raise_web_card(
+        app_session, w, agent_id=w.pia, tool="web_search", arguments={"query": _SEARCH}
+    )
+    assert channel.delivered == ["phone-anna"]
+    (notice,) = channel.notices
+    assert notice.content_withheld and not notice.fields and not notice.may_approve
+    assert "salary" not in repr(notice)
 
 
 async def test_a_personal_agents_web_card_reaches_its_owners_phone(
@@ -256,21 +284,23 @@ async def test_a_personal_agents_web_card_reaches_its_owners_phone(
     )
 
     assert channel.delivered == ["phone-anna"]
-    # The in-app card keeps the query; the phone never sees it.
     row = await _row(app_session, w, card)
     assert _SEARCH in row.detail
     (notice,) = channel.notices
     assert notice.title == "Pia wants to search the web"
-    assert notice.detail == "web search"
-    for text in (notice.title, notice.detail, notice.amount_text, notice.record_url):
-        assert "salary" not in text and "anna" not in text.lower()
+    assert [(f.label, f.value) for f in notice.fields] == [
+        ("System", "web search"),
+        ("Tool", "web_search"),
+        ("Search words", _SEARCH),
+    ]
+    assert notice.may_approve and notice.detail == ""
 
 
-async def test_a_persons_other_cards_stay_off_the_messenger(
+async def test_a_persons_own_write_reaches_their_phone_and_an_offer_none(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A direct write's person stage and a direct-access offer carry private
-    chat text: no phone hears of either, the owner's included."""
+    """A direct write's person stage goes to its person's own phone alone. An offer to use
+    an organisation's login goes to none: what it opens never counts there."""
     w = await _world(app_session)
     channel = _spy(monkeypatch)
     anna = w.members["anna"]
@@ -293,7 +323,13 @@ async def test_a_persons_other_cards_stay_off_the_messenger(
             title="Copilot wants to send Anna's private mail",
             detail="the private chat purpose",
             # Even a `scope` key on the payload does not make it a web card.
-            payload={"tool": "mail.send", "arguments": {}, "scope": "x", "direct_access": info},
+            payload={
+                "tool": "mail.send",
+                "arguments": {},
+                "scope": "x",
+                "direct_access": info,
+                "classification": "internal",
+            },
             department_id=None,
             announce_to_member=anna,
         )
@@ -310,10 +346,11 @@ async def test_a_persons_other_cards_stay_off_the_messenger(
         )
         write_id, offer_id = write.id, offer.id
 
-    assert channel.delivered == []
+    assert channel.delivered == ["phone-anna"]
+    assert "the private chat purpose" in channel.notices[0].detail
 
-    # Decided in the app: nothing is withdrawn anywhere either -- not even a
-    # "decided" post to a phone that never got the question.
+    # Decided in the app: only the one that was sent is withdrawn -- no "decided" post to a
+    # phone that never got the question.
     async with app_session(w.tenant) as db:
         actor = await _actor(db, w, "anna")
         for card in (write_id, offer_id):
@@ -321,7 +358,7 @@ async def test_a_persons_other_cards_stay_off_the_messenger(
                 await db.execute(select(m.ApprovalRequest).where(m.ApprovalRequest.id == card))
             ).scalar_one()
             await decide_approval(db, row, decision="reject", tenant_id=w.tenant, actor=actor)
-    assert channel.withdrawn == []
+    assert channel.withdrawn == [("phone-anna", "msg-phone-anna")]
 
 
 async def test_recipients_for_one_member_ignores_the_department(
@@ -383,6 +420,7 @@ async def test_only_the_person_decides_their_web_card_from_the_messenger(
                     external_id=stranger,
                     approval_id=card,
                     verdict="approve",
+                    mark=await mark_of(db, card),
                 )
     assert (await _row(app_session, w, card)).status == "pending"
 
@@ -394,6 +432,7 @@ async def test_only_the_person_decides_their_web_card_from_the_messenger(
             external_id="phone-anna",
             approval_id=card,
             verdict="approve",
+            mark=await mark_of(db, card),
         )
         assert result.approval.status == "approved"
         assert result.approval.decided_by == w.members["anna"]
@@ -412,40 +451,44 @@ async def test_only_the_person_decides_their_web_card_from_the_messenger(
         assert stage.status == "pending"
 
 
-async def test_a_persons_other_card_cannot_be_decided_from_the_messenger(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("kind", ["tool_send", "direct_access"])
+async def test_a_persons_own_write_is_theirs_to_decide_there_and_an_offer_is_not(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """Even by its owner: it was never sent there, and the door stays closed."""
     w = await _world(app_session)
     _spy(monkeypatch)
     anna = w.members["anna"]
     async with app_session(w.tenant) as db:
-        write = await raise_approval(
+        info = {"member_id": str(anna), "decider": "member", "tool_key": "m", "account": "own"}
+        card = await raise_approval(
             db,
             tenant_id=w.tenant,
             agent_id=w.nora,
-            action_type="tool_send",
+            action_type=kind,
             title="Copilot wants to send Anna's private mail",
-            payload={
-                "tool": "mail.send",
-                "arguments": {},
-                "direct_access": {"member_id": str(anna), "decider": "member", "tool_key": "m"},
-            },
+            payload={"tool": "mail.send", "arguments": {}, "direct_access": info},
             department_id=None,
             announce_to_member=anna,
         )
-        write_id = write.id
-    async with app_session(w.tenant) as db:
-        with pytest.raises(PermissionError):
-            await decision_from(
+        card_id = card.id
+    may = {"phone-anna"} if kind == "tool_send" else set()
+    for phone in ("phone-ben", "phone-everywhere", "phone-anna"):
+        async with app_session(w.tenant) as db:
+            tap = decision_from(
                 db,
                 tenant_id=w.tenant,
                 channel_id=_CHANNEL,
-                external_id="phone-anna",
-                approval_id=write_id,
+                external_id=phone,
+                approval_id=card_id,
                 verdict="approve",
+                mark=await mark_of(db, card_id),
             )
-    assert (await _row(app_session, w, write_id)).status == "pending"
+            if phone in may:
+                assert (await tap).approval.status == "approved"
+                continue
+            with pytest.raises(PermissionError):
+                await tap
+        assert (await _row(app_session, w, card_id)).status == "pending"
 
 
 async def test_deciding_in_the_app_withdraws_the_message_from_the_phone(

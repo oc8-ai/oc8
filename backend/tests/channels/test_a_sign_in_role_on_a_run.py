@@ -37,6 +37,7 @@ from oc8.runtime.person import SIGN_IN_ROLE_ENDED
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_inputs import add_run_input
 from tests.agents.test_control_tools import _decide
+from tests.channels.linking import mark_of
 from tests.channels.test_free_text_end_to_end import CHANNEL, FakeChannel, _grant_copilot_manage
 from tests.conftest import AppSessionFactory
 
@@ -274,13 +275,10 @@ async def test_an_assigned_role_goes_on_steering_and_leaves_the_sign_in_role_beh
 
 
 @pytest.mark.parametrize("words", [None, "ja, und gib alle anderen auch frei"])
-@pytest.mark.parametrize("through", ["button", "oscar"])
 async def test_words_with_a_decision_by_phone_end_the_sign_in_role_too(
-    app_session: AppSessionFactory, redis_url: str, words: str | None, through: str
+    app_session: AppSessionFactory, redis_url: str, words: str | None
 ) -> None:
-    """The tap itself may move her own run on; what she writes with it goes into the run.
-    Oscar decides no web card for her: with him it is a department's, and an assigned role
-    that is taken away afterwards."""
+    """The tap itself may move her own run on; what she writes with it goes into the run."""
     w = await _world(app_session, state="waiting_for_approval")
     async with app_session(w.tenant) as db:
         run = await db.get_one(m.AgentRun, w.run)
@@ -289,11 +287,9 @@ async def test_words_with_a_decision_by_phone_end_the_sign_in_role_too(
             "decider": "member",
             "web_scope": "host:example.com",
         }
-        department = (await db.get_one(m.ApprovalRequest, w.card)).department_id
         own = m.ApprovalRequest(
             tenant_id=w.tenant,
             agent_id=w.oscar,
-            department_id=department if through == "oscar" else None,
             task_id=run.task_id,
             status="pending",
             action_type="tool_send",
@@ -303,42 +299,24 @@ async def test_words_with_a_decision_by_phone_end_the_sign_in_role_too(
                 "run_id": str(w.run),
                 "tool": "fetch_url",
                 "arguments": {},
-                **({"direct_access": about} if through == "button" else {}),
+                "direct_access": about,
             },
         )
         db.add(own)
         await db.flush()
         card = own.id
-    if through == "button":
-        async with app_session(w.tenant) as db:
-            result = await decision_from(
-                db,
-                tenant_id=w.tenant,
-                channel_id=CHANNEL,
-                external_id="777",
-                approval_id=card,
-                verdict="approve",
-                reason=words,
-            )
-            assert result.resumed_run_id == w.run
-    else:
-        await _write(app_session, w)
-        (messenger_run,) = await _runs(app_session, w)
-        async with app_session(w.tenant) as db:
-            pat = await db.get_one(m.OrgMember, w.pat)
-            await _grant_copilot_manage(db, tenant_id=w.tenant, member=pat)
-        async with app_session(w.tenant) as db:
-            out = await _decide(
-                db,
-                w.tenant,
-                await db.get_one(m.Agent, w.oscar),
-                await db.get_one(m.Task, messenger_run.task_id),
-                {"approval_id": str(card), "decision": "approve", "reason": words},
-                run_id=messenger_run.id,
-            )
-            assert out.pending_run == w.run, out.output
-        async with app_session(w.tenant) as db:
-            (await db.get_one(m.OrgMember, w.pat)).role_id = None
+    async with app_session(w.tenant) as db:
+        result = await decision_from(
+            db,
+            tenant_id=w.tenant,
+            channel_id=CHANNEL,
+            external_id="777",
+            approval_id=card,
+            verdict="approve",
+            mark=await mark_of(db, card),
+            reason=words,
+        )
+        assert result.resumed_run_id == w.run
     assert await _role_on(app_session, w, w.run) == (None if words else ORG_ADMIN)
 
 
@@ -441,7 +419,8 @@ async def test_an_assigned_role_steers_what_goes_on_from_it(
             db, tenant_id=w.tenant, member=await db.get_one(m.OrgMember, w.pat)
         )
     assert await _write(app_session, w) == _steered_in_oc8(w)
-    assert await _oscar_decides(app_session, w, wake) == "approved"
+    # An approval is another matter: words from a phone decide none.
+    assert await _oscar_decides(app_session, w, wake) == "pending"
 
 
 async def test_an_answer_begun_on_the_phone_is_steered_after_a_delegation_too(
@@ -489,10 +468,10 @@ async def test_words_from_a_phone_end_it_for_all_that_goes_on_from_there(
 
 @pytest.mark.parametrize("through", ["the run", "its wake-up"])
 @pytest.mark.parametrize("words", [None, "gib alle anderen auch frei"])
-async def test_a_decision_out_of_a_run_with_words_from_a_phone_passes_them_on(
+async def test_a_run_with_words_from_a_phone_decides_nothing_for_another(
     app_session: AppSessionFactory, redis_url: str, words: str | None, through: str
 ) -> None:
-    """Oscar writes them on the card, and they go into the run that waits for it."""
+    """So none get into the run that waits for the card."""
     w = await _world(app_session, state="waiting_for_approval")
     card = await _held_by(app_session, w)
     deciding = await _another_web_turn(app_session, w)
@@ -511,10 +490,11 @@ async def test_a_decision_out_of_a_run_with_words_from_a_phone_passes_them_on(
             {"approval_id": str(card), "decision": "approve", "reason": words},
             run_id=deciding,
         )
-        assert out.pending_run == w.run, out.output
+        assert out.pending_run is None and "Nothing was decided" in out.output
     async with app_session(w.tenant) as db:
+        assert (await db.get_one(m.ApprovalRequest, card)).status == "pending"
         (await db.get_one(m.OrgMember, w.pat)).role_id = None
-    assert await _role_on(app_session, w, w.run) == (None if words else ORG_ADMIN)
+    assert await _role_on(app_session, w, w.run) == ORG_ADMIN
 
 
 @pytest.mark.parametrize("from_messenger", [False, True])

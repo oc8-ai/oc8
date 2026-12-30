@@ -36,6 +36,7 @@ from oc8.channels import binding as binding_mod
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import announce, decision_from
 from oc8.channels.notice import ApprovalNotice
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -200,6 +201,7 @@ async def test_a_bound_sender_cannot_decide_outside_their_seats(
                 external_id="chat-1",
                 approval_id=theirs_id,
                 verdict="approve",
+                mark=await mark_of(db, theirs_id),
             )
 
     async with app_session(tenant) as db:
@@ -214,6 +216,7 @@ async def test_a_bound_sender_cannot_decide_outside_their_seats(
             external_id="chat-1",
             approval_id=mine_id,
             verdict="approve",
+            mark=await mark_of(db, mine_id),
         )
         assert result.approval.status == "approved"
 
@@ -257,6 +260,7 @@ async def test_a_binding_with_no_member_decides_nothing_and_says_the_same_thing_
                 external_id="chat-legacy",
                 approval_id=approval_id,
                 verdict="approve",
+                mark=await mark_of(db, approval_id),
             )
         with pytest.raises(PermissionError) as stranger:
             await decision_from(
@@ -266,6 +270,7 @@ async def test_a_binding_with_no_member_decides_nothing_and_says_the_same_thing_
                 external_id="never-seen",
                 approval_id=approval_id,
                 verdict="approve",
+                mark=await mark_of(db, approval_id),
             )
 
     assert str(orphan.value) == str(stranger.value), (

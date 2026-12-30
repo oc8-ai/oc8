@@ -29,6 +29,7 @@ from oc8.authz.permissions import SEAT_APPROVER
 from oc8.authz.scope import HumanActor, scope_for_principal, subject_uuid_for
 from oc8.channels import ChannelCapabilities
 from oc8.channels.base import ApprovalChannel
+from oc8.channels.content import WAITS
 from oc8.channels.notice import ApprovalNotice
 from oc8.runtime.cancellation import release_parked_run
 from oc8.runtime.states import RunState
@@ -283,14 +284,16 @@ async def test_a_card_sent_as_a_hint_stays_one_when_it_is_closed(
         card, run = await _raise(
             db, tenant, phone, classification="confidential", parks=how == "cancelled"
         )
-        assert len(phone.sent()) == 1 and _TITLE in phone.said()
+        # Not the title either: a run that read something confidential wrote it.
+        assert len(phone.sent()) == 1 and WAITS in phone.said()
+        assert _TITLE not in phone.said()
         assert [word for word in _CONTENT if word in phone.said()] == []
 
         await _end(db, card, run, how)
 
     assert len(phone.sent()) == 2, "the message is still closed"
-    assert _TITLE in json.dumps(phone.sent()[1], ensure_ascii=False, default=str)
-    assert [word for word in _CONTENT if word in phone.said()] == []
+    assert WAITS in json.dumps(phone.sent()[1], ensure_ascii=False, default=str)
+    assert [word for word in (*_CONTENT, _TITLE) if word in phone.said()] == []
 
 
 @pytest.mark.parametrize("how", _ENDS)
@@ -309,7 +312,8 @@ async def test_a_card_at_the_ceiling_is_closed_with_its_content(
 
     assert len(phone.sent()) == 2
     for message in phone.sent():
-        text = json.dumps(message, ensure_ascii=False, default=str)
+        # Without the joiners that keep an address in it from becoming a link.
+        text = json.dumps(message, ensure_ascii=False, default=str).replace("\u200d", "")
         assert all(word in text for word in (_TITLE, _DETAIL, _AMOUNT, _FILE))
 
 
@@ -340,7 +344,7 @@ async def test_a_ceiling_lowered_in_between_counts_when_the_card_is_closed(
         await _end(db, card, run, "approved")
 
     ((closed, _),) = phone.impl.withdrawn
-    assert closed == phone.impl.delivered[0].redacted()
+    assert closed == replace(phone.impl.delivered[0].redacted(), title=WAITS)
 
 
 @pytest.mark.parametrize("ceiling", ["internal", "confidential"])

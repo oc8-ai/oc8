@@ -97,6 +97,19 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
     return work
 
 
+async def work_of(
+    db: AsyncSession, card: m.ApprovalRequest
+) -> tuple[list[m.AgentRun], list[m.FlowRun], bool]:
+    """The run or the flow run `card` names, and whether it is not to be found any more. Not
+    the runs of its task: which of them raised it, nobody can tell."""
+    work = await _work_behind(db, [card])
+    if uuid_or_none((card.payload or {}).get("run_id")) is None:
+        return [], list(work.flow_runs.values()), bool(work.lost)
+    named = work.runs.get(card.id, set())
+    runs = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, named)))
+    return list(runs), list(work.flow_runs.values()), bool(work.lost)
+
+
 async def mark_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> Mark:
     """What the work that raised these cards read: whoever is told their words
     holds it too."""

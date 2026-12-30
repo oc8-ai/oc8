@@ -2427,7 +2427,9 @@ def offered_tools(
         # Same reasoning: only the Assistant sits in a 1:1 chat with a human
         # who might be looking at their own pending approvals right now. A
         # follow-up turn has nobody present: its approvals wait for the person.
-        if copilot_door != "followup":
+        # On a messenger a card is decided by its button, which stands for what
+        # it showed: a word in a chat, or in a mail read there, decides nothing.
+        if copilot_door not in ("followup", "messenger"):
             offered.append(DECIDE_APPROVAL)
         offered.extend(COPILOT_TOOLS)
         # No permission gate, unlike budget_overview below: it says what any
@@ -2645,6 +2647,15 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
         if host is not None:
             scopes.add(host)
     return frozenset(scopes)
+
+
+async def class_of_run(db: AsyncSession, run_id: uuid.UUID | None) -> dict[str, str]:
+    """For the payload of a card that does not name its run: how sensitive what the run says
+    is (`channels.replies.classification_of_card`)."""
+    from oc8.channels.replies import classification_of
+
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    return {"classification": await classification_of(db, run)} if run is not None else {}
 
 
 async def web_consent_now(
@@ -5903,6 +5914,7 @@ async def execute_control_tool(
                     "memory_record_id": str(record.id),
                     "tier": str(tc.arguments.get("tier", "")),
                     "content": str(tc.arguments.get("content", "")),
+                    **(await class_of_run(db, run_id)),
                 },
                 reason_code=decision.reason_code,
                 reason_context=decision.context,
@@ -6081,6 +6093,12 @@ async def execute_control_tool(
                 return ControlOutcome(
                     output="ERROR: approvals wait for the person in 'Waiting on me' "
                     "— do not decide them in a follow-up"
+                )
+            if deciding_run is not None and await rights_door(db, deciding_run) == "messenger":
+                return ControlOutcome(
+                    output="ERROR: on this channel an approval is decided with the button of its "
+                    "message or in oc8, never by a word in the chat. Nothing was decided: tell "
+                    "the person so."
                 )
 
         # Named agent_actor, not actor: this function's earlier PROPOSE_CHANGE

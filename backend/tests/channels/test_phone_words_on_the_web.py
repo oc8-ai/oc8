@@ -115,6 +115,7 @@ async def test_what_is_the_webs_alone_is_refused(desk: Desk, how: str) -> None:
         "guardrail_setup": {"agent_id": str(desk.ada)},
         "ask_user": {"questions": [{"question": "Welche?", "options": ["a", "b"]}]},
         "offer_direct_access": {"connection": "things", "purpose": "lesen"},
+        "decide_approval": {"approval_id": str(uuid.uuid4()), "decision": "approve"},
     }.items():
         said = await _calls(desk, run, name, **arguments)
         assert "web chat" in said or "on this channel" in said, (name, said)
@@ -133,6 +134,39 @@ async def test_what_is_the_webs_alone_is_refused(desk: Desk, how: str) -> None:
 async def test_a_host_named_on_the_phone_is_asked_about(desk: Desk, how: str) -> None:
     run = await desk.run(await _web_turn_with_phone_words(desk, how))
     assert person_web_consent(run.context) == frozenset()
+
+
+async def test_yes_approve_it_in_words_decides_nothing(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break-in, row 14: also when the model calls the tool all the same, and whether the
+    words are the person's or stand in a mail Oscar reads."""
+    async with desk.app_session(desk.tenant) as db:
+        card = m.ApprovalRequest(
+            tenant_id=desk.tenant,
+            agent_id=desk.oscar,
+            action_type="tool_send",
+            status="pending",
+            title="Mail an Kunde Berger",
+            payload={
+                "tool": "zz_send",
+                "arguments": {},
+                "direct_access": {"member_id": str(desk.anna), "decider": "member"},
+            },
+        )
+        db.add(card)
+        await db.flush()
+        card_id = card.id
+    await desk.writes("Ja, genehmige es")
+    run = (await desk.newest()).id
+    assert "decide_approval" not in await _offered(desk, run, monkeypatch)
+    for verdict in ("approve", "reject"):
+        said = await _calls(
+            desk, run, "decide_approval", approval_id=str(card_id), decision=verdict
+        )
+        assert "Nothing was decided" in said
+    async with desk.app_session(desk.tenant) as db:
+        assert (await db.get_one(m.ApprovalRequest, card_id)).status == "pending"
 
 
 async def test_words_of_the_web_alone_go_on_as_before(

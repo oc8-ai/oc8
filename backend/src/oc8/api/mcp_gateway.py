@@ -115,6 +115,7 @@ from oc8.authz.pdp import (
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
+from oc8.channels.replies import classification_of
 from oc8.chat.files_kb import chat_has_files
 from oc8.chat.modes import mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
@@ -900,7 +901,10 @@ async def _stop_for_blast_radius(
         action_type="blast_radius",
         title=f"{agent.name} changed {touched} records in one run",
         detail=blast_alarm(agent.name, touched, limit, entity, ref),
-        payload={"entity": entity, "record": ref, "touched": touched, "limit": limit},
+        payload={
+            **{"entity": entity, "record": ref, "touched": touched, "limit": limit},
+            "classification": await classification_of(db, run),
+        },
     )
     await db.refresh(run, ["context"], with_for_update=True)
     marker = (run.context or {}).get("isolated_result") or {}

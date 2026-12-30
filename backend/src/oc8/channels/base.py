@@ -97,6 +97,13 @@ class ApprovalChannel(Protocol):
         """
         ...
 
+    # A channel that may only answer (`ChannelCapabilities.unsolicited` False) may also have:
+    #
+    #     async def notify_outside_window(self, *, external_id: str) -> str | None
+    #
+    # Core calls it, once per request, for somebody who has not written for a day. It says that
+    # something waits in oc8 and nothing about what. Returns the message's handle.
+
     # Needed to be sent anything, though no Protocol member (a channel without it
     # still loads, and is warned of in the log):
     #

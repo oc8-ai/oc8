@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.channels import binding
+from oc8.channels.content import content_mark
 
 
 def sign_in(member: m.OrgMember) -> m.OrgMember:
@@ -41,3 +42,9 @@ async def redeem_code(
         member.role_id, member.last_token_role, member.last_seen_at = held
         await db.flush()
     return link
+
+
+async def mark_of(db: AsyncSession, approval_id: uuid.UUID) -> str:
+    """What a button to approve the card, shown as it is now, hands back."""
+    card = await db.get(m.ApprovalRequest, approval_id)
+    return content_mark(card) if card is not None else ""

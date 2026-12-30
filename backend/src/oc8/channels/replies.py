@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.channels.notice import CLASSIFICATIONS
 from oc8.config import get_settings
 from oc8.data_rights.touched import (
     CONFIDENTIAL_KNOWLEDGE,
@@ -71,6 +72,30 @@ async def classification_of_flow(db: AsyncSession, flow_run: m.FlowRun) -> str:
         logger.warning("flow run %s: could not tell what it read", flow_run.id, exc_info=True)
         return _NEVER_LEAVES
     return _class_of(entries) if told_restricted is None else _NEVER_LEAVES
+
+
+async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> str:
+    """How sensitive what an approval says is: by what the run or the flow that raised it
+    read. Whoever raises one that names neither says it (`payload.classification`). A
+    person's own card is confidential at least. `restricted` when it cannot be told."""
+    from oc8.approvals.content import work_of
+    from oc8.approvals.repo import is_member_owned
+
+    stated = (card.payload or {}).get("classification")
+    found = [stated if stated in CLASSIFICATIONS else _NEVER_LEAVES] if stated else []
+    try:
+        async with contained(db):
+            runs, flow_runs, lost = await work_of(db, card)
+            if lost or not (stated or runs or flow_runs):
+                return _NEVER_LEAVES
+            found += [await classification_of(db, run) for run in runs]
+            found += [await classification_of_flow(db, flow_run) for flow_run in flow_runs]
+    except Exception:
+        logger.warning("card %s: could not tell what it was raised for", card.id, exc_info=True)
+        return _NEVER_LEAVES
+    if is_member_owned(card):
+        found.append(_BY_RIGHT)
+    return max(found, key=CLASSIFICATIONS.index)
 
 
 def _class_of(entries: frozenset[str]) -> str:

@@ -69,6 +69,8 @@ async def create_hire_request(db: AsyncSession, *, agent: m.Agent) -> m.Approval
             "mission": agent.mission,
             "is_team_lead": agent.is_team_lead,
             "model_config_id": (str(agent.model_config_id) if agent.model_config_id else None),
+            # Its words are oc8's, about an agent's name.
+            "classification": "internal",
         },
         title=f"Hire agent: {agent.name}",
         detail=(

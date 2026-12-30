@@ -428,7 +428,10 @@ async def _offered(desk: Desk, run_id: uuid.UUID, monkeypatch: pytest.MonkeyPatc
 
 
 #: Its cards, its questions, its settings and what a department lends are on the web alone.
-WEB_ALONE: Final = {"ask_user", "enter_agent_mode", "guardrail_setup", "offer_direct_access"}
+WEB_ALONE: Final = {
+    *("ask_user", "decide_approval", "enter_agent_mode"),
+    *("guardrail_setup", "offer_direct_access"),
+}
 
 
 @pytest.mark.parametrize("who", ["member", "sign-in admin", "assigned admin", "seat"])

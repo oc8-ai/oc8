@@ -47,6 +47,7 @@ from oc8.agent.control_tools import (
     ControlOutcome,
     audit_edition_call,
     audited_decision,
+    class_of_run,
     execute_control_tool,
     fetch_url_offered,
     has_readable_context,
@@ -4712,6 +4713,7 @@ async def run_agent(
                                         "preview": (
                                             gate_verdict.preview if gate_verdict is not None else ""
                                         ),
+                                        **(await class_of_run(db, run_id)),
                                     },
                                     reason_code=decision.reason_code,
                                     reason_context=decision.context,

@@ -28,6 +28,7 @@ from oc8.channels import ChannelCapabilities
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import REFUSED, announce, authorized_member, decision_from
 from oc8.channels.notice import ApprovalNotice
+from tests.channels.linking import mark_of
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -126,6 +127,7 @@ async def _tap(app_session: AppSessionFactory, card: m.ApprovalRequest, phone: s
                 external_id=phone,
                 approval_id=card.id,
                 verdict="approve",
+                mark=await mark_of(db, card.id),
             )
         except PermissionError as exc:
             await db.rollback()

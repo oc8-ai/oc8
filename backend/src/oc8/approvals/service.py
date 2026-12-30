@@ -32,8 +32,8 @@ from oc8.approvals.repo import (
     card_department,
     department_after_person,
     direct_access_owner,
+    goes_to_its_persons_phone,
     is_member_owned,
-    is_member_web_card,
     is_personal_card,
     personal_owner_of,
     private_card,
@@ -113,6 +113,29 @@ class OnlyReject(UnknownOption):
         super().__init__(
             "A part of this choice is meant for another person alone and is not shown to "
             "you, so you can only reject it."
+        )
+
+
+class NotAsShown(ApprovalError):
+    """A yes from a messenger to something other than what the card says now."""
+
+    def __init__(self, *, had_mark: bool) -> None:
+        super().__init__(
+            "This request has changed since that message, so nothing was approved. "
+            "This is how it stands now:"
+            if had_mark
+            else "That message cannot be used to approve any more, so nothing was approved. "
+            "This is how the request stands now:"
+        )
+
+
+class NoSuchAnswer(UnknownOption):
+    """A yes from a messenger that names none of the answers of the card, or two."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "That names none of the answers to this request, so nothing was approved. "
+            "You can answer it in oc8:"
         )
 
 
@@ -531,14 +554,12 @@ async def raise_approval(
             source=f"oc8/approval/{approval.id}",
         )
     # The messenger: for a personal card only while its owner is present, and
-    # then to the owner's phone alone; for a member-owned card only when it is
-    # their web card (agent, host, URL -- no chat text), to their own phone
-    # alone (`channels.dispatch._audience`); never for any other member-owned
-    # card.
+    # then to the owner's phone alone; for a member-owned card to their own phone
+    # alone (`channels.dispatch._audience`), if a yes from there opens anything.
     if personal:
         if announce_to_member is not None:
             await _announce(db, approval)
-    elif announce_to_member is None or is_member_web_card(approval):
+    elif announce_to_member is None or goes_to_its_persons_phone(approval):
         await _announce(db, approval)
     return approval
 
@@ -1039,12 +1060,18 @@ async def decide_approval(
     option: str | None = None,
     agent_id: uuid.UUID | None = None,
     arguments: dict[str, Any] | None = None,
+    option_index: int | None = None,
+    mark: str = "",
 ) -> DecisionResult:
     """Record a human's answer and set whatever it unblocks in motion.
 
     `arguments`: a held call's arguments as the person edited them before
     approving it -- only the text of a message (`checked_edit`), only on a
     held call that resumes its run directly.
+
+    `mark` and `option_index`: from a messenger, what its button said it stood for
+    (`channels.content.content_mark`) and the place of the answer. A yes from there counts
+    for exactly what was shown, or not at all.
 
     `actor` is a required keyword with NO default, and that is the whole of why
     the department term holds. Until this slice the nearest parameter was
@@ -1081,10 +1108,20 @@ async def decide_approval(
     # The payload too: a preview written onto the card meanwhile
     # (`oc8.previews.card`) must survive an edit written back below.
     await db.refresh(
-        approval, attribute_names=["status", "decided_at", "payload"], with_for_update=True
+        approval,
+        attribute_names=[
+            *("status", "decided_at", "payload"),
+            # With the payload, what a yes from a messenger is compared with.
+            *("title", "detail", "amount_text", "record_url"),
+        ],
+        with_for_update=True,
     )
     if approval.status != "pending":
         raise AlreadyDecided(approval.status, approval.decided_at)
+    if isinstance(actor, ChannelActor) and decision == "approve":
+        from oc8.channels.content import answer_shown
+
+        option = answer_shown(approval, mark=mark, option=option, option_index=option_index)
 
     # Imported here, not at module scope: `oc8.agent` imports this module for
     # `raise_approval`, so a top-level import would be a cycle that only shows

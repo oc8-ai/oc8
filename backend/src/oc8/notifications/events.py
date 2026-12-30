@@ -297,7 +297,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
 
     async def _hook() -> None:
         from oc8.approvals.content import read_data, withheld_from, yes_if_unknown
-        from oc8.channels.dispatch import _classification_of
+        from oc8.channels.replies import classification_of_card
 
         if approval.task_id is None:
             return
@@ -346,7 +346,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title=title,
             body=body,
             link=link,
-            classification=_classification_of(approval),
+            classification=await classification_of_card(db, approval),
             neutral_text=neutral,
             quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
         )
@@ -471,7 +471,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
 
     async def _hook() -> None:
         from oc8.approvals.content import read_data, yes_if_unknown
-        from oc8.channels.dispatch import _classification_of
+        from oc8.channels.replies import classification_of_card
 
         if approval.status != "pending":
             return
@@ -487,7 +487,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title=(f"New approval: {title}", f"Neue Freigabe: {title}"),
             body=(body, body),
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
-            classification=_classification_of(approval),
+            classification=await classification_of_card(db, approval),
             neutral_text=_NEUTRAL_APPROVAL,
             quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
             # `channels.dispatch.announce` already tells each decider's

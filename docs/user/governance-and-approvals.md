@@ -447,10 +447,26 @@ save it anew. Oscar's own words count as sensitive as what he read for them:
 |-----------------|---------------------------|
 | Nothing of the kinds below | internal or higher |
 | Data that needs a release, or that was read with your own login; confidential knowledge | confidential or higher |
-| Restricted or local-only content | never, except on an approval card |
+| Restricted or local-only content | never |
 
-Approval cards follow the channel's setting alone: on a channel set to restricted they
-show everything. What the request would do stands first, then the possible answers, and what
+Approval cards count the same way, by what the agent had read when it asked. **Your own**
+cards, for something Oscar wants to do with your login or on the web, need "confidential" at
+least and go to your own phone alone. If it cannot be told what an agent had read, its card
+counts as restricted. Above the channel's setting you get a hint with a link, without buttons.
+
+**You approve on the phone exactly what the message shows.** It names the system, the tool
+and every value in full, a web address and search words too. If something of it cannot be
+shown there, because it is too long or may contain a password or an access code, you can only
+reject there and approve in oc8. If the request has changed since the message, or the message
+is from before 0.92.0, an old button approves nothing: you get the request again as it is
+now. Writing "yes, approve it" to Oscar decides nothing there either; use the button. A
+request to use a login of the organisation in a chat is only sent to you in oc8.
+
+On a messenger that lets a bot only answer, such as WhatsApp, a request reaches you within 24
+hours after you last wrote there. Later you are told only that something waits in oc8, if your
+administrator has set up a message template for it; other notices wait in oc8.
+
+What the request would do stands first, then the possible answers, and what
 somebody wrote about it last, under **Text of the request:**. Where a request offers several
 answers, the message lists them with a number and in full. The buttons begin with ✅ and the
 same number, for example **✅ 2 · Refund half**: each of them approves the request. Only
