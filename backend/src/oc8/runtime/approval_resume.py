@@ -702,6 +702,16 @@ def waits_as_asked(context: Mapping[str, Any] | None) -> bool:
     )
 
 
+def not_carried_out(context: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """What a resumed leg is told of a run's decisions: the approvals not used up yet and
+    the rejections. Told of a used one the model makes that call again, and a person who
+    approves the new card has it done twice."""
+    decisions = Decisions(context)
+    used = {id(e) for key, e in decisions.entries.items() if key not in decisions.open}
+    entries = (context or {}).get("resolved_tool_approvals") or []
+    return [e for e in entries if id(e) not in used]
+
+
 async def live_decisions(
     db: AsyncSession,
     *,

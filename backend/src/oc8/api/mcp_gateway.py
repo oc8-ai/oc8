@@ -902,16 +902,22 @@ async def _stop_for_blast_radius(
         detail=blast_alarm(agent.name, touched, limit, entity, ref),
         payload={"entity": entity, "record": ref, "touched": touched, "limit": limit},
     )
-    await merge_context(
-        db,
-        run,
-        {
-            "isolated_result": {
-                "status": "waiting_for_approval",
-                "output": blast_alarm(agent.name, touched, limit, entity, ref),
-            }
-        },
-    )
+    await db.refresh(run, ["context"], with_for_update=True)
+    marker = (run.context or {}).get("isolated_result") or {}
+    # A call that already waits for a person keeps its marker: their decision wakes the
+    # run, and none does for this stop.
+    if marker.get("status") != "waiting_for_approval":
+        await merge_context(
+            db,
+            run,
+            {
+                "isolated_result": {
+                    "status": "waiting_for_approval",
+                    "stopped_for": "blast_radius",
+                    "output": blast_alarm(agent.name, touched, limit, entity, ref),
+                }
+            },
+        )
     await db.commit()
     await _rebind_tenant(db, run.tenant_id)
     await publish_created(db, ar)

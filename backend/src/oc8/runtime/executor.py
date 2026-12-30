@@ -2288,7 +2288,13 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # suspending again.
             approvals = run.context.get("resolved_tool_approvals", [])
             pre_decided = None
-            from oc8.runtime.approval_resume import live_decisions, pre_decided_map
+            from oc8.runtime.approval_resume import (
+                live_decisions,
+                not_carried_out,
+                pre_decided_map,
+            )
+
+            to_carry_out = not_carried_out(run.context)
 
             if approvals:
                 # Each approval covers one run of its call: what earlier legs
@@ -2358,7 +2364,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 if approvals:
                     from oc8.runtime.approval_resume import resume_instruction
 
-                    return resume_instruction(approvals)
+                    return resume_instruction(to_carry_out)
                 return task_text
 
             def _chat_resume(context: dict[str, Any]) -> Resume | None:
@@ -2379,7 +2385,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 elif approvals:
                     from oc8.runtime.approval_resume import resume_instruction
 
-                    instruction = resume_instruction(approvals)
+                    instruction = resume_instruction(to_carry_out)
                 else:
                     return None
                 digest: str | None = None

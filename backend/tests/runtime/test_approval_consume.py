@@ -18,6 +18,7 @@ from oc8.runtime.approval_resume import (
     call_target,
     claim_approval,
     live_decisions,
+    not_carried_out,
     runs_as_asked,
     told_why,
     waits_as_asked,
@@ -285,3 +286,19 @@ async def test_two_concurrent_claims_of_one_approval_let_exactly_one_win(
 
     results = await asyncio.gather(claim(), claim())
     assert sorted(r or "" for r in results) == ["", "a1"]
+
+
+def test_a_resumed_leg_is_told_what_is_still_to_do() -> None:
+    def entry(id_: str, decision: str) -> dict[str, Any]:
+        return {"sig": "s", "approval_id": id_, "decision": decision}
+
+    ctx = {
+        "resolved_tool_approvals": [
+            entry("a1", "approve"),
+            entry("a2", "approve"),
+            entry("a3", "reject"),
+        ],
+        "consumed_tool_approvals": [{"sig": "s", "key": "a1"}],
+    }
+    assert [e["approval_id"] for e in not_carried_out(ctx)] == ["a2", "a3"]
+    assert not_carried_out(None) == []

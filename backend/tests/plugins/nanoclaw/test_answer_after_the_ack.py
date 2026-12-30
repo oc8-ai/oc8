@@ -430,13 +430,13 @@ async def test_a_cancel_and_an_approval_hold_work_during_the_wait(play: Run) -> 
     assert (got.status, got.output, got.polls) == ("waiting_for_approval", "7500", 3)
 
 
-def _asks_for_approval(at: int) -> Callable[[Any, uuid.UUID, int], Any]:
+def _asks_for_approval(at: int, **more: str) -> Callable[[Any, uuid.UUID, int], Any]:
     async def hold(db: Any, run_id: uuid.UUID, poll: int) -> None:
         if poll == at:
             run = await db.get(m.AgentRun, run_id)
             run.context = {
                 **run.context,
-                "isolated_result": {"status": "waiting_for_approval", "output": "7500"},
+                "isolated_result": {"status": "waiting_for_approval", "output": "7500", **more},
             }
             await db.flush()
 
@@ -464,6 +464,50 @@ async def test_an_approval_asked_for_in_the_last_poll_holds_the_run(
     """The model answers the refusal of its call at once: that is not the end of the run."""
     got = await play(*steps, on_poll=_asks_for_approval(at))
     assert (got.status, got.output, got.polls) == ("waiting_for_approval", "7500", at)
+
+
+async def test_a_run_stopped_for_reaching_too_far_keeps_its_end(play: Run) -> None:
+    """No decision wakes such a run, so its last word counts. While it works it is held."""
+    too_far = _asks_for_approval(2, stopped_for="blast_radius")
+    got = await play(begins, ENDS, on_poll=too_far)
+    assert (got.status, got.output) == ("done", BOTH)
+    got = await play(begins, nothing, ENDS, on_poll=too_far)
+    assert (got.status, got.output, got.polls) == ("waiting_for_approval", "7500", 2)
+
+
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("breaks", ["logs", "wait"])
+async def test_an_engine_that_fails_at_the_end_does_not_lose_a_held_call(
+    play: Run, monkeypatch: pytest.MonkeyPatch, breaks: str, held: bool
+) -> None:
+    async def broken(self: Any, handle: Any, timeout_s: float = 0) -> Any:
+        if handle.container_id != _AGENT_CONTAINER:
+            return 0
+        if breaks == "wait":
+            await self.gone.wait()
+        if held:
+            holding.append(True)
+        raise RuntimeError("the engine is gone")
+
+    import runtime.runtime as rt
+
+    holding: list[bool] = []
+    asked = rt.NanoclawRuntime._held_for_approval
+
+    async def lands_with_the_failure(self: Any, db: Any, **k: Any) -> Any:
+        # After the last look of the loop.
+        if holding and k.get("only_calls"):
+            await _asks_for_approval(0)(db, k["run_id"], 0)
+        return await asked(self, db, **k)
+
+    monkeypatch.setattr(World, breaks, broken)
+    monkeypatch.setattr(rt.NanoclawRuntime, "_held_for_approval", lands_with_the_failure)
+    if held:
+        got = await play(begins, lambda w: w.gone.set())
+        assert (got.status, got.output) == ("waiting_for_approval", "7500")
+    else:
+        with pytest.raises(RuntimeError, match="the engine is gone"):
+            await play(begins, lambda w: w.gone.set())
 
 
 async def test_a_stopped_run_is_not_held(play: Run) -> None:

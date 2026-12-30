@@ -37,7 +37,7 @@ from oc8.agent.preamble import roster_block, run_context, system_prompt
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
 from oc8.realtime.emit import record_activity
-from oc8.runtime.approval_resume import resume_instruction
+from oc8.runtime.approval_resume import not_carried_out, resume_instruction
 from oc8.sandbox import get_sandbox_driver
 from oc8.sandbox.driver import SandboxDriver
 from oc8.sandbox.mounts import validate_mounts
@@ -585,15 +585,15 @@ class NanoclawRuntime:
         # gateway has pre-decided one exact call, so the model must reproduce
         # that call rather than re-derive it -- different arguments would be a
         # different signature, and the pre-decision would refuse them.
-        entries = list(
-            (run_row.context or {}).get("resolved_tool_approvals", [])
-            if run_row is not None
-            else []
-        )
+        decided = run_row.context if run_row is not None else {}
         wake_text = (
             context
             + "\n\n"
-            + (resume_instruction(entries) if entries else task_text)
+            + (
+                resume_instruction(not_carried_out(decided))
+                if decided.get("resolved_tool_approvals")
+                else task_text
+            )
             + _DELIVERY_REMINDER
         )
         message_id = await asyncio.to_thread(
@@ -788,30 +788,41 @@ class NanoclawRuntime:
     ) -> tuple[str, str]:
         """Watch the run to its end. Returns (status, output).
 
-        However it ends, an action held for approval in this leg comes first: the model
-        answers the refusal of its call at once, so its last word and the hold are often
-        seen together. What was approved would never be carried out for a finished run.
+        However it ends, by an error too, a call held for approval in this leg comes
+        first: the model answers the refusal of its call at once, so its last word and the
+        hold are often seen together. What was approved would never be carried out for a
+        finished run.
         """
-        status, output = await self._watch(
-            db,
-            driver=driver,
-            handle=handle,
-            session=session,
-            message_id=message_id,
-            agent=agent,
-            tenant_id=tenant_id,
-            run_id=run_id,
-            task_id=task_id,
-            deadline_s=deadline_s,
-            cancel_check=cancel_check,
-            inbox_check=inbox_check,
-            progress=progress,
-        )
-        if status == "interrupted":
-            return status, output
-        held = await self._held_for_approval(db, run_id=run_id, tenant_id=tenant_id)
-        if held is None:
-            return status, output
+        held: str | None
+        try:
+            status, output = await self._watch(
+                db,
+                driver=driver,
+                handle=handle,
+                session=session,
+                message_id=message_id,
+                agent=agent,
+                tenant_id=tenant_id,
+                run_id=run_id,
+                task_id=task_id,
+                deadline_s=deadline_s,
+                cancel_check=cancel_check,
+                inbox_check=inbox_check,
+                progress=progress,
+            )
+        except Exception as exc:
+            held = await self._held_call(db, run_id=run_id, tenant_id=tenant_id)
+            if held is None:
+                raise
+            logger.warning("run %s waits for a decision despite: %s", run_id, exc)
+        else:
+            if status == "interrupted":
+                return status, output
+            held = output
+            if status != "waiting_for_approval":
+                held = await self._held_call(db, run_id=run_id, tenant_id=tenant_id)
+            if held is None:
+                return status, output
         # The gateway parked this run in its own transaction. Keeping
         # the container alive would put the decision on a clock no
         # human can beat: it stops touching .heartbeat while it waits,
@@ -993,8 +1004,22 @@ class NanoclawRuntime:
             handle.container_id[:12], logs[-2000:],
         )
 
-    async def _held_for_approval(
+    async def _held_call(
         self, db: AsyncSession, *, run_id: uuid.UUID, tenant_id: uuid.UUID
+    ) -> str | None:
+        """Why a call of this leg waits for a person, or None. Not for a run that was
+        stopped for reaching too far: no decision wakes that one, so it keeps its end."""
+        return await self._held_for_approval(
+            db, run_id=run_id, tenant_id=tenant_id, only_calls=True
+        )
+
+    async def _held_for_approval(
+        self,
+        db: AsyncSession,
+        *,
+        run_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+        only_calls: bool = False,
     ) -> str | None:
         """The gateway's own marker, or None.
 
@@ -1009,6 +1034,8 @@ class NanoclawRuntime:
             return None
         result = run.context.get("isolated_result") or {}
         if result.get("status") != "waiting_for_approval":
+            return None
+        if only_calls and result.get("stopped_for"):
             return None
         return str(result.get("output") or "an action needs human approval")
 

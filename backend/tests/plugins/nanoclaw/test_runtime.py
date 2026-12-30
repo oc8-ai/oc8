@@ -1227,6 +1227,44 @@ async def test_a_rejected_action_is_named_as_rejected(
     assert any("REJECTED" in t for t in texts)
 
 
+async def test_a_resume_leg_is_not_told_an_approval_that_was_used(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from runtime.runtime import NanoclawRuntime
+
+    monkeypatch.setattr("runtime.runtime.get_sandbox_driver", lambda: FakeDriver(str(tmp_path)))
+    monkeypatch.setattr("runtime.runtime.SESSION_ROOT_OVERRIDE", str(tmp_path))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, run_id = await _agent_and_run(db, tenant)
+        run = await db.get_one(m.AgentRun, run_id)
+        run.context = {
+            **run.context,
+            "resolved_tool_approvals": [
+                {
+                    "sig": f"create_record\n{name}",
+                    "approval_id": name,
+                    "tool": "create_record",
+                    "arguments": {"name": name},
+                    "decision": "approve",
+                }
+                for name in ("used", "open")
+            ],
+            "consumed_tool_approvals": [{"sig": "create_record\nused", "key": "used"}],
+        }
+        await db.flush()
+        await NanoclawRuntime().execute(
+            db, agent=agent, task_text="Lege Angebote an", tenant_id=tenant, run_id=run_id
+        )
+
+    session = session_dir(str(tmp_path), agent.id, run_id)
+    with sqlite3.connect(f"{session}/inbound.db") as conn:
+        told = "".join(
+            json.loads(r[0])["text"] for r in conn.execute("SELECT content FROM messages_in")
+        )
+    assert '{"name": "open"}' in told and '{"name": "used"}' not in told
+
+
 async def test_a_resume_leg_does_not_re_park_on_the_previous_legs_stale_marker(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
