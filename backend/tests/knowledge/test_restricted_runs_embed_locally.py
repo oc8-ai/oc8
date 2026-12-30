@@ -3,11 +3,12 @@ whichever model the run itself talks to."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from oc8 import models as m
 from oc8.agent.harness.caps import ModelCaps
@@ -17,6 +18,7 @@ from oc8.copilot.agent_match import clear_embedding_cache, rank_texts
 from oc8.data_rights.asker import AUTOMATIC
 from oc8.knowledge.retrieval import retrieve_kb_context
 from oc8.learning.proposals import edit_record
+from oc8.memory import router
 from oc8.memory.router import LOCAL_ONLY_KEY, learned_lessons_for, retrieve_context, write_memory
 from oc8.modelrouter import EmbeddingMustStayLocal, EmbeddingUnavailable
 from oc8.modelrouter.router import embedding_local_tag
@@ -289,6 +291,71 @@ async def test_a_note_without_a_vector_is_found_by_its_words_among_many(
         )
     assert "heron nests" in found
     assert "Nothing of the kind" not in found
+
+
+@pytest.mark.parametrize("count", [6, 60])
+@pytest.mark.parametrize("asked_by_vector", [True, False])
+async def test_notes_with_a_vector_are_recalled_as_before_there_was_a_search_by_words(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    asked_by_vector: bool,
+    count: int,
+) -> None:
+    """Compared with the choice as it was, although the question's words are in the notes that
+    are furthest and oldest. They are not even asked for while the notes read are all there are."""
+    asked: list[str] = []
+    words_wanted = router._words_wanted
+
+    def noted(question: str) -> str:
+        asked.append(question)
+        return words_wanted(question)
+
+    monkeypatch.setattr(router, "_words_wanted", noted)
+    tenant = uuid.uuid4()
+    question = [1.0] * EMBED_DIM if asked_by_vector else None
+    now = dt.datetime.now(dt.UTC)
+    async with app_session(tenant) as db:
+        agent, _run, _kb = await _world(db, tenant, restricted=False)
+        store = m.MemoryStore(tenant_id=tenant, tier="agent", owner_id=agent.id)
+        db.add(store)
+        await db.flush()
+        for n in range(count):
+            db.add(
+                m.MemoryRecord(
+                    tenant_id=tenant,
+                    store_id=store.id,
+                    content=f"Note {n}" + (" on the heron" if n >= count - 3 else ""),
+                    written_by=agent.id,
+                    embedding=[1.0 if i >= n else -1.0 for i in range(EMBED_DIM)],
+                    created_at=now - dt.timedelta(days=n),
+                )
+            )
+        await db.flush()
+        nearest: Any = m.MemoryRecord.created_at.desc()
+        if question is not None:
+            nearest = m.MemoryRecord.embedding.cosine_distance(question)
+        before = list(
+            await db.scalars(
+                select(m.MemoryRecord)
+                .where(m.MemoryRecord.store_id == store.id)
+                .order_by(nearest)
+                .limit(50)
+            )
+        )
+        found = await retrieve_context(
+            db,
+            agent=agent,
+            tenant_id=tenant,
+            frame={},
+            query_text="tell me about the heron",
+            query_embedding=question,
+            token_budget_per_tier=8,
+            asker=AUTOMATIC,
+        )
+    chosen = router._trim_to_budget(before, question, 8)
+    assert 1 < len(chosen) < len(before)
+    assert found.splitlines()[1:] == [f"- {note.content}" for note in chosen]
+    assert bool(asked) is (count > 50)
 
 
 @pytest.mark.parametrize("restricted", [True, False])

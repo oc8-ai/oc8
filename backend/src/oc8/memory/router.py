@@ -260,9 +260,9 @@ async def _candidates(
     include_local_only: bool = False,
     exclude_ids: Collection[uuid.UUID] = (),
 ) -> tuple[list[m.MemoryRecord], set[uuid.UUID]]:
-    """The notes to choose from, and those among them that were found by their words: one
-    without a vector (no local embedder when it was written), or any while the question
-    has none."""
+    """The notes to choose from, and those among them that were found by their words. Only
+    one without a vector is looked for so, as the search by vector cannot find it: which of
+    the others are recalled, and in what order, does not depend on it."""
     stmt = select(m.MemoryRecord).where(
         m.MemoryRecord.store_id == store_id,
         m.MemoryRecord.status == "approved",
@@ -278,22 +278,24 @@ async def _candidates(
         )
     if member_id is not None:
         stmt = stmt.where(m.MemoryRecord.record_metadata["member_id"].astext == str(member_id))
+    nearest: ColumnElement[Any] = m.MemoryRecord.created_at.desc()
+    if query_embedding is not None:
+        nearest = m.MemoryRecord.embedding.cosine_distance(query_embedding)
+    rest = list(await db.scalars(stmt.order_by(nearest).limit(_CANDIDATE_LIMIT)))
     worded: list[m.MemoryRecord] = []
-    if wanted := _words_wanted(query_text):
+    # Fewer than the limit are all there are.
+    may_lack = len(rest) == _CANDIDATE_LIMIT or any(note.embedding is None for note in rest)
+    if may_lack and (wanted := _words_wanted(query_text)):
         said = func.to_tsvector(
             "simple", func.concat_ws(" ", m.MemoryRecord.title, m.MemoryRecord.content)
         )
         tsq = func.websearch_to_tsquery("simple", wanted)
-        by_text = stmt.where(said.bool_op("@@")(tsq))
-        if query_embedding is not None:
-            by_text = by_text.where(m.MemoryRecord.embedding.is_(None))
-        by_text = by_text.order_by(func.ts_rank_cd(said, tsq).desc(), m.MemoryRecord.id)
-        worded = list(await db.scalars(by_text.limit(_WORDS_LIMIT)))
-    if query_embedding is not None:
-        stmt = stmt.order_by(m.MemoryRecord.embedding.cosine_distance(query_embedding))
-    else:
-        stmt = stmt.order_by(m.MemoryRecord.created_at.desc())
-    rest = await db.scalars(stmt.limit(_CANDIDATE_LIMIT))
+        by_text = (
+            stmt.where(m.MemoryRecord.embedding.is_(None), said.bool_op("@@")(tsq))
+            .order_by(func.ts_rank_cd(said, tsq).desc(), m.MemoryRecord.id)
+            .limit(_WORDS_LIMIT)
+        )
+        worded = list(await db.scalars(by_text))
     by_words = {note.id for note in worded}
     return [*worded, *(note for note in rest if note.id not in by_words)], by_words
 
