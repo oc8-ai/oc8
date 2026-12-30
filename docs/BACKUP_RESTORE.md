@@ -79,18 +79,27 @@ out, the sharing of a board, data areas released for a department or an agent, a
 knowledge, to components and to a login of the organisation, a sentence somebody
 shared, and deciding in every department. The same rule holds: whom or what it belongs to is
 there today, and the permission is not. They are counted with the others. A deleted knowledge
-base comes back with who could read it. An API key that is still there keeps its end and its
-origins of today, and a webhook its address of today.
+base comes back with who could read it, and a deleted agent or department with its logins and
+its knowledge. An API key that is still there keeps its end and its
+origins of today, and a webhook its address of today. A trigger acts through the account of
+whoever made it only if it did so in the backup and does so today, for the same member, and
+a webhook counts as carrying messages from outside if it did then or does today.
 
 **Members who are in the organisation today sign in as they do today**: with today's address,
 password and second factor, recovery codes included. A session that was ended stays ended.
 Members who come back sign in as at the time of the backup, and so does everybody on a new
 installation. If a member uses today the address of somebody who comes back, that person has
-it again, and the member their address from the backup, with today's password.
+it again, and the member their address from the backup, with today's password. Both have to
+sign in again: their sessions are not renewed after the restore, and one that is open ends
+when its token does (`OC8_JWT_TTL_SECONDS`, an hour unless set).
 
 **Members removed since the backup are in the organisation again after a restore**, with the
 role and the departments they had. The result names them: remove again whoever should not be
-there. Roles, seats in departments, triggers that were switched off and the logins chosen for
+there. Somebody who was removed and invited again since is one of them: the same address does
+not prove the same person, so they come back with the password and the second factor from the
+backup, and nothing of their newer membership is kept. That holds for whoever restores, too:
+if you were removed and invited again since the backup, you sign in afterwards with the
+password you had then. Roles, seats in departments, triggers that were switched off and the logins chosen for
 an agent also come back as they were in the backup: check them after a restore.
 
 As an export holds so much, `backup:export` belongs to the organisation administrator role

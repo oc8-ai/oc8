@@ -74,6 +74,7 @@ async def _set_up(
             db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:12]}", name="A", region="eu"))
             await db.flush()
         anna, ben = _member(tenant, ANNA), _member(tenant, BEN)
+        ben.all_departments = True
         db.add_all([anna, ben])
         await db.flush()
         db.add(_mail(ben, "old"))
@@ -184,26 +185,112 @@ async def test_an_address_that_belongs_to_somebody_who_comes_back_is_theirs(
         assert (await db.get_one(m.OrgMember, anna.id)).password_hash == "today"
 
 
-async def test_whoever_was_invited_again_keeps_what_they_chose_then(
+async def test_whoever_took_the_address_of_a_removed_administrator_does_not_become_them(
+    client: AsyncClient,  # noqa: F811
+    org_in_db: m.Organization,  # noqa: F811
     app_session: AppSessionFactory,
 ) -> None:
+    tenant = org_in_db.id
+    ben, anna, _ = await _set_up(app_session, tenant, totp=True)
+    boss, plain = ben.id, anna.id
+    async with app_session(tenant) as db:
+        admin = await db.scalar(select(m.Role).where(m.Role.name == "org_admin"))
+        if admin is None:
+            db.add(admin := m.Role(tenant_id=tenant, name="org_admin"))
+        db.add(plainly := m.Role(tenant_id=tenant, name=f"plain-{uuid.uuid4().hex[:8]}"))
+        await db.flush()
+        admin_role, plain_role = admin.id, plainly.id
+        (await db.get_one(m.OrgMember, boss)).role_id = admin_role
+        (await db.get_one(m.OrgMember, plain)).role_id = plain_role
+        await db.execute(delete(m.SecondFactor))
+    async with app_session(tenant) as db:
+        _, archive = await export_archive(db, tenant_id=tenant, passphrase=PASSPHRASE)
+    async with app_session(tenant) as db:
+        (await db.get_one(m.OrgMember, boss)).deleted_at = dt.datetime.now(dt.UTC)
+        await db.execute(delete(m.TotpCredential))
+        await db.flush()
+        taker = await db.get_one(m.OrgMember, plain)
+        taker.subject = taker.email = ANNA
+        taker.subject_uuid = subject_uuid_for(ANNA)
+        taker.password_hash = hash_password(NEW)
+        await _totp(db, taker, NEW_CODES)
+    assert await _restore(app_session, tenant, archive) == [ANNA]
+
+    assert (await _login(client, ANNA, NEW)).status_code == 401
+    for address, password, theirs, other in (
+        (ANNA, OLD, OLD_CODES, NEW_CODES),
+        (BEN, NEW, NEW_CODES, OLD_CODES),
+    ):
+        asked = (await _login(client, address, password)).json()
+        assert asked["requiresTotpCode"], asked
+        answers = [
+            await client.post(
+                "/api/v1/auth/totp/verify",
+                json={"code": pyotp.TOTP(secret).now()},
+                headers={"Authorization": f"Bearer {asked['token']}"},
+            )
+            for secret in (other, theirs)
+        ]
+        assert [one.status_code == 200 for one in answers] == [False, True]
+    async with app_session(tenant) as db:
+        rows = await db.execute(select(m.OrgMember.subject, m.OrgMember.role_id))
+        assert dict(rows.tuples().all()) == {ANNA: admin_role, BEN: plain_role}
+
+
+async def test_no_session_opens_the_account_whose_address_it_names_by_now(
+    app_session: AppSessionFactory,
+) -> None:
+    """A session names its member by the address, and the restore moves three of them on."""
     tenant = uuid.uuid4()
-    anna, _, archive = await _set_up(app_session, tenant)
+    anna, ben, _ = await _set_up(app_session, tenant)
+    async with app_session(tenant) as db:
+        db.add(carla := _member(tenant, "carla@example.com"))
+    async with app_session(tenant) as db:
+        _, archive = await export_archive(db, tenant_id=tenant, passphrase=PASSPHRASE)
+    async with app_session(tenant) as db:
+        (await db.get_one(m.OrgMember, ben.id)).deleted_at = dt.datetime.now(dt.UTC)
+        await db.flush()
+        for one, address in ((anna, BEN), (carla, ANNA)):
+            row = await db.get_one(m.OrgMember, one.id)
+            row.subject, row.subject_uuid = address, subject_uuid_for(address)
+            await db.flush()
+    before = dt.datetime.now(dt.UTC)
+    await _restore(app_session, tenant, archive)
+    async with app_session(tenant) as db:
+        rows = (await db.scalars(select(m.OrgMember))).all()
+        assert {row.id: row.subject for row in rows} == {
+            one.id: one.subject for one in (anna, ben, carla)
+        }
+        assert all(row.sessions_revoked_at and row.sessions_revoked_at >= before for row in rows)
+
+
+async def test_whoever_was_invited_again_comes_back_as_at_the_backup(
+    app_session: AppSessionFactory,
+) -> None:
+    """The same address does not prove the same person."""
+    tenant = uuid.uuid4()
+    anna, _, archive = await _set_up(app_session, tenant, totp=True)
     async with app_session(tenant) as db:
         (await db.get_one(m.OrgMember, anna.id)).deleted_at = dt.datetime.now(dt.UTC)
+        await db.execute(delete(m.TotpCredential))
         await db.flush()
-        again = _member(tenant, ANNA)
-        again.password_hash = "today"
+        again = _member(tenant, ANNA, NEW)
+        again.all_departments = True
         db.add(again)
         await db.flush()
+        await _totp(db, again, NEW_CODES)
         db.add(_mail(again, "new"))
-    assert await _restore(app_session, tenant, archive) == []
+    before = dt.datetime.now(dt.UTC)
+    assert await _restore(app_session, tenant, archive) == [ANNA]
     async with app_session(tenant) as db:
-        assert (await db.get_one(m.OrgMember, anna.id)).password_hash == "today"
-        [mail] = await db.scalars(
-            select(m.SecondFactor.data).where(m.SecondFactor.member_id == anna.id)
-        )
-        assert mail == {"address": "new"}
+        mine = await db.get_one(m.OrgMember, anna.id)
+        assert (mine.password_hash, mine.all_departments) == (anna.password_hash, False)
+        assert mine.sessions_revoked_at is not None and mine.sessions_revoked_at >= before
+        [factor] = await db.scalars(select(m.TotpCredential))
+        assert (factor.member_id, factor.backup_codes[0]["hash"]) == (anna.id, OLD_CODES)
+        assert (await db.scalars(select(m.SecondFactor.data))).all() == [{"address": "old"}]
+        names = await db.scalars(select(m.Secret.name).where(m.Secret.name.like("totp:%")))
+        assert names.all() == [f"totp:{anna.id}"]
 
 
 @pytest.mark.parametrize("new_installation", [False, True])
@@ -226,9 +313,14 @@ async def test_whoever_comes_back_signs_in_as_at_the_backup(
             await db.execute(
                 update(m.OrgMember)
                 .where(m.OrgMember.id == ben.id)
-                .values(deleted_at=dt.datetime.now(dt.UTC), password_hash=None)
+                .values(
+                    deleted_at=dt.datetime.now(dt.UTC), password_hash=None, all_departments=False
+                )
             )
     await _restore(target, there, archive)
     async with target(there) as db:
-        assert (await db.get_one(m.OrgMember, ben.id)).password_hash == ben.password_hash
+        his = await db.get_one(m.OrgMember, ben.id)
+        assert (his.password_hash, his.all_departments) == (ben.password_hash, True)
+        # Of a new installation nobody has a session yet.
+        assert (his.sessions_revoked_at is None) == new_installation
         assert (await db.scalars(select(m.SecondFactor.member_id))).all() == [ben.id]

@@ -156,7 +156,8 @@ AS_IN_THE_BACKUP = {
     "department": "which systems it may use is part of its settings",
     "skill_assignment": "which skills a department has: instructions, no data",
     "contract_binding": "which department hands work to which, and whether somebody confirms it",
-    "trigger": "ruling O98: one switched off runs again; the address of a webhook is today's",
+    "trigger": "ruling O98: one switched off runs again; what opens it and whether it acts for"
+    " who made it are looked after",
     "capa_installation": "what the company has installed",
     "mcp_connection": "a system of the company; a blocked one stays blocked",
     "integration": "a system of the company",

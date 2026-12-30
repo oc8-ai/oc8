@@ -132,6 +132,8 @@ async def _set_up(app_session: AppSessionFactory, tenant: uuid.UUID) -> tuple[uu
                     kind="webhook",
                     task_text="x",
                     webhook_token=uuid.uuid4().hex,
+                    created_by_member_id=anna,
+                    acts_for_creator=True,
                 ),
             ]
         )
@@ -174,6 +176,8 @@ async def _held(app_session: AppSessionFactory, tenant: uuid.UUID) -> set[str]:
             held.add("everywhere")
         if (await db.scalars(select(m.Credential.all_departments))).one():
             held.add("login everywhere")
+        if (await db.scalars(select(m.Trigger.acts_for_creator))).one():
+            held.add("acting for its creator")
     return held
 
 
@@ -181,7 +185,11 @@ def _names(kinds: Iterable[type[Base]]) -> set[str]:
     return {kind.__tablename__ for kind in kinds}
 
 
-ALL = _names((*_MARKED, *_DELETED)) | {"everywhere", "login everywhere"}
+ALL = _names((*_MARKED, *_DELETED)) | {
+    "everywhere",
+    "login everywhere",
+    "acting for its creator",
+}
 
 
 async def _take_all_back(app_session: AppSessionFactory, tenant: uuid.UUID) -> None:
@@ -192,6 +200,7 @@ async def _take_all_back(app_session: AppSessionFactory, tenant: uuid.UUID) -> N
             await db.execute(delete(deleted))
         await db.execute(update(m.OrgMember).values(all_departments=False))
         await db.execute(update(m.Credential).values(all_departments=False))
+        await db.execute(update(m.Trigger).values(acts_for_creator=False))
 
 
 async def test_what_was_taken_back_stays_taken_back(app_session: AppSessionFactory) -> None:
@@ -299,6 +308,40 @@ async def test_a_key_keeps_its_end_and_a_webhook_its_address_of_today(
         assert (await db.scalars(select(m.Trigger.webhook_token))).one() == f"new-{tenant}"
 
 
+async def test_a_trigger_somebody_took_over_does_not_act_for_either(
+    app_session: AppSessionFactory,
+) -> None:
+    """Whoever it acts for now said so of what it does today, not of what it did then."""
+    tenant = uuid.uuid4()
+    anna, archive = await _set_up(app_session, tenant)
+    async with app_session(tenant) as db:
+        ben = m.OrgMember(tenant_id=tenant, subject="ben", subject_uuid=uuid.uuid4())
+        db.add(ben)
+        await db.flush()
+        await db.execute(update(m.Trigger).values(created_by_member_id=ben.id))
+    assert await _restore(app_session, tenant, archive) == 1
+    async with app_session(tenant) as db:
+        trigger = (await db.scalars(select(m.Trigger))).one()
+        assert (trigger.created_by_member_id, trigger.acts_for_creator) == (anna, False)
+
+
+@pytest.mark.parametrize("then", [False, True])
+async def test_a_webhook_carries_messages_if_it_did_then_or_does_today(
+    app_session: AppSessionFactory, then: bool
+) -> None:
+    tenant = uuid.uuid4()
+    await _set_up(app_session, tenant)
+    async with app_session(tenant) as db:
+        await db.execute(update(m.Trigger).values(carries_messages=then))
+    async with app_session(tenant) as db:
+        _, archive = await export_archive(db, tenant_id=tenant, passphrase=None)
+    async with app_session(tenant) as db:
+        await db.execute(update(m.Trigger).values(carries_messages=not then))
+    assert await _restore(app_session, tenant, archive) == 0
+    async with app_session(tenant) as db:
+        assert (await db.scalars(select(m.Trigger.carries_messages))).one()
+
+
 async def test_a_deleted_knowledge_base_comes_back_with_who_may_read_it(
     app_session: AppSessionFactory,
 ) -> None:
@@ -310,3 +353,32 @@ async def test_a_deleted_knowledge_base_comes_back_with_who_may_read_it(
         await db.execute(delete(m.KnowledgeGrant))
     assert await _restore(app_session, tenant, archive) == 0
     assert "knowledge_grant" in await _held(app_session, tenant)
+
+
+@pytest.mark.parametrize("gone", [m.Agent, m.Department])
+async def test_whoever_was_deleted_comes_back_with_their_logins_and_knowledge(
+    app_session: AppSessionFactory, gone: type[m.Agent] | type[m.Department]
+) -> None:
+    """Their grants went with them: nobody took them back."""
+    tenant = uuid.uuid4()
+    _, archive = await _set_up(app_session, tenant)
+    grants = (m.CredentialAgent, m.KnowledgeGrant) if gone is m.Agent else (m.CredentialDepartment,)
+    async with app_session(tenant) as db:
+        await db.execute(update(gone).values(deleted_at=dt.datetime.now(dt.UTC)))
+        for grant in grants:
+            await db.execute(delete(grant))
+    assert await _restore(app_session, tenant, archive) == 0
+    assert _names(grants) <= await _held(app_session, tenant)
+
+
+async def test_a_login_and_knowledge_taken_from_an_agent_stay_taken_away(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    _, archive = await _set_up(app_session, tenant)
+    grants = (m.CredentialAgent, m.KnowledgeGrant, m.CredentialDepartment)
+    async with app_session(tenant) as db:
+        for grant in grants:
+            await db.execute(delete(grant))
+    assert await _restore(app_session, tenant, archive) == len(grants)
+    assert not _names(grants) & await _held(app_session, tenant)
