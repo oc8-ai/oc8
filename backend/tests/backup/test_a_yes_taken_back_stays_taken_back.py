@@ -23,7 +23,17 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("_kek")]
 
 #: Taken back by a mark, and by taking the row away.
 _MARKED = (m.ToolAllowRule, m.DirectAccessGrant)
-_DELETED = (m.ApiKey, m.DataBoardShare, m.DataAreaRelease, m.AgentDataRelease, m.WorldNote)
+_DELETED = (
+    m.ApiKey,
+    m.DataBoardShare,
+    m.DataAreaRelease,
+    m.AgentDataRelease,
+    m.WorldNote,
+    m.KnowledgeGrant,
+    m.ComponentGrant,
+    m.CredentialDepartment,
+    m.CredentialAgent,
+)
 
 
 async def _set_up(app_session: AppSessionFactory, tenant: uuid.UUID) -> tuple[uuid.UUID, bytes]:
@@ -57,7 +67,11 @@ async def _set_up(app_session: AppSessionFactory, tenant: uuid.UUID) -> tuple[uu
             status="approved",
         )
         board = m.DataBoard(tenant_id=tenant, department_id=department.id, title="B", spec={})
-        db.add_all([chat, card, board])
+        kb = m.KnowledgeBase(tenant_id=tenant, name="K", embedding_model="e")
+        login = m.Credential(
+            tenant_id=tenant, name="Shop", credential_type="shop", all_departments=True
+        )
+        db.add_all([chat, card, board, kb, login])
         await db.flush()
         db.add_all(
             [
@@ -99,6 +113,26 @@ async def _set_up(app_session: AppSessionFactory, tenant: uuid.UUID) -> tuple[uu
                     shared_from="mail",
                 ),
                 _rule(tenant, anna, agent.id),
+                m.KnowledgeGrant(
+                    tenant_id=tenant, kb_id=kb.id, grantee_type="agent", grantee_id=agent.id
+                ),
+                m.ComponentGrant(
+                    tenant_id=tenant,
+                    component_key="chart",
+                    grantee_type="department",
+                    grantee_id=department.id,
+                ),
+                m.CredentialDepartment(
+                    tenant_id=tenant, credential_id=login.id, department_id=department.id
+                ),
+                m.CredentialAgent(tenant_id=tenant, credential_id=login.id, agent_id=agent.id),
+                m.Trigger(
+                    tenant_id=tenant,
+                    agent_id=agent.id,
+                    kind="webhook",
+                    task_text="x",
+                    webhook_token=uuid.uuid4().hex,
+                ),
             ]
         )
     async with app_session(tenant) as db:
@@ -138,6 +172,8 @@ async def _held(app_session: AppSessionFactory, tenant: uuid.UUID) -> set[str]:
                 held.add(deleted.__tablename__)
         if (await db.scalars(select(m.OrgMember.all_departments))).one():
             held.add("everywhere")
+        if (await db.scalars(select(m.Credential.all_departments))).one():
+            held.add("login everywhere")
     return held
 
 
@@ -145,7 +181,7 @@ def _names(kinds: Iterable[type[Base]]) -> set[str]:
     return {kind.__tablename__ for kind in kinds}
 
 
-ALL = _names((*_MARKED, *_DELETED)) | {"everywhere"}
+ALL = _names((*_MARKED, *_DELETED)) | {"everywhere", "login everywhere"}
 
 
 async def _take_all_back(app_session: AppSessionFactory, tenant: uuid.UUID) -> None:
@@ -155,6 +191,7 @@ async def _take_all_back(app_session: AppSessionFactory, tenant: uuid.UUID) -> N
         for deleted in _DELETED:
             await db.execute(delete(deleted))
         await db.execute(update(m.OrgMember).values(all_departments=False))
+        await db.execute(update(m.Credential).values(all_departments=False))
 
 
 async def test_what_was_taken_back_stays_taken_back(app_session: AppSessionFactory) -> None:
@@ -230,3 +267,46 @@ async def test_the_preview_of_an_older_archive_says_that_it_cannot_be_restored(
         told = await preview_restore(db, tenant_id=tenant, archive_bytes=archive)
     assert any("9999" in problem for problem in told.problems)
     assert told.permissions_left_out == 0
+
+
+async def test_a_key_that_has_run_out_since_does_not_open_again(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    _, archive = await _set_up(app_session, tenant)
+    async with app_session(tenant) as db:
+        await db.execute(
+            update(m.ApiKey).values(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(days=1))
+        )
+    assert await _restore(app_session, tenant, archive) == 1
+    assert "api_key" not in await _held(app_session, tenant)
+
+
+async def test_a_key_keeps_its_end_and_a_webhook_its_address_of_today(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    _, archive = await _set_up(app_session, tenant)
+    end = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
+    origins = ["https://shop.example"]
+    async with app_session(tenant) as db:
+        await db.execute(update(m.ApiKey).values(expires_at=end, allowed_origins=origins))
+        await db.execute(update(m.Trigger).values(webhook_token=f"new-{tenant}"))
+    assert await _restore(app_session, tenant, archive) == 0
+    async with app_session(tenant) as db:
+        key = (await db.scalars(select(m.ApiKey))).one()
+        assert (key.expires_at, key.allowed_origins) == (end, origins)
+        assert (await db.scalars(select(m.Trigger.webhook_token))).one() == f"new-{tenant}"
+
+
+async def test_a_deleted_knowledge_base_comes_back_with_who_may_read_it(
+    app_session: AppSessionFactory,
+) -> None:
+    """Deleting one takes its grants along: nobody took them back."""
+    tenant = uuid.uuid4()
+    _, archive = await _set_up(app_session, tenant)
+    async with app_session(tenant) as db:
+        await db.execute(update(m.KnowledgeBase).values(deleted_at=dt.datetime.now(dt.UTC)))
+        await db.execute(delete(m.KnowledgeGrant))
+    assert await _restore(app_session, tenant, archive) == 0
+    assert "knowledge_grant" in await _held(app_session, tenant)

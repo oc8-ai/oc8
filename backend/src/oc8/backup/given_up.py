@@ -1,10 +1,13 @@
 """A restore does not bring back what a person has ended since the backup: the link of a phone
 they lost, an account they disconnected, a yes they gave once and for all. Where the archive
 has one of a member who is in the organisation today and today has none of it, it stays out.
-On a new installation nobody is there yet, and everything comes along."""
+How somebody who is here signs in stays as it is today as well: a password changed because
+another knew it must not work again. On a new installation nobody is there yet, and everything
+comes along as it was."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass
@@ -21,6 +24,19 @@ from oc8.events.sources import LoginTarget, disable_triggers_on_login
 
 LINKS: Final = "approval_channel_binding"
 _LOGINS: Final = ("credential", "oauth_connection")
+_FACTORS: Final = ("totp_credential", "second_factor")
+#: What gives access and is no `STANDING` permission, but looked after here.
+ELSEWHERE: Final = frozenset({LINKS, *_LOGINS, *_FACTORS, "org_member"})
+#: Held for every department, by a member or a login of the organisation.
+_EVERYWHERE: Final = ("org_member", "credential")
+#: Columns that say how far a key reaches or what opens it: of a row that is still there,
+#: those of today.
+_OF_TODAY: Final[Mapping[str, tuple[str, ...]]] = {
+    "api_key": ("expires_at", "allowed_origins"),
+    "trigger": ("webhook_token",),
+}
+#: How a member signs in. The name too: a session of today names them by it.
+_SIGN_IN: Final = ("subject", "subject_uuid", "email", "password_hash")
 
 _Row = Mapping[str, Any]
 _Rows = Mapping[str, Iterable[_Row]]
@@ -31,9 +47,9 @@ class _Standing:
     """A permission that holds until somebody takes it back, and what tells it from others:
     given again since, it has another id."""
 
-    #: Whose it is, by column and table. One of them there today is enough to know that it
-    #: was taken back and not lost with everything else.
-    of: Mapping[str, str]
+    #: Whose it is, by column and the tables it may name. One of them there today is enough
+    #: to know that it was taken back and not lost with everything else.
+    of: Mapping[str, tuple[str, ...]]
     what: tuple[str, ...]
     holds: Callable[[_Row], bool] = lambda _row: True
 
@@ -41,28 +57,42 @@ class _Standing:
         return tuple(_text(row[column]) for column in (*self.of, *self.what))
 
 
-_STANDING: Final[Mapping[str, _Standing]] = {
+def _not_over(row: _Row) -> bool:
+    end = _when(row["expires_at"])
+    return end is None or end > dt.datetime.now(dt.UTC)
+
+
+_GRANTEE: Final = ("department", "agent")
+STANDING: Final[Mapping[str, _Standing]] = {
     "tool_allow_rule": _Standing(
-        {"member_id": "org_member", "agent_id": "agent"},
+        {"member_id": ("org_member",), "agent_id": ("agent",)},
         ("connection_id", "tool_key", "scope"),
         lambda row: row["revoked_at"] is None,
     ),
     "direct_access_grant": _Standing(
-        {"member_id": "org_member"},
+        {"member_id": ("org_member",)},
         ("chat_session_id", "tool_key"),
-        lambda row: row["revoked_at"] is None,
+        lambda row: row["revoked_at"] is None and _not_over(row),
     ),
     "api_key": _Standing(
-        {"member_id": "org_member"}, ("token_hash",), lambda row: bool(row["enabled"])
+        {"member_id": ("org_member",)},
+        ("token_hash",),
+        lambda row: bool(row["enabled"]) and _not_over(row),
     ),
-    "data_board_share": _Standing({"board_id": "data_board"}, ("member_id", "department_id")),
-    "data_area_release": _Standing({"department_id": "department"}, ("tool_key", "area")),
+    "data_board_share": _Standing({"board_id": ("data_board",)}, ("member_id", "department_id")),
+    "data_area_release": _Standing({"department_id": ("department",)}, ("tool_key", "area")),
     "agent_data_release": _Standing(
-        {"agent_id": "agent"}, ("tool_key", "area", "audience", "department_id")
+        {"agent_id": ("agent",)}, ("tool_key", "area", "audience", "department_id")
     ),
+    # Not the grantee: a base that is deleted takes its grants along, and comes back with them.
+    "knowledge_grant": _Standing({"kb_id": ("knowledge_base",)}, ("grantee_type", "grantee_id")),
+    "component_grant": _Standing({"grantee_id": _GRANTEE}, ("grantee_type", "component_key")),
+    # A login of the organisation, likewise.
+    "credential_department": _Standing({"credential_id": ("credential",)}, ("department_id",)),
+    "credential_agent": _Standing({"credential_id": ("credential",)}, ("agent_id",)),
     # A sentence out of somebody's own mail or appointment.
     "world_note": _Standing(
-        {"member_id": "org_member"},
+        {"member_id": ("org_member",)},
         ("system_key", "target", "entity", "record_id", "text"),
         lambda row: row["shared_from"] is not None,
     ),
@@ -82,14 +112,19 @@ class GivenUp:
     kept_logins: tuple[tuple[str, dict[str, Any]], ...]
     #: By table.
     permissions: Mapping[str, Set[str]]
-    #: Members who may no longer decide in every department.
-    marks: Set[str]
+    #: Second factors of members who are here: they have those of today.
+    factors: Set[str]
+    #: By table and id, the columns that are written as they are today.
+    changes: Mapping[str, Mapping[str, Mapping[str, Any]]]
+    #: Members and logins that are no longer good for every department.
+    everywhere: int
     #: Who is in the organisation again and was not before, by id: they do come back, as one
     #: removed by mistake is a reason to restore. Nobody on a new installation.
     back: Mapping[str, str]
-    #: The links of today whose account the archive gives to somebody else.
-    kept_links: tuple[dict[str, Any], ...]
-    #: Names of secrets that only those logins have.
+    #: Rows of today by table: links whose account the archive gives to somebody else, and
+    #: second factors.
+    kept: Mapping[str, Iterable[dict[str, Any]]]
+    #: Names of secrets that only those logins and factors have.
     secrets: Set[str]
     #: Those of today's own logins that go with the restore.
     orphans: Set[str]
@@ -100,14 +135,19 @@ class GivenUp:
 
     @property
     def permissions_left_out(self) -> int:
-        return sum(map(len, self.permissions.values())) + len(self.marks)
+        return sum(map(len, self.permissions.values())) + self.everywhere
 
     def leaves_out(self, table: str, row: _Row) -> bool:
         """Whether this row of the archive is not to be written. The logins are, and go
         afterwards (`remove_logins`)."""
         if table == LINKS:
             return str(row["id"]) in self.links or str(row["id"]) in self.codes
+        if table in _FACTORS:
+            return str(row["id"]) in self.factors
         return str(row["id"]) in self.permissions.get(table, ())
+
+    def of_today(self, table: str, row: _Row) -> Mapping[str, Any]:
+        return self.changes.get(table, {}).get(str(row["id"]), {})
 
 
 async def given_up(db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows) -> GivenUp:
@@ -164,6 +204,36 @@ async def given_up(db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows) -> Gi
                 for ref in _secrets_of(row)
                 if name == "oauth_connection" or owns_ref(row["id"], ref)
             }
+    of_archive = list(archive.get("org_member", ()))
+    here = _here(members.values(), of_archive)
+    factors = await _factors(db, tenant_id, archive, here)
+    secrets |= factors.secrets
+    still_named |= factors.still_named
+    orphans |= factors.orphans
+    changes: dict[str, dict[str, dict[str, Any]]] = {
+        "org_member": _sign_in(here, of_archive),
+    }
+    everywhere = 0
+    for name in _EVERYWHERE:
+        now_there: dict[str, _Row] = {
+            str(row["id"]): row for row in await _today(db, tenant_id, name)
+        }
+        if name == "org_member":
+            now_there |= here
+        for row in archive.get(name, ()):
+            one = now_there.get(str(row["id"]))
+            if row["all_departments"] and one is not None and not one["all_departments"]:
+                changes.setdefault(name, {}).setdefault(str(row["id"]), {})["all_departments"] = (
+                    False
+                )
+                everywhere += 1
+    for name, columns in _OF_TODAY.items():
+        come = {str(row["id"]) for row in archive.get(name, ())}
+        changes[name] = {
+            str(row["id"]): {column: row[column] for column in columns}
+            for row in await _today(db, tenant_id, name)
+            if str(row["id"]) in come
+        }
     return GivenUp(
         links=out,
         codes=codes,
@@ -171,31 +241,99 @@ async def given_up(db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows) -> Gi
         replaced=replaced,
         kept_logins=tuple(kept_logins),
         permissions=await _taken_back(db, tenant_id, archive),
-        marks={
-            str(row["id"])
-            for row in archive.get("org_member", ())
-            if row["all_departments"]
-            and (now := members.get(str(row["id"]))) is not None
-            and not now["all_departments"]
-        },
-        back=_back(members.values(), archive.get("org_member", ())),
-        kept_links=tuple(kept),
+        factors=factors.out,
+        changes=changes,
+        everywhere=everywhere,
+        back={
+            str(row["id"]): row["display_name"] or row["subject"]
+            for row in of_archive
+            if row["deleted_at"] is None and str(row["id"]) not in here
+        }
+        if members.keys() & in_archive
+        else {},
+        kept={LINKS: kept, **factors.kept},
         secrets=secrets - still_named,
         orphans=orphans - still_named,
     )
 
 
-def _back(today: Iterable[_Row], archive: Iterable[_Row]) -> dict[str, str]:
-    today, archive = list(today), list(archive)
-    if not {str(row["id"]) for row in today} & {str(row["id"]) for row in archive}:
+@dataclass
+class _Factors:
+    out: set[str]
+    kept: dict[str, list[dict[str, Any]]]
+    #: Names of secrets, as in `GivenUp`; of the archive's, those that come along.
+    secrets: set[str]
+    still_named: set[str]
+    orphans: set[str]
+
+
+async def _factors(
+    db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows, here: Mapping[str, _Row]
+) -> _Factors:
+    whose = {now["id"]: member_id for member_id, now in here.items()}
+    found = _Factors(set(), {}, set(), set(), set())
+    for name in _FACTORS:
+        kept: list[dict[str, Any]] = []
+        found.kept[name] = kept
+        for row in await _today(db, tenant_id, name):
+            if row["member_id"] in whose:
+                kept.append({**row, "member_id": uuid.UUID(whose[row["member_id"]])})
+                found.secrets |= _secrets_of(row)
+            else:
+                found.orphans |= _secrets_of(row)
+        for then in archive.get(name, ()):
+            if str(then["member_id"]) in here:
+                found.out.add(str(then["id"]))
+                found.secrets |= _secrets_of(then)
+            else:
+                found.still_named |= _secrets_of(then)
+    return found
+
+
+def _here(today: Iterable[_Row], archive: Iterable[_Row]) -> dict[str, _Row]:
+    """The members of the archive who are in the organisation today, by the id they have
+    there. Nobody on a new installation, whoever set it up."""
+    today = list(today)
+    come = {str(row["id"]): row for row in archive}
+    if not come.keys() & {str(row["id"]) for row in today}:
         return {}
-    # By sign-in name: whoever was removed and invited again has another row.
-    here = {row["subject"] for row in today if row["deleted_at"] is None}
+    live = [row for row in today if row["deleted_at"] is None]
+    by_id = {str(row["id"]): row for row in live}
+    # Whoever was removed and invited again has another row.
+    again = {row["subject"]: row for row in live if str(row["id"]) not in come}
     return {
-        str(row["id"]): row["display_name"] or row["subject"]
-        for row in archive
-        if row["deleted_at"] is None and row["subject"] not in here
+        key: now
+        for key, row in come.items()
+        if row["deleted_at"] is None
+        and (now := by_id.get(key) or again.get(row["subject"])) is not None
     }
+
+
+def _sign_in(here: Mapping[str, _Row], archive: Iterable[_Row]) -> dict[str, dict[str, Any]]:
+    then = {str(row["id"]): row for row in archive if row["deleted_at"] is None}
+    out: dict[str, dict[str, Any]] = {}
+    for key, now in here.items():
+        ends = [now["sessions_revoked_at"], _when(then[key]["sessions_revoked_at"])]
+        out[key] = {
+            **{column: now[column] for column in _SIGN_IN},
+            "sessions_revoked_at": max((one for one in ends if one is not None), default=None),
+            # Whoever is an administrator again owes a second factor as they did then.
+            "totp_grace_started_at": now["totp_grace_started_at"]
+            or _when(then[key]["totp_grace_started_at"]),
+        }
+    # Two cannot have one name. Whoever comes back has theirs, so whoever took it since has
+    # their old one again, which another may have taken in turn.
+    taken = {row["subject"] for key, row in then.items() if key not in here}
+    clash = True
+    while clash:
+        clash = False
+        for key, columns in out.items():
+            if "subject" in columns and columns["subject"] in taken:
+                for column in ("subject", "subject_uuid", "email"):
+                    del columns[column]
+                taken.add(then[key]["subject"])
+                clash = True
+    return out
 
 
 async def _taken_back(
@@ -203,12 +341,13 @@ async def _taken_back(
 ) -> dict[str, set[str]]:
     there: dict[str, set[str]] = {}
     out: dict[str, set[str]] = {}
-    for name, standing in _STANDING.items():
-        for table in standing.of.values():
-            if table not in there:
-                ids = table_by_name(table).c
-                found = await db.scalars(select(ids.id).where(ids.tenant_id == tenant_id))
-                there[table] = set(map(str, found))
+    for name, standing in STANDING.items():
+        for table in {one for tables in standing.of.values() for one in tables} - there.keys():
+            there[table] = {
+                str(row["id"])
+                for row in await _today(db, tenant_id, table)
+                if table != "knowledge_base" or row["deleted_at"] is None
+            }
         today = {
             standing.key(row) for row in await _today(db, tenant_id, name) if standing.holds(row)
         }
@@ -217,7 +356,11 @@ async def _taken_back(
             for row in archive.get(name, ())
             if standing.holds(row)
             and standing.key(row) not in today
-            and any(_text(row[column]) in there[table] for column, table in standing.of.items())
+            and any(
+                _text(row[column]) in there[table]
+                for column, tables in standing.of.items()
+                for table in tables
+            )
         }
     return out
 
@@ -233,6 +376,11 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
+def _when(value: Any) -> dt.datetime | None:
+    """A time is text in the archive."""
+    return dt.datetime.fromisoformat(value) if isinstance(value, str) else value
+
+
 def _account(link: _Row) -> tuple[str, str]:
     return str(link["channel"]), str(link["external_id"])
 
@@ -245,7 +393,7 @@ def _login(row: _Row) -> tuple[str, ...]:
 
 
 def _secrets_of(login: _Row) -> set[str]:
-    named = [login.get("access_secret_ref"), login.get("refresh_secret_ref")]
+    named = [login.get(f"{kind}secret_ref") for kind in ("access_", "refresh_", "")]
     named += (login.get("secret_refs") or {}).values()
     return {str(one) for one in named if one}
 

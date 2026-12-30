@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import insert, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from oc8.backup.given_up import ELSEWHERE, STANDING
 from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables, table_by_name
 from oc8.db.base import Base
 from tests.conftest import AppSessionFactory
@@ -141,6 +142,105 @@ def test_every_table_is_put_on_one_side() -> None:
     assert exported_tables() == EXPORTED
     assert EXPORTED | EXCLUDED_TABLES | OF_NO_COMPANY == set(Base.metadata.tables)
     assert not OF_NO_COMPANY & (EXPORTED | EXCLUDED_TABLES)
+
+
+#: Gives somebody access as well, and comes back as it was in the backup.
+AS_IN_THE_BACKUP = {
+    "role": "ruling O98: the result names who is back, and the docs say to check the roles",
+    "role_permission": "what a role may",
+    "permission": "what a role may",
+    "org_member_department": "ruling O98: a seat, as the role",
+    "agent": "what it may by itself is part of its settings, which a restore is for",
+    "agent_version": "the same, as published",
+    "agent_tool_access": "ruling O98: the login chosen for an agent",
+    "department": "which systems it may use is part of its settings",
+    "skill_assignment": "which skills a department has: instructions, no data",
+    "contract_binding": "which department hands work to which, and whether somebody confirms it",
+    "trigger": "ruling O98: one switched off runs again; the address of a webhook is today's",
+    "capa_installation": "what the company has installed",
+    "mcp_connection": "a system of the company; a blocked one stays blocked",
+    "integration": "a system of the company",
+    "model_config": "which models are offered in the chat",
+    "kb_document_access": "copied from the connected system, and read again with it",
+    "directory_hidden": "hides, and is added to: a restore shows nobody",
+    "memory_store": "names whose notes they are",
+    "chat_project": "`shared_with` is written by nobody yet; the project is its member's",
+    "chat_session": "its member's; who may read it is not kept there",
+}
+#: Content, history, limits and views: nobody gets in by a row of these.
+NO_ACCESS = frozenset(
+    {
+        "activity_event",
+        "agent_batch",
+        "agent_batch_row",
+        "agent_guardrail_legacy",
+        "agent_guardrail_rule_status",
+        "agent_rule_signal",
+        "agent_rule_suggestion",
+        "agent_run",
+        "agent_test_case",
+        "agent_test_result",
+        "agent_test_suite_run",
+        "approval_request",
+        "budget",
+        "capa",
+        "capa_version",
+        "channel_poll_cursor",
+        "chat_checkpoint",
+        "chat_message",
+        "clarification",
+        "conversation_messages",
+        "copilot_member_skill",
+        "copilot_member_skill_choice",
+        "copilot_operation",
+        "copilot_profile",
+        "copilot_proposal",
+        "dashboard_preset",
+        "data_board",
+        "data_board_batch",
+        "data_board_record",
+        "data_board_spec_version",
+        "data_source",
+        "directory_person",
+        "file_attachment",
+        "flow",
+        "flow_run",
+        "flow_version",
+        "guardrail_modify_legacy",
+        "handoff",
+        "handoff_type",
+        "imported_skill_file",
+        "ingestion_job",
+        "kb_chunk",
+        "knowledge_base",
+        "lost_system_name",
+        "member_dashboard_layout",
+        "member_notification_setting",
+        "memory_record",
+        "model_cost_reconciliation",
+        "provider_budget",
+        "record_claim",
+        "record_link",
+        "responsibility",
+        "run_cancellation",
+        "run_input",
+        "run_message",
+        "run_outcome",
+        "run_state_transition",
+        "skill",
+        "skill_version",
+        "task",
+        "tool_invocation",
+        "world_correction",
+    }
+)
+
+
+def test_every_table_that_gives_access_says_what_a_restore_does_with_it() -> None:
+    """What somebody took back since the backup must not hold again. A new table that gives
+    access goes into `STANDING`, or in here with the reason why it may come back."""
+    sides = [set(STANDING), set(ELSEWHERE), set(AS_IN_THE_BACKUP), set(NO_ACCESS)]
+    assert sorted(name for side in sides for name in side) == sorted(EXPORTED)
 
 
 def test_board_shares_and_settings_export_but_the_inbox_does_not() -> None:

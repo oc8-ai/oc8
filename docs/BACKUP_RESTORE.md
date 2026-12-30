@@ -74,16 +74,24 @@ the result say how many, not whose. On a new installation, where nobody is there
 along. After losing data inside the same organisation, members link and connect again.
 
 **A standing permission somebody took back since the backup stays taken back**: an "always
-allow" answer, direct access in a chat, an API key that was deleted or switched off, the
-sharing of a board, data areas released for a department or an agent, a sentence somebody
+allow" answer, direct access in a chat, an API key that was deleted, switched off or has run
+out, the sharing of a board, data areas released for a department or an agent, access to
+knowledge, to components and to a login of the organisation, a sentence somebody
 shared, and deciding in every department. The same rule holds: whom or what it belongs to is
-there today, and the permission is not. They are counted with the others.
+there today, and the permission is not. They are counted with the others. A deleted knowledge
+base comes back with who could read it. An API key that is still there keeps its end and its
+origins of today, and a webhook its address of today.
+
+**Members who are in the organisation today sign in as they do today**: with today's address,
+password and second factor, recovery codes included. A session that was ended stays ended.
+Members who come back sign in as at the time of the backup, and so does everybody on a new
+installation. If a member uses today the address of somebody who comes back, that person has
+it again, and the member their address from the backup, with today's password.
 
 **Members removed since the backup are in the organisation again after a restore**, with the
 role and the departments they had. The result names them: remove again whoever should not be
-there. Roles, seats in departments, access to knowledge and to components, triggers that were
-switched off and the logins chosen for an agent also come back as they were in the backup:
-check them after a restore.
+there. Roles, seats in departments, triggers that were switched off and the logins chosen for
+an agent also come back as they were in the backup: check them after a restore.
 
 As an export holds so much, `backup:export` belongs to the organisation administrator role
 (`org_admin`) only. It cannot be added to a custom role. Treat an export
