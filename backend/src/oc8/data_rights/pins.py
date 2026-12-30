@@ -194,6 +194,7 @@ async def _oscars_runs_for(
 async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
     """What the manifest of the turn `run` answers quotes, and the responsibility whose
     follow-up it is: the turn's task was written where that was planned."""
+    from oc8.approvals.repo import run_behind
     from oc8.copilot.privacy import (
         oscar_agent_ids,
         oscar_run_members,
@@ -288,6 +289,8 @@ async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:
                 private = True
         raised_by = await run_of_approval(db, card)
         named = raised_by.id if raised_by is not None else uuid_or_none(payload.get("run_id"))
+        if (said_by := run_behind(payload)) is not None:
+            pinned.runs.add(said_by)
         direct = payload.get("direct_access")
         if isinstance(direct, Mapping):
             chat = uuid_or_none(direct.get("session_id"))

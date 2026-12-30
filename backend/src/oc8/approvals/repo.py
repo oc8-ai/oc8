@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import (
@@ -48,6 +48,7 @@ from sqlalchemy.orm import aliased
 
 from oc8.db.lists import one_of
 from oc8.departments.repo import is_private_to, private_department_ids
+from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department
 from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
@@ -745,6 +746,14 @@ async def merge_pending_payload(
 SYSTEM_CHANGED: Final = "system_changed"
 #: Payload key: the name the held call's system had when the card was raised.
 HELD_ON_NAME: Final = "connection_name"
+#: Payload key of a card that names no run for a decision to go on with: the one whose words
+#: it says. Who may read them, and how sensitive they are, goes by what that has read.
+SAID_BY_RUN: Final = "said_by_run"
+
+
+def run_behind(payload: Mapping[str, Any]) -> uuid.UUID | None:
+    """The run a card's words are from, as the card names it."""
+    return uuid_or_none(payload.get("run_id")) or uuid_or_none(payload.get(SAID_BY_RUN))
 
 
 async def note_system_changed(

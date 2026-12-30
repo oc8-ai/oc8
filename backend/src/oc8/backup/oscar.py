@@ -65,8 +65,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.approvals.repo import SAID_BY_RUN
 from oc8.backup.tables import table_by_name
-from oc8.channels.replies import SAID_BY_RUN
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.copilot.privacy import oscar_agent_ids
 from oc8.data_rights.touched import AREAS_KEY, FLOW_AREAS_KEY, run_is_marked, run_mark

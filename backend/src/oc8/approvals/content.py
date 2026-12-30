@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned
+from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned, run_behind
 from oc8.authz.scope import DecisionActor
 from oc8.data_rights.results import flows_hidden, for_one_alone, hidden_among
 from oc8.data_rights.touched import (
@@ -73,7 +73,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
         payload = card.payload or {}
         if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
             work.flows[card.id] = flow_run_id
-        elif (run_id := uuid_or_none(payload.get("run_id"))) is not None:
+        elif (run_id := run_behind(payload)) is not None:
             work.runs[card.id] = {run_id}
         elif card.task_id is not None:
             of_task.setdefault(card.task_id, []).append(card.id)
@@ -103,7 +103,7 @@ async def work_of(
     """The run or the flow run `card` names, and whether it is not to be found any more. Not
     the runs of its task: which of them raised it, nobody can tell."""
     work = await _work_behind(db, [card])
-    if uuid_or_none((card.payload or {}).get("run_id")) is None:
+    if run_behind(card.payload or {}) is None:
         return [], list(work.flow_runs.values()), bool(work.lost)
     named = work.runs.get(card.id, set())
     runs = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, named)))
