@@ -1168,6 +1168,18 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.4:** an approval of one of oc8's own tools (handing a task to another
+  agent, writing a file) or of a tool an edition adds now covers one call in the in-process
+  runtime too, as it already did for the tools of a connection and in the isolated runtime.
+  An identical call after it asks again. Recommended for everybody whose agents run
+  in-process, above all with the basic setting "Careful", which asks before such calls: agents
+  set to "Standard (in-process)", every agent without a runtime of its own where
+  `OC8_AGENT_ISOLATION` (`oc8.agentIsolation` in the Helm chart) is off, and Oscar. No
+  migration, no new environment variables, Helm chart 0.40.4.
+  - Restart the workers with the app: they run the agents. The capas are unchanged, and a
+    rolling update is fine.
+  - Where such a call fails after it was approved, its result now says that the approval is
+    used up and that another try asks again.
 - **Upgrading to 0.91.3:** an approval that a messenger was only sent a hint of, because its
   content is above what the channel is cleared for (`max_classification`), stays a hint when
   it is approved, rejected, expired or cancelled. Until now Telegram and Teams showed its
