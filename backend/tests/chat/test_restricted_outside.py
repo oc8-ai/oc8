@@ -143,7 +143,8 @@ async def test_an_ordinary_chat_goes_to_an_outside_runtime_as_it_is(
 
 
 async def _noted(db: Any, run: m.AgentRun) -> None:
-    await merge_context(db, run, {LOCAL_MODEL_NEEDED_KEY: True})
+    # A refused run holds restricted content, or it would not have been refused.
+    await merge_context(db, run, {LOCAL_MODEL_NEEDED_KEY: True, "contains_restricted": True})
 
 
 @pytest.mark.parametrize("how", ["raised", "noted", "reported", "other"])

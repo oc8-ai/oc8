@@ -125,9 +125,9 @@ class EmbeddingMustStayLocal(EmbeddingUnavailable):
 
 #: What the person reads when a request was refused with a `ClassificationViolation`.
 LOCAL_MODEL_NEEDED: Final = (
-    "This chat holds restricted content that only a local model may read, and the model "
-    "in use is not one. Choose a local model for this chat in oc8 and try again, or ask "
-    "your administrator for one."
+    "I could not answer this: it involves restricted content that only a local model may "
+    "read, and none was available. Choose a local model for this chat in oc8, or ask your "
+    "administrator. You can go on with other questions here."
 )
 
 

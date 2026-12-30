@@ -3080,7 +3080,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             load_responsibility_for_run,
                         )
 
-                        if new_state is RunState.FAILED and _needs_local_model(run):
+                        refused = new_state is RunState.FAILED and _needs_local_model(run)
+                        if refused:
                             # In place of a harness's words for the refusal.
                             chat_answer = result.output = LOCAL_MODEL_NEEDED
                         await record_assistant_reply(
@@ -3100,7 +3101,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                                 db, run.tenant_id, done_channel
                             ):
                                 answer = await without_sources(db, run, chat_answer)
-                            await _reply_on_channel(db, run, channel_replies, answer, quotes=True)
+                            # The refusal is oc8's own sentence: any channel may show it.
+                            await _reply_on_channel(
+                                db, run, channel_replies, answer, quotes=not refused
+                            )
                     elif run.source == "chat" and new_state in (RunState.DONE, RunState.FAILED):
                         # Ended elsewhere (the reconciler, a reclaim) while the
                         # runtime worked: that end answered the transcript but
