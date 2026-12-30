@@ -460,13 +460,22 @@ setting you get a hint with a link, without buttons.
 the files and every value in full, a web address and search words too. If something of it
 cannot be shown there, because it is too long, may contain a password or an access code, or
 because oc8 cannot tell which system or file is meant, you can only reject there and approve
-in oc8. A run that was stopped because it changed too many records goes on only from oc8 too. A secret in a field with a harmless name is shown,
-so what really protects is how sensitive the things are that a channel may show. If the
-request has changed since the message, or the message is from before 0.92.0, an old button
-approves nothing: you get the request again as it is now, at most once a minute.
-A request whose time is over can only be rejected, on the phone and in oc8. Writing "yes, approve it" to Oscar
-decides nothing there either; use the button. A request to use a login of the organisation in
-a chat is only sent to you in oc8.
+in oc8. The same goes for a call with a name in it that is not what it looks like, for
+example with a letter of another script. Two names that look alike are shown in quotes and
+with a number.
+
+A secret in a field with a harmless name is shown, so what really protects is how sensitive
+the things are that a channel may show. If the request has changed since the message, or the
+message is from before 0.92.0, an old button approves nothing: you get the request again as
+it is now, the same one at most once a minute.
+
+A request whose time is over can only be rejected, on the phone and in oc8. Writing "yes,
+approve it" to Oscar decides nothing there either; use the button. A request to use a login
+of the organisation in a chat is only sent to you in oc8.
+
+**Some requests are decided in oc8 only:** to let a run go on that was stopped because it
+changed too many records, to lift a budget stop, to take on an agent, and a new agent or
+dashboard somebody planned with Oscar. For these you get the title and a link, without buttons.
 
 On a messenger that lets a bot only answer, such as WhatsApp, a request reaches you within 24
 hours after you last wrote there. Later you are told only that something waits in oc8, if your
@@ -480,7 +489,7 @@ same number, for example **✅ 2 · Refund half**: each of them approves the req
 a button or reads like **Reject** or like another answer, the message says so, and you find
 it in oc8. A character that is invisible or turns the reading direction is shown as a code
 like `[U+202E]`, a long gap as `[300 line breaks]`. Rejecting is always possible there,
-except on a hint.
+except on a hint and for what is decided in oc8 only.
 
 Messages from your agents and the reason why a flow failed count the same way. That a
 dashboard is new or was shared with you is told without its title.

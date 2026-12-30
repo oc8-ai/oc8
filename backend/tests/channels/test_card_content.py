@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import uuid
 from dataclasses import replace
 from typing import Any
@@ -220,6 +221,10 @@ def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, A
         {"fields": [{"name": "password", "value": "blau"}]},
         {"fields": [{"key": "session", "value": "blau"}]},
         {"headers": [["Authorization", "blau"]]},
+        {"one_time_codes": [["mail", "482913"]]},
+        {"one_time_codes": [["482913", "mail"]]},
+        {"one_time_codes": [["mail", ["482913"]]]},
+        {"one_time_codes": {"mail": "482913"}},
         {"code": 1234},
         {"code": "123 456"},
         {"code": ["123456"]},
@@ -250,6 +255,13 @@ def test_what_looks_like_a_secret_in_an_ordinary_field_is_hidden(arguments: dict
     for each in (arguments, {"tief": [arguments]}):
         shown = _shown(_card(payload={"arguments": each}))
         assert "redacted" in repr(shown.fields) and not shown.may_approve
+
+
+def test_pairs_under_the_name_of_a_secret_are_hidden_as_a_whole() -> None:
+    arguments = {"one_time_codes": [["mail", "482913"], ["phone", "later"]]}
+    shown = _shown(_card(payload={"arguments": arguments}))
+    assert shown.fields[-1].label == "one_time_codes" and shown.fields[-1].value == "[redacted]"
+    assert "mail" not in repr(shown.fields[2:]) and not shown.may_approve
 
 
 @pytest.mark.parametrize("names", [("password", "x"), ("x", "password"), ("password", "")])
@@ -423,6 +435,50 @@ def test_two_arguments_that_read_the_same_are_not_approved(arguments: dict[str, 
     assert not shown.may_approve and shown.mark == ""
 
 
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("|a", "\u00b7 |a"),  # the same once it is cleaned
+        ("amount", "Amount"),
+        ("item1", "item_1"),
+        ("resume", "r\u00e9sum\u00e9"),
+        ("rate", "ra-te"),
+    ],
+)
+def test_two_names_that_look_alike_are_quoted_and_numbered(one: str, other: str) -> None:
+    shown = _shown(_card(payload={"arguments": {one: "x", "sonst": "y", other: "z"}}))
+    assert shown.may_approve
+    told = {f.value: f.label for f in shown.fields[2:]}
+    assert told == {"x": f'"{one}" (1)', "y": "sonst", "z": f'"{other}" (2)'}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"to": 1, "t\u043e": 2},  # a Cyrillic letter in a Latin name
+        {"t\u043e": 2},
+        {"tief": [{"t\u043e": 2}]},
+        {"ac": 1, "\u0430\u0441": 2},  # all of it Cyrillic
+        {"to": 1, "to\u200b": 2},
+        {"to\u200b": 2},
+        {"a\u00a0b": 1, "a b": 2},
+        {"\U0001d5ba": 1},
+    ],
+)
+def test_a_name_that_is_not_what_it_looks_like_is_not_approved(arguments: dict[str, Any]) -> None:
+    shown = _shown(_card(payload={"arguments": arguments}))
+    assert not shown.may_approve and shown.mark == ""
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["empf\u00e4nger", "\u0438\u043c\u044f", "x2many_ids", "$filter", "\u5c5e\u6027name", "\u2713"],
+)
+def test_an_ordinary_name_costs_no_approval(name: str) -> None:
+    shown = _shown(_card(payload={"arguments": {name: "x"}}))
+    assert shown.may_approve and shown.fields[-1].label == name
+
+
 @pytest.mark.parametrize(("text", "value"), [("true", True), ("null", None), ("[]", [])])
 def test_a_text_does_not_read_like_a_value(text: str, value: Any) -> None:
     said = [
@@ -461,6 +517,12 @@ def _leaves(value: Any, path: str = "") -> list[tuple[str, Any]]:
     return [(path, value)]
 
 
+def _unquoted(label: str) -> str:
+    """The name of an argument that is told apart from another by a number."""
+    found = re.fullmatch(r'(".*") \(\d+\)', label)
+    return json.loads(found[1]) if found else label
+
+
 @pytest.mark.parametrize("web", [False, True])
 def test_every_argument_can_be_read_back_from_a_card_that_may_be_approved(web: bool) -> None:
     rng = random.Random(7)
@@ -475,7 +537,8 @@ def test_every_argument_can_be_read_back_from_a_card_that_may_be_approved(web: b
         ours = 2  # the system and the tool
         labels = [f.label for f in shown.fields]
         assert len(set(labels)) == len(labels), arguments
-        left = {f.label: f.value for f in shown.fields[ours:]}
+        left = {_unquoted(f.label): f.value for f in shown.fields[ours:]}
+        assert len(left) == len(labels) - ours, arguments
         read = [(key, *leaf) for key in arguments for leaf in _leaves({key: arguments[key]})]
         for key, path, value in read:
             names = {path, f'argument "{path}"'}
@@ -513,8 +576,26 @@ def test_a_file_is_named_in_full_or_the_card_is_not_approved() -> None:
     assert not _shown(_card(payload={"files": [{"reference": "x", "resolved": False}]})).may_approve
 
 
-def test_what_lifts_a_stop_has_no_approve_on_a_phone() -> None:
-    assert not _shown(_card(action_type="blast_radius")).may_approve
+@pytest.mark.parametrize(
+    "kind", ["blast_radius", "hire_agent", "budget_incident", "copilot.agent_builder"]
+)
+@pytest.mark.parametrize("unread", [None, WAITS])
+def test_what_nobody_decides_on_a_phone_is_a_hint_with_a_link(
+    kind: str, unread: str | None
+) -> None:
+    """No button at all: `content_withheld` is what a channel draws none for."""
+    shown = _shown(_card(action_type=kind), unread=unread, hint=("Vorschlag", "https://x.example"))
+    assert shown.content_withheld and shown.open_url.endswith(str(CARD))
+    assert shown.title == (unread or "Nora wants to call zz_send")
+    said = (shown.detail, shown.fields, shown.options, shown.mark, shown.hint, shown.may_approve)
+    assert not any(said)
+    above = _shown(_card(action_type=kind), classification="restricted")
+    assert above.content_withheld and above.title == WAITS
+
+
+def test_a_kind_of_card_nobody_knows_yet_can_still_be_rejected() -> None:
+    shown = _shown(_card(action_type="zz_later"))
+    assert not shown.may_approve and not shown.content_withheld
 
 
 # --------------------------------------------------------------------- the mark

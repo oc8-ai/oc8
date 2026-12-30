@@ -405,13 +405,44 @@ async def test_an_old_button_brings_the_card_again_once_a_minute(office: Office)
     now = office.mark()
     async with office.app_session(office.tenant) as db:
         row = await db.get_one(m.ApprovalRequest, card)
-        ((who, at),) = row.payload["shown_again"].items()
+        ((who, marks),) = row.payload["shown_again"].items()
         assert who == str(office.anna)
+        ((mark, at),) = marks.items()
+        assert mark == now
         before = dt.datetime.fromisoformat(at) - dt.timedelta(minutes=2)
-        row.payload = {**row.payload, "shown_again": {who: before.isoformat()}}
+        row.payload = {**row.payload, "shown_again": {who: {mark: before.isoformat()}}}
     assert not await office.taps(card, mark="old")
     assert len(office.phone.shown) == 3
     assert await office.taps(card, mark=now), "what is noted does not change the mark"
+
+
+async def test_a_card_that_changed_again_comes_again_within_the_minute(office: Office) -> None:
+    card = await office.writes()
+    first = office.mark()
+    assert not await office.taps(card, mark="old")
+    await office.changes(card, arguments={"to": "b@kunde.example", "text": "Guten Tag"})
+    for _ in range(2):
+        assert not await office.taps(card, mark=first)
+    assert len(office.phone.shown) == 3, "once for what it says now"
+    second = office.mark()
+    assert second != first and "b@kunde.example" in repr(office.phone.shown[-1][1].fields)
+    await office.changes(card, arguments={"to": "a@kunde.example", "text": "Guten Tag"})
+    assert not await office.taps(card, mark=second)
+    assert len(office.phone.shown) == 3, "that one was shown within the minute"
+    assert await office.taps(card, mark=first)
+
+
+async def test_what_nobody_decides_on_a_phone_comes_and_is_closed_without_a_button(
+    office: Office,
+) -> None:
+    card = await office.raises(
+        action_type="hire_agent",
+        title="Einstellen: Nora",
+        payload={"agent_id": str(office.agent), "classification": "internal"},
+    )
+    ((_, said),) = office.phone.shown
+    assert said.content_withheld and said.title == "Einstellen: Nora" and not said.mark
+    assert said.open_url.endswith(str(card))
 
 
 async def test_no_yes_after_the_time_is_over(office: Office) -> None:

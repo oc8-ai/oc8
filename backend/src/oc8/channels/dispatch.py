@@ -37,6 +37,7 @@ from oc8.channels.content import (
     card_content,
     content_mark,
     for_channel,
+    only_in_oc8,
 )
 from oc8.channels.notice import (
     ApprovalNotice,
@@ -123,6 +124,8 @@ def notice_for(
         mark=content_mark(approval),
         open_url=link_to_card(approval.id),
     )
+    if only_in_oc8(approval):
+        return notice.redacted()
     return replace(notice, may_approve=content.complete and not masked)
 
 
@@ -839,7 +842,7 @@ _NOT_RECORDED: Final[Mapping[str, str]] = {
     "expired": "The time to approve this is over, so nothing was done. You can still reject it.",
 }
 
-#: How often the same card is shown again to somebody who taps its old buttons.
+#: How often a card that says the same is shown again to somebody who taps its old buttons.
 _AGAIN_AFTER: Final = dt.timedelta(minutes=1)
 
 
@@ -926,20 +929,26 @@ async def apply_decision(
 async def _once_in_a_while(
     db: AsyncSession, approval: m.ApprovalRequest, *, member_id: uuid.UUID
 ) -> bool:
-    """Whether the card may be shown to them again now, and if so notes that it was."""
+    """Whether the card, as it is now, may be shown to them again, and if so notes that it
+    was: one that changed since is another one. Reads and locks the card afresh."""
     from oc8.approvals.repo import merge_pending_payload, pending_card_locked
 
     here: dict[str, Any] = {"tenant_id": approval.tenant_id, "approval_id": approval.id}
     if not await pending_card_locked(db, **here):
         return False
-    await db.refresh(approval, attribute_names=["payload"])
+    await db.refresh(approval)
     raw = approval.payload.get("shown_again")
     before = raw if isinstance(raw, dict) else {}
-    now = dt.datetime.now(dt.UTC)
-    last = before.get(str(member_id))
-    if last is not None and now - dt.datetime.fromisoformat(last) < _AGAIN_AFTER:
+    now, mark = dt.datetime.now(dt.UTC), content_mark(approval)
+    theirs = before.get(str(member_id))
+    lately = {
+        shown: at
+        for shown, at in (theirs if isinstance(theirs, dict) else {}).items()
+        if now - dt.datetime.fromisoformat(at) < _AGAIN_AFTER
+    }
+    if mark in lately:
         return False
-    noted = {**before, str(member_id): now.isoformat()}
+    noted = {**before, str(member_id): {**lately, mark: now.isoformat()}}
     await merge_pending_payload(db, **here, merge={"shown_again": noted})
     return True
 
@@ -968,6 +977,9 @@ async def _show_again(
         approval = await load_for_actor(db, approval_id, actor=actor)
         if approval is None or approval.status != "pending":
             return
+        if not await _once_in_a_while(db, approval, member_id=actor.member.id):
+            await db.rollback()
+            return
         unread = await _may_not_read(db, approval, [actor.binding])
         classification = await classification_of_card(db, approval)
         shown = for_channel(
@@ -976,9 +988,6 @@ async def _show_again(
             text_size=getattr(impl, "text_size", None),
             unread=unread.get(actor.binding.id),
         )
-        if not await _once_in_a_while(db, approval, member_id=actor.member.id):
-            await db.rollback()
-            return
         # The row stays locked until it is sent: a second tap waits and finds it noted.
         handle = await impl.deliver(shown, external_id=external_id)
         raw = (approval.payload or {}).get("channel_handles")

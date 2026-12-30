@@ -146,6 +146,9 @@ offers the approve button only when its capa does all of this
   that something waits, never what.
 - **Obey `may_approve`.** When it is `False`, show the button to reject and `notice.open_url`,
   and nothing that approves, options included.
+- **Obey `content_withheld`.** When it is `True`, show the title and `notice.open_url` and no
+  button at all, not even the one to reject. oc8 also sends what can only be decided in oc8
+  this way, for example taking on an agent.
 
 A capa without these keeps working: its messages arrive, people can reject there and approve in
 oc8.

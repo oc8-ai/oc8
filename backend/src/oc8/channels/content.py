@@ -16,7 +16,8 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import Callable, Iterator, Mapping
+import unicodedata
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
@@ -30,7 +31,14 @@ from oc8.channels.notice import (
     outranks,
 )
 from oc8.channels.secrets_shown import safe_text, safe_value
-from oc8.channels.shown import _looks, clean, one_line
+from oc8.channels.shown import (
+    _TOGETHER,
+    _is_invisible,
+    _looks,
+    _script_of,
+    clean,
+    one_line,
+)
 from oc8.previews.card import held_files
 
 logger = logging.getLogger(__name__)
@@ -53,9 +61,16 @@ _WRITTEN_LATER: Final = frozenset(
         "shown_again",
     }
 )
-#: Cards that say in their words all there is to them, and that somebody may approve on a
-#: phone at all: what lifts a stop takes a right nobody has there.
+#: Cards that say in their words all there is to them.
 _SAID_IN_WORDS: Final = frozenset({"decision", "flow_approval"})
+
+
+def only_in_oc8(approval: m.ApprovalRequest) -> bool:
+    """Whether the kind of card takes a right nobody has on a phone: what lifts a stop, or
+    brings somebody or something new to work. It goes there as a hint, without a button."""
+    from oc8.approvals.service import EFFECT_PERMISSIONS
+
+    return EFFECT_PERMISSIONS.get(approval.action_type) is not None
 
 
 @dataclass(frozen=True)
@@ -153,6 +168,53 @@ def _arguments(shown: Mapping[str, Any], *, web: bool) -> Iterator[NoticeField]:
             yield each
 
 
+def _scripts(name: str) -> set[str]:
+    """What its letters are written in; "" for one that is nobody's ordinary writing."""
+    return {
+        _script_of(char)
+        for char in unicodedata.normalize("NFC", name)
+        if unicodedata.category(char)[0] in "LM"
+    }
+
+
+def _is_what_it_looks_like(name: str) -> bool:
+    """Not a name with something invisible in it, or a letter of another script."""
+    scripts = _scripts(name)
+    return not any(map(_is_invisible, name)) and (
+        "" not in scripts and (len(scripts) <= 1 or any(scripts <= usual for usual in _TOGETHER))
+    )
+
+
+def _names(value: Any) -> Iterator[str]:
+    if isinstance(value, Mapping):
+        for key, inner in value.items():
+            yield str(key)
+            yield from _names(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _names(inner)
+
+
+def _told_apart(theirs: Sequence[NoticeField]) -> tuple[list[NoticeField], bool]:
+    """The arguments, those whose names look alike quoted and with a number, and whether that
+    tells them apart: not if they are the same to the eye, or of different scripts."""
+    alike: dict[str, list[int]] = {}
+    for place, each in enumerate(theirs):
+        if looks := _looks(each.label):
+            alike.setdefault(looks, []).append(place)
+    out, apart = list(theirs), True
+    for places in alike.values():
+        if len(places) == 1:
+            continue
+        labels = [theirs[place].label for place in places]
+        apart = apart and len({one_line(label) for label in labels}) == len(labels)
+        apart = apart and len({frozenset(_scripts(label)) for label in labels}) == 1
+        for number, place in enumerate(places, 1):
+            quoted = json.dumps(theirs[place].label, ensure_ascii=False)
+            out[place] = replace(theirs[place], label=f"{quoted} ({number})")
+    return out, apart
+
+
 def _held_call(payload: Mapping[str, Any]) -> CardContent:
     arguments = payload.get("arguments")
     # Compared under their own names, before any of them is said in another word.
@@ -171,7 +233,9 @@ def _held_call(payload: Mapping[str, Any]) -> CardContent:
     files, whole = held_files(payload)
     safe = [(label, safe_text(value)) for label, value in files]
     ours += [NoticeField(label, value) for label, value in safe]
-    theirs = list(_arguments(shown, web=web)) if isinstance(shown, Mapping) else []
+    theirs, apart = _told_apart(
+        list(_arguments(shown, web=web)) if isinstance(shown, Mapping) else []
+    )
     fields = (*ours, *theirs)
     # Two that read the same say neither which is which nor that there are two.
     labels = [one_line(each.label) for each in fields]
@@ -182,6 +246,8 @@ def _held_call(payload: Mapping[str, Any]) -> CardContent:
         and shown == arguments
         and whole
         and safe == files
+        and apart
+        and all(map(_is_what_it_looks_like, _names(arguments)))
         and len(set(labels)) == len(labels),
     )
 
@@ -284,6 +350,9 @@ def for_channel(
     `text_size`: the channel's own (`channels.base`). `hint`: a rule suggestion for this
     person, and its link. `unread`: the line for somebody who may not read what the card
     says, whatever the channel is cleared for."""
+    if notice.content_withheld:  # nothing to decide there (`only_in_oc8`)
+        hint_only = _withheld(notice)
+        return clean(replace(hint_only, title=unread) if unread is not None else hint_only)
     if unread is not None:
         return clean(notice.without_content(unread))
     if notice.classification == "restricted" or outranks(

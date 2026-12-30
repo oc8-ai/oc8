@@ -8,7 +8,7 @@ hidden here. That costs a card its approval on the phone, never the card."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 from urllib.parse import unquote_plus
 
@@ -187,50 +187,58 @@ def safe_text(text: str) -> str:
     return redact_text("".join(_safe_word(word) for word in _SPACES.split(text)))
 
 
+def _is_a_pair(value: Any) -> bool:
+    """A name and its value as a list of the two."""
+    return isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)
+
+
+def _tells(names: Sequence[str], value: Any) -> bool:
+    """Whether one of the names makes a secret of anything in `value`."""
+    if isinstance(value, Mapping):
+        return any(_tells(names, inner) for inner in value.values())
+    if isinstance(value, list):
+        return any(_tells(names, inner) for inner in value)
+    return any(_is_a_secret(name, value) for name in names)
+
+
 def safe_value(value: Any) -> Any:
     """The same for the arguments of a call: every text in them, the names too, and what
     stands under a name that says it is a credential, whatever it looks like. Under a name
-    that may be a credential's or an ordinary field's, if it looks like one."""
+    that may be a credential's or an ordinary field's, if it looks like one, however deep it
+    stands there."""
 
-    def each(inner: Any, name: str = "") -> Any:
-        if _is_a_secret(name, inner):
-            return HIDDEN
-        if isinstance(inner, str):
-            return safe_text(inner)
+    def each(inner: Any, names: Sequence[str] = ()) -> Any:
+        """`names`: all those it stands under."""
         if isinstance(inner, list):
-            return [pair(item) or each(item, name) for item in inner]
+            if any(_is_a_pair(item) and _tells(names, item) for item in inner):
+                # Which of the two halves is the secret one, nobody can tell.
+                return HIDDEN
+            return [
+                [each(item[0], names), under([item[0], *names], item[1])]
+                if _is_a_pair(item)
+                else each(item, names)
+                for item in inner
+            ]
         if isinstance(inner, Mapping):
             labels = [
-                name
-                for key, name in inner.items()
-                if str(key).lower() in _LABELS and isinstance(name, str)
+                label
+                for key, label in inner.items()
+                if str(key).lower() in _LABELS and isinstance(label, str)
             ]
             return {
-                safe_text(str(key)): (
-                    under_any([str(key), *labels], item)
-                    if str(key).lower() == "value"
-                    else under(str(key), item)
+                safe_text(str(key)): under(
+                    [str(key), *(labels if str(key).lower() == "value" else ()), *names], item
                 )
                 for key, item in inner.items()
             }
-        return inner
+        if _tells(names, inner):
+            return HIDDEN
+        return safe_text(inner) if isinstance(inner, str) else inner
 
-    def pair(inner: Any) -> list[Any] | None:
-        """A name and its value as a list of the two."""
-        if isinstance(inner, list) and len(inner) == 2 and isinstance(inner[0], str):
-            return [each(inner[0]), under(inner[0], inner[1])]
-        return None
-
-    def under_any(names: list[str], item: Any) -> Any:
-        """What one of the names leaves of it, the next one looks at: nothing any of them hides
-        is shown, whatever their order."""
-        for name in names:
-            item = under(name, item)
-        return item
-
-    def under(name: str, item: Any) -> Any:
-        if item is None or item in ("", [], {}) or _is_a_count(name, item):
-            return each(item)
-        return HIDDEN if _argument_names_a_secret(name) else each(item, name)
+    def under(names: Sequence[str], item: Any) -> Any:
+        if item is None or item in ("", [], {}):
+            return item
+        names = [name for name in names if not _is_a_count(name, item)]
+        return HIDDEN if any(map(_argument_names_a_secret, names)) else each(item, names)
 
     return each(value)
