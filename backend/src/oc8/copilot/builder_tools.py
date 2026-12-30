@@ -49,6 +49,7 @@ from oc8.chat.modes import (
     mode_from_context,
     mode_refusal,
 )
+from oc8.connections.causal import rights_door
 from oc8.connections.usable import department_systems, system_tool_scopes
 from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.builder_ops import (
@@ -59,7 +60,6 @@ from oc8.copilot.builder_ops import (
     proposal_operations,
 )
 from oc8.copilot.capabilities import new_department_frame
-from oc8.copilot.door import door_of
 from oc8.copilot.guardrail_rules import (
     OWN_ACTION_OP,
     RECORD_FIELDS_OP,
@@ -945,7 +945,7 @@ async def execute_builder_tool(
         )
     run = await db.get(m.AgentRun, run_id) if run_id else None
     context: dict[str, Any] = (run.context or {}) if run is not None else {}
-    if run is None or door_of(context) != "web":
+    if run is None or await rights_door(db, run) != "web":
         return ControlOutcome(
             output="ERROR: agents are set up in the web chat; tell the person to open Oscar there"
         )

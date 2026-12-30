@@ -213,6 +213,7 @@ from oc8.connections.access import (
     blocked_login,
     own_login_gone,
 )
+from oc8.connections.causal import rights_chat_door, rights_door
 from oc8.connections.read_only import ReadOnlyBridge
 from oc8.connections.runtime_env import (
     clear_connection_required,
@@ -225,7 +226,6 @@ from oc8.connections.tool_connection import disconnected_since, note_connected, 
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import direct_connection, serves_own_login
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
-from oc8.copilot.door import chat_door, door_of
 from oc8.copilot.notes import member_behind_run_task
 from oc8.data_rights.asker import record_text_author, resolve_asker
 from oc8.data_rights.decide import (
@@ -244,7 +244,7 @@ from oc8.data_rights.decide import (
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files
-from oc8.edition.tools import edition_offer
+from oc8.edition.tools import EditionOffer, edition_offer
 from oc8.guardrails import lookup as guardrail_lookup
 from oc8.guardrails import runtime as guardrail_runtime
 from oc8.guardrails.card_rule import card_guardrail
@@ -1717,12 +1717,19 @@ async def run_agent(
             taken = {t.name for t in tools} | set(skill_tool_names)
             if isinstance(server, RoutedToolset):
                 taken |= {found.tool for t in tools if (found := server.route(t.name)) is not None}
-            edition = await edition_offer(
-                tenant_id,
-                door=chat_door(run_row.source, run_row.context) if run_row is not None else None,
-                taken=taken,
-                chat_mode=chat_mode,
-            )
+            edition_taken = frozenset(taken)
+            #: The door whose rules hold: words from a messenger may come into a running turn.
+            door = await rights_door(db, run_row) if run_row is not None else None
+
+            async def _edition() -> EditionOffer:
+                return await edition_offer(
+                    tenant_id,
+                    door=await rights_chat_door(db, run_row) if run_row is not None else None,
+                    taken=edition_taken,
+                    chat_mode=chat_mode,
+                )
+
+            edition = await _edition()
 
             # Once per leg: the chat's base exists from the first large upload,
             # before the turn is sent.
@@ -1773,11 +1780,7 @@ async def run_agent(
                     offer_view_images=supports_vision,
                     view_images_from=view_images.FROM_RUN_FILES,
                     chat_mode=chat_mode,
-                    copilot_door=(
-                        door_of(run_row.context)
-                        if agent.is_tenant_assistant and run_row is not None
-                        else None
-                    ),
+                    copilot_door=door if agent.is_tenant_assistant else None,
                     edition_tools=edition.neutral_tools(),
                     offer_direct_access=initial_direct.present_member and not ready_as_asked,
                     submit_result=submit_result_tool(result_request),
@@ -2011,6 +2014,8 @@ async def run_agent(
                     direct=direct_run,
                     login=_session_login(conn_key),
                 )
+                # A read is held for the messenger's words, or by a department's own rule.
+                changes = decision.context.get("right") != "read"
                 name = one_line(str(hold.payload.get("member_name") or ""), 120)
                 label = one_line(str(hold.payload.get("label") or conn_key or ""), 120)
                 extra: dict[str, Any] = {
@@ -2018,7 +2023,8 @@ async def run_agent(
                     "run_id": str(run_row.id),
                     "i18n": {
                         "de": {
-                            "title": f"Oscar im Auftrag von {name}: {label} ändern ({tool_name})"
+                            "title": f"Oscar im Auftrag von {name}: {label} "
+                            f"{'ändern' if changes else 'lesen'} ({tool_name})"
                         }
                     },
                 }
@@ -2026,7 +2032,8 @@ async def run_agent(
                     "department_id": None,
                     "announce_to_member": direct_run.member_id,
                 }
-                return f"Oscar on behalf of {name}: change {label} ({tool_name})", extra, kwargs
+                does = "change" if changes else "read"
+                return f"Oscar on behalf of {name}: {does} {label} ({tool_name})", extra, kwargs
 
             def _skill_snapshot() -> dict[str, Any]:
                 """The active skills' guardrails, stored with a held call. A
@@ -3108,6 +3115,10 @@ async def run_agent(
                     await publish_inputs_consumed(
                         tenant_id, run_id=run_id, consumed=consumed_inputs
                     )
+                    if run_row is not None and door == "web":
+                        door = await rights_door(db, run_row)
+                        if door != "web":
+                            edition = await _edition()
 
                 ledger_hash = ledger_fingerprint(harness.state.ledger)
                 if ledger_hash != harness.state.ledger_sent_hash:
@@ -4721,8 +4732,12 @@ async def run_agent(
                                     else None
                                 )
                                 hold_terms = (
-                                    await _direct_hold_terms(call_key, decision, tc.name)
-                                    if direct_call
+                                    await _direct_hold_terms(
+                                        call_key if direct_read_conn is None else read_key,
+                                        decision,
+                                        tc.name,
+                                    )
+                                    if direct_call or direct_read_conn is not None
                                     else None
                                 )
                                 if (

@@ -196,11 +196,11 @@ from oc8.chat.modes import ChatMode, mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.causal import rights_chat_door, rights_door
 from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_connection import CONNECTED_KEY, lost_a_connection, with_listed
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
-from oc8.copilot.door import chat_door, door_of
 from oc8.data_rights.asker import with_text_author
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
@@ -2763,7 +2763,7 @@ async def _step(
     )
     edition = await edition_offer(
         run.tenant_id,
-        door=chat_door(run.source, ctx),
+        door=await rights_chat_door(db, run),
         taken=_taken_tool_names(ctx, assigned_skills),
         chat_mode=mode_from_context(ctx),
     )
@@ -2788,7 +2788,7 @@ async def _step(
         offer_run_program=caps.code_mode,
         offer_view_images=vision,
         chat_mode=mode_from_context(ctx),
-        copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,
+        copilot_door=await rights_door(db, run) if agent.is_tenant_assistant else None,
         edition_tools=edition.neutral_tools(),
         temporary_chat=await in_temporary_chat(db, ctx),
         offer_fetch_url=fetch_url_offered(
@@ -3701,10 +3701,12 @@ class _ToolsBatch:
             self.skills_key = key
         return self.assigned_skills
 
-    async def edition(self, run: m.AgentRun, skills: Sequence[LoadedSkill]) -> EditionOffer:
+    async def edition(
+        self, db: DbSession, run: m.AgentRun, skills: Sequence[LoadedSkill]
+    ) -> EditionOffer:
         """`edition_offer` for the run as it is now: its door, the names its
         own tools hold and its chat mode are the key."""
-        door = chat_door(run.source, run.context)
+        door = await rights_chat_door(db, run)
         taken = frozenset(_taken_tool_names(dict(run.context), skills))
         mode = mode_from_context(run.context)
         key = (door, taken, mode.key if mode is not None else None)
@@ -4660,7 +4662,7 @@ async def _dispatch_one_tool(
     # Keyed per call on the run as it is now, exactly as the /step that
     # offered the tools computed it: a call is checked against what this leg
     # offered.
-    edition = await batch.edition(run, assigned_skills)
+    edition = await batch.edition(db, run, assigned_skills)
     # Never an edition call through a connection's route, and never the core
     # tool (or a skill) of the same name when the route renamed the call.
     is_edition_call = routed is None and unreachable is None and edition.claims(tc.name)

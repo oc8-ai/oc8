@@ -120,6 +120,7 @@ from oc8.chat.modes import mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.causal import rights_chat_door
 from oc8.connections.runtime_env import (
     McpLaunchEnv,
     integration_connections,
@@ -136,7 +137,6 @@ from oc8.connections.tool_connection import (
 )
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
-from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
@@ -611,14 +611,14 @@ async def _initialize_result(
 
 
 async def _edition_offer(
-    run: m.AgentRun, routes: Mapping[str, Route], skills: Sequence[LoadedSkill]
+    db: DbSession, run: m.AgentRun, routes: Mapping[str, Route], skills: Sequence[LoadedSkill]
 ) -> EditionOffer:
     """The run's edition offer. The agent's own names are taken: every MCP
     route, advertised and real, and every skill tool."""
     taken = set(routes) | {r.tool for r in routes.values()} | {s.tool_name for s in skills}
     return await edition_offer(
         run.tenant_id,
-        door=chat_door(run.source, run.context),
+        door=await rights_chat_door(db, run),
         taken=taken,
         chat_mode=mode_from_context(run.context),
     )
@@ -831,7 +831,7 @@ async def _list_tools(
     # -- never one that would shadow the agent's own tools. _call_tool
     # recomputes the same offer and refuses whatever is not on it.
     assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
-    edition = await _edition_offer(run, routes, assigned)
+    edition = await _edition_offer(db, run, routes, assigned)
     for edition_tool in edition.neutral_tools():
         out.append(
             {
@@ -1219,7 +1219,7 @@ async def _call_tool(
     skill_tool_names = frozenset(s.tool_name for s in assigned)
     active_ids = {str(s) for s in run.context.get("active_skill_ids", [])}
     active = [s for s in assigned if str(s.skill_version_id) in active_ids]
-    edition = await _edition_offer(run, routes, assigned)
+    edition = await _edition_offer(db, run, routes, assigned)
 
     core_call = not routed and (name in CONTROL_TOOL_NAMES or name in skill_tool_names)
     if core_call:

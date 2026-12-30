@@ -29,6 +29,7 @@ from oc8.authz.pdp import Decision, ToolPolicy
 from oc8.chat.main import MAIN_SUGGEST_AGAIN_AFTER
 from oc8.connections.acting import ACTING_PERSON_WITHHELD
 from oc8.connections.blocked import blocked_systems
+from oc8.connections.causal import rights_door
 from oc8.connections.integrations import integration_for_connection
 from oc8.connections.tool_connection import tool_connection
 from oc8.connections.usable import (
@@ -246,7 +247,7 @@ async def load_direct_access(
     disconnected or blocked since the last call is gone from this view. Never cache it
     for the run."""
     direct = direct_access_run(run, agent)
-    if direct is None or not await is_members_session(db, direct):
+    if run is None or direct is None or not await is_members_session(db, direct):
         return NO_DIRECT_ACCESS
     if direct.door == "followup" and not await lends_own_logins(db, run):
         return DirectAccessView(direct.member_id, door=direct.door)
@@ -256,7 +257,8 @@ async def load_direct_access(
         key: tuple(await member_departments_for(db, member_id=direct.member_id, tool_key=key))
         for key in own
     }
-    view = DirectAccessView(direct.member_id, own=own, lending=lending, door=direct.door)
+    door = await rights_door(db, run)
+    view = DirectAccessView(direct.member_id, own=own, lending=lending, door=door)
     return await _with_grants(db, view, direct, run) if direct.door == "web" else view
 
 
@@ -294,8 +296,12 @@ async def _with_grants(
         ):
             granted[row.tool_key] = tuple(departments)
     # A call on the person's own login needs no grant, so none of its has ended.
+    lent = granted.keys() - view.own.keys()
     return replace(
-        view, granted=granted, ended=frozenset((ended & granted.keys()) - view.own.keys())
+        view,
+        granted=granted,
+        ended=frozenset(ended & lent),
+        asks=frozenset() if view.door == "web" else frozenset(lent),
     )
 
 

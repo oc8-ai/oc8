@@ -623,9 +623,12 @@ _ABOUT: Final[Mapping[str, str]] = {
 
 
 async def _grant(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> DirectAccessView:
+    """Without what would ask the person first: the map raises no card."""
     from oc8.connections.direct_access import load_direct_access
 
-    return await load_direct_access(db, run=run, agent=agent)
+    view = await load_direct_access(db, run=run, agent=agent)
+    silent = {key: lent for key, lent in view.granted.items() if key not in view.asks}
+    return replace(view, granted=silent)
 
 
 # ------------------------------------------------------------------------ what is asked

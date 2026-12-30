@@ -67,7 +67,11 @@ from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.config import get_settings
-from oc8.connections.causal import causal_ancestors, words_came_by_messenger
+from oc8.connections.causal import (
+    causal_ancestors,
+    rights_door,
+    words_came_by_messenger,
+)
 from oc8.copilot.notes import (
     ALWAYS_CHARACTERS,
     ALWAYS_NOTES,
@@ -119,6 +123,7 @@ from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
     INHERITED_ROLE_MAX_AGE,
+    SIGN_IN_ROLE_ENDED,
     claimed_role,
     is_withheld,
     named_member_sql,
@@ -2609,7 +2614,8 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     turn a member wrote themselves (`runtime.person.written_by_its_member`:
     `turn_role == "user"` on their own request, never a follow-up or an oc8
     notice, whose text oc8 or the Copilot composed, nor somebody else's words
-    in their chat or a messenger channel's sender):
+    in their chat or a messenger channel's sender, nor words from one that
+    were carried over into the turn):
 
     * `WEB_SEARCH_SCOPE`, when they switched Web on for the message;
     * each host they wrote in it (`turn_message`), as a URL or a bare
@@ -2624,7 +2630,7 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     from oc8.websearch.service import requested
 
     ctx = context or {}
-    if not written_by_its_member(ctx):
+    if not written_by_its_member(ctx) or ctx.get(SIGN_IN_ROLE_ENDED):
         return frozenset()
     scopes: set[str] = set()
     if requested(ctx):
@@ -5742,10 +5748,8 @@ async def execute_control_tool(
         )
 
         if agent.is_tenant_assistant and run_id is not None:
-            from oc8.copilot.door import door_of
-
             asking_run = await db.get(m.AgentRun, run_id)
-            if asking_run is not None and door_of(asking_run.context) == "messenger":
+            if asking_run is not None and await rights_door(db, asking_run) == "messenger":
                 # offered_tools withholds it here, but a model can still name a
                 # tool it was never offered; a messenger sender cannot answer a
                 # parked run, so refuse instead of suspending. The question is

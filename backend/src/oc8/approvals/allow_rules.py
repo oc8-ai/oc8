@@ -48,6 +48,7 @@ from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
+from oc8.connections.causal import words_came_by_messenger
 from oc8.db.base import uuid7
 from oc8.guardrails.card_rule import ELIGIBLE_SOURCES, WEB_SOURCE, card_source
 from oc8.runtime.person import claimed_role
@@ -258,8 +259,10 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
 
     Each card in its own savepoint: one that cannot be decided stays pending
     and the others are still answered. A department's stage raised by the
-    person's approval is not a member card and is never answered here."""
-    if run.task_id is None:
+    person's approval is not a member card and is never answered here. None for
+    a run that words from a messenger went into: a standing yes was given for
+    what the person asks for on the web."""
+    if run.task_id is None or await words_came_by_messenger(db, run):
         return []
     resumed: list[uuid.UUID] = []
     for approval in await pending_member_cards_of_run(db, task_id=run.task_id, run_id=run.id):

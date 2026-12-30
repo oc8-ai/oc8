@@ -62,13 +62,16 @@ class DirectAccessView:
     #: The keys of `granted` whose grant has ended by itself: only the one call a person
     #: approved may still go there, and it must use that approval up.
     ended: frozenset[str] = frozenset()
+    #: The keys of `granted` where each call is the person's to allow: words from a messenger
+    #: went into the run, and an access given on the web lets nothing through for them.
+    asks: frozenset[str] = frozenset()
     #: tool key -> what the person's own login may be used for in this run. No department
     #: and no grant is asked, and no login of the organisation is ever reached by it.
     own: Mapping[str, ToolPolicy] = field(default_factory=dict)
     #: For keys of `own`: the person's departments that lend the system too, as in `granted`.
     #: They only add their gates.
     lending: Mapping[str, tuple[tuple[uuid.UUID, ToolPolicy], ...]] = field(default_factory=dict)
-    #: How the person's words came in (`connections.direct_access.Door`).
+    #: The door whose rules hold (`connections.causal.rights_door`).
     door: Door = "web"
 
     @property
@@ -177,6 +180,10 @@ def direct_limits(
 _RANK = {Effect.ALLOW: 0, Effect.REQUIRE_APPROVAL: 1, Effect.DENY: 2}
 
 
+#: `Decision.reason_code` of a call that asks only for `DirectAccessView.asks`.
+MESSENGER_WORDS: Final = "messenger_words"
+
+
 def direct_access_decision(
     view: DirectAccessView,
     *,
@@ -235,6 +242,14 @@ def direct_access_decision(
     strictest = max(_RANK[full.effect] for _d, _o, full in granting)
     tied = [(d, o, f) for d, o, f in granting if _RANK[f.effect] == strictest]
     if strictest == _RANK[Effect.ALLOW]:
+        if connection_key in view.asks:
+            return Decision(
+                Effect.REQUIRE_APPROVAL,
+                "something written in a messenger went into this answer, so each use of this "
+                "access is asked about",
+                reason_code=MESSENGER_WORDS,
+                context=terms,
+            )
         return Decision(Effect.ALLOW)
     if strictest == _RANK[Effect.DENY]:
         return tied[0][2]

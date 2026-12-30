@@ -37,12 +37,12 @@ async def answer(
     agent: m.Agent,
     arguments: Mapping[str, Any],
 ) -> Asked[Told | None]:
-    from oc8.copilot.door import door_of  # it reaches modules that import the map
+    from oc8.connections.causal import rights_door  # it reaches modules that import the map
 
     do = words_of(arguments.get("do"))
     if do not in _DOES:
         raise Refused(f"`do` takes only these: {', '.join(_DOES)}")
-    if do in ("create", "end") and door_of(run.context) != "web":
+    if do in ("create", "end") and await rights_door(db, run) != "web":
         raise Refused(
             "there is no card in a messenger. The person does it in the web chat, or on the "
             f"page: a watch starts at the thing or the list there, and ends in {_ON_THE_PAGE}"

@@ -28,7 +28,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -86,7 +86,7 @@ from oc8.realtime.emit import publish_chat_message_created, publish_chat_session
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, claimed_role
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SIGN_IN_ROLE_ENDED, claimed_role
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.storage.attachments import (
     attachment_text,
@@ -1398,8 +1398,9 @@ async def regenerate_reply(
     as they stand now, under the member's rights as they stand now. A pin
     removed, or a right lost, since the first answer does not come back.
 
-    Serves the web door only: a messenger turn is never regenerated, so the
-    fit block here is the web owner's (`acting_member`) alone.
+    Serves the web door only, so the fit block here is the web owner's
+    (`acting_member`) alone. The turn itself may have been written in a messenger:
+    asked again here, its words still open nothing that is the web's alone.
 
     COMMITS `db` (via `enqueue_run`) and re-binds the RLS tenant afterwards,
     like `send_message`. Takes the session lock itself, just before the
@@ -1523,6 +1524,8 @@ async def regenerate_reply(
         context["regenerate_of"] = str(first_variant_parent)
     if web_search:
         context[WEB_SEARCH_CONTEXT_KEY] = True
+    if await _was_written_in_a_messenger(db, session, user_message):
+        context[SIGN_IN_ROLE_ENDED] = True
     _apply_acting_person(context, acting)
     # Lock late: after the fit block and the manifest (embeddings, network),
     # shortly before the commit -- audit lock, then the row (`chat.tree`).
@@ -1539,6 +1542,28 @@ async def regenerate_reply(
         text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
     )
     return run
+
+
+async def _was_written_in_a_messenger(
+    db: AsyncSession, session: m.ChatSession, message: m.ChatMessage
+) -> bool:
+    """Whether a run that answered `message` had it from one, or was marked as having words
+    from one."""
+    context = m.AgentRun.context
+    found = await db.scalar(
+        select(m.AgentRun.id)
+        .where(
+            m.AgentRun.tenant_id == session.tenant_id,
+            context["chat_session_id"].astext == str(session.id),
+            context["reply_to_message_id"].astext == str(message.id),
+            or_(
+                func.coalesce(context["chat_channel"].astext, "") != "",
+                context[SIGN_IN_ROLE_ENDED].astext == "true",
+            ),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 #: At most this many templates on one suggestion card; the first is the primary.
