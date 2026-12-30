@@ -1248,6 +1248,9 @@ connections themselves.
     20,000 runs and 20,000 notes this took about 5 seconds. If it stops with "notes are held
     by work that goes on", somebody held some of these notes for more than 60 seconds: all
     others are done, and it is safe to run again once that work is over.
+  - 0208 notes which run wrote a notice. Messages of agents from before, or from a worker of
+    0.91.5 that still runs, do not say it: they stay out of the notifications while any system
+    is blocked.
   - **Compose:** if `migrate` failed, run `docker compose up -d` again.
   - **Helm with more than one backend pod:** the pods migrate at the same time. The init
     container `migrate` of one of them can then fail ("expected to match one row when
@@ -1285,7 +1288,8 @@ connections themselves.
     channel set to *confidential* or higher. One that holds a password or key is shown without
     it and is approved in oc8.
   - After a restore of an organisation's export, requests that were open in it come back as
-    expired, and runs that were waiting or at work as ended.
+    expired, and work that was under way as ended. A schedule whose time has passed since
+    runs once, right after the restore.
   - Such a restore leaves out messenger links and own logins that their member has ended
     since the export. On a new installation everything comes along. More is in
     [backup and restore](BACKUP_RESTORE.md).
@@ -1296,7 +1300,8 @@ connections themselves.
     that used to be missing arrive. A run whose model call fails ends as failed.
   - **Output of commands in a sandbox is complete.** Until now it could, rarely and under
     load, come back empty or without its beginning. The correction is in the app and in the
-    provisioner. It does not cover a Docker host reached over `ssh://`.
+    provisioner. With a Docker host reached over `ssh://` the output of a short command can still be
+    incomplete.
 
   **Restricted content** reaches only local models, also later in the same chat, in a summary,
   in the name of a chat, when it is read aloud, and with nanoclaw, Codex, Claude Code and
