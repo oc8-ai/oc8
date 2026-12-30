@@ -1349,6 +1349,9 @@ msgstr ""
 msgid "Answered as a new message"
 msgstr ""
 
+msgid "Answered by your rule three times already, the call repeats."
+msgstr ""
+
 msgid "Answered from the department cache, not a fresh model call"
 msgstr ""
 

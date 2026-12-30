@@ -66,6 +66,28 @@ describe('"Immer erlauben" as a rule on the agent', () => {
   });
 });
 
+describe("a card the person's rule no longer answers", () => {
+  const LINE = "Answered by your rule three times already, the call repeats.";
+
+  it("says so beside the reason", () => {
+    renderPane({
+      ...HELD,
+      reasonContext: { code: "guardrail_strict" },
+      ruleLimitReached: true,
+    });
+    expect(screen.getByText(/has not been checked yet/)).toBeInTheDocument();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("says so beside the server's own words, and not on any other card", () => {
+    renderPane({ ...HELD, detail: "Waits for you", ruleLimitReached: true });
+    expect(screen.getByText("Waits for you")).toBeInTheDocument();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+    renderPane({ ...HELD, id: "a2" });
+    expect(screen.getAllByText(LINE)).toHaveLength(1);
+  });
+});
+
 describe("a rule suggestion in the inbox", () => {
   async function renderGerman(approval: Approval, onDecide = vi.fn()) {
     const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");

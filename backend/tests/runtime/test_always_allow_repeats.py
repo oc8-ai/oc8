@@ -13,7 +13,6 @@ from sqlalchemy import select
 from oc8 import models as m
 from oc8.api.v1._serializers import approval_to_dto, reader_limits
 from oc8.approvals import decide_approval
-from oc8.approvals.repo import RULE_LIMIT_TEXT
 from oc8.chat.turn_context import turn_keys
 from oc8.knowledge.connectors.base import ConnectorError
 from oc8.modelrouter import ToolCall
@@ -165,6 +164,12 @@ def chat(app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.Mon
     return _Chat(app_session, monkeypatch)
 
 
+def _says_the_rule_stopped(card: Any) -> None:
+    """A flag, which the page says in the reader's language."""
+    assert card.rule_limit_reached is True
+    assert "three times" not in card.detail
+
+
 @pytest.mark.parametrize("page", [True, False], ids=["personal-page", "oscar-connection"])
 async def test_a_failing_call_that_repeats_ends_at_the_persons_card(
     chat: _Chat, page: bool
@@ -173,12 +178,25 @@ async def test_a_failing_call_that_repeats_ends_at_the_persons_card(
     await chat.open(page=page)
     assert await chat.go() == PARKED
     assert chat.ran == 3
-    assert RULE_LIMIT_TEXT in (await chat.waiting()).detail
+    _says_the_rule_stopped(await chat.waiting())
     # Her own yes runs it once more; the next one is hers again.
     await chat.yes()
     assert await chat.go() == PARKED
     assert chat.ran == 4
-    assert RULE_LIMIT_TEXT in (await chat.waiting()).detail
+    _says_the_rule_stopped(await chat.waiting())
+
+
+async def test_the_card_keeps_the_reason_the_page_translates(chat: _Chat) -> None:
+    chat.server.failures.add("update_record")
+    await chat.open(page=False)
+    assert await chat.go() == PARKED
+    reason = {"code": "guardrail_strict"}
+    async with chat.app_session(chat.tenant) as db:
+        card = await db.get_one(m.ApprovalRequest, uuid.UUID((await chat.waiting()).id))
+        card.reason_context = reason
+        await db.commit()
+    shown = await chat.waiting()
+    assert shown.reason_context == reason and shown.rule_limit_reached is True
 
 
 async def test_her_yes_to_the_fourth_card_lets_the_run_end(chat: _Chat) -> None:

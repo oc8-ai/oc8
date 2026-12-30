@@ -268,6 +268,17 @@ describe("HeldCallCard", () => {
     expect(screen.getByText(/noch nicht geprüft/)).toBeInTheDocument();
   });
 
+  it("says that the person's rule stopped, after the reason and in their language", () => {
+    renderCard({
+      ...base,
+      reasonContext: { code: "guardrail_strict" },
+      ruleLimitReached: true,
+    });
+    expect(screen.getByText(/ist noch nicht geprüft/)).toHaveTextContent(
+      /Freigabe nötig\. Deine Regel hat denselben Aufruf schon dreimal beantwortet, er wiederholt sich\./,
+    );
+  });
+
   it("keeps the server's detail for a reason it has no words for", () => {
     renderCard({ ...base, reasonContext: { code: "something_new" } });
     expect(screen.getByText(/Approval before sending/)).toBeInTheDocument();

@@ -632,7 +632,7 @@ async def pending_member_cards_of_run(
 #: (`approvals.allow_rules`).
 RULE_REASON: Final = "always-allow rule "
 #: The payload key of a card a rule left to the person because the call
-#: repeats, and what the card then says (`api/v1/_serializers`).
+#: repeats, and what it then says on a messenger; a page has words of its own.
 RULE_LIMIT_KEY: Final = "rule_limit_reached"
 RULE_LIMIT_TEXT: Final = "Answered by your rule three times already, the call repeats."
 

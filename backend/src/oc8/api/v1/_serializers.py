@@ -14,7 +14,7 @@ from oc8 import models as m
 from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.approvals.content import kept_from
-from oc8.approvals.repo import RULE_LIMIT_KEY, RULE_LIMIT_TEXT, SYSTEM_CHANGED
+from oc8.approvals.repo import RULE_LIMIT_KEY, SYSTEM_CHANGED
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
 from oc8.copilot.privacy import cards_of_others_chats
@@ -517,14 +517,11 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
     # blob would put all of it on a screen the moment anybody added a field.
     raw_arguments = payload.get("arguments")
     tool_name = payload.get("tool")
-    # A card its person's rule no longer answers says so. In `detail`, which a
-    # `reason_context` would hide in the approvals pane.
-    repeats = payload.get(RULE_LIMIT_KEY) is True
     return ApprovalDTO(
         id=str(a.id),
         agent_id=str(a.agent_id) if a.agent_id is not None else None,
         title=a.title,
-        detail=" ".join(p for p in (a.detail, RULE_LIMIT_TEXT) if p) if repeats else a.detail,
+        detail=a.detail,
         amount=a.amount_text,
         time=payload.get("time", ""),
         status=a.status,
@@ -561,7 +558,8 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
         ),
         title_translations=_i18n_str(payload.get("i18n"), "title"),
         detail_translations=_i18n_str(payload.get("i18n"), "detail"),
-        reason_context=None if repeats else a.reason_context,
+        reason_context=a.reason_context,
+        rule_limit_reached=payload.get(RULE_LIMIT_KEY) is True,
         # The column first; the payload key for rows raised before it existed
         # (and any raiser that still only writes the payload).
         record_url=a.record_url

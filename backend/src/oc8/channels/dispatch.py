@@ -81,8 +81,9 @@ def notice_for(
     `classification`: how sensitive it is (`replies.classification_of_card`). Not told, it
     counts as the highest there is.
 
-    A person's own web card (`is_member_web_card`) has all there is to it in its fields."""
-    from oc8.approvals.repo import is_member_web_card
+    A person's own web card (`is_member_web_card`) has all there is to it in its fields.
+    One their rule no longer answers says so (`shown_again`: told after it was raised)."""
+    from oc8.approvals.repo import RULE_LIMIT_KEY, RULE_LIMIT_TEXT, is_member_web_card
 
     content = card_content(approval)
     payload = approval.payload if isinstance(approval.payload, dict) else {}
@@ -91,6 +92,8 @@ def notice_for(
         # What a call would do is in its fields, its files too; previews stay in oc8.
         said = (payload.get("preview"), approval.detail)
         words = [part for part in dict.fromkeys(said) if isinstance(part, str) and part]
+    if payload.get(RULE_LIMIT_KEY) is True:
+        words.append(RULE_LIMIT_TEXT)
     labels = option_labels(approval) if approval.action_type == "decision" else {}
     masked = False
 
