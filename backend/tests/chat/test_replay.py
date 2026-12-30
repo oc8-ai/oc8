@@ -20,11 +20,7 @@ from oc8.chat.replay import (
     replay_messages,
 )
 from oc8.chat.service import _title_seed, record_answer_turn, regenerate_reply
-from oc8.chat.turn_context import (
-    NOTICE_PREFIX,
-    flattened_task_text,
-    flattened_task_text_for_model,
-)
+from oc8.chat.turn_context import NOTICE_PREFIX, flattened_task_text_for_model
 from oc8.modelrouter import CompletionResult, Usage, chunk_from_result
 from oc8.runtime.run_context import merge_context
 from tests.chat.test_message_tree import _commit, _reply, _send, _session
@@ -399,7 +395,7 @@ async def test_replay_failure_falls_back_to_flattened_text(
         await _reply(db, run1, "earlier answer")
         _u, run = await _send(db, session, "new question")
         agent = await db.get(m.Agent, session.agent_id)
-        expected = await flattened_task_text(db, run)
+        expected, _ = await flattened_task_text_for_model(db, run, model_locality="cloud")
         pre = await build_run_preamble(
             db,
             agent=agent,

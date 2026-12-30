@@ -21,7 +21,9 @@ from httpx import ASGITransport, AsyncClient
 from oc8 import models as m
 from oc8.auth import get_identity_provider
 from oc8.main import create_app
+from oc8.modelrouter.router import LOCAL_MODEL_NEEDED, ClassificationViolation
 from oc8.modelrouter.types import CompletionChunk, CompletionResult, Usage
+from oc8.runtime.run_context import LOCAL_MODEL_NEEDED_KEY
 from oc8.runtime.states import RunState
 from tests.conftest import AppSessionFactory
 
@@ -583,3 +585,38 @@ async def test_a_run_marked_restricted_keeps_its_completions_off_cloud_models(
     )
     assert code == 200, body
     assert seen["contains_restricted"] is True
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("path", [CHAT, "/llm/v1/messages", "/llm/v1/responses"])
+async def test_a_refusal_for_restricted_content_is_noted_on_the_run(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, path: str, stream: bool
+) -> None:
+    """A harness makes its own words of it, so the chat's answer is told by the run."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent_id, run_id, _dept = await _agent_run(db, tenant)
+
+    async def refuse(*a: object, **kw: object) -> CompletionResult:
+        raise ClassificationViolation("cannot dispatch")
+
+    async def refuse_stream(*a: object, **kw: object) -> AsyncIterator[CompletionChunk]:
+        raise ClassificationViolation("cannot dispatch")
+        yield  # pragma: no cover - generator marker
+
+    monkeypatch.setattr("oc8.api.llm_gateway.complete_with_fallback", refuse)
+    monkeypatch.setattr("oc8.api.llm_gateway.stream_completion_with_fallback", refuse_stream)
+    asked = {"messages": [{"role": "user", "content": "hi"}], "input": "hi", "max_tokens": 64}
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.post(
+                path,
+                json={"model": "gpt-4o", "stream": stream, **asked},
+                headers={"Authorization": f"Bearer {_agent_token(tenant, agent_id, run_id)}"},
+            )
+    assert r.status_code == (200 if stream else 403), r.text
+    assert LOCAL_MODEL_NEEDED in r.text
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.context[LOCAL_MODEL_NEEDED_KEY] is True
