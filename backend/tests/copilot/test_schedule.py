@@ -4,7 +4,12 @@ import datetime as dt
 
 import pytest
 
-from oc8.copilot.schedule import FollowupRejected, next_fire, validate_followup
+from oc8.copilot.schedule import (
+    FollowupRejected,
+    FollowupSpec,
+    next_fire,
+    validate_followup,
+)
 
 NOW = dt.datetime(2026, 10, 5, 7, 0, tzinfo=dt.UTC)
 
@@ -137,3 +142,38 @@ def test_once_sooner_than_fifteen_minutes_rejected() -> None:
     with pytest.raises(FollowupRejected, match="15 minutes"):
         once(NOW + dt.timedelta(minutes=14, seconds=59))
     once(NOW + dt.timedelta(minutes=15))
+
+
+def _cron(ends_at: str, now: dt.datetime, zone: str = "Europe/Berlin") -> FollowupSpec:
+    return validate_followup(
+        kind="cron",
+        timezone=zone,
+        run_at=None,
+        cron_expression="0 9 * * *",
+        ends_at=ends_at,
+        now=now,
+    )
+
+
+def test_a_day_it_ends_on_is_meant_to_its_end() -> None:
+    now = dt.datetime(2026, 10, 5, 7, tzinfo=dt.UTC)
+    # Midnight after the day the clocks went back, and in summer time.
+    assert _cron("2026-10-25", now).ends_at == dt.datetime(2026, 10, 25, 23, tzinfo=dt.UTC)
+    assert _cron("2026-10-20", now).ends_at == dt.datetime(2026, 10, 20, 22, tzinfo=dt.UTC)
+    # "Until today" is still to come.
+    assert _cron("2026-10-05", now).ends_at == dt.datetime(2026, 10, 5, 22, tzinfo=dt.UTC)
+    assert _cron("20261020", now).ends_at == dt.datetime(2026, 10, 20, 22, tzinfo=dt.UTC)
+    assert _cron("2026-10-20T00:00", now).ends_at == dt.datetime(2026, 10, 19, 22, tzinfo=dt.UTC)
+
+
+@pytest.mark.parametrize("said", ["2026-10-06", "20261006", "2026-W41-2"])
+def test_a_day_alone_is_no_time_to_come_back_at(said: str) -> None:
+    with pytest.raises(FollowupRejected, match="time"):
+        validate_followup(
+            kind="once",
+            timezone="Europe/Berlin",
+            run_at=said,
+            cron_expression=None,
+            ends_at=None,
+            now=dt.datetime(2026, 10, 5, 7, tzinfo=dt.UTC),
+        )

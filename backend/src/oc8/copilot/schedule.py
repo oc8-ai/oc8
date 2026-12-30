@@ -45,14 +45,32 @@ def _zone(name: str | None) -> ZoneInfo:
         ) from exc
 
 
-def _instant(raw: str | None, what: str, zone: ZoneInfo) -> dt.datetime:
+def _day(raw: str) -> dt.date | None:
+    """The day `raw` names when it says no time."""
+    try:
+        return dt.date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _instant(raw: str | None, what: str, zone: ZoneInfo, *, ends: bool = False) -> dt.datetime:
     """Without an offset it is what the clock shows in `zone`: which offset that is on the
-    day is not the model's to work out."""
+    day is not the model's to work out. `ends`: of a day its end is meant. Else a day alone
+    is refused, as nobody said when on it."""
     if not raw:
         raise FollowupRejected(f"{what} is required")
+    day = _day(raw)
+    if day is not None and not ends:
+        raise FollowupRejected(
+            f"{what} needs a time of day too, such as {day.isoformat()}T09:00 -- ask the "
+            "member when, unless they said"
+        )
     try:
-        value = dt.datetime.fromisoformat(raw)
-    except ValueError as exc:
+        if day is not None:
+            value = dt.datetime.combine(day + dt.timedelta(days=1), dt.time())
+        else:
+            value = dt.datetime.fromisoformat(raw)
+    except (ValueError, OverflowError) as exc:
         raise FollowupRejected(f"{what} must be an ISO-8601 timestamp") from exc
     if value.tzinfo is None:
         value = value.replace(tzinfo=zone)
@@ -98,7 +116,7 @@ def validate_followup(
         raise FollowupRejected(
             "a recurring follow-up needs an end date -- ask the member until when"
         )
-    end = _instant(ends_at, "ends_at", zone)
+    end = _instant(ends_at, "ends_at", zone, ends=True)
     if end <= now:
         raise FollowupRejected("ends_at must be in the future")
     if end - now > MAX_HORIZON:

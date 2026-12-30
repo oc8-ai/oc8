@@ -1980,10 +1980,10 @@ SCHEDULE_FOLLOWUP = NeutralTool(
     description=(
         "Schedule yourself to come back to a responsibility. kind 'once' needs run_at "
         "(ISO-8601 local time, e.g. 2026-10-06T09:00); kind 'cron' needs cron_expression "
-        "AND ends_at. All of them are read in the person's own time zone, the one the "
-        "current date and time are given in; pass timezone (IANA, e.g. Europe/Berlin) only "
-        "when they name another place. Minimum spacing 15 minutes, at most one "
-        "year out. Tell the person what you scheduled."
+        "AND ends_at (a date alone means the end of that day). All of them are read in the "
+        "person's own time zone, the one the current date and time are given in; pass "
+        "timezone (IANA, e.g. Europe/Berlin) only when they name another place. Minimum "
+        "spacing 15 minutes, at most one year out. Tell the person what you scheduled."
     ),
     parameters={
         "type": "object",
