@@ -226,6 +226,13 @@ describe("CopilotWorkPanel", () => {
     expect(screen.getByText("Skipped: the organisation is not active")).toBeInTheDocument();
   });
 
+  it("says that a follow-up waits for a local model, also while it is on", () => {
+    m.lastSkipReason = "local_model_needed";
+    wrap(<CopilotWorkPanel />);
+    openTab(/scheduled/i);
+    expect(screen.getByText(/needs a local model/)).toBeInTheDocument();
+  });
+
   it("names the weekday of a weekly schedule, and falls back to the raw cron", () => {
     m.cron = "30 8 * * 1";
     const { unmount } = wrap(<CopilotWorkPanel />);

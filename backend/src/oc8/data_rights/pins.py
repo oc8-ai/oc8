@@ -184,7 +184,8 @@ async def words_restricted(
         return False
     may_have: set[uuid.UUID] = set()
     if duty is not None:
-        may_have, _ = await _oscars_runs_for(db, duty, until=max(unknown))
+        hers, nobodys = await _oscars_runs_for(db, duty, until=max(unknown))
+        may_have = hers | nobodys
     if await restricted_runs(db, may_have):
         return True
     if may_have and named == there:
@@ -231,9 +232,11 @@ async def _ever_restricted(
         return bool(await db.scalar(select(or_(said, ran))))
     if duty is None:
         return True
-    hers, _ = _of_her(duty)
+    hers, nobodys = _of_her(duty)
     of_oscar = m.AgentRun.agent_id.in_(oscar_agent_ids())
-    ran = exists().where(m.AgentRun.tenant_id == duty.tenant_id, of_oscar, hers, flagged)
+    ran = exists().where(
+        m.AgentRun.tenant_id == duty.tenant_id, of_oscar, or_(hers, nobodys), flagged
+    )
     return bool(await db.scalar(select(ran)))
 
 
@@ -255,11 +258,11 @@ def _of_her(duty: m.Responsibility) -> tuple[ColumnElement[bool], ColumnElement[
 
 async def _oscars_runs_for(
     db: AsyncSession, duty: m.Responsibility, *, until: dt.datetime
-) -> tuple[set[uuid.UUID], bool]:
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
     """Oscar's runs for the member of `duty`, in any chat, that were at work between when
-    it was made and `until`; and whether there are some that nobody can tell the member
-    of. Those of a chat that was deleted since are nobody's to see, but what they read
-    still counts: they say themselves who wrote the turn."""
+    it was made and `until`; and those that nobody can tell the member of. Those of a chat
+    that was deleted since are nobody's to see, but what they read still counts: they say
+    themselves who wrote the turn."""
     from oc8.copilot.privacy import oscar_agent_ids
 
     hers, nobodys = _of_her(duty)
@@ -273,7 +276,8 @@ async def _oscars_runs_for(
         )
     )
     found = {run_id: of_her for run_id, of_her in rows.tuples()}
-    return {run_id for run_id, of_her in found.items() if of_her}, not all(found.values())
+    theirs = {run_id for run_id, of_her in found.items() if of_her}
+    return theirs, found.keys() - theirs
 
 
 async def told_by_pins(db: AsyncSession, run: m.AgentRun) -> Pinned:

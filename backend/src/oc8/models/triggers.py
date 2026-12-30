@@ -21,6 +21,8 @@ START_DATA_KEY = "startData"
 #: restricted content (`data_rights.pins.words_restricted`). Kept with the plan, so that it
 #: outlasts the runs that wrote it. Missing on one planned before this was kept.
 HOLDS_RESTRICTED_KEY = "holdsRestricted"
+#: ... and that the person was told that it needs a local model: not again until it had one.
+TOLD_LOCAL_MODEL_KEY = "toldLocalModelNeeded"
 
 
 class Trigger(Base, PkMixin, TenantMixin, TimestampMixin):
