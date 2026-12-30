@@ -45,18 +45,13 @@ def transcript_lines(history: list[m.ChatMessage], *, told: Told, model_locality
     """The last `_TRANSCRIPT_TURNS` messages of `history`, plain-labelled, one
     line each. A restricted message a non-local model may not see is withheld
     as the native replay withholds it. `told`: for whom (`chat.told`)."""
-    from oc8.chat.replay import (
-        RESTRICTED_ANSWER_PLACEHOLDER,
-        RESTRICTED_PLACEHOLDER,
-        withheld,
-    )
+    from oc8.chat.replay import withheld, withheld_text
 
     lines = []
     for msg in history[-_TRANSCRIPT_TURNS:]:
         content = told.answer(msg)
         if withheld(msg, model_locality=model_locality, told=told):
-            by_person = msg.role == "user"
-            content = RESTRICTED_ANSWER_PLACEHOLDER if by_person else RESTRICTED_PLACEHOLDER
+            content = withheld_text(msg)
         if msg.id in told.hidden:
             content = HIDDEN_PLACEHOLDER
         if msg.id in told.by_others:

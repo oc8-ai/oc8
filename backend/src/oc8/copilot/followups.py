@@ -333,6 +333,7 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
     trigger.last_skip_reason = None
     _advance(trigger, now)
     from oc8.chat.service import send_message
+    from oc8.chat.told import restricted_runs
 
     trigger_id = trigger.id
     try:
@@ -348,6 +349,10 @@ async def fire_followup(db: AsyncSession, trigger: m.Trigger, *, tenant_id: uuid
             chat_channel_external_id=external_id,
             role="followup",
             followup={"responsibility_id": str(r.id), "trigger_id": str(trigger.id)},
+            # By whoever wrote its two parts, the title and the text.
+            restricted=bool(
+                await restricted_runs(db, [r.created_by_run_id, trigger.written_by_run_id])
+            ),
         )  # commits via enqueue_run
     except TenantInactive:
         # The organisation stopped being allowed to run between the check

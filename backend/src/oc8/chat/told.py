@@ -17,8 +17,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import Uuid, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from oc8 import models as m
 from oc8.data_rights.results import hidden_among, seen_of_a_record
@@ -187,17 +188,46 @@ async def restricted_among(
     """Those of `messages` that hold restricted or local-only content: they say so, or the
     run behind them does. A person's answer to a question quotes it, and was stored without
     saying so by versions before this. One whose run is gone is as it says itself. Not by
-    the areas a run is marked with: they also name what it was only told near."""
+    the areas a run is marked with: they also name what it was only told near.
+
+    A follow-up's prompt names the run it STARTED, which says nothing of its words: it goes
+    by the runs that planned it, where they are known (since migration 0202)."""
     messages = list(messages)
     said = {message.id for message in messages if message.restricted}
-    rest = {message.id for message in messages} - said
+    prompts = {message.id for message in messages if message.role == "followup"} - said
+    rest = {message.id for message in messages} - said - prompts
     behind = await runs_behind(db, one_of(m.ChatMessage.id, rest)) if rest else {}
     if behind:
-        flag = m.AgentRun.context["contains_restricted"].astext == "true"
-        runs = select(m.AgentRun.id).where(one_of(m.AgentRun.id, set(behind.values())), flag)
-        flagged = set(await db.scalars(runs))
+        flagged = await restricted_runs(db, behind.values())
         said |= {message_id for message_id, run_id in behind.items() if run_id in flagged}
+    if prompts:
+        followup = m.AgentRun.context["followup"]
+        duty, trigger = aliased(m.Responsibility), aliased(m.Trigger)
+        rows = (
+            await db.execute(
+                select(m.ChatMessage.id, duty.created_by_run_id, trigger.written_by_run_id)
+                .join(m.AgentRun, m.AgentRun.id == m.ChatMessage.run_id)
+                .outerjoin(duty, duty.id == cast(followup["responsibility_id"].astext, Uuid))
+                .outerjoin(trigger, trigger.id == cast(followup["trigger_id"].astext, Uuid))
+                .where(one_of(m.ChatMessage.id, prompts))
+            )
+        ).all()
+        flagged = await restricted_runs(db, [run_id for _, *planned in rows for run_id in planned])
+        said |= {message_id for message_id, *planned in rows if flagged.intersection(planned)}
     return frozenset(said)
+
+
+async def restricted_runs(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None]
+) -> frozenset[uuid.UUID]:
+    """Those of `run_ids` that hold restricted or local-only content, and so may what they
+    wrote."""
+    named = {run_id for run_id in run_ids if run_id is not None}
+    if not named:
+        return frozenset()
+    flag = m.AgentRun.context["contains_restricted"].astext == "true"
+    found = await db.scalars(select(m.AgentRun.id).where(one_of(m.AgentRun.id, named), flag))
+    return frozenset(found)
 
 
 async def turn_writer(

@@ -814,8 +814,12 @@ async def send_message(
     notice: Mapping[str, object] | None = None,
     edit_of: m.ChatMessage | None = None,
     web_search: bool = False,
+    restricted: bool = False,
 ) -> tuple[m.ChatMessage, m.AgentRun | None]:
     """Record the user's turn and enqueue the run that answers it.
+
+    `restricted`: the message holds restricted words (a follow-up a restricted run
+    planned), so it and its run count as restricted from the start.
 
     `web_search` is the person's "Web" switch for this turn: the run may then
     search the web (`oc8.websearch`), if the tenant has a provider.
@@ -991,6 +995,7 @@ async def send_message(
         mode=mode.key if mode is not None else None,
         context_refs=resolved_refs,
         author_member_id=author_member_id if role == "user" else None,
+        restricted=restricted,
     )
     # Flushed now for its id (the attachments below point at it); placed in
     # the tree only shortly before the commit -- see `chat.tree`'s locks.
@@ -1163,6 +1168,9 @@ async def send_message(
         followup=followup,
         notice=notice,
     )
+    if restricted:
+        # Told as the turn itself, which no replay withholds from a model elsewhere.
+        context["contains_restricted"] = True
     task_text = str(context["task"])
     if web_search:
         # Set here, never through `extra_context`: only the person's own switch
@@ -1586,6 +1594,18 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     # Audit lock, then the session row, before anything below touches the
     # row (`chat.tree` on lock order).
     await tree.lock_session(db, session=session)
+    if (run.context or {}).get("contains_restricted"):
+        # Also what it was answered before it read any of that: by the message itself a
+        # chat's summaries can tell which of them hold it (`chat.checkpoint._unsaid`).
+        await db.execute(
+            update(m.ChatMessage)
+            .where(
+                m.ChatMessage.session_id == session.id,
+                m.ChatMessage.parts.contains([{"type": "answers", ASKED_BY_RUN: str(run.id)}]),
+                m.ChatMessage.restricted.is_(False),
+            )
+            .values(restricted=True)
+        )
     # Redundant since `send_message` opens the task up front, and kept: a run
     # that reached here without one (a session row written before that change,
     # or a caller that enqueued a chat run some other way) still gets its

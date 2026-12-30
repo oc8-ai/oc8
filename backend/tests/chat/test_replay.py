@@ -4,6 +4,7 @@ where two neighbours share a role."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -14,12 +15,14 @@ from oc8.agent.engine import run_agent
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.preamble import build_run_preamble
 from oc8.chat.replay import (
+    RESTRICTED_FOLLOWUP_PLACEHOLDER,
     RESTRICTED_PLACEHOLDER,
     ChatReplay,
     chat_replay_of,
     replay_messages,
 )
 from oc8.chat.service import _title_seed, record_answer_turn, regenerate_reply
+from oc8.chat.told import restricted_among
 from oc8.chat.turn_context import NOTICE_PREFIX, flattened_task_text_for_model
 from oc8.modelrouter import CompletionResult, Usage, chunk_from_result
 from oc8.runtime.run_context import merge_context
@@ -308,6 +311,86 @@ async def test_the_flattened_fallback_withholds_the_answer_to_a_restricted_quest
         local = await flattened_task_text_for_model(db, run, model_locality="local")
     assert "Is Anna ill?" not in cloud[0] and cloud[1] is False
     assert "Is Anna ill?" in local[0] and local[1] is True
+
+
+async def _prompted(
+    db: Any, session: m.ChatSession, *, planned: bool, started: bool
+) -> tuple[m.ChatMessage, m.AgentRun]:
+    """An older follow-up prompt, which says nothing itself: whether the run that planned
+    it, and the one it started, held restricted content."""
+    planning = m.AgentRun(
+        tenant_id=session.tenant_id,
+        agent_id=session.agent_id,
+        source="chat",
+        state="done",
+        context={"contains_restricted": True} if planned else {},
+    )
+    db.add(planning)
+    await db.flush()
+    trigger = m.Trigger(
+        tenant_id=session.tenant_id,
+        agent_id=session.agent_id,
+        kind="once",
+        next_run_at=dt.datetime.now(dt.UTC),
+        task_text="ask how Anna is",
+        written_by_run_id=planning.id,
+    )
+    db.add(trigger)
+    await db.flush()
+    prompt, run = await _send(
+        db,
+        session,
+        "Follow-up: ask how Anna is",
+        role="followup",
+        followup={"responsibility_id": str(uuid.uuid4()), "trigger_id": str(trigger.id)},
+    )
+    await merge_context(db, run, {"contains_restricted": True} if started else {})
+    return prompt, run
+
+
+@pytest.mark.parametrize(
+    ("planned", "started"), [(True, False), (False, True), (False, False), (True, True)]
+)
+async def test_a_follow_up_prompt_is_judged_by_the_run_that_planned_it(
+    app_session: AppSessionFactory, redis_url: str, planned: bool, started: bool
+) -> None:
+    """Not by the one it started, which read what it read only after."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        prompt, run = await _prompted(db, session, planned=planned, started=started)
+        assert (await restricted_among(db, [prompt])) == ({prompt.id} if planned else set())
+        await _reply(db, run, "Done.")
+        text = {}
+        for locality in ("cloud", "local"):
+            turns = await replay_messages(
+                db, replay=ChatReplay(session.id, prompt.id), model_locality=locality
+            )
+            text[locality] = str(turns[-1].content)
+        _u, now = await _send(db, session, "and now?")
+        flat, _ = await flattened_task_text_for_model(db, now, model_locality="cloud")
+    assert "how Anna is" in text["local"]
+    assert ("how Anna is" in text["cloud"]) is not planned
+    assert ("how Anna is" in flat) is not planned
+    if planned:
+        assert RESTRICTED_FOLLOWUP_PLACEHOLDER in text["cloud"]
+        assert RESTRICTED_FOLLOWUP_PLACEHOLDER in flat
+
+
+async def test_the_answers_a_run_got_say_that_it_became_restricted(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """It read that only after it had asked."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        first, asking, answer = await _answered(db, session, asks="Which one?", restricted=False)
+        await merge_context(db, asking, {"contains_restricted": True})
+        await _reply(db, asking, "Anna.")
+        _u, _run, other = await _answered(db, session, asks="And who else?", restricted=False)
+        for message in (first, answer, other):
+            await db.refresh(message)
+        assert (first.restricted, answer.restricted, other.restricted) == (False, True, False)
 
 
 @pytest.mark.parametrize("stored", ["now", "before", "ordinary"])

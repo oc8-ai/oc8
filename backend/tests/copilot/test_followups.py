@@ -113,6 +113,40 @@ async def test_fire_posts_followup_turn_and_enqueues_chat_run(
         assert t is not None and t.enabled is False  # once-kind is spent
 
 
+@pytest.mark.parametrize("whose", ["the text", "the title", "neither"])
+async def test_a_follow_up_planned_by_a_restricted_run_is_restricted(
+    app_session: AppSessionFactory, redis_url: str, whose: str
+) -> None:
+    """Its words are the turn itself, which no replay withholds from a model elsewhere."""
+    tenant, _member_id, session_id, r_id, t_id = await _world(app_session)
+    async with app_session(tenant) as db:
+        trigger = await db.get_one(m.Trigger, t_id)
+        duty = await db.get_one(m.Responsibility, r_id)
+        runs = []
+        for restricted in (whose == "the text", whose == "the title"):
+            run = m.AgentRun(
+                tenant_id=tenant,
+                agent_id=trigger.agent_id,
+                source="chat",
+                state="done",
+                context={"contains_restricted": restricted},
+            )
+            db.add(run)
+            runs.append(run)
+        await db.flush()
+        trigger.written_by_run_id, duty.created_by_run_id = runs[0].id, runs[1].id
+        planned = {run.id for run in runs}
+        await db.flush()
+        assert await fire_followup(db, trigger, tenant_id=tenant) == "fired"
+    async with app_session(tenant) as db:
+        [prompt] = await db.scalars(
+            select(m.ChatMessage).where(m.ChatMessage.session_id == session_id)
+        )
+        [fired] = await db.scalars(select(m.AgentRun).where(m.AgentRun.id.not_in(planned)))
+        assert prompt.restricted is (whose != "neither")
+        assert bool(fired.context.get("contains_restricted")) is (whose != "neither")
+
+
 async def test_followup_skips_when_session_busy(app_session: AppSessionFactory) -> None:
     tenant, _member_id, session_id, _, t_id = await _world(app_session)
     async with app_session(tenant) as db:

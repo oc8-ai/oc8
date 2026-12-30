@@ -30,6 +30,8 @@ from oc8.modelrouter import NeutralMessage
 RESTRICTED_PLACEHOLDER: Final = "[restricted answer withheld from this model]"
 #: The same for a person's answer to a question that holds such data.
 RESTRICTED_ANSWER_PLACEHOLDER: Final = "[answer to a restricted question withheld from this model]"
+#: The same for a follow-up's prompt that a run which held such data planned.
+RESTRICTED_FOLLOWUP_PLACEHOLDER: Final = "[restricted follow-up withheld from this model]"
 #: Opens the digest block under an answer's text.
 WORK_DONE_HEADER: Final = "[Work done in this turn]"
 #: An answer without text: its run ended with tool calls only, or failed.
@@ -91,6 +93,15 @@ def new_turn_text(run_context: Mapping[str, Any], task_text: str) -> str:
 def withheld(message: m.ChatMessage, *, model_locality: str, told: Told) -> bool:
     """Whether `message` may not reach a model of `model_locality`."""
     return (message.restricted or message.id in told.restricted) and model_locality != "local"
+
+
+def withheld_text(message: m.ChatMessage) -> str:
+    """What a model that may not see `message` is told in its place."""
+    if message.role == "user":
+        return RESTRICTED_ANSWER_PLACEHOLDER
+    if message.role == "followup":
+        return RESTRICTED_FOLLOWUP_PLACEHOLDER
+    return RESTRICTED_PLACEHOLDER
 
 
 def tells_restricted(messages: Iterable[m.ChatMessage], *, model_locality: str, told: Told) -> bool:
@@ -170,7 +181,7 @@ def _assistant_text(
     message: m.ChatMessage, *, model_locality: str, states: Mapping[uuid.UUID, str], told: Told
 ) -> str:
     if withheld(message, model_locality=model_locality, told=told):
-        return RESTRICTED_PLACEHOLDER
+        return withheld_text(message)
     text = told.answer(message)
     if not text:
         state = states.get(message.run_id, "unknown") if message.run_id else "unknown"
@@ -202,12 +213,15 @@ async def message_turns(
         elif message.role == "user":
             files = notes.get(message.id)
             if withheld(message, model_locality=model_locality, told=told):
-                content = RESTRICTED_ANSWER_PLACEHOLDER
+                content = withheld_text(message)
             else:
                 content = "\n".join([message.content, *files]) if files else message.content
             turns.append(NeutralMessage(role="user", content=told.marked(message, content)))
         else:
-            content = f"{_speaker(message.role, message.content)}: {message.content}"
+            text = message.content
+            if withheld(message, model_locality=model_locality, told=told):
+                text = withheld_text(message)
+            content = f"{_speaker(message.role, message.content)}: {text}"
             turns.append(NeutralMessage(role="user", content=content))
     return turns
 
