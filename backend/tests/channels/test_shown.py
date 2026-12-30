@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -177,3 +179,102 @@ def test_answers_that_read_the_same_are_no_buttons() -> None:
 def test_a_place_is_not_taken_for_a_key() -> None:
     decision = ChannelDecision(approval_id=uuid.uuid4(), verdict="approve")
     assert decision.option_index is None
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "\u13a1eject",  # Cherokee R
+        "\u13a1\u13ac\u13ab\u13ac\u13df\u13a2",  # all of it Cherokee
+        "\u0280\u1d07\u1d0a\u1d07\u1d04\u1d1b",  # small capitals
+        "\u13dap\u00e4ter",  # Cherokee in another word
+        "\u029fater",  # a small capital in another word
+        "\u211deject",  # letter-like
+        "\u2112ater",  # letter-like
+        "\U0001d40bater",  # mathematical
+        "\u1d38ater",  # raised
+        "\uff2cater",  # wide
+        "L\u0251ter",  # phonetic
+        "L\u217d",  # a Roman numeral
+        "La\u0665er",  # an Arabic digit
+        "L\u0338ater",  # struck through
+        "Rej\u00e9ct",  # accent
+        "\u024ce\u0249ect",  # strokes
+        "Rej\u0435ct",  # a Cyrillic letter
+        "\u0433\u0435\u0458\u0435\u0441\u0442",  # all of it Cyrillic
+        "\u0410\u0420\u0420\u0413\u041e\u0474\u0415",  # all of it Cyrillic
+        "\u0501\u0435\u043d\u0443",  # all of it Cyrillic
+        "AbIehnen",  # a capital I for an l
+        "Appr0ve",  # a zero
+        "Decl1ned",  # a one
+        "Dec\u4e28ine",  # a Chinese stroke
+        "Refus\u00e9",  # French
+        "Zurueckweisen",  # without umlaut
+        "Rechazar!",  # Spanish
+        "Afvis",  # Danish
+        "Afwijzen",  # Dutch
+        "\U0001f161eject",  # a letter in a circle
+        "\U0001f1f7eject",  # half a flag
+        "\u00aeeject",  # a trade mark sign
+        "D\u20acny",  # a currency sign
+        "Dec|ine",
+        "@pprove",
+        "Rej3ct",
+        "4blehnen",
+    ],
+)
+def test_no_letter_passes_for_another(label: str) -> None:
+    other = NoticeOption("b", "Half")
+    assert button_options([NoticeOption("a", label), other]) == (other,)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Sp\u00e4ter pr\u00fcfen",  # German
+        "Gr\u00f6\u00dfe \u00e4ndern, 5 \u20ac",  # German
+        "Diff\u00e9rer d\u2019une semaine",  # French
+        "\u00c7a va, n\u00b0 2",  # French
+        "Senere p\u00e5 \u00e5ret, tak",  # Danish
+        "P\u00f3\u017aniej, dzi\u0119kuj\u0119",  # Polish
+        "\u0110\u1ec3 sau, c\u1ea3m \u01a1n",  # Vietnamese
+        "\u041e\u0442\u043a\u043b\u043e\u043d\u0438\u0442\u044c",  # Russian
+        "\u0414\u0430, \u043e\u043f\u043b\u0430\u0442\u0438\u0442\u044c 100 \u20ac",  # Russian
+        "\u0391\u03c1\u03b3\u03cc\u03c4\u03b5\u03c1\u03b1",  # Greek
+        "\u039d\u03b1\u03b9, \u03c0\u03bb\u03ae\u03c1\u03c9\u03c3\u03b5",  # Greek
+        "\u0627\u062f\u0641\u0639 \u0627\u0644\u0622\u0646",  # Arabic
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06f5",  # Persian
+        "\u0939\u093e\u0901",  # Hindi
+        "\u092d\u0941\u0917\u0924\u093e\u0928 \u0915\u0930\u0947\u0902",  # Hindi
+        "\u5f8c\u3067\u78ba\u8a8d\u3059\u308b",  # Japanese
+        "PDF\u3092\u9001\u308b\u3001\u69d8\u3005",  # Japanese
+        "\u30c7\u30fc\u30bf\u3092\u6d88\u3059",  # Japanese
+        "\ub098\uc911\uc5d0 PDF \ud655\uc778",  # Korean
+        "\u7a0d\u540e",  # Chinese
+        "\u0e44\u0e21\u0e48\u0e43\u0e0a\u0e48\u0e15\u0e2d\u0e19\u0e19\u0e35\u0e49",  # Thai
+        "Reject the first",  # English
+        "\U0001f1e9\U0001f1ea Deutsch, 2x, 5 \u20ac",  # a whole flag
+        "1\ufe0f\u20e3 First",  # a keycap
+    ],
+)
+def test_an_ordinary_label_keeps_its_button(label: str) -> None:
+    options = [NoticeOption("a", label), NoticeOption("b", "Half")]
+    assert button_options(options) == tuple(options)
+    cleaned = clean(dataclasses.replace(_full(), options=tuple(options)))
+    assert button_options(cleaned.options) == tuple(options)
+
+
+def test_words_that_differ_in_their_marks_are_two_answers() -> None:
+    hindi = [NoticeOption("a", "\u0915\u093e"), NoticeOption("b", "\u0915\u0940")]
+    assert button_options(hindi) == tuple(hindi)
+
+
+def test_our_words_are_known_in_every_language_that_ships() -> None:
+    catalogs = sorted((Path(__file__).resolve().parents[3] / "i18n").glob("*.po"))
+    assert catalogs
+    for catalog in catalogs:
+        said = dict(re.findall(r'^msgid "(.+)"\nmsgstr "(.+)"$', catalog.read_text(), re.M))
+        for ours in ("Approve", "Approved", "Reject", "Rejected"):
+            assert button_options([NoticeOption("a", said[ours])]) == (), (catalog.name, ours)
+    for ours in ("Zustimmen", "Zugestimmt", "Freigeben", "Freigegeben", "Ablehnen", "Abgelehnt"):
+        assert button_options([NoticeOption("a", ours)]) == ()

@@ -124,44 +124,162 @@ def clean(notice: ApprovalNotice) -> ApprovalNotice:
     )
 
 
-#: What the two buttons of oc8 say, in the languages it ships, as `_bare` leaves it.
-_OURS = frozenset(
-    (
-        "approve approved reject rejected decline declined deny denied "
-        "freigeben freigegeben genehmigen genehmigt ablehnen abgelehnt "
-        "zurückweisen zurückgewiesen verweigern verweigert"
-    ).split()
+#: What the two buttons of oc8 say, in every language it ships (`i18n/*.po`), and words that
+#: mean the same.
+_OUR_WORDS = (
+    "approve approved reject rejected decline declined deny denied "
+    "zustimmen zugestimmt freigeben freigegeben genehmigen genehmigt "
+    "ablehnen abgelehnt zurückweisen zurueckweisen zurückgewiesen verweigern verweigert "
+    "godkend godkendt afvis afvist "
+    "aprobar aprobado rechazar rechazado "
+    "approuver approuvé refuser refusé rejeter rejeté "
+    "goedkeuren goedgekeurd afwijzen afgewezen weigeren geweigerd"
 )
 #: A longer label is shortened by a phone.
 _MAX_LABEL = 64
 
+#: Letters of other scripts that look like the Latin ones in those words.
+_LOOKS_LIKE = {
+    look: letter
+    for letter, looks in {
+        "a": "\u0430\u0410\u03b1\u0391",
+        "b": "\u0412\u0432\u042c\u0392\u03b2",
+        "c": "\u0441\u0421\u03f2\u03f9",
+        "d": "\u0501\u0500\u03b4",
+        "e": "\u0435\u0415\u0454\u03b5\u0395",
+        "f": "\u0493\u03dd",
+        "g": "\u050d",
+        "h": "\u041d\u043d\u04bb\u04ba\u0397",
+        "i": "\u0456\u0406\u03b9\u0399",
+        "j": "\u0458\u0408\u03f3",
+        "k": "\u043a\u041a\u03ba\u039a",
+        "l": "\u04cf\u04c0\u4e28\u3163",
+        "m": "\u043c\u041c\u039c",
+        "n": "\u043f\u041f\u0438\u0418\u03b7\u039d",
+        "o": "\u043e\u041e\u03bf\u039f\u03c3\u53e3\u30ed\u3147",
+        "p": "\u0440\u0420\u03c1\u03a1",
+        "r": "\u0433\u0413\u044f\u042f",
+        "s": "\u0455\u0405\u03c2",
+        "t": "\u0442\u0422\u03c4\u03a4",
+        "u": "\u03c5\u0446",
+        "v": "\u0475\u0474\u03bd",
+        "w": "\u051d\u051c\u0448\u03c9\u0461",
+        "x": "\u0445\u0425\u03c7\u03a7",
+        "y": "\u0443\u0423\u04af\u03a5\u03b3",
+        "z": "\u0396\u0437\u0417",
+    }.items()
+    for look in looks
+}
+#: `LATIN SMALL LETTER O WITH STROKE` is an o, a dotless i an i.
+_LATIN_BASE = re.compile(r"LATIN (?:SMALL|CAPITAL) LETTER (?:DOTLESS |TURNED |REVERSED )?([A-Z])\b")
+#: They look the same in many typefaces, or as a letter of another script: the Cyrillic n
+#: is drawn like an H.
+_ALIKE = str.maketrans("i10hu34", "llonvea")
+#: Signs that stand for a letter when they stand in a word: circled and squared letters, half
+#: a flag, a currency sign before a letter, a digit between two.
+_SIGN_AS_LETTER = re.compile(
+    "[\u24b6-\u24e9\U0001f110-\U0001f189]"
+    "|(?<![\U0001f1e6-\U0001f1ff])(?:[\U0001f1e6-\U0001f1ff]{2})*[\U0001f1e6-\U0001f1ff]"
+    "(?![\U0001f1e6-\U0001f1ff])"
+    r"|[|!@\u00a9\u00ae\u00a2-\u00a5\u20a0-\u20bf$](?=[^\W\d_])"
+    r"|(?<=[^\W\d_])\d+(?=[^\W\d_])"
+)
+
+#: The scripts a label may be written in, by the first word of Unicode's names. Any other
+#: letter keeps an answer from being a button.
+_SCRIPTS = frozenset(
+    (
+        "ARABIC ARMENIAN BENGALI BOPOMOFO CJK CYRILLIC DEVANAGARI ETHIOPIC GEORGIAN GREEK "
+        "GUJARATI GURMUKHI HANGUL HEBREW HIRAGANA KANNADA KATAKANA KHMER LAO LATIN MALAYALAM "
+        "MONGOLIAN MYANMAR ORIYA SINHALA SYRIAC TAMIL TELUGU THAANA THAI TIBETAN"
+    ).split()
+)
+#: What is written together as a matter of course.
+_TOGETHER = (
+    frozenset(("LATIN", "CJK", "HIRAGANA", "KATAKANA", "BOPOMOFO")),
+    frozenset(("LATIN", "CJK", "HANGUL")),
+)
+
+
+def _script_of(char: str) -> str:
+    """The script of a letter, a digit or a mark on one; empty for one that is nobody's
+    ordinary writing: small capitals, phonetic and mathematical letters, a lone accent."""
+    name, category = unicodedata.name(char, ""), unicodedata.category(char)
+    if name.startswith("LATIN "):
+        usual = char < "\u0250" or "\u1e00" <= char <= "\u1eff"
+        return "LATIN" if usual and category != "Lo" else ""
+    if char == "\u3005":  # repeats the Chinese character before it
+        return "CJK"
+    if any(word in name for word in ("SMALL CAPITAL", "MATHEMATICAL", "SUBSCRIPT", "SUPERSCRIPT")):
+        return ""
+    if "ARABIC-INDIC DIGIT" in name:
+        return "ARABIC"
+    first = re.split(r"[ -]", name)[0]
+    return first if first in _SCRIPTS else ""
+
+
+def _is_ordinary(label: str) -> bool:
+    """Whether all of a label is written in one script. Fails closed: a letter this does not
+    know is one that could stand for another."""
+    if _SIGN_AS_LETTER.search(_written(label)):
+        return False
+    scripts = {
+        _script_of(char)
+        for char in unicodedata.normalize("NFC", _written(label))
+        if unicodedata.category(char)[0] in "LNM" and not _is_invisible(char)
+        # Digits, and what makes a keycap of one.
+        if char not in "0123456789\u20e3"
+    }
+    if "" in scripts:
+        return False
+    return len(scripts) <= 1 or any(scripts <= usual for usual in _TOGETHER)
+
+
+def _written(label: str) -> str:
+    """The label without what `visible` put there for something invisible."""
+    return re.sub(r"\[U\+[0-9A-F]{4,6}\]", "", label)
+
 
 def _bare(label: str) -> str:
-    """Its letters and digits alone, in one case, whether `clean` was here before or not."""
-    label = re.sub(r"\[U\+[0-9A-F]{4,6}\]", "", label)
-    folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", label).casefold())
-    return "".join(char for char in folded if unicodedata.category(char)[0] in "LN")
+    """Its letters, their marks and its digits alone, in one case."""
+    folded = unicodedata.normalize("NFKC", _written(label)).casefold()
+    return "".join(
+        char
+        for char in unicodedata.normalize("NFKC", folded)
+        if unicodedata.category(char) in ("Mn", "Mc") or unicodedata.category(char)[0] in "LN"
+        if not _is_invisible(char)
+    )
 
 
-def _mixes_scripts(bare: str) -> bool:
-    """A Cyrillic letter in a Latin word looks like the Latin one."""
-    scripts = {unicodedata.name(char, "").split(" ")[0] for char in bare}
-    return len(scripts & {"LATIN", "CYRILLIC", "GREEK"}) > 1
+def _looks(label: str) -> str:
+    """What a label reads like at a glance: no accents, no strokes, and every letter as the
+    Latin one it looks like."""
+    out = []
+    for char in unicodedata.normalize("NFKD", _written(label)):
+        if unicodedata.category(char)[0] not in "LN" or _is_invisible(char):
+            continue
+        base = _LATIN_BASE.match(unicodedata.name(char, ""))
+        out.append(_LOOKS_LIKE.get(char) or (base.group(1) if base else char).casefold())
+    return "".join(out).translate(_ALIKE)
+
+
+_OURS = frozenset(map(_looks, _OUR_WORDS.split()))
 
 
 def button_options(options: Sequence[NoticeOption]) -> tuple[NoticeOption, ...]:
     """The answers that may be a button, on every channel. Not one that reads like oc8's own
-    buttons or like another answer of the card, that says nothing in letters or digits, or
-    that a phone would shorten. Such an answer is given in oc8; the text names all of them."""
+    buttons or like another answer of the card, that says nothing in letters or digits, that
+    is written in letters of several scripts, or that a phone would shorten. Such an answer
+    is given in oc8; the text names all of them."""
     bare = [_bare(option.label) for option in options]
     often = Counter(bare)
     return tuple(
         option
         for option, word in zip(options, bare, strict=True)
         if word
-        and word not in _OURS
         and often[word] == 1
-        and not _mixes_scripts(word)
+        and _is_ordinary(option.label)
+        and _looks(option.label) not in _OURS
         and len(option.label) <= _MAX_LABEL
     )
 
