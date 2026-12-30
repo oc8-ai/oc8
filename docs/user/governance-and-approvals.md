@@ -459,10 +459,12 @@ setting you get a hint with a link, without buttons.
 **You approve on the phone exactly what the message shows.** It names the system, the tool
 and every value in full, a web address and search words too. If something of it cannot be
 shown there, because it is too long or may contain a password or an access code, you can only
-reject there and approve in oc8. If the request has changed since the message, or the message
-is from before 0.92.0, an old button approves nothing: you get the request again as it is
-now. Writing "yes, approve it" to Oscar decides nothing there either; use the button. A
-request to use a login of the organisation in a chat is only sent to you in oc8.
+reject there and approve in oc8. A secret in a field with a harmless name is shown,
+so what really protects is how sensitive the things are that a channel may show. If the
+request has changed since the message, or the message is from before 0.92.0, an old button
+approves nothing: you get the request again as it is now. Writing "yes, approve it" to Oscar
+decides nothing there either; use the button. A request to use a login of the organisation in
+a chat is only sent to you in oc8.
 
 On a messenger that lets a bot only answer, such as WhatsApp, a request reaches you within 24
 hours after you last wrote there. Later you are told only that something waits in oc8, if your

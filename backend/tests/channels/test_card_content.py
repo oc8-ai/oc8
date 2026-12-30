@@ -171,7 +171,18 @@ def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
         {"key": "sort", "sort_key": "name"},
         {"ticket": 123456},
         {"hash": "md5", "sign": True},
-        {"ticket_id": "0b9d1c52-7f7e-4a1b-9a39-2f1f6c1d3e4a"},
+        {"ticket": "SO-2026-000123"},
+        {"primary_key": 123456, "foreign_key": "a-1", "issue_key": "ZZ-1234"},
+        {"projectKey": "ZZ", "idempotency_key": "0b9d1c52-7f7e-4a1b-9a39-2f1f6c1d3e4a"},
+        *(
+            {f"{of}_code": "123456"}
+            for of in (
+                *("country", "postal", "zip", "currency", "product", "language"),
+                *("item", "tax", "error", "status", "area", "account"),
+            )
+        ),
+        {"zipcode": "80331", "billingZipCode": "80331", "product_code": "AB-1234"},
+        {"discount_code": "sommer"},
     ],
 )
 def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, Any]) -> None:
@@ -189,6 +200,17 @@ def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, A
         {"code": ["123456"]},
         {"verification_code": "1234567890"},
         {"otp_code": "12"},
+        {"account_verification_code": "123456"},
+        {"invite_code": "AB12-CD34"},
+        {"pairingCode": "ab 12"},
+        {"backup_codes": ["12345678", "ab12-cd34"]},
+        {"verificationcode": "1234"},
+        {"license_key": "blau"},
+        {"zz_key": "blau"},
+        {"signing_keys": ["blau"]},
+        {"key": "AB12-CD34-EF56-GH78"},
+        {"ticket": "0b9d1c52-7f7e-4a1b-9a39-2f1f6c1d3e4a"},
+        {"state": "Ab3d Ef6h_Ij9k-Lm2n"},
         {"api_key": "blau"},
         {"ssh-key": "blau"},
         {"access_token": "blau"},

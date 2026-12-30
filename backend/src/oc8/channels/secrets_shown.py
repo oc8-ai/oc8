@@ -29,19 +29,25 @@ _NAMES: Final = frozenset(
 #: Those of them that are ordinary fields of a record: as the name of an argument they say
 #: nothing, only what stands under them does.
 _ORDINARY: Final = frozenset({"code", "hash", "key", "sign", "state", "ticket"})
-_NAME_ENDS: Final = ("key", "token", "secret", "password", "signature", "session", "sessionid")
-_KEYS: Final = (
-    *("accesskey", "apikey", "authkey", "encryptionkey", "masterkey", "privatekey"),
-    *("secretkey", "sharedkey", "signingkey", "sshkey"),
-)
-#: Arguments a one-time code is handed over in: digits there are one.
-_ONE_TIME: Final = frozenset(
+#: Names of an argument that end in "key" and open nothing. Any other is a credential's.
+_PLAIN_KEYS: Final = frozenset(
     {
-        *("code", "accesscode", "confirmationcode", "logincode", "onetimecode"),
-        *("securitycode", "smscode", "verificationcode"),
+        *("key", "externalkey", "foreignkey", "groupkey", "idempotencykey", "issuekey"),
+        *("parentkey", "partitionkey", "primarykey", "projectkey", "recordkey", "sortkey"),
     }
 )
+#: What a "code" is of when it lets nobody in.
+_PLAIN_CODES: Final = frozenset(
+    {
+        *("account", "area", "country", "currency", "error", "item", "language"),
+        *("postal", "product", "status", "tax", "zip"),
+    }
+)
+_NAME_ENDS: Final = ("key", "token", "secret", "password", "signature", "session", "sessionid")
 _DIGITS: Final = re.compile(r"[0-9]{4,10}")
+#: Letters and digits together, too short for `_looks_random`.
+_SHORT_MIX: Final = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9]{4,15}")
+_BETWEEN: Final = re.compile(r"[\s_-]")
 _WORD: Final = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 _SPACES: Final = re.compile(r"(\s+)")
 #: What parts one parameter from the next, and the address from its first.
@@ -64,23 +70,54 @@ def _letters(name: str) -> str:
     return re.sub(r"[^a-z]", "", _decoded(name).lower())
 
 
-def _names_a_secret(name: str, *, argument: bool = False) -> bool:
-    """`argument`: of a call, and not a parameter of an address."""
-    names = _NAMES - _ORDINARY if argument else _NAMES
-    ends = (*_KEYS, *_NAME_ENDS[1:]) if argument else _NAME_ENDS
+def _words(name: str) -> list[str]:
+    return [word.lower() for word in _WORD.findall(_decoded(name))]
+
+
+def _names_a_secret(name: str) -> bool:
+    """Of a parameter in an address."""
     whole = _letters(name)
-    words = {word.lower() for word in _WORD.findall(_decoded(name))}
-    return whole in names or whole.endswith(ends) or bool(words & names)
+    return whole in _NAMES or whole.endswith(_NAME_ENDS) or not _NAMES.isdisjoint(_words(name))
+
+
+def _argument_names_a_secret(name: str) -> bool:
+    """Of an argument of a call, where some of these names are ordinary fields."""
+    whole, names = _letters(name), _NAMES - _ORDINARY
+    if whole in names or not names.isdisjoint(_words(name)):
+        return True
+    one = whole.removesuffix("s")
+    if one.endswith("key"):
+        return one not in _PLAIN_KEYS
+    return whole.endswith(_NAME_ENDS)
+
+
+def _code_of(name: str) -> str | None:
+    """What the code is of that an argument is named after, "" if it does not say; None if it
+    is not named after one."""
+    words = ["code" if word == "codes" else word for word in _words(name)]
+    if "code" in words:
+        at = words.index("code")
+        return words[at - 1] if at else ""
+    whole = _letters(name).removesuffix("s")
+    return whole.removesuffix("code") if whole.endswith("code") else None
 
 
 def _is_a_secret(name: str, value: Any) -> bool:
-    """What stands under an argument whose name alone says nothing."""
+    """What stands under an argument whose name alone does not decide it."""
     if isinstance(value, bool) or not isinstance(value, str | int):
         return False
-    plain = str(value)
-    if _letters(name) in _ONE_TIME and _DIGITS.fullmatch(re.sub(r"[\s-]", "", plain)):
-        return True
-    return _names_a_secret(name) and _looks_random(_decoded(plain))
+    plain = _decoded(str(value))
+    bare = _BETWEEN.sub("", plain)
+    code = _code_of(name)
+    if code is not None and code not in _PLAIN_CODES:
+        # `code` alone is as often a record's own, so there only digits are one.
+        if _DIGITS.fullmatch(bare) or (code and _SHORT_MIX.fullmatch(bare)):
+            return True
+        return _looks_random(bare)
+    # A key's name was looked at already, and many of them have dashes: no blanks taken out.
+    if _letters(name) != "key" and _ORDINARY.isdisjoint({*_words(name)} - {"key", "code"}):
+        return _names_a_secret(name) and _looks_random(plain)
+    return _looks_random(bare)
 
 
 def _looks_random(text: str) -> bool:
@@ -130,7 +167,7 @@ def safe_text(text: str) -> str:
 def safe_value(value: Any) -> Any:
     """The same for the arguments of a call: every text in them, the names too, and what
     stands under a name that says it is a credential, whatever it looks like. Under a name
-    that may be one or an ordinary field (`_ORDINARY`), if it looks like one."""
+    that may be a credential's or an ordinary field's, if it looks like one."""
 
     def each(inner: Any, name: str = "") -> Any:
         if _is_a_secret(name, inner):
@@ -145,7 +182,7 @@ def safe_value(value: Any) -> Any:
 
     def under(name: str, item: Any) -> Any:
         empty = item is None or item in ("", [], {})
-        hidden = not empty and _names_a_secret(name, argument=True)
+        hidden = not empty and _argument_names_a_secret(name)
         return HIDDEN if hidden else each(item, name)
 
     return redact_value(each(value))
