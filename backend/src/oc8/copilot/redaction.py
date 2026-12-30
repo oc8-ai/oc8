@@ -42,6 +42,8 @@ import re
 from collections.abc import Iterator
 from typing import Any, Final
 
+from oc8.capas.manifest import KNOWN_PERMISSIONS
+
 _SENSITIVE_KEY = re.compile(
     r"(?:secret|password|passwort|kennwort|credential|token|api[_-]?key|authorization)",
     re.IGNORECASE,
@@ -485,7 +487,8 @@ def redact_value(value: Any) -> Any:
 def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
     """Every key and every leaf of a JSON-shaped value, and `key=value` for a
     keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
-    gate, at any depth (Ruling A20)."""
+    gate, at any depth (Ruling A20). Not a right a capa is granted: its name
+    is no credential, whatever it reads like."""
     if isinstance(value, dict):
         for k, v in value.items():
             yield str(k)
@@ -493,14 +496,15 @@ def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
     elif isinstance(value, list | tuple):
         for item in value:
             yield from leaf_texts(item, key)
-    elif value is not None:
+    elif value is not None and not (key == "grantedPermissions" and value in KNOWN_PERMISSIONS):
         yield str(value)
-        if key is not None:
+        if key is not None and str(value).lower() not in _NEVER_A_VALUE:
             yield f"{key}={value}"
 
 
-#: Rights a capa asks for that read like an assignment and are none.
-_RIGHTS: Final = frozenset({"secrets:use"})
+#: What a flag and a kind of token say beside their name, never a credential:
+#: `password_reset: true`, `token_type: bearer`.
+_NEVER_A_VALUE: Final = frozenset({"true", "false", "bearer"})
 
 #: What stands where a credential was.
 HIDDEN: Final = "[hidden]"
@@ -508,7 +512,7 @@ HIDDEN: Final = "[hidden]"
 
 def carries_secret(value: object) -> bool:
     """Whether a JSON-shaped value holds a credential anywhere, by its text or its key."""
-    return any(carries_secret_value(text) for text in leaf_texts(value) if text not in _RIGHTS)
+    return any(carries_secret_value(text) for text in leaf_texts(value))
 
 
 def hide_secrets(value: Any, key: str | None = None) -> Any:
@@ -520,8 +524,4 @@ def hide_secrets(value: Any, key: str | None = None) -> Any:
         }
     if isinstance(value, list | tuple):
         return [hide_secrets(item, key) for item in value]
-    if value is None or value in _RIGHTS:
-        return value
-    said = str(value)
-    keyed = key is not None and carries_secret_value(f"{key}={said}")
-    return HIDDEN if keyed or carries_secret_value(said) else value
+    return HIDDEN if any(map(carries_secret_value, leaf_texts(value, key))) else value

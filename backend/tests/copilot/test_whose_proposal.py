@@ -267,3 +267,94 @@ async def test_a_credential_in_a_rule_is_hidden_wherever_it_stands(
     async with app_session(tenant) as db:
         dto = await change_dto(db, change, result, tenant_id=tenant)
         assert "hunter2" not in dto.model_dump_json() and dto.rules
+
+
+def _shipped_rights() -> dict[str, list[str]]:
+    from pathlib import Path
+
+    from oc8.capas.discovery import discover_plugins
+
+    shipped = str(Path(__file__).resolve().parents[3] / "capas")
+    return {
+        found.name: list(found.manifest.get("permissions") or [])
+        for found in discover_plugins([shipped])
+        if found.manifest is not None
+    }
+
+
+async def test_no_right_a_shipped_capa_asks_for_is_a_credential() -> None:
+    from oc8.copilot.redaction import carries_secret, hide_secrets
+
+    asked = _shipped_rights()
+    assert sum("secrets:use" in rights for rights in asked.values()) >= 10
+    for name, rights in asked.items():
+        change = {"type": "plugin.enable", "grantedPermissions": rights}
+        assert not carries_secret(change), name
+        assert hide_secrets(change) == change
+    # Only as a right, and only one oc8 knows.
+    for change in (
+        {"grantedPermissions": ["secrets:use", "password=hunter2-geheim"]},
+        {"grantedPermissions": ["sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"]},
+        {"password": "secrets:use"},
+    ):
+        assert carries_secret(change)
+
+
+@pytest.mark.parametrize("by", ["person", "oscar", "outside program"])
+async def test_a_capa_that_uses_stored_credentials_is_proposed_and_enabled(
+    app_session: AppSessionFactory, by: str
+) -> None:
+    from oc8.api.mcp_external import _call_tool as call
+    from tests.copilot.test_capa_configure_operation import _installed_capa
+
+    rights = ["mcp:connect", "secrets:use"]
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        manifest = {"name": "reader", "version": "1.0.0", "permissions": rights}
+        capa = await _installed_capa(db, tenant, manifest=manifest)
+        version = await db.get_one(m.CapaVersion, capa.current_version_id)
+        version.permissions = rights
+        await db.flush()
+        change = {
+            "type": "plugin.enable",
+            "pluginId": str(capa.id),
+            "grantedPermissions": rights,
+        }
+        admin = _principal(office, office.admin)
+        if by == "person":
+            await create_proposal(db, admin, [change])
+        elif by == "oscar":
+            said = await _ask(db, office, office.admin, change)
+            assert said.startswith("Proposal created"), said
+        else:
+            request: Any = type("Request", (), {"state": type("S", (), {})(), "headers": {}})()
+            answer = await call(
+                request, db, admin, name="copilot_propose", arguments={"operations": [change]}
+            )
+            assert not answer.get("isError"), answer
+        proposal = (await db.scalars(select(CopilotProposal))).one()
+        assert (await apply_proposal(db, proposal.id, admin)).status == "applied"
+        installed = await db.scalar(
+            select(m.CapaInstallation).where(m.CapaInstallation.capa_id == capa.id)
+        )
+        assert installed is not None and set(installed.granted_permissions) == set(rights)
+
+
+@pytest.mark.parametrize(
+    ("config", "secret"),
+    [
+        ({"password_reset": "true"}, False),
+        ({"password_reset": True}, False),
+        ({"token_type": "Bearer"}, False),
+        ({"token": "bearer-4f9a8c7d6e5b"}, True),
+        ({"password": "hunter2-geheim"}, True),
+    ],
+)
+async def test_a_flag_and_a_kind_of_token_are_no_credentials(
+    config: dict[str, Any], secret: bool
+) -> None:
+    from oc8.copilot.redaction import carries_secret, hide_secrets
+
+    assert carries_secret(config) is secret
+    assert (hide_secrets(config) != config) is secret
