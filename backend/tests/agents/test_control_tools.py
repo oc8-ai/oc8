@@ -2592,6 +2592,26 @@ async def test_decide_approval_fails_closed_with_no_chat_session_behind_the_task
 
 
 @pytest.mark.asyncio
+async def test_decide_approval_says_that_the_time_is_over(app_session: Any) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        await _human_behind(db, tenant, task, all_departments=True)
+        approval = await _pending_approval(db, tenant, department_id=task.department_id)
+        approval.expires_at = dt.datetime.now(tz=dt.UTC) - dt.timedelta(seconds=1)
+        await db.flush()
+        asked = {"approval_id": str(approval.id), "decision": "approve"}
+
+        outcome = await _decide(db, tenant, assistant, task, asked)
+        assert outcome.output.startswith("ERROR: the time to approve this is over")
+        await db.refresh(approval)
+        assert approval.status == "pending"
+
+        outcome = await _decide(db, tenant, assistant, task, {**asked, "decision": "reject"})
+        assert outcome.output == f"Approval {approval.id} rejected."
+
+
+@pytest.mark.asyncio
 async def test_decide_approval_reports_an_already_decided_approval(app_session: Any) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:

@@ -19,7 +19,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import case, or_, select
 from sqlalchemy import text as sql_text
@@ -46,6 +46,7 @@ from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import pinned_model_config_id
 from oc8.approvals import (
     AlreadyDecided,
+    EffectRefused,
     NotYourDepartment,
     NotYourSayAtAll,
     UnknownDecision,
@@ -4317,6 +4318,15 @@ _PART_KEPT = (
     "(a part of it is meant for another person alone and is not shown: say so; they can "
     "reject it here; a yes, if one is possible, is given on its page)"
 )
+#: Why a yes changed nothing, by `EffectRefused.code`.
+_NOTHING_DONE: Final[Mapping[str, str]] = {
+    "expired": "the time to approve this is over. Nothing was done; tell the person so. It can "
+    "still be rejected."
+}
+_NOT_POSSIBLE: Final = (
+    "what this would do is no longer possible. Nothing was done; tell the person so. It can "
+    "still be rejected."
+)
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
 
@@ -6153,6 +6163,10 @@ async def execute_control_tool(
             return ControlOutcome(output=f"ERROR: {exc}")
         except UnknownOption as exc:
             return ControlOutcome(output=f"ERROR: {exc}")
+        except EffectRefused as exc:
+            if approval_row.status != "pending":
+                raise  # noted as decided already: only undoing all of it takes that back
+            return ControlOutcome(output=f"ERROR: {_NOTHING_DONE.get(exc.code, _NOT_POSSIBLE)}")
 
         return ControlOutcome(
             output=f"Approval {approval_row.id} {result.approval.status}.",
