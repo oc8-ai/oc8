@@ -257,7 +257,7 @@ export function AgentBuilderCard({
     ...(isBoard
       ? []
       : card.triggers
-          .filter((tr) => tr.settings?.some((s) => s.value))
+          .filter((tr) => tr.settings?.length)
           .map((tr) => ({
             label: t("Trigger settings", "Auslöser-Einstellungen"),
             value: (

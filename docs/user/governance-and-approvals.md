@@ -462,7 +462,8 @@ cannot be shown there, because it is too long, may contain a password or an acce
 because oc8 cannot tell which system or file is meant, you can only reject there and approve
 in oc8. The same goes for a call with a name in it that is not what it looks like, for
 example with a letter of another script. Two names that look alike are shown in quotes and
-with a number.
+with a number. Some calls with unusual names in them, for example with an emoji, a line break
+or letters of two scripts, can therefore only be approved in oc8.
 
 A secret in a field with a harmless name is shown, so what really protects is how sensitive
 the things are that a channel may show. If the request has changed since the message, or the

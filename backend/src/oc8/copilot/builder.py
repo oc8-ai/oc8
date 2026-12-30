@@ -96,7 +96,7 @@ from oc8.copilot.redaction import carries_secret_value
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
 from oc8.guardrails.catalog import internal_domains
-from oc8.guardrails.model import OwnAction
+from oc8.guardrails.model import OwnAction, is_text_only
 from oc8.guardrails.validate import RuleRefused
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
@@ -287,6 +287,51 @@ def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
         yield str(value)
         if key is not None:
             yield f"{key}={value}"
+
+
+#: All a proposed step says of a system: that the agent gets it. Which login it uses, a
+#: person chooses in the agent's settings, never a model.
+_SYSTEM_ENTRY: Final = frozenset({"enabled", "read", "modify"})
+
+
+def _a_system(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and entry.keys() <= _SYSTEM_ENTRY
+        and entry.get("enabled") is True
+        and all(isinstance(value, bool) for value in entry.values())
+    )
+
+
+def _rule_is_shown(rule: RuleInput) -> bool:
+    """A rule still in the person's words is shown with those and its system, one that is read
+    in oc8's words, which name one place for each condition."""
+    return not (rule.scope.except_tools and is_text_only(rule.rule(accepted=False))) and all(
+        not (where.source == "arg" and where.key is not None)
+        and not (where.source == "capa" and where.path is not None)
+        for where in (condition.field for condition in rule.conditions)
+    )
+
+
+def is_shown(operation: Operation) -> bool:
+    """Whether the card has a place for all the step carries. What it has none for would reach
+    the agent, or who decides, without anybody having been told of it."""
+    if isinstance(operation, AgentNarrowingSet):
+        tools = operation.narrowing.get("tools", {})
+        return isinstance(tools, dict) and all(map(_a_system, tools.values()))
+    if isinstance(operation, TriggerCreate):
+        if operation.kind == "cron":
+            others = (operation.eventSource, operation.eventType, operation.eventConfig)
+        else:
+            others = (operation.cronExpression, operation.timezone, None)
+        return not any(others)
+    return all(map(_rule_is_shown, _step_rules(operation)))
+
+
+def check_shown(steps: list[BuilderStep]) -> None:
+    for index, step in enumerate(steps):
+        if not is_shown(step.operation):
+            raise BuilderInvalid("not_shown", index)
 
 
 def _create_index(steps: list[BuilderStep]) -> int:
@@ -530,12 +575,14 @@ async def check_selections(
 ) -> None:
     """Only what the member may use (spec §3.5): chat-enabled models (U1),
     current skill versions, usable systems (A12), no credential value in stored
-    text (A20), and a name nobody else has. Run when the proposal is made and
-    again when it is applied -- the world may have moved."""
+    text (A20), nothing its card does not show (`is_shown`), and a name nobody
+    else has. Run when the proposal is made and again when it is applied -- the
+    world may have moved."""
     create = create_step(steps)
     for index, step in enumerate(steps):
         if any(carries_secret_value(text) for text in operation_texts(step.operation)):
             raise BuilderInvalid("secret_value", index)
+    check_shown(steps)
     taken = await db.scalar(
         select(func.count())
         .select_from(m.Agent)
@@ -1509,6 +1556,7 @@ async def request_builder_approval(
     if shown != proposal.revision:
         raise BuilderInvalid("changed")
     steps = await load_steps(db, proposal)
+    check_shown(steps)
     if is_board_only(steps):
         # The queue of the department the board lives in (or its new agent's),
         # read live; still within the requester's reach, as at propose time.

@@ -596,7 +596,8 @@ function texts(value: unknown, key = ""): string[] {
 }
 
 describe("what is sent to a colleague", () => {
-  // A new text without a place in the card fails here (`test_builder_shown.py` on the server).
+  // Fails for a text of `everything` without a place in the card. That the server sends all
+  // of them is `test_builder_shown.py`; a new field has to be put into `everything` by hand.
   it.each([false, true])("is all in the card, for who sends and who decides (%s)", (readOnly) => {
     m.card = { ...everything, mayCreate: false, readOnly };
     const { container } = render(<AgentBuilderCard proposalId="p1" readOnly={readOnly} />);
@@ -632,12 +633,20 @@ describe("what is sent to a colleague", () => {
   });
 });
 
+it("shows a trigger setting that is named and left empty", () => {
+  const settings = [{ key: "k", label: "Ordner", labelTranslations: {}, value: "" }];
+  m.card = { ...draft, triggers: [{ ...draft.triggers[0], kind: "event", settings }] };
+  const { container } = render(<AgentBuilderCard proposalId="p1" />);
+  expect(container.textContent).toContain("Ordner: ");
+});
+
 describe("builderRefusalText", () => {
   const t = (en: string) => en;
   const codes = [
     "name_taken",
     "department_unknown",
     "connection_not_allowed",
+    "not_shown",
     "model_not_allowed",
     "skill_not_allowed",
     "secret_value",

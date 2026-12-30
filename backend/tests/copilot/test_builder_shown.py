@@ -7,25 +7,49 @@ without a place here fails."""
 from __future__ import annotations
 
 import datetime as dt
-import types
 import uuid
-from collections.abc import Iterator
-from typing import Annotated, Any, Final, Literal, TypeAliasType, Union, get_args, get_origin
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import (
+    Annotated,
+    Any,
+    Final,
+    Literal,
+    NotRequired,
+    TypeAliasType,
+    TypedDict,
+    get_args,
+    get_origin,
+)
 
 import pytest
 from pydantic import BaseModel
+from sqlalchemy import select
 
+from oc8 import models as m
 from oc8.api.v1.copilot_builder import builder_dto
+from oc8.auth import Principal
+from oc8.authz.scope import scope_for_member
 from oc8.boards.spec import BoardSpec
 from oc8.copilot import capabilities
-from oc8.copilot.builder_ops import REF_TARGETS, parse_builder_operations
+from oc8.copilot.builder import (
+    apply_builder_proposal,
+    load_steps,
+    request_builder_approval,
+)
+from oc8.copilot.builder_ops import REF_TARGETS, BuilderInvalid, parse_builder_operations
+from oc8.copilot.builder_tools import _refusal
 from oc8.copilot.guardrail_rules import STATUSES_KEY, RuleInput
-from oc8.copilot.models import CopilotProposal
+from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.guardrails.instant import understood_as
 from oc8.guardrails.model import own_action_id
 from oc8.schemas.dto import AgentBuilderDTO
 from tests.conftest import AppSessionFactory
-from tests.copilot.builder_helpers import builder_office
+from tests.copilot.builder_helpers import (
+    BuilderOffice,
+    builder_office,
+    invoice_checker_ops,
+    propose_as_admin,
+)
 
 OPERATIONS: Final = {
     get_args(kind.model_fields["type"].annotation)[0]: kind
@@ -34,25 +58,55 @@ OPERATIONS: Final = {
 }
 
 
-def _texts(kind: Any, path: str) -> Iterator[str]:
-    """Where in a value of this type there may be a text of anybody's choice."""
+#: Of these, a value is no text of anybody's choice.
+_NO_TEXT: Final = (int, float, bool, uuid.UUID, type(None))
+_FREE: Final = (dict, Mapping)
+
+
+def _texts(kind: Any, path: str, *, free: bool = False) -> Iterator[str]:
+    """Where in a value of this type there may be a text of anybody's choice: also in a type
+    nobody thought of here. `free`: only where it brings names of its own, or anything."""
     origin = get_origin(kind)
     if isinstance(kind, TypeAliasType):
-        yield from _texts(kind.__value__, path)
+        yield from _texts(kind.__value__, path, free=free)
     elif origin is Annotated:
-        yield from _texts(get_args(kind)[0], path)
-    elif origin in (Union, types.UnionType, list, dict, tuple):
+        yield from _texts(get_args(kind)[0], path, free=free)
+    elif free and origin in _FREE:
+        yield path
+    elif origin is not None and origin is not Literal:
         for inner in get_args(kind):
-            yield from _texts(inner, path)
+            if inner is not ...:
+                yield from _texts(inner, path, free=free)
     elif origin is Literal:
         return
     elif isinstance(kind, type) and issubclass(kind, BaseModel):
         for name, field in kind.model_fields.items():
             # A dashboard's is kept as it was sent, but checked against this.
             inner = BoardSpec if name == "spec" else field.annotation
-            yield from _texts(inner, f"{path}.{name}")
-    elif kind in (str, Any):
+            yield from _texts(inner, f"{path}.{name}", free=free)
+    elif kind not in _NO_TEXT and not (free and kind is str):
         yield path
+
+
+class _Odd(TypedDict):
+    word: NotRequired[str]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        *(str, Any, object, dict, list, set, bytes, _Odd, list[Any], dict[str, int]),
+        *(set[str], frozenset[str], Sequence[str], Mapping[str, str], tuple[str, ...]),
+        *(str | None, dict[str, list[set[str]]], Annotated[frozenset[str] | None, "x"]),
+    ],
+)
+def test_a_field_of_any_type_that_can_hold_a_text_is_found(kind: Any) -> None:
+    assert set(_texts(kind, "x")) == {"x"}
+
+
+@pytest.mark.parametrize("kind", [int, bool | None, list[uuid.UUID], Literal["a", "b"]])
+def test_a_field_without_a_text_needs_no_place(kind: Any) -> None:
+    assert not set(_texts(kind, "x"))
 
 
 MATCH = {"wo_own": "was_own"}
@@ -304,3 +358,223 @@ async def test_who_only_looks_on_reads_none_of_its_words(app_session: AppSession
         *("nur_lesen", "Postfach"),
     ):
         assert word not in said, word
+
+
+WORD = "Meier hat gekuendigt"
+_ON = {"enabled": True, "read": True, "modify": True}
+
+
+def _narrowing(narrowing: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "agent.narrowing.set", "agentRef": "$new", "narrowing": narrowing}
+
+
+def _entry(**more: Any) -> dict[str, Any]:
+    return _narrowing({"tools": {"odoo": {**_ON, **more}}})
+
+
+def _event(**more: Any) -> dict[str, Any]:
+    event = {"eventSource": "zz_quelle", "eventType": "zz_ereignis", "taskText": "Los"}
+    return {"type": "trigger.create", "agentRef": "$new", "kind": "event", **event, **more}
+
+
+def _cron(**more: Any) -> dict[str, Any]:
+    cron = {"cronExpression": "0 7 * * *", "taskText": "Los"}
+    return {"type": "trigger.create", "agentRef": "$new", "kind": "cron", **cron, **more}
+
+
+def _guards(**rule: Any) -> dict[str, Any]:
+    whole = {"id": "regel", "scope": {"connection": "odoo"}, "state": "approval", **rule}
+    return {"type": "agent.guardrails.set", "agentRef": "$new", "upsert": [whole]}
+
+
+def _when(value: Any, **field: Any) -> dict[str, Any]:
+    where = {"source": "arg", "path": "partner", **field}
+    return _guards(conditions=[{"field": where, "type": "text", "op": "eq", "value": value}])
+
+
+def _path(**more: Any) -> dict[str, Any]:
+    look = {"read_tool": "search", "from_call": {"id": "id"}, "id_arg": "id"}
+    path = {**look, "response_id": "id", "field": "name", **more}
+    field = {"source": "record", "check_path": path}
+    return _guards(conditions=[{"field": field, "type": "text", "op": "eq", "value": "x"}])
+
+
+def _own(match: dict[str, Any]) -> dict[str, Any]:
+    own = {"label": "Eigen", "connection": "odoo", "tool": "search", "match": match}
+    own["id"] = own_action_id("odoo", "search", match)
+    return {"type": "agent.guardrails.set", "agentRef": "$new", "own_actions": [own]}
+
+
+def _board(change: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
+    spec = _spec()
+    del spec["blocks"][-1]  # an artifact, which not every organisation has
+    change(spec)
+    return {"type": "board.create", "agentRef": "$new", "title": "Tafel", "spec": spec}
+
+
+_RULE_DICTS: Final = ("agent.create.guardrails.rules", "agent.guardrails.set.upsert")
+_OWN_DICTS: Final = ("agent.create.guardrails.own_actions", "agent.guardrails.set.own_actions")
+_IN_RULES: Final = {
+    "conditions.value": [
+        _when(WORD),
+        _when({"tief": {"er": WORD}}),
+        _when([WORD]),
+        _when("x", key=WORD),
+    ],
+    "conditions.field.check_path.fixed": [_path(fixed={"a": {"b": [WORD]}})],
+    "conditions.field.check_path.call_guard": [_path(call_guard={"a": WORD})],
+    "conditions.field.check_path.from_call": [_path(from_call={"id": "id", "a": WORD})],
+}
+#: A word in every place of the proposal that takes names of its own, at any depth.
+HIDDEN_IN: Final[dict[str, list[dict[str, Any]]]] = {
+    "agent.narrowing.set.narrowing": [
+        *(_entry(**{key: WORD}) for key in ("connection_id", "default_connection_id", "note")),
+        *(_entry(**{key: WORD}) for key in ("enabled", "read", "modify")),
+        *(_entry(limits=[{"tool": WORD}]), _entry(only=[WORD]), _entry(**{WORD: True})),
+        _narrowing({"tools": {"odoo": WORD}}),
+        _narrowing({"tools": {WORD: _ON}}),
+        _narrowing({"tools": {"odoo": _ON}, "memory": {"company": [{"tief": WORD}]}}),
+        _narrowing({WORD: 1}),
+    ],
+    "trigger.create.eventConfig": [
+        _event(eventConfig={"ordner": WORD}),
+        _event(eventConfig={WORD: "x"}),
+        _event(eventConfig={WORD: ""}),
+        _event(eventConfig={"ordner": {"tief": WORD}}),
+        _cron(eventConfig={"ordner": WORD}),
+    ],
+    **{f"{at}.{path}": steps for at in _RULE_DICTS for path, steps in _IN_RULES.items()},
+    **{f"{at}.match": [_own({"model": WORD}), _own({WORD: "x"})] for at in _OWN_DICTS},
+}
+#: Named fields that count for another kind of step than the one they are in.
+_OUT_OF_PLACE: Final = [
+    _cron(eventSource=WORD),
+    _cron(eventType=WORD),
+    _event(cronExpression=WORD),
+    _guards(state=None, text="Frag mich", scope={"connection": "odoo", "except_tools": [WORD]}),
+]
+_IN_BOARDS: Final = [
+    _board(lambda spec: spec.update(note=WORD)),
+    _board(lambda spec: spec["datasets"][0].update(note=WORD)),
+    _board(lambda spec: spec["datasets"][0]["fields"][0].update(note={"tief": WORD})),
+    _board(lambda spec: spec["blocks"][0].update(note=WORD)),
+    _board(lambda spec: spec["blocks"][-1]["category_filters"][0].update(note=WORD)),
+]
+
+
+def test_every_free_dict_has_a_word_put_into_it() -> None:
+    kinds = {"department.create", "agent.create"} | REF_TARGETS
+    free = {path for kind in kinds for path in _texts(OPERATIONS[kind], kind, free=True)}
+    assert free == HIDDEN_IN.keys()
+
+
+async def _whole_card(db: Any, proposal: CopilotProposal, steps: Any) -> str:
+    words = await builder_dto(
+        db, proposal, steps, may_create=False, read_only=False, show_mission=True
+    )
+    return words.model_dump_json(by_alias=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "step",
+    [
+        *(
+            step
+            for path, steps in HIDDEN_IN.items()
+            if "agent.create." not in path
+            for step in steps
+        ),
+        *_OUT_OF_PLACE,
+        *_IN_BOARDS,
+    ],
+)
+async def test_what_the_card_does_not_show_is_refused(
+    app_session: AppSessionFactory, step: dict[str, Any]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        try:
+            proposal = await propose_as_admin(db, office, [*invoice_checker_ops(office), step])
+        except BuilderInvalid as refused:
+            assert refused.step == 4
+            return
+        assert WORD in await _whole_card(db, proposal, await load_steps(db, proposal))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", [_entry(), _entry(read=False), _event(), _cron()])
+async def test_the_same_steps_without_the_word_are_taken(
+    app_session: AppSessionFactory, step: dict[str, Any]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        proposal = await propose_as_admin(db, office, [*invoice_checker_ops(office), step])
+        assert proposal.status == "draft"
+
+
+#: What a draft from before may still hold.
+_OLD: Final = [
+    _entry(connection_id=str(uuid.uuid4())),
+    _entry(enabled=False),
+    _narrowing({"tools": {"odoo": {"read": True}}}),
+    _cron(eventSource=WORD),
+]
+
+
+async def _old_draft(db: Any, office: BuilderOffice, step: dict[str, Any]) -> CopilotProposal:
+    base = invoice_checker_ops(office)
+    proposal = await propose_as_admin(db, office, base)
+    kept = {"operation_type": step["type"], "configuration": step}
+    row = CopilotOperation(
+        tenant_id=office.tenant, proposal_id=proposal.id, ordinal=len(base), **kept
+    )
+    db.add(row)
+    await db.flush()
+    return proposal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", _OLD)
+async def test_a_draft_from_before_is_neither_sent_nor_applied(
+    app_session: AppSessionFactory, step: dict[str, Any]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        proposal = await _old_draft(db, office, step)
+        assert await _whole_card(db, proposal, await load_steps(db, proposal)), "still shown"
+        admin = await db.get_one(m.OrgMember, office.admin.member_id)
+        with pytest.raises(BuilderInvalid) as sent:
+            await request_builder_approval(
+                db,
+                proposal_id=proposal.id,
+                requester=admin,
+                scope=await scope_for_member(db, admin, token_role="org_admin"),
+                tenant_wide=True,
+                now=dt.datetime.now(dt.UTC),
+                shown=proposal.revision,
+            )
+        assert (sent.value.code, sent.value.step) == ("not_shown", 4)
+        assert proposal.status == "draft"
+        who = Principal(subject="admin", tenant_id=tenant, role="org_admin")
+        with pytest.raises(BuilderInvalid) as applied:
+            await apply_builder_proposal(
+                db,
+                proposal_id=proposal.id,
+                expect_status="draft",
+                applied_by="admin",
+                principal=who,
+                now=dt.datetime.now(dt.UTC),
+            )
+        assert applied.value.code == "not_shown"
+        made = select(m.Agent).where(m.Agent.name == "Rechnungsprüfer")
+        assert (await db.scalars(made)).all() == []
+
+
+def test_the_model_is_told_what_a_step_may_carry() -> None:
+    said = _refusal(BuilderInvalid("not_shown", 4))
+    for word in ("step 4", "enabled", "read", "modify", "login"):
+        assert word in said

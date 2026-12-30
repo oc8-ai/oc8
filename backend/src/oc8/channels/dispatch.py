@@ -447,9 +447,10 @@ async def _announce_to(
     for channel_id, channel in channels.items():
         try:
             caps = channel.capabilities()
-            if for_channel(notice, caps).content_withheld:
+            # Not what goes there as a hint to everybody, whatever its class (`only_in_oc8`).
+            if not notice.content_withheld and for_channel(notice, caps).content_withheld:
                 logger.info(
-                    "approval %s goes to %s as a pointer: %s outranks %s",
+                    "approval %s goes to %s as a pointer: it is %s, up to %s goes there",
                     approval.id,
                     channel_id,
                     notice.classification,

@@ -438,6 +438,11 @@ export function builderRefusalText(
         "A system is no longer connected or not released for this department.",
         "Ein System ist nicht mehr verbunden oder für diese Abteilung nicht freigegeben.",
       );
+    case "not_shown":
+      return t(
+        "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again.",
+        "Dieser Vorschlag enthält etwas, das diese Karte dir nicht zeigen kann, und wird deshalb nicht verwendet. Bitte Oscar, ihn neu zu machen.",
+      );
     case "model_not_allowed":
       return t(
         "The model is no longer available in the chat.",

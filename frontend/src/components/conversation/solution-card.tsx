@@ -40,6 +40,7 @@ const BUILDER_WORDED = new Set([
   "name_taken",
   "department_unknown",
   "connection_not_allowed",
+  "not_shown",
   "model_not_allowed",
   "skill_not_allowed",
   "skill_needs_system",

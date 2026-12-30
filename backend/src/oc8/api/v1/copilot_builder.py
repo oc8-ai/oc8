@@ -398,12 +398,7 @@ async def builder_dto(
             ]
     if not show_mission:
         # The settings of a trigger, too: a folder, a sender, a search.
-        triggers = [
-            trigger.model_copy(
-                update={"settings": [s.model_copy(update={"value": ""}) for s in trigger.settings]}
-            )
-            for trigger in triggers
-        ]
+        triggers = [trigger.model_copy(update={"settings": []}) for trigger in triggers]
         # A rule's words are the member's own content, like the mission.
         rules = [_wordless(rule) for rule in rules]
         removed = [_wordless(rule) for rule in removed]

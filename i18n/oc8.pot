@@ -11957,6 +11957,9 @@ msgstr ""
 msgid "This proposal has expired."
 msgstr ""
 
+msgid "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again."
+msgstr ""
+
 msgid "This proposal is no longer as you saw it, so it was not sent. Read it again, then send it."
 msgstr ""
 

@@ -1420,7 +1420,7 @@ _BUILDER_OPERATION = {
             "type": "object",
             "description": (
                 'agent.narrowing.set: {"tools": {"<system>": {"enabled": true}}} -- '
-                "systems only; what it may do there are its rules."
+                "systems only, never a login; what it may do there are its rules."
             ),
         },
         "boardId": {
