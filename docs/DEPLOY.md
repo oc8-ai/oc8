@@ -1180,11 +1180,14 @@ connections themselves.
   - What was chosen before keeps working, because sharing a connection between departments may
     be meant. **Look through it once:** `oc8 foreign-connections` lists, by name, every agent
     and every department default set to a connection its department does not have (`--tenant`
-    for one organisation; it changes nothing). A worker writes the same list to its log when
-    it starts. Where it is not meant, choose another connection in the agent's or the
-    department's settings and publish the agent.
-  - An agent whose login was deleted, or is a person's own, loses that system until another
-    one is chosen.
+    for one organisation; it changes nothing). Where it is not meant, choose another
+    connection in the agent's or the department's settings and publish the agent.
+  - An agent whose chosen login was deleted, or is a person's own, loses that system until
+    another one is chosen. The same command lists these too, the department's own connections
+    included, and says for each find whether it keeps working.
+  - The command comes with this version, so run it right after the upgrade, and again when you
+    have changed something. A worker logs one line per organisation with the two counts when
+    it starts.
   - Restart the workers with the app: they run the agents. A rolling update is fine; the
     capas are unchanged.
 - **Upgrading to 0.91.4:** an approval of one of oc8's own tools (handing a task to another

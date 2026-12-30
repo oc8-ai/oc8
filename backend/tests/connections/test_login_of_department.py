@@ -315,6 +315,13 @@ async def test_what_is_stored_still_saves(app_session: AppSessionFactory, redis_
             for enabled in (False, True):
                 r = await _put(c, w, _pin(w.rows[name], enabled=enabled), _ben(w))
                 assert r.status_code == 200, (name, r.text)
+        # The same id in another spelling is the same one.
+        for name in ("server_of_a", "login_gone"):
+            row = w.rows[name]
+            for stored, sent in ((row, str(row).upper()), (row, row.hex), (row.hex.upper(), row)):
+                await _store(app_session, w, _pin(stored))
+                r = await _put(c, w, _pin(sent), _ben(w))
+                assert r.status_code == 200, (name, r.text)
         # Another one is new again, and so is this one for another field.
         await _store(app_session, w, _pin(w.rows["server_of_a"]))
         assert (await _put(c, w, _pin(w.rows["login_of_a"]), _ben(w))).status_code == 422
@@ -660,21 +667,69 @@ async def test_what_was_stored_before_is_listed(
         max_.narrowing = _pin(w.rows["server_of_b"])
     async with app_session(w.tenant) as db:
         found = await foreign_connections(db, w.tenant)
-    assert [(f.agent, f.department, f.system) for f in found] == [
-        (None, "Support", "billing"),
-        ("Nora", "Support", "billing"),
+    assert [(f.agent, f.department, f.system, f.keeps_working) for f in found] == [
+        (None, "Support", "billing", True),
+        ("Nora", "Support", "billing", True),
     ]
+    assert found[1].belongs_to == "Sales"
+    assert found[1].as_dict()["what"] == "belongs to another department, keeps working"
 
     async def tenants() -> list[uuid.UUID]:
         return [w.tenant]
+
+    # A login that is gone or a person's own is listed whoever's row names it.
+    async with app_session(w.tenant) as db:
+        own = _conn(w.tenant, "own", w.b, name="crm", credential_id=uuid.uuid4())
+        annas = await db.get_one(m.McpConnection, w.rows["annas_login"])
+        lent = _conn(w.tenant, "lent", w.b, name="mail", credential_id=annas.credential_id)
+        db.add_all([own, lent])
+        await db.flush()
+        dept = await db.get_one(m.Department, w.b)
+        dept.frame = {
+            "tools": {
+                **dept.frame["tools"],
+                "mail": {**OPEN, "default_connection_id": str(lent.id)},
+            }
+        }
+        max_ = await db.scalar(select(m.Agent).where(m.Agent.name == "Max"))
+        assert max_ is not None
+        max_.narrowing = {
+            "tools": {
+                "crm": {**OPEN, "connection_id": str(own.id)},
+                "billing": {**OPEN, "connection_id": str(w.rows["login_gone"])},
+            }
+        }
+    async with app_session(w.tenant) as db:
+        found = await foreign_connections(db, w.tenant)
+    assert {(f.agent, f.system, f.keeps_working) for f in found} == {
+        (None, "billing", True),
+        ("Nora", "billing", True),
+        (None, "mail", False),
+        ("Max", "crm", False),
+        ("Max", "billing", False),
+    }
+    assert {f.as_dict()["what"] for f in found if not f.keeps_working} == {
+        "login gone or a person's own: no longer used, choose another"
+    }
 
     monkeypatch.setattr("oc8.triggers.scheduler.list_active_tenant_ids", tenants)
     monkeypatch.setattr("oc8.db.session.tenant_session", app_session)
     with caplog.at_level(logging.WARNING, logger="oc8.connections.pins"):
         await log_foreign_connections()
     lines = [r.getMessage() for r in caplog.records if r.name == "oc8.connections.pins"]
-    assert len(lines) == 2
-    assert "Nora" in lines[1] and "Support" in lines[1] and "billing" in lines[1]
+    assert lines == [
+        f"tenant {w.tenant}: 2 connections the department does not have (keep working), "
+        "3 of a login that is gone or a person's own (no longer used); "
+        "oc8 foreign-connections lists them"
+    ]
+    # Nothing found, nothing said.
+    async with app_session(w.tenant) as db:
+        for each in await db.scalars(select(m.Agent)):
+            each.narrowing = {}
+        (await db.get_one(m.Department, w.b)).frame = {}
+    caplog.clear()
+    await log_foreign_connections()
+    assert not [r for r in caplog.records if r.name == "oc8.connections.pins"]
     async with app_session(w.tenant) as db:
         ids = [str(i) for i in await db.scalars(select(m.Credential.id))]
     ids += [str(row) for row in w.rows.values()]
@@ -690,7 +745,7 @@ async def test_the_command_prints_the_list(
 
     async def found(only: uuid.UUID | None = None) -> Any:
         asked.append(only)
-        return [(tenant, [ForeignConnection("Support", "Nora", "billing", "Sales")])]
+        return [(tenant, [ForeignConnection("Support", "Nora", "billing", "Sales", False)])]
 
     monkeypatch.setattr("oc8.connections.pins.foreign_connections_of", found)
     monkeypatch.setattr("sys.argv", ["oc8", "foreign-connections", "--tenant", str(tenant)])
@@ -703,4 +758,6 @@ async def test_the_command_prints_the_list(
         "department": "Support",
         "system": "billing",
         "belongs_to": "Sales",
+        "keeps_working": False,
+        "what": "login gone or a person's own: no longer used, choose another",
     }

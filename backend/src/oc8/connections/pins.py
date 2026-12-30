@@ -11,7 +11,8 @@ Only a new id is checked: what is stored saves again, and keeps working.
 An id stored before the check may name another department's connection. It may
 be meant (two departments sharing a server), so nothing is changed: it is
 listed for the administrator (`foreign_connections`, `oc8
-foreign-connections`, and the log when a worker starts).
+foreign-connections`; a worker logs the count when it starts), and so is a
+login that is gone or a person's own, which no run uses.
 """
 
 from __future__ import annotations
@@ -119,14 +120,15 @@ async def _may_choose(
 
 def _named(tools: Any) -> Iterable[tuple[str, str, object]]:
     """(system, field, id) of every connection a tools mapping names, a
-    switched-off entry's too: switched on again, it is stored already."""
+    switched-off entry's too: switched on again, it is stored already. The id
+    as a UUID where it is one, so its spelling makes no difference."""
     if not isinstance(tools, Mapping):
         return
     for tool, entry in tools.items():
         if isinstance(entry, Mapping):
             for key in LOGIN_KEYS:
                 if entry.get(key):
-                    yield str(tool), key, entry[key]
+                    yield str(tool), key, uuid_or_none(entry[key]) or entry[key]
 
 
 async def check_connections(
@@ -176,7 +178,8 @@ async def agent_tools_now(db: AsyncSession, agent: m.Agent) -> list[Any]:
 @dataclass(frozen=True)
 class ForeignConnection:
     """A department (`agent` None: its default) or one of its agents set to a
-    connection for `system` that the department does not have."""
+    connection for `system` that the department does not have, or whose login
+    is gone or a person's own."""
 
     department: str | None
     agent: str | None
@@ -184,14 +187,25 @@ class ForeignConnection:
     #: The department the connection belongs to, None for a shared login that
     #: is not set up for `department`.
     belongs_to: str | None
+    #: False: the login is gone or a person's own, and runs refuse it.
+    keeps_working: bool
 
-    def as_dict(self) -> dict[str, str | None]:
-        return asdict(self)
+    @property
+    def what(self) -> str:
+        if not self.keeps_working:
+            return "login gone or a person's own: no longer used, choose another"
+        if self.belongs_to is None:
+            return "not set up for this department, keeps working"
+        return "belongs to another department, keeps working"
+
+    def as_dict(self) -> dict[str, str | bool | None]:
+        return {**asdict(self), "what": self.what}
 
 
 async def foreign_connections(db: AsyncSession, tenant_id: uuid.UUID) -> list[ForeignConnection]:
     """Every live department and agent of the tenant set to a connection its
-    department does not have. Names only. Reads, changes nothing."""
+    department does not have, or to a login that is gone or a person's own.
+    Names only. Reads, changes nothing."""
     departments = {
         d.id: d
         for d in await db.scalars(select(m.Department).where(m.Department.tenant_id == tenant_id))
@@ -216,7 +230,8 @@ async def foreign_connections(db: AsyncSession, tenant_id: uuid.UUID) -> list[Fo
                 conn = await connection_for_context(db, raw)
                 if conn is None or conn.name != tool:
                     continue  # refused when used
-                if await _has(db, conn, department_id=department_id, agent=agent):
+                refused = await login_unusable(db, conn)
+                if not refused and await _has(db, conn, department_id=department_id, agent=agent):
                     continue
                 own = departments.get(department_id) if department_id is not None else None
                 theirs = departments.get(conn.department_id) if conn.department_id else None
@@ -226,6 +241,7 @@ async def foreign_connections(db: AsyncSession, tenant_id: uuid.UUID) -> list[Fo
                         agent=agent.name if agent is not None else None,
                         system=tool,
                         belongs_to=theirs.name if theirs is not None else None,
+                        keeps_working=not refused,
                     )
                 ] = None
     return list(found)
@@ -250,17 +266,16 @@ async def foreign_connections_of(
 
 
 async def log_foreign_connections() -> None:
-    """One line per find, at a worker's start: the administrator decides."""
+    """One line per organisation with a find, at a worker's start: the
+    administrator decides."""
     for tenant_id, found in await foreign_connections_of():
-        for each in found:
+        if found:
+            working = sum(each.keeps_working for each in found)
             logger.warning(
-                "tenant %s: %s of department %r uses a connection for %r that %s; "
-                "check whether it is meant (oc8 foreign-connections lists them)",
+                "tenant %s: %d connections the department does not have (keep working), "
+                "%d of a login that is gone or a person's own (no longer used); "
+                "oc8 foreign-connections lists them",
                 tenant_id,
-                f"agent {each.agent!r}" if each.agent is not None else "the default",
-                each.department,
-                each.system,
-                f"belongs to department {each.belongs_to!r}"
-                if each.belongs_to is not None
-                else "is not set up for that department",
+                working,
+                len(found) - working,
             )

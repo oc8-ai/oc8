@@ -88,7 +88,8 @@ def main() -> None:
         "foreign-connections",
         help=(
             "list the agents and departments set to a connection their "
-            "department does not have, by name (changes nothing)"
+            "department does not have, or to a login that is gone or a "
+            "person's own, by name and with what it means (changes nothing)"
         ),
     )
     foreign_p.add_argument(
