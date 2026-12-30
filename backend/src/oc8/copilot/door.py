@@ -19,7 +19,8 @@ _STAMPED: Final[Mapping[str, Door]] = {
 }
 
 
-def _stamped(value: object) -> Door | None:
+def stamped(value: object) -> Door | None:
+    """The door a stored or configured name means, None for one nobody knows."""
     return _STAMPED.get(value) if isinstance(value, str) else None
 
 
@@ -31,7 +32,7 @@ def door_of(context: Mapping[str, Any] | None) -> Door:
     if "door" in ctx:
         # Present but unrecognised: fail toward the most restrictive door
         # (ask_user withheld) rather than open to web.
-        return _stamped(ctx["door"]) or "messenger"
+        return stamped(ctx["door"]) or "messenger"
     if isinstance(ctx.get("followup"), dict):
         return "followup"
     if ctx.get("chat_channel") and ctx.get("chat_channel_external_id"):
@@ -52,4 +53,4 @@ def chat_door(source: str | None, context: Mapping[str, Any] | None) -> Door | N
     """
     if source != "chat" or not context:
         return None
-    return _stamped(context.get("door"))
+    return stamped(context.get("door"))

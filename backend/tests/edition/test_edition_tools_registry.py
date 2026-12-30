@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 from fastapi import APIRouter
@@ -121,6 +121,13 @@ async def test_entitled_tenant_gets_it_on_allowed_doors_only() -> None:
         assert await edition_tool_entitled(uuid.uuid4(), SEARCH) is True
         assert edition_tool_writes("news_search") is False
     assert edition_tool_writes("news_search") is None
+
+
+async def test_a_tool_that_names_the_messenger_door_as_before_is_offered_there() -> None:
+    old = replace(SEARCH, door_ok=frozenset({"telegram"}))
+    with use_edition_tools([old], _granting(ENTERPRISE_WEB_SEARCH)):  # type: ignore[arg-type]
+        assert len(await offered_edition_tools(uuid.uuid4(), door="messenger")) == 1
+        assert await offered_edition_tools(uuid.uuid4(), door="web") == []
 
 
 async def test_each_tool_needs_its_own_capability() -> None:
