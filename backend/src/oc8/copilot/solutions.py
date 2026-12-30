@@ -143,7 +143,7 @@ from oc8.copilot.solution_triggers import (
 )
 from oc8.db.base import Base
 from oc8.departments.repo import department_visible, visible_department
-from oc8.guardrails.assignment import LOGIN_KEYS
+from oc8.guardrails.assignment import ASSIGNMENT_KEYS, LOGIN_KEYS, guardrail_fields
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 #: The key of a solution's flow part.
@@ -243,9 +243,13 @@ _HINTS: Final[dict[str, str]] = {
         '"read" and "modify" (true): what the agent may do there is said as rules '
         "(agent.guardrails.set). Name no login: the person chooses it in the agent's settings"
     ),
-    "login_would_go": (
-        "a login is chosen for one of this agent's systems, and this change would take it "
-        "away. Leave the change out; the person changes the systems in the agent's settings"
+    "system_login_held": (
+        "a login is already chosen for a system this change would switch on, and the card "
+        "cannot name it. Leave the change out; the person switches it on in the agent's settings"
+    ),
+    "system_limits_held": (
+        "this agent has older limits on a system that the change could not keep. Leave the "
+        "change out; the person changes the systems in the agent's settings"
     ),
     "flow_unknown": "no such flow to change",
     "flow_not_visible": ("this person may not see this flow; propose a new flow instead"),
@@ -1134,20 +1138,66 @@ async def check_solution(
     return solution, issues, rules, verdicts
 
 
-def _systems_refused(agent: m.Agent, narrowing: Mapping[str, Any]) -> str | None:
-    """Why the agent's systems are not changed this way. The card names no login, so a change
-    brings none, and it takes none away: it replaces the agent's whole narrowing."""
+def _one_right_off(entry: Mapping[str, Any]) -> bool:
+    """Whether an entry, also a switched-off one, leaves out one of reading and changing. An
+    entry with both off is only one that is off."""
+    off = [right for right in ("read", "modify") if entry.get(right, True) is not True]
+    return len(off) == 1 and any(entry.get(right) is True for right in ("read", "modify"))
+
+
+def merged_systems(
+    held: Mapping[str, Any] | None, narrowing: Mapping[str, Any]
+) -> dict[str, Any] | str:
+    """The agent's narrowing (`held`) with the systems a change names switched on or off, and
+    everything else as it was: what the card does not name stays. Or why it cannot be: the
+    change says more than on and off, the agent has a limit from before rules, which is not
+    written again (`guardrails.assignment`), or the login of a system that was off would come
+    into use without the card naming it."""
     tools = narrowing.get("tools", {})
     if not narrowing.keys() <= {"tools"} or not (
         isinstance(tools, dict)
         and all(is_system_entry(entry, may_be_off=True) for entry in tools.values())
     ):
         return "system_not_shown"
-    held = (agent.narrowing or {}).get("tools")
-    entries = held.values() if isinstance(held, dict) else ()
-    if any(isinstance(e, dict) and any(e.get(key) for key in LOGIN_KEYS) for e in entries):
-        return "login_would_go"
-    return None
+    kept = dict(held or {})
+    stored = kept.get("tools")
+    entries = dict(stored) if isinstance(stored, dict) else {}
+    for entry in entries.values():
+        if isinstance(entry, dict) and (
+            any(value for key, value in entry.items() if key not in ASSIGNMENT_KEYS)
+            or guardrail_fields(entry)
+            or _one_right_off(entry)
+        ):
+            return "system_limits_held"
+    for name, entry in tools.items():
+        was = entries.get(name)
+        was = was if isinstance(was, dict) else {}
+        logins = {key: was[key] for key in LOGIN_KEYS if was.get(key)}
+        if logins and entry["enabled"] and not was.get("enabled"):
+            return "system_login_held"
+        entries[name] = {**entry, **logins}
+    return {**kept, "tools": entries}
+
+
+async def _change_data(
+    db: AsyncSession, change: ChangePart, tenant_id: uuid.UUID
+) -> dict[str, Any]:
+    """The change as it is applied: of an agent's systems, merged into what it has now."""
+    operation = change.operation
+    if isinstance(operation, AgentNarrowingSet):
+        agent = await db.scalar(
+            select(m.Agent)
+            .where(m.Agent.tenant_id == tenant_id, m.Agent.id == change.agent_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if agent is None:
+            raise _PartFailed(change.key, "agent_unknown")
+        merged = merged_systems(agent.narrowing, operation.narrowing)
+        if isinstance(merged, str):
+            raise _PartFailed(change.key, merged)
+        operation = operation.model_copy(update={"narrowing": merged})
+    return operation_data(operation)
 
 
 async def _check_change(
@@ -1190,9 +1240,9 @@ async def _check_change(
         if not current:
             return _issue("skill_not_allowed", change.key)
     if isinstance(operation, AgentNarrowingSet):
-        refused = _systems_refused(agent, operation.narrowing)
-        if refused is not None:
-            return _issue(refused, change.key)
+        merged = merged_systems(agent.narrowing, operation.narrowing)
+        if isinstance(merged, str):
+            return _issue(merged, change.key)
         department = await tenant_row(db, m.Department, agent.department_id, tenant_id)
         tools = operation.narrowing.get("tools", {})
         systems = (
@@ -1732,7 +1782,7 @@ async def apply_solution(
                     db,
                     change.key,
                     tenant_id=tenant_id,
-                    data=operation_data(change.operation),
+                    data=await _change_data(db, change, tenant_id),
                     member=member,
                     # Who may not publish leaves the change in the working
                     # copy, for somebody who may to publish.

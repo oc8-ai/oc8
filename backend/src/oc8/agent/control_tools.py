@@ -1666,7 +1666,8 @@ PROPOSE_SOLUTION = NeutralTool(
         'steps: agent.create with ref "$new" and no departmentId, then settings '
         'with agentRef "$new"), agentChanges (an existing agent: key, operation '
         "= one of agent.mission.set, agent.model.switch, agent.skill.assign, "
-        "trigger.create, agent.guardrails.set, agent.narrowing.set with agentId) "
+        "trigger.create, agent.guardrails.set, agent.narrowing.set with agentId; the "
+        "last switches the systems it names on or off and leaves all others as they are) "
         "and flow (spec, plus flowId to change an existing flow). In the flow, "
         "agent_id new:<key> runs an agent part of this solution; its department "
         "may be newdept:<key>. At most 5 new departments, 10 new agents, 20 "

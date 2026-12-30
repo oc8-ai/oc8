@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 import uuid
 from typing import Any
 
@@ -1177,30 +1178,137 @@ async def test_a_change_of_systems_says_nothing_but_on_off_read_and_modify(
         assert not rater.narrowing
 
 
-@pytest.mark.parametrize("entry", [_ON, {"enabled": False}])
 @pytest.mark.parametrize("pin", ["connection_id", "default_connection_id"])
-async def test_a_change_of_systems_drops_no_login(
-    app_session: AppSessionFactory, entry: dict[str, bool], pin: str
+async def test_a_change_of_systems_keeps_what_it_does_not_name(
+    app_session: AppSessionFactory, pin: str
 ) -> None:
-    """The change replaces all of the agent's systems, so a login chosen for any of them
-    would go: also one chosen after it was proposed."""
+    """What was off stays off, a chosen login stays, and so does what the agent may remember:
+    also what a person set only after it was proposed."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
         rater = await _existing_agent(db, office, "Bewerter")
-        change = _systems(rater, {"tools": {"odoo": entry}})
+        proposal = await _propose(db, office, _systems(rater, {"tools": {"odoo": _ON}}))
+        chosen = {**_ON, pin: str(uuid.uuid4())}
+        rater.narrowing = {
+            "tools": {"zz_off": {"enabled": False}, "zz_login": chosen},
+            "memory": {"company": []},
+            "kbs": [],
+        }
+        await db.flush()
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing == {
+            "tools": {"zz_off": {**_ON, "enabled": False}, "zz_login": chosen, "odoo": _ON},
+            "memory": {"company": []},
+            "kbs": [],
+        }
+
+
+async def test_two_changes_of_one_agents_systems_both_hold(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        rater.narrowing = {"tools": {"odoo": _ON}}
+        await db.flush()
+        payload = _systems(rater, {"tools": {"odoo": {"enabled": False}}})
+        second = _systems(rater, {"tools": {}})["agentChanges"][0]
+        payload["agentChanges"].append({**second, "key": "again"})
+        proposal = await _propose(db, office, payload)
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing["tools"]["odoo"]["enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("held", "code"),
+    [
+        ({"zz_other": {**_ON, "limits": [{"tools": ["a"], "max": 1, "per": "day"}]}}, "limits"),
+        ({"zz_other": {**_ON, "only": ["read_one"]}}, "limits"),
+        ({"zz_other": {**_ON, "modify": False}}, "limits"),
+        ({"zz_other": {"enabled": False, "approval_eur": 5}}, "limits"),
+        ({"odoo": {"enabled": False, "read": True, "modify": False}}, "limits"),
+        ({"odoo": {**_ON, "limits": [{"tools": ["a"], "max": 1, "per": "day"}]}}, "limits"),
+        ({"odoo": {"enabled": False, "connection_id": "x"}}, "login"),
+    ],
+)
+async def test_a_change_of_systems_that_cannot_keep_a_limit_is_refused(
+    app_session: AppSessionFactory, held: dict[str, Any], code: str
+) -> None:
+    """A limit from before rules cannot be written again, and a login that was off would be
+    used without anybody having read of it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        change = _systems(rater, {"tools": {"odoo": _ON}})
         proposal = await _propose(db, office, change)
-        chosen = {"tools": {"zz_other": {**_ON, pin: str(uuid.uuid4())}}}
-        rater.narrowing = chosen
+        rater.narrowing = {"tools": held}
         await db.flush()
         with pytest.raises(SolutionInvalid) as applied:
             await _apply(db, office, proposal.id)
-        assert applied.value.code == "login_would_go"
+        assert applied.value.code == f"system_{code}_held"
         with pytest.raises(SolutionInvalid) as proposed:
             await _propose(db, office, change)
         (issue,) = proposed.value.issues
-        assert issue.code == "login_would_go" and "agent's settings" in issue.message
-        assert rater.narrowing == chosen
+        assert issue.code == f"system_{code}_held" and "agent's settings" in issue.message
+        assert rater.narrowing == {"tools": held}
+
+
+async def test_after_a_change_of_systems_an_agent_may_do_no_more_than_it_names() -> None:
+    """Whatever the agent held."""
+    from oc8.api.v1.agents_write import assignment_narrowing
+    from oc8.copilot.solutions import merged_systems
+    from oc8.guardrails.runtime import assigned_policies
+    from oc8.memory.policy import authorize_memory_read
+
+    rng = random.Random(87)
+    names = ["odoo", "mail", "files", "crm"]
+    extras: list[dict[str, Any]] = [
+        *({}, {}, {}, {"connection_id": "c1"}, {"default_connection_id": "c2"}),
+        *({"limits": [{"tools": ["a"], "max": 1, "per": "day"}]}, {"only": ["a"]}),
+        *({"approval_eur": 5}, {"read": False}, {"modify": False}),
+    ]
+    frame = {
+        "tools": {"odoo": {"enabled": True}, "mail": {"enabled": False}, "crm": {"enabled": True}},
+        "memory": {"company": ["read"]},
+    }
+    merged_ones = 0
+    for _ in range(3000):
+        held: dict[str, Any] = {
+            "tools": {
+                name: {**_ON, "enabled": rng.random() < 0.5, **rng.choice(extras)}
+                for name in names
+                if rng.random() < 0.5
+            }
+        }
+        if rng.random() < 0.5:
+            held["memory"] = {"company": rng.choice([[], ["read"]])}
+        named = {name: {"enabled": rng.random() < 0.5} for name in names if rng.random() < 0.4}
+        merged = merged_systems(held, {"tools": named})
+        if isinstance(merged, str):
+            continue
+        merged_ones += 1
+        after = assignment_narrowing(merged, frame)
+        was, now = assigned_policies(frame, held), assigned_policies(frame, after)
+        for name in names:
+            may = name in now and now[name].enabled
+            if name in named:
+                assert not may or named[name]["enabled"]
+            else:
+                assert was.get(name) == now.get(name), (held, named, name)
+        assert authorize_memory_read(frame, after, "company") is authorize_memory_read(
+            frame, held, "company"
+        )
+    assert merged_ones > 500
+
+
+def test_a_system_that_was_only_off_can_be_switched_on() -> None:
+    from oc8.copilot.solutions import merged_systems
+
+    held = {"tools": {"odoo": {"enabled": False, "read": False, "modify": False}}}
+    assert merged_systems(held, {"tools": {"odoo": _ON}}) == {"tools": {"odoo": _ON}}
 
 
 @pytest.mark.parametrize("entry", [_ON, {"enabled": False}])
