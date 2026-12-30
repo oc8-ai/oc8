@@ -622,7 +622,7 @@ class MemberDTO(CamelModel):
     #: by hand; a failed or skipped send never fails the request that created
     #: the member.
     invite_sent: bool = False
-    #: `all_departments` was set by linking a messenger (up to 0.91.1), not by an
+    #: `all_departments` was set by linking a messenger (before 0.92.0), not by an
     #: administrator. Linking gives no right any more; who still has this one keeps it
     #: until an administrator takes it back or confirms it (`POST /members`).
     all_departments_by_linking: bool = False

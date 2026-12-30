@@ -187,6 +187,18 @@ describe("who decides everywhere through an old link", () => {
     },
   );
 
+  it.each([[true], [false]])(
+    "says until when linking gave it (somebody found: %s)",
+    async (found) => {
+      if (!found) members = members.slice(1);
+      get.mockResolvedValue({ items: members, totalCount: 1500 });
+      shown(<DecideByLinking />);
+      expect(
+        await screen.findByText(/^Before version 0\.92\.0, linking a messenger gave this right\./),
+      ).toBeInTheDocument();
+    },
+  );
+
   it("says so when the users could not be loaded", async () => {
     get.mockRejectedValue(new Error("down"));
     shown(<DecideByLinking />);

@@ -162,7 +162,7 @@ function Messengers() {
   );
 }
 
-/** Who decides in every department only because they once linked a messenger (up to 0.91.1).
+/** Who decides in every department only because they once linked a messenger (before 0.92.0).
  *  Linking gives no right any more; what it gave stays until it is taken back. */
 export function DecideByLinking() {
   const t = useT();
@@ -210,12 +210,12 @@ export function DecideByLinking() {
       <p className={`mt-1 ${SMALL}`}>
         {holders.length > 0
           ? t(
-              "Up to version 0.91.1, linking a messenger gave this right. It no longer does, but these people still have it.",
-              "Bis Version 0.91.1 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch diese Personen haben es noch.",
+              "Before version 0.92.0, linking a messenger gave this right. It no longer does, but these people still have it.",
+              "Vor Version 0.92.0 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch diese Personen haben es noch.",
             )
           : t(
-              "Up to version 0.91.1, linking a messenger gave this right. It no longer does, but whoever got it still has it.",
-              "Bis Version 0.91.1 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch wer es bekam, hat es noch.",
+              "Before version 0.92.0, linking a messenger gave this right. It no longer does, but whoever got it still has it.",
+              "Vor Version 0.92.0 gab das Verknüpfen eines Messengers dieses Recht. Das ist vorbei, doch wer es bekam, hat es noch.",
             )}
         {cut &&
           ` ${t(

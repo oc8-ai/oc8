@@ -295,8 +295,8 @@ async def list_members(
 async def everywhere_by_linking(
     db: AsyncSession, *, tenant_id: uuid.UUID, members: Sequence[OrgMember]
 ) -> frozenset[uuid.UUID]:
-    """Those of `members` who decide everywhere because they once linked a messenger, up to
-    0.91.1, and not because an administrator said so: that grant outlives the role it was
+    """Those of `members` who decide everywhere because they once linked a messenger, before
+    0.92.0, and not because an administrator said so: that grant outlives the role it was
     made for. Told by the last audit event about it, which names the channel then; an
     administrator who has confirmed or renewed the grant since wrote a later one."""
     holders = {str(member.id): member.id for member in members if member.all_departments}

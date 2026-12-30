@@ -81,7 +81,7 @@ class OrgMember(Base, PkMixin, TenantMixin, TimestampMixin, SoftDeleteMixin):
     #: a set has to be remembered every time a department is created, and the one
     #: time it is forgotten a CEO silently stops seeing a department's approvals.
     #:
-    #: Given and taken back by an administrator (`POST /members`), audited. Until 0.91.1
+    #: Given and taken back by an administrator (`POST /members`), audited. Before 0.92.0
     #: linking a messenger set it too, for whoever could decide everywhere just then;
     #: `GET /members` marks those who still have it from there.
     all_departments: Mapped[bool] = mapped_column(
