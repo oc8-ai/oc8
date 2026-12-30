@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent import notify_owner
 from oc8.data_rights import results
-from oc8.notifications.events import BLOCKED, on_clarification_created
+from oc8.notifications.events import BLOCKED, MAYBE_BLOCKED, on_clarification_created
 from oc8.notifications.service import notify
 from tests.conftest import AppSessionFactory
 from tests.connections.closed_words import WORDS, ClosedWords, closed_words
@@ -116,7 +116,9 @@ async def test_a_message_nobody_can_tell_the_run_of(app_session: AppSessionFacto
         (await db.scalars(select(m.MemberNotification))).one().run_id = None
     assert _words(await _bell(one))
     await one.block()
-    assert not _words(await _bell(one))
+    [row] = await _bell(one)
+    assert not _words([row])
+    assert row["body"] == {"en": MAYBE_BLOCKED[0], "de": MAYBE_BLOCKED[1]}
 
 
 async def test_the_failure_of_a_flow(app_session: AppSessionFactory) -> None:

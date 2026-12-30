@@ -27,7 +27,7 @@ from oc8.config import get_settings
 from oc8.connections.blocked import blocked_systems
 from oc8.data_rights import results
 from oc8.db.lists import one_of
-from oc8.notifications.events import BLOCKED, WITHHELD, withheld_title
+from oc8.notifications.events import BLOCKED, MAYBE_BLOCKED, WITHHELD, withheld_title
 from oc8.notifications.service import AGENT_MESSAGE, NotificationKind
 from oc8.schemas.dto import (
     LocalizedTextDTO,
@@ -214,7 +214,9 @@ def _dto(
         if n.kind == "approval.created":  # the other's body is who decided it
             body = LocalizedTextDTO(en=WITHHELD[0], de=WITHHELD[1])
     if n.id in closed:
-        body = LocalizedTextDTO(en=BLOCKED[0], de=BLOCKED[1])
+        unplaced = n.kind == AGENT_MESSAGE and n.run_id is None
+        en, de = MAYBE_BLOCKED if unplaced else BLOCKED
+        body = LocalizedTextDTO(en=en, de=de)
         if n.kind == AGENT_MESSAGE:
             # The model chose the title and the link as well.
             title = LocalizedTextDTO(en="An agent wrote to you", de="Ein Agent hat dir geschrieben")

@@ -383,6 +383,13 @@ BLOCKED: Localized = (
     "Ausgeblendet: Das stammt aus einem System, das die Administration gerade für persönliche "
     "Logins gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
 )
+#: The same for a message whose run nobody can tell.
+MAYBE_BLOCKED: Localized = (
+    "Hidden: this may come from a system your administrators have blocked for personal logins at "
+    "the moment. It comes back when the block ends.",
+    "Ausgeblendet: Das stammt vielleicht aus einem System, das die Administration gerade für "
+    "persönliche Logins gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
+)
 _BODY_CHARS = 200
 
 
