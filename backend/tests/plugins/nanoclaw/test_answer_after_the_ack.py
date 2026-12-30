@@ -510,6 +510,30 @@ async def test_an_engine_that_fails_at_the_end_does_not_lose_a_held_call(
             await play(begins, lambda w: w.gone.set())
 
 
+async def test_a_look_that_fails_too_does_not_hide_the_first_error(
+    play: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database went first, so the look for a held call goes the same way."""
+    import runtime.runtime as rt
+
+    asked = rt.NanoclawRuntime._held_for_approval
+    broken: list[bool] = []
+
+    async def gone(self: Any, handle: Any) -> Any:
+        broken.append(True)
+        raise RuntimeError("the first error")
+
+    async def asks(self: Any, db: Any, **k: Any) -> Any:
+        if broken and k.get("only_calls"):
+            raise ValueError("the session is broken")
+        return await asked(self, db, **k)
+
+    monkeypatch.setattr(World, "logs", gone)
+    monkeypatch.setattr(rt.NanoclawRuntime, "_held_for_approval", asks)
+    with pytest.raises(RuntimeError, match="the first error"):
+        await play(begins, lambda w: w.gone.set())
+
+
 async def test_a_stopped_run_is_not_held(play: Run) -> None:
     got = await play(begins, ENDS, cancel_at=2, on_poll=_asks_for_approval(2))
     assert got.status == "interrupted"

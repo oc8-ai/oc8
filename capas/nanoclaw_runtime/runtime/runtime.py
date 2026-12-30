@@ -811,7 +811,11 @@ class NanoclawRuntime:
                 progress=progress,
             )
         except Exception as exc:
-            held = await self._held_call(db, run_id=run_id, tenant_id=tenant_id)
+            try:
+                held = await self._held_call(db, run_id=run_id, tenant_id=tenant_id)
+            except Exception:  # the session may be what broke: the first error is the news
+                logger.warning("run %s: cannot tell whether a call is held", run_id, exc_info=True)
+                held = None
             if held is None:
                 raise
             logger.warning("run %s waits for a decision despite: %s", run_id, exc)
