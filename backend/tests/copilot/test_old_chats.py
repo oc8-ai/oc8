@@ -621,6 +621,38 @@ async def test_what_the_person_may_no_longer_see_is_left_out(desk: Desk, through
     assert "4,200" in await desk.says(before, through, action="search", text="heron")
 
 
+async def test_it_stays_left_out_when_the_blocked_system_is_deleted(
+    desk: Desk, through: Through
+) -> None:
+    """A server added by hand, of which nothing but its name in the block is left."""
+    from oc8.connections.blocked import keep_names
+    from oc8.data_rights.touched import system_key
+
+    anna = await _person(desk, "anna")
+    async with desk.acme.app_session(desk.acme.tenant) as db:
+        conn = m.McpConnection(
+            tenant_id=desk.acme.tenant,
+            name="By hand",
+            transport="http",
+            server_url="https://a.test",
+        )
+        db.add(conn)
+        await db.flush()
+        system = system_key(conn)
+    read_there = await desk.run(f"{system}:member:{anna}")
+    await desk.chat(anna, "And?", {"content": "The heron costs 4,200", "run_id": read_there})
+    await desk.block("By hand")
+    async with desk.acme.app_session(desk.acme.tenant) as db:
+        gone = await db.get_one(m.McpConnection, conn.id)
+        await db.delete(gone)
+        await db.flush()
+        await keep_names(db, desk.acme.tenant, [gone])
+    now = await desk.turn(anna)
+    assert NOTHING in await desk.says(now, through, action="search", text="heron")
+    await desk.block()
+    assert "4,200" in await desk.says(now, through, action="search", text="heron")
+
+
 async def test_nothing_tells_that_something_is_hidden(desk: Desk) -> None:
     """Neither a number, nor that there is more, nor that a chat was active then."""
     anna = await _person(desk, "anna")

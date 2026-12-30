@@ -57,6 +57,7 @@ from oc8.connections.access import (
     trigger_fingerprint,
 )
 from oc8.connections.access_write import write_tool_access
+from oc8.connections.blocked import keep_names
 from oc8.connections.confirmation import (
     confirmation_holds,
     stamp_binding,
@@ -479,6 +480,7 @@ class _Pass:
         self.db = db
         self.tenant_id = tenant_id
         self.report = report
+        self.deleted: list[m.McpConnection] = []
         self.live_refs = live_refs
         self.new_access: list[m.AgentToolAccess] = []
 
@@ -732,6 +734,7 @@ class _Pass:
                 self.report.retired += 1
             else:
                 await self.db.delete(row)
+                self.deleted.append(row)
                 self.report.collapsed += 1
         await self.db.flush()
         if {system_of(row) for row in rows} != {system_of(keep)}:
@@ -882,6 +885,7 @@ async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: Consolida
         # stamped again.
         await db.flush()
         if report.purged:
+            await keep_names(db, tenant_id, found.retired)
             await _audit_report(db, tenant_id, report)
         return
 
@@ -908,6 +912,8 @@ async def _consolidate(db: AsyncSession, tenant_id: uuid.UUID, report: Consolida
         await work.collapse(tool.integration, [*shared, *tool.fresh], agents, departments)
 
     report.restamped = await stamps.restamp(db, tenant_id, work.new_access)
+    if deleted := [*found.retired, *work.deleted]:
+        await keep_names(db, tenant_id, deleted)
     if report.changed:
         await _audit_report(db, tenant_id, report)
 

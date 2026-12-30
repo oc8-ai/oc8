@@ -208,8 +208,9 @@ async def after_rename(
     from oc8.data_rights.systems import withdraw_unless_kept
 
     await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
-    await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
+    # Before the loss is stored: this one did not go, it only has another name.
     await carry_block(db, conn, old_name=old_name, principal=principal)
+    await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
 
 
 async def remember(

@@ -149,7 +149,7 @@ async def test_the_list_shows_neither_text_nor_title(page: Page) -> None:  # noq
 
 
 @pytest.mark.parametrize("by_hand", [True, False])
-async def test_it_stays_hidden_when_the_system_gets_another_name(
+async def test_it_stays_hidden_when_the_system_gets_another_name_and_is_deleted(
     page: Page,  # noqa: F811
     by_hand: bool,
 ) -> None:
@@ -180,6 +180,11 @@ async def test_it_stays_hidden_when_the_system_gets_another_name(
         assert await shown() == ("", "", "blocked")
         refused = await page.call("PATCH", f"/{note}", {"kind": "always"})
         assert refused.json()["detail"]["code"] == "note_blocked"
+    deleted = await page.client.delete(
+        f"/api/v1/mcp/connections/{connection}", headers=_headers(page.tenant, "op")
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert await shown() == ("", "", "blocked")
     await _open_again(page)
     assert await shown() == (TEXT, TEXT, None)
 

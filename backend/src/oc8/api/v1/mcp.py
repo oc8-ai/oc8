@@ -28,6 +28,7 @@ from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import ManifestError, ToolPackConnection, parse_manifest
 from oc8.capas.service import _artifact_hash
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.blocked import keep_names
 from oc8.connections.checks import classify_check_error
 from oc8.connections.credential_env import with_login
 from oc8.connections.integrations import integration_for_connection
@@ -562,6 +563,7 @@ async def delete_connection(
     await withdraw_unless_kept(db, principal=principal, name=name, conn=conn, deleted=True)
     if not retired:
         await remember(db, tenant_id=principal.tenant_id, conn_id=conn_id, name=name, system=was)
+    await keep_names(db, principal.tenant_id, [conn])
     await db.commit()
     # Its pooled sessions hold its secrets: closed now, not at their idle
     # timeout. After the commit, so a call in between cannot reopen one.

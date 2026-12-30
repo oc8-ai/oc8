@@ -82,7 +82,9 @@ You see switches here, never anybody's chats or notes.
 - **Company overview:** Oscar leaves out the entries of the system. People and agents still see
   them, each as far as they may.
 - **It goes by the name of the system.** A rename keeps the block, and a server added again
-  under that name is blocked too. It does not hold back people who may manage connections.
+  under that name is blocked too. It outlives the system: when you delete the connection or
+  its capa is gone, the entry stays here under its name, and what came from it stays hidden
+  until you switch the block off. It does not hold back people who may manage connections.
 - **Not covered:** oc8 still asks the system who may see a document of the company.
 
 ## Oscar on messengers
