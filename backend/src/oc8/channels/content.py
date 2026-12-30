@@ -23,7 +23,7 @@ from typing import Any, Final
 
 from oc8 import models as m
 from oc8.agent.decision_followup import option_labels
-from oc8.approvals.repo import HELD_ON_NAME
+from oc8.approvals.repo import HELD_ON_NAME, RULE_LIMIT_KEY
 from oc8.channels.notice import (
     ApprovalNotice,
     ChannelCapabilities,
@@ -59,6 +59,7 @@ _WRITTEN_LATER: Final = frozenset(
         "private_words",
         "world_place",
         "shown_again",
+        RULE_LIMIT_KEY,
     }
 )
 #: Cards that say in their words all there is to them.
