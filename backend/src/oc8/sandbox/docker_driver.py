@@ -25,7 +25,7 @@ from docker.models.containers import Container
 from docker.types import DriverConfig, Mount
 
 from oc8.config import get_settings
-from oc8.sandbox.docker_client import SandboxDockerClient
+from oc8.sandbox.docker_client import SandboxDockerClient, goes_over_ssh
 from oc8.sandbox.linger import (
     MARKER_DIR,
     READ_EXIT_COMMAND,
@@ -352,6 +352,11 @@ def _gone(container: Container) -> bool:
 class DockerSandboxDriver:
     def __init__(self, client: docker.DockerClient | None = None) -> None:  # type: ignore[name-defined]
         self._client = client or SandboxDockerClient.from_env()
+        if client is None and goes_over_ssh(self._client):
+            logger.warning(
+                "the container engine is reached over ssh: the output of a short command in a "
+                "sandbox may come back incomplete. Use a unix socket or tcp with TLS instead."
+            )
         # Whether this daemon can size a volume. None until the first sized
         # scratch dir asks; then remembered so later provisions do not pay a
         # refused create each.
