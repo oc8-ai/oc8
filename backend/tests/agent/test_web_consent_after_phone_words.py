@@ -26,6 +26,8 @@ pytestmark = pytest.mark.asyncio
 
 SAID = "Was steht auf https://named.example/a?"
 NAMED = "https://named.example/pricing"
+#: Names another host: without an address the tool is not offered at all.
+ELSEWHERE = "Was kostet das? https://docs.example/a"
 
 
 async def _phone_words(db: AsyncSession, run: m.AgentRun) -> None:
@@ -145,7 +147,10 @@ async def test_words_that_come_during_a_call_end_what_let_it_through(
 
 @pytest.mark.parametrize("phone", [False, True])
 async def test_scopes_written_after_the_words_have_no_effect(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, phone: bool
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    fetched: list[str],
+    phone: bool,
 ) -> None:
     """In-process, a leg that finds some on the run: from a call that was let through before
     the words and ended after them, or from an approval that was claimed meanwhile."""
@@ -153,7 +158,7 @@ async def test_scopes_written_after_the_words_have_no_effect(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, run = await _copilot_chat(db, tenant, "Was kostet das?")
+        agent, run = await _copilot_chat(db, tenant, ELSEWHERE)
         if phone:
             await _phone_words(db, run)
         await merge_context(db, run, {RUN_CONTEXT_KEY: ["named.example"]})
@@ -164,6 +169,7 @@ async def test_scopes_written_after_the_words_have_no_effect(
         result = await run_agent(
             db, agent=agent, task_text="go", tenant_id=tenant, mcp_conn=None, run_id=run.id
         )
+        assert fetched == ([] if phone else [NAMED])
         assert (result.status == "waiting_for_approval") is phone
 
 
@@ -204,7 +210,7 @@ async def test_words_that_come_into_a_running_answer_end_it_there(
         agent, run = await _copilot_chat(
             db,
             tenant,
-            "Was kostet das? https://docs.example/a" if carded else SAID,
+            ELSEWHERE if carded else SAID,
             **({RUN_CONTEXT_KEY: ["named.example"]} if carded else {}),
         )
 
@@ -277,9 +283,9 @@ async def test_a_card_given_before_the_words_and_used_after_them_opens_no_host(
 
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        agent, run = await _copilot_chat(db, tenant, "Was kostet das?")
+        agent, run = await _copilot_chat(db, tenant, ELSEWHERE)
         sig = call_sig(_fetch("c1", NAMED))
-        entry = {"sig": sig, "decision": "approve", "approval_id": "a1", "connection_id": None}
+        entry = {"sig": sig, "decision": "approve", "approval_id": "a1"}
         await merge_context(db, run, {"resolved_tool_approvals": [entry]})
         await _phone_words(db, run)
         monkeypatch.setattr(
