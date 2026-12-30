@@ -9,6 +9,7 @@ import sys
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -47,11 +48,15 @@ def _notice(**overrides: object) -> ApprovalNotice:
     return ApprovalNotice(**defaults)  # type: ignore[arg-type]
 
 
+def _texts(body: list[dict[str, Any]]) -> list[str]:
+    return ["".join(run["text"] for run in block["inlines"]) for block in body]
+
+
 def test_the_card_body_carries_title_amount_and_detail() -> None:
     from channel.channel import render_body
 
     body = render_body(_notice())
-    texts = [b["text"] for b in body if b["type"] == "TextBlock"]
+    texts = _texts(body)
     assert "Rechnung freigeben?" in texts
     assert "450,00 EUR" in texts
     assert "Rechnung #123 über 450 EUR" in texts
@@ -61,7 +66,7 @@ def test_a_withheld_notice_gets_no_detail_and_a_pointer_to_oc8() -> None:
     from channel.channel import render_body
 
     body = render_body(_notice().redacted())
-    texts = [b["text"] for b in body if b["type"] == "TextBlock"]
+    texts = _texts(body)
     assert "Rechnung #123 über 450 EUR" not in texts
     assert any("oc8" in t for t in texts)
 
@@ -114,6 +119,6 @@ def test_render_outcome_card_states_the_decision_and_has_no_actions() -> None:
     from channel.channel import render_outcome_card
 
     card = render_outcome_card(_notice(), outcome="approved")
-    texts = [b["text"] for b in card["body"] if b["type"] == "TextBlock"]
+    texts = _texts(card["body"])
     assert any("approved" in t for t in texts)
     assert "actions" not in card

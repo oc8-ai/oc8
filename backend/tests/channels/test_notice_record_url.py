@@ -12,6 +12,7 @@ import uuid
 
 from oc8 import models as m
 from oc8.channels.dispatch import notice_for
+from oc8.channels.notice import ChannelCapabilities, ChannelDecision
 
 
 def _row(**kw: object) -> m.ApprovalRequest:
@@ -42,3 +43,11 @@ def test_redacting_removes_the_link() -> None:
     hidden = notice.redacted()
     assert hidden.record_url == ""
     assert hidden.content_withheld is True
+
+
+def test_a_channel_written_before_marks_states_none_and_no_limit() -> None:
+    """Such a capa keeps loading; core reads from this that it cannot approve there."""
+    capabilities = ChannelCapabilities(max_classification="internal", supports_options=True)
+    assert (capabilities.returns_mark, capabilities.max_text) == (False, 0)
+    decision = ChannelDecision(approval_id=uuid.uuid4(), verdict="approve")
+    assert decision.mark == ""

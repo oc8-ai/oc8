@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   linked: undefined as { id: string; agentId: string } | undefined,
   sent: [] as string[],
   workCount: 0,
+  known: true,
   main: undefined as { id: string; agentId: string; main: boolean } | undefined,
   mainFailed: false,
   loadMain: vi.fn(),
@@ -16,13 +17,18 @@ const m = vi.hoisted(() => ({
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (opts: unknown) => opts,
   useRouter: () => null,
+  Link: ({ to, children, ...rest }: { to: string; children: React.ReactNode }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock("@/lib/conversation-api", () => ({
   useChatSession: (id: string | null) => ({ data: id ? m.linked : undefined }),
 }));
 vi.mock("@/lib/hooks", () => ({
   useAgent: (id: string) => ({ data: { id, name: "Stock agent" } }),
-  useAuth: () => ({ data: { memberId: "me" }, isError: false }),
+  useAuth: () => ({ data: m.known ? { memberId: "me" } : undefined, isError: false }),
 }));
 vi.mock("@/lib/copilot-work-count", () => ({ useCopilotWorkCount: () => m.workCount }));
 vi.mock("@/lib/agent-builder-api", () => ({
@@ -375,6 +381,14 @@ describe("CopilotPage", () => {
     expect(opened).toHaveBeenLastCalledWith("s-7");
   });
 
+  it("leads to Oscar's own page from the header", () => {
+    wrap();
+    expect(screen.getByRole("link", { name: "Oscar's settings" })).toHaveAttribute(
+      "href",
+      "/oscar/settings",
+    );
+  });
+
   it("desktop shows the persona header, the chat and the inline work panel", () => {
     m.workCount = 2;
     wrap();
@@ -420,6 +434,13 @@ describe("CopilotPage", () => {
       expect(slot.querySelector('nav[aria-label="Chats"]')).not.toBeNull();
       expect(screen.queryByText("Oscar")).toBeNull();
       expect(slot.querySelector('button[aria-label="More"]')).not.toBeNull();
+    });
+
+    it("leads to Oscar's own page from the menu", async () => {
+      inShell();
+      fireEvent.keyDown(screen.getByRole("button", { name: "More" }), { key: "Enter" });
+      const item = await screen.findByRole("menuitem", { name: "Oscar's settings" });
+      expect(item).toHaveAttribute("href", "/oscar/settings");
     });
 
     it("lets the header's New chat reset the open chat", () => {
@@ -495,6 +516,20 @@ describe("CopilotPage", () => {
       expect(window.localStorage.getItem("oc8-copilot-work-rail-me")).toBeNull();
     });
 
+    it("the link opens it on a fresh page load, too, before the person is known", () => {
+      m.known = false;
+      const ui = (work?: "notes") => (
+        <QueryClientProvider client={new QueryClient()}>
+          <CopilotPage workTab={work} />
+        </QueryClientProvider>
+      );
+      const { rerender } = render(ui("notes"));
+      m.known = true;
+      rerender(ui());
+      expect(screen.getByTestId("work-panel")).toHaveAttribute("data-tab", "notes");
+      expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    });
+
     it("on a phone the link opens the work sheet on Notes", () => {
       m.mobile = true;
       render(
@@ -505,6 +540,11 @@ describe("CopilotPage", () => {
       const panel = screen.getByTestId("work-panel");
       expect(panel).toHaveAttribute("data-tab", "notes");
       expect(panel.closest('[role="dialog"]')).not.toBeNull();
+      // In a row of its own: laid over the panel it hid the last tab.
+      const close = screen.getByRole("button", { name: "Close" });
+      expect(close.className).not.toContain("absolute");
+      fireEvent.click(close);
+      expect(screen.queryByTestId("work-panel")).toBeNull();
     });
 
     it("stays folded while there is nothing to show", () => {

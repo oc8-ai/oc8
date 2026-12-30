@@ -9,14 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.auth import get_identity_provider
 from oc8.authz.pdp import Decision, Effect
 from oc8.capas.discovery import invalidate_discovery_cache
 from oc8.capas.materialise import tool_pack_row
-from oc8.chat.told import hidden_messages, shown_parts, told_in_run
+from oc8.chat.told import hidden_by_a_block, hidden_messages, shown_parts, told_in_run
 from oc8.config import get_settings
 from oc8.connections.blocked import blocked_among
 from oc8.connections.integrations import enabled_tool_pack_connection
@@ -27,6 +30,7 @@ from oc8.data_rights.releases import ALL_AREAS
 from oc8.data_rights.results import content_audience, may_see_content, readable_runs
 from oc8.data_rights.touched import (
     AREAS_KEY,
+    UNASKED_KEY,
     entries_of,
     inherit_areas,
     member_of,
@@ -34,6 +38,7 @@ from oc8.data_rights.touched import (
     system_in,
     system_key,
 )
+from oc8.main import create_app
 from oc8.memory.router import usable_notes
 from oc8.modelrouter import ToolCall
 from oc8.records.sources import KIND, part_items
@@ -179,6 +184,49 @@ async def test_what_he_read_and_said_is_hidden_and_comes_back(
         await block(db, tenant)
         assert await _shown(db, agent, message, office.member_id, next_) == everywhere
         assert await _shown(db, agent, message, ben.id, next_) == bens
+
+
+async def test_why_an_answer_is_hidden_is_told_in_ones_own_chat_alone(
+    app_session: AppSessionFactory,
+) -> None:
+    """Of a block, and only where nothing else hides it. The system is not named."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        await _copilot(db, office)
+        ben = await person(db, tenant, "ben")
+        system = await _second_system(db, tenant)
+        mine, bens = (f"{system}:member:{one}" for one in (office.member_id, ben.id))
+        blocked = await _answered(db, await _turn_of(db, office), [mine])
+        unasked = await _turn_of(db, office)
+        unasked.context = {**unasked.context, UNASKED_KEY: True}
+        both = await _answered(db, unasked, [mine, bens])
+        shown = await _answered(db, await _turn_of(db, office), [])
+        messages = [blocked, both, shown]
+
+        async def why(reader: uuid.UUID | None) -> frozenset[uuid.UUID]:
+            hidden = await hidden_messages(db, messages, member_id=reader)
+            return await hidden_by_a_block(db, messages, hidden, member_id=reader)
+
+        assert await why(office.member_id) == frozenset()
+        await block(db, tenant, "zz_other")
+        assert await why(office.member_id) == {blocked.id}
+        assert await why(ben.id) == await why(None) == frozenset()
+        ids = [str(one.id) for one in messages]
+
+    token = get_identity_provider().mint(tenant_id=tenant, subject="anna", role="operator")
+    app = create_app()
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        got = await c.get(
+            f"/api/v1/chat/sessions/{office.session_id}/messages",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert got.status_code == 200, got.text
+    told = {one["id"]: (one["contentHidden"], one["hiddenBecause"]) for one in got.json()}
+    assert [told[one] for one in ids] == [(True, "blocked"), (True, None), (False, None)]
 
 
 async def test_the_next_answer_does_not_inherit_what_was_not_told(

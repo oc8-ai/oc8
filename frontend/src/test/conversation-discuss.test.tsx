@@ -27,6 +27,7 @@ vi.mock("@/lib/governance-hooks", () => ({
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (opts: unknown) => opts,
   useRouter: () => null,
+  Link: () => null,
   useNavigate: () => vi.fn(),
   useRouterState: () => "k",
 }));

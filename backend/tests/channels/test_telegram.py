@@ -107,13 +107,15 @@ def test_the_options_become_buttons_and_a_refusal_is_always_offered() -> None:
 def test_an_option_too_long_for_telegram_is_dropped_not_shipped_broken() -> None:
     """Telegram rejects callback_data over 64 bytes silently: the button simply
     never fires, and the approver taps a dead control. Dropping it is honest —
-    the option is still there in oc8."""
+    the option is still there in oc8, and the message says so. A plain Approve
+    in its place would not say what was approved."""
     notice = _notice(options=(NoticeOption("x" * 60, "Sehr lange Option"),))
     rows = keyboard(notice)
     assert rows is not None
     labels = [b["text"] for row in rows["inline_keyboard"] for b in row]
     assert "Sehr lange Option" not in labels
-    assert "✅ Approve" in labels, "a plain yes/no remains"
+    assert labels == ["✖️ Reject"]
+    assert "More answers are in oc8" in render(notice)
 
 
 def test_html_in_an_approval_cannot_break_out_of_the_message() -> None:
@@ -274,7 +276,7 @@ async def test_submitting_a_credential_id_resolves_and_stores_the_bot_token(
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
             configured = await client.post(
                 f"/api/v1/capas/{plugin_id}/setup",
-                json={"values": {"bot_token": cred_id}},
+                json={"values": {"bot_token": cred_id, "max_classification": "internal"}},
                 headers=_headers(tenant),
             )
             assert configured.status_code == 200, configured.text

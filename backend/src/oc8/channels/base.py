@@ -106,6 +106,15 @@ class ApprovalChannel(Protocol):
     # nothing to one that is not, and the app says that it has to be linked
     # again. `return True` for a platform without groups.
     #
+    # Needed for approving on the channel, together with `max_text` and `returns_mark` of
+    # `ChannelCapabilities` (a channel without it still loads, and offers to reject):
+    #
+    #     def text_size(self, notice: ApprovalNotice) -> int
+    #
+    # How long the message for `notice` is as `deliver` would send it, with its labels and its
+    # markup, in the unit of `max_text`. Only the channel knows. `deliver` never shortens a
+    # message: core does, and takes the approve button away with it.
+    #
     # Optional, duck-typed like `say` and `poll`:
     #
     #     one_to_one: bool = True

@@ -24,6 +24,7 @@ from oc8.api.v1.run import reader_doors_of, run_to_dto
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
 from oc8.channels.binding import own_links
+from oc8.channels.registry import label_of
 from oc8.chat.main import MemberGone, get_or_create_main_session
 from oc8.copilot import followups as fu
 from oc8.copilot import member_skills as ms
@@ -80,6 +81,7 @@ async def _profile_dto(db: DbSession, actor: HumanActor) -> CopilotProfileDTO:
         active_count=count,
         agent_id=str(assistant.id),
         channel=p.channel,
+        channel_label=label_of(p.channel) if p.channel else None,
         timezone=p.timezone,
     )
 

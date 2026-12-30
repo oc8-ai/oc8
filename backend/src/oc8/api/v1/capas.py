@@ -105,13 +105,12 @@ from oc8.credentials.service import (
     resolve_credential_field,
 )
 from oc8.data_rights.areas import CUSTOM_CAPA_KEY
-from oc8.data_rights.lost_names import claim_set_up, remember, system_named
+from oc8.data_rights.lost_names import after_rename, claim_set_up, system_named
 from oc8.data_rights.results import tasks_hidden
 from oc8.data_rights.systems import (
     claim_capa_names,
     known_targets,
     withdraw_if_new_target,
-    withdraw_unless_kept,
 )
 from oc8.departments.personal import PersonalDepartmentRefused
 from oc8.departments.personal_hire import (
@@ -1155,8 +1154,7 @@ async def apply_plugin_setup(
     conn.name = setup.mcp.name
     if old_name != conn.name:
         await db.flush()
-        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
-        await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
+        await after_rename(db, conn, old_name=old_name, was=was, principal=principal)
     # Only when the form's own spec declares scopes. `SetupMcpSpec.scopes`
     # defaults to `[]` and no tool pack in this repo sets it, so this line used
     # to wipe the {"read": [...], "send": [...]} classification materialise.py

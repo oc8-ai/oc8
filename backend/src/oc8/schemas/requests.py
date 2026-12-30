@@ -1025,6 +1025,9 @@ class CreateMemberRequest(CamelModel):
     #: administrator who types a password here does not need a second call
     #: to `PUT /members/{id}/password` before the person can sign in.
     password: str | None = Field(default=None, min_length=8, max_length=1024)
+    #: Whether somebody without a password gets an invite link. Left out: whoever is new
+    #: here, and whoever is named again with nothing about them changed.
+    invite: bool | None = None
 
 
 class SetMemberPasswordRequest(CamelModel):

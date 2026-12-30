@@ -112,6 +112,27 @@ async def hidden_runs(
     )
 
 
+async def blocked_among_own(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None], *, member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """Those `hidden_among` names of the member's own runs for nothing but a block
+    (`connections.blocked`): they come back when it ends."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids or member_id is None:
+        return frozenset()
+    runs = await _marked(db, one_of(m.AgentRun.id, ids))
+    withheld, closed = await _withheld(db, runs, member_id=member_id)
+    touched = [
+        run.id
+        for run in withheld
+        if not is_unasked(run.context) and not closed.isdisjoint(entries_of(run.context))
+    ]
+    whose = await whose_runs(db, touched)
+    return frozenset(
+        run_id for run_id in touched if run_id in whose and whose[run_id].is_own(member_id)
+    )
+
+
 async def _withheld(
     db: AsyncSession, runs: Iterable[m.AgentRun], *, member_id: uuid.UUID | None
 ) -> tuple[list[m.AgentRun], frozenset[str]]:

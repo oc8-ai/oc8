@@ -234,7 +234,12 @@ async def test_an_editor_on_their_own_card_gets_a_personal_approval_without_the_
         row.department_id = None
         row.payload = {
             **row.payload,
-            "direct_access": {"member_id": str(member_id), "decider": "member"},
+            # On the organisation's login: on their own one each change asks them.
+            "direct_access": {
+                "member_id": str(member_id),
+                "decider": "member",
+                "account": "organisation",
+            },
         }
     async with _http() as c:
         r = await _decide(c, card, admin, as_rule=False)

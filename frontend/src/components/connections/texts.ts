@@ -50,6 +50,14 @@ export function benefits(provider: string | null, t: T): string[] {
   ];
 }
 
+/** Why nobody connects a login of their own to it (`Integration.blocked`). */
+export function blockedText(label: string, t: T): string {
+  return t(
+    `Your administrators do not allow personal logins to ${label} here.`,
+    `Persönliche Zugänge zu ${label} sind hier von der Administration gesperrt.`,
+  );
+}
+
 export function oneLineBenefit(integration: Integration, t: T): string {
   return integration.kind === "oauth"
     ? t("E-mail, calendar and files", "E-Mails, Kalender und Dateien")

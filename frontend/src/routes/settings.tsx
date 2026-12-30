@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { BackupPanel } from "@/components/backup-panel";
+import { CopilotAdminSettings } from "@/components/copilot-admin-settings";
 import { CredentialPicker } from "@/components/credential-picker";
 import { PersonalDepartmentsAdminPanel } from "@/components/personal-departments-admin";
 import { CopilotSkillsSetting } from "@/components/settings/copilot-skills-setting";
@@ -53,7 +54,7 @@ function SettingsPage() {
   const [setupOpen, setSetupOpen] = useState(false);
   return (
     <>
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <PilotSetup onOpenWizard={() => setSetupOpen(true)} />
         <OrganizationPanel />
         <MailServerSetting />
@@ -504,6 +505,7 @@ export function CopilotSettingsPanel() {
           {t("Save", "Speichern")}
         </button>
       )}
+      <CopilotAdminSettings />
       <CopilotSkillsSetting />
     </Panel>
   );

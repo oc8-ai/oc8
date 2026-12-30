@@ -154,6 +154,8 @@ export interface RoleAssignee {
   roleName?: string;
   /** Sees and decides in every department, including ones created later. */
   allDepartments?: boolean;
+  /** `allDepartments` came from linking a messenger (up to 0.91.1), not from an administrator. */
+  allDepartmentsByLinking?: boolean;
   firstSeenAt?: string;
   seats?: MemberSeat[];
 }
@@ -275,6 +277,8 @@ export function useCreateMember() {
       displayName?: string;
       allDepartments?: boolean;
       password?: string;
+      /** Whether they get an invite link when they have no password. */
+      invite?: boolean;
       /** Only with an external inviter (`memberInvites: "external"`). */
       role?: string;
     }) =>
@@ -283,6 +287,7 @@ export function useCreateMember() {
         displayName: body.displayName ?? "",
         ...(body.allDepartments === undefined ? {} : { allDepartments: body.allDepartments }),
         ...(body.password ? { password: body.password } : {}),
+        ...(body.invite === undefined ? {} : { invite: body.invite }),
         ...(body.role ? { role: body.role } : {}),
       }),
     onSuccess: invalidate,

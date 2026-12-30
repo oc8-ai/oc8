@@ -56,7 +56,9 @@ export function useWorkRail(count: number): {
   const memberId = me !== undefined ? (me.memberId ?? "anon") : isError ? "anon" : undefined;
   const stored = useMemo(() => (memberId ? readChoice(memberId) : null), [memberId]);
   const [picked, setPicked] = useState<{ memberId: string | undefined; choice: WorkRailChoice }>();
-  const choice = picked && picked.memberId === memberId ? picked.choice : stored;
+  // On a fresh page a link asks for a tab before the member is known: that counts, too.
+  const forThem = picked && (picked.memberId ?? memberId) === memberId;
+  const choice = forThem ? picked.choice : stored;
 
   // Sticky for this visit: set during render (derived state), not in an
   // effect, so the rail never paints closed for a frame once work is known.

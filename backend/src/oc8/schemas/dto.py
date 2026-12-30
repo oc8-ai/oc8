@@ -2325,6 +2325,9 @@ class ChatMessageDTO(CamelModel):
     #: The reader may not see what the answer was made from (`chat.told`): its
     #: content, parts, components and suggestions are left out.
     content_hidden: bool = False
+    #: Why, in the reader's own chat: `"blocked"`, from a system an administrator blocked.
+    #: None: nothing is hidden, or there is another reason, which is not told.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class ReportDTO(CamelModel):
@@ -2703,6 +2706,8 @@ class ConnectableIntegrationDTO(CamelModel):
     #: Opt-in permissions a person may switch on when connecting their own
     #: account: `{key, label, help, scopes}` (`StartOAuthRequest.scope_options`).
     scope_options: list[dict[str, Any]] = []
+    #: An administrator allows no login of a person's own to it (`connections.blocked`).
+    blocked: bool = False
 
 
 class SystemDTO(CamelModel):
@@ -3042,6 +3047,8 @@ class CopilotProfileDTO(CamelModel):
     agent_id: str
     #: The messenger chosen for notices and approvals; None: the last used.
     channel: str | None = None
+    #: What its capa calls it, also when it is no longer linked.
+    channel_label: str | None = None
     #: The member's own time zone; None: the organisation's.
     timezone: str | None = None
 

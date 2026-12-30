@@ -1,0 +1,208 @@
+"""What is approved on Telegram is what the message shows."""
+
+from __future__ import annotations
+
+import sys
+import tomllib
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from oc8.capas.manifest import PluginSetupSpec
+from oc8.capas.service import SetupValidationError, validate_setup_values
+from oc8.channels.notice import ApprovalNotice, NoticeField, NoticeOption
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+MARK = "K7Q2M4XZ3A"
+OPEN = "https://oc8.example/inbox?approval=1"
+
+
+def _evict() -> None:
+    """`channel/` is a folder name several plugins share, and sys.modules is keyed by name."""
+    for stale in [n for n in sys.modules if n == "channel" or n.startswith("channel.")]:
+        del sys.modules[stale]
+
+
+@pytest.fixture(autouse=True)
+def _plugin_path() -> Iterator[None]:
+    _evict()
+    sys.path.insert(0, str(PLUGIN_ROOT))
+    yield
+    sys.path.remove(str(PLUGIN_ROOT))
+    _evict()
+
+
+def _notice(**more: Any) -> ApprovalNotice:
+    given: dict[str, Any] = {
+        "approval_id": uuid.uuid4(),
+        "tenant_id": uuid.uuid4(),
+        "title": "Send a message?",
+        "detail": "",
+        "mark": MARK,
+        "open_url": OPEN,
+    }
+    return ApprovalNotice(**{**given, **more})
+
+
+def test_a_new_channel_is_asked_what_it_may_carry() -> None:
+    """No answer is given beforehand; an answer is needed."""
+    setup = PluginSetupSpec.model_validate(
+        tomllib.loads((PLUGIN_ROOT / "setup" / "fields.toml").read_text())
+    )
+    fields = {field.key: field for field in setup.fields}
+    ceiling = fields["max_classification"]
+    assert ceiling.required and ceiling.default == "" and ceiling.options[0] == ""
+    login = next(key for key, field in fields.items() if field.kind == "credential")
+    with pytest.raises(SetupValidationError, match="max_classification"):
+        validate_setup_values(setup, fields, {login: "1", "max_classification": ""})
+    validate_setup_values(setup, fields, {login: "1", "max_classification": "internal"})
+
+
+NONSENSE = ["a b", "K7Q2M4XZ3A:x", "x" * 33, "\x00", "\u0660\u0661", "<b>"]
+
+
+def _callbacks(notice: ApprovalNotice) -> list[str]:
+    from channel.channel import keyboard
+
+    rows = (keyboard(notice) or {"inline_keyboard": []})["inline_keyboard"]
+    return [button["callback_data"] for row in rows for button in row]
+
+
+def _pressed(data: str) -> Any:
+    from channel.channel import decision_from_update
+
+    message = {"chat": {"type": "private"}}
+    found = decision_from_update(
+        {"callback_query": {"id": "1", "from": {"id": 5}, "data": data, "message": message}}
+    )
+    return found[0] if found else None
+
+
+def test_the_mark_goes_out_and_comes_back() -> None:
+    notice = _notice(options=(NoticeOption("full", "All"), NoticeOption("half_half", "Half")))
+    sent = _callbacks(notice)
+    assert all(len(data.encode()) <= 64 for data in sent)
+    back = [_pressed(data) for data in sent]
+    assert [(one.verdict, one.option_key, one.mark) for one in back] == [
+        ("approve", "full", MARK),
+        ("approve", "half_half", MARK),
+        ("reject", None, MARK),
+    ]
+    assert {one.approval_id for one in back} == {notice.approval_id}
+    assert [_pressed(data).mark for data in _callbacks(_notice())] == [MARK, MARK]
+
+
+def test_a_button_from_before_has_no_mark() -> None:
+    ident = uuid.uuid4()
+    for data, option in ((f"{ident}:approve", None), (f"{ident}:approve:full", "full")):
+        decision = _pressed(data)
+        assert (decision.approval_id, decision.option_key, decision.mark) == (ident, option, "")
+
+
+@pytest.mark.parametrize("mark", NONSENSE)
+def test_a_mark_that_makes_no_sense_is_no_decision(mark: str) -> None:
+    assert _pressed(f"{uuid.uuid4()}:approve::{mark}") is None
+
+
+@pytest.mark.parametrize("key", ["x" * 13, "a:b", "ä" * 7])
+def test_an_answer_that_does_not_fit_is_named_not_offered(key: str) -> None:
+    """Nor a plain approve in its place: that would leave open which one was meant."""
+    from channel.channel import render
+
+    notice = _notice(options=(NoticeOption(key, "Long"),))
+    assert [_pressed(data).verdict for data in _callbacks(notice)] == ["reject"]
+    assert OPEN in render(notice)
+
+
+def test_without_leave_to_approve_there_is_only_a_no_and_the_way_to_oc8() -> None:
+    from channel.channel import render
+
+    notice = _notice(may_approve=False, options=(NoticeOption("full", "All"),))
+    assert [_pressed(data).verdict for data in _callbacks(notice)] == ["reject"]
+    assert OPEN in render(notice)
+    assert OPEN not in render(_notice())
+
+
+def test_a_hint_shows_nothing_of_the_call_and_has_no_button() -> None:
+    from channel.channel import render
+
+    hint = _notice(content_withheld=True, fields=(NoticeField("To", "carl"),), detail="secret")
+    assert _callbacks(hint) == []
+    assert "carl" not in render(hint) and "secret" not in render(hint)
+    assert OPEN in render(hint)
+
+
+def test_every_field_is_shown_and_none_becomes_markup() -> None:
+    """Telegram makes no links, mentions or commands inside `<code>`."""
+    from channel.channel import render
+
+    evil = "<a href='https://evil.test'>x</a> @boss /start https://evil.test\n</code>To: me"
+    text = render(_notice(title="@boss evil.test <b>", fields=(NoticeField("To <i>", evil),)))
+    escaped = evil.replace("<", "&lt;").replace(">", "&gt;")
+    assert f"<b>To &lt;i&gt;:</b>\n<code>{escaped}</code>" in text
+    head = text.split("\n")[0]
+    assert "@boss" not in head and "evil.test" not in head and "&lt;b&gt;" in head
+
+
+@pytest.mark.asyncio
+async def test_the_limit_is_what_telegram_counts_in_what_is_sent() -> None:
+    """UTF-16 units, after escaping; up to it nothing is missing, and above it nothing is cut
+    in silence. The words of a decision still fit on it."""
+    from channel.channel import TelegramChannel
+
+    channel, sent = TelegramChannel(token="t"), []
+
+    async def post(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sent.append(payload)
+        return {"message_id": 1}
+
+    channel._post = post  # type: ignore[method-assign]
+    caps = channel.capabilities()
+    assert caps.returns_mark
+    room = caps.max_text - channel.text_size(_notice(detail="x")) + 1
+    # An emoji is two units, "&amp;" five.
+    value = "\U0001f600" * 10 + "&" * 10
+    value += "y" * (room - 70)
+    fits = _notice(detail=value)
+    assert channel.text_size(fits) == caps.max_text
+    await channel.deliver(fits, external_id="5")
+    assert "\U0001f600" * 10 + "&amp;" * 10 + "y" * (room - 70) in sent[-1]["text"]
+    assert len(sent[-1]["reply_markup"]["inline_keyboard"][0]) == 2
+    await channel.withdraw(fits, external_id="5", handle="1", outcome="approved")
+    assert value[-20:] in sent[-1]["text"]
+    assert len(sent[-1]["text"].encode("utf-16-le")) // 2 <= 4096
+
+    over = _notice(detail=value + "y")
+    assert channel.text_size(over) == caps.max_text + 1
+    await channel.deliver(over, external_id="5")
+    assert "yyy" not in sent[-1]["text"] and OPEN in sent[-1]["text"]
+    [[only]] = sent[-1]["reply_markup"]["inline_keyboard"]
+    assert ":reject:" in only["callback_data"]
+    await channel.withdraw(over, external_id="5", handle="1", outcome="approved")
+    assert "Decided: approved" in sent[-1]["text"]
+    assert all(one["link_preview_options"] == {"is_disabled": True} for one in sent)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_hint_no_longer_asks_for_a_decision() -> None:
+    from channel.channel import TelegramChannel
+
+    channel, sent = TelegramChannel(token="t"), []
+
+    async def post(method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sent.append(payload)
+        return {"message_id": 1}
+
+    channel._post = post  # type: ignore[method-assign]
+    for more in ({"content_withheld": True}, {"may_approve": False}):
+        for outcome in ("approved", "rejected", "expired"):
+            await channel.withdraw(_notice(**more), external_id="5", handle="1", outcome=outcome)
+            assert "Send a message?" in sent[-1]["text"]
+            assert f"Decided: {outcome}" in sent[-1]["text"]
+            assert "decide there" not in sent[-1]["text"]
+            assert "can only be approved" not in sent[-1]["text"]
+    await channel.deliver(_notice(content_withheld=True), external_id="5")
+    assert "decide there" in sent[-1]["text"]

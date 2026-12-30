@@ -17,6 +17,7 @@ import re
 import time
 import uuid as _uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -103,81 +104,110 @@ async def _verify_activity_jwt(token: str, *, app_id: str) -> dict[str, Any] | N
         return None
 
 
-def render_body(notice: ApprovalNotice) -> list[dict[str, Any]]:
-    blocks: list[dict[str, Any]] = [
-        {
-            "type": "TextBlock",
-            "text": notice.title,
-            "weight": "Bolder",
-            "size": "Medium",
-            "wrap": True,
-        }
-    ]
+#: Teams takes about 100 KB, counted in UTF-16, and wants a message kept within 80. A text
+#: is at most twice as long in UTF-16 as in UTF-8, which is what is counted here: 52 KB,
+#: and room for what goes around the card and the line `withdraw` adds. Nobody reads more
+#: on a phone.
+MAX_TEXT: Final = 26 * 1024
+#: Teams supports six primary actions on a card.
+_MAX_ACTIONS: Final = 6
+#: Longer is not one of ours.
+_MAX_PAYLOAD: Final = 512
+
+#: What a mark may look like when it comes back (`ApprovalNotice.mark`).
+_MARK = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+
+def _line(text: str, **look: Any) -> dict[str, Any]:
+    """One line of the card. A `TextRun` is plain text; in a `TextBlock` Teams reads
+    markdown, and a text from outside could be a link that names another address."""
+    return {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": text, **look}]}
+
+
+def _lines(text: str, **look: Any) -> list[dict[str, Any]]:
+    return [_line(line or " ", **look) for line in text.splitlines() or [""]]
+
+
+def render_body(notice: ApprovalNotice, *, closed: bool = False) -> list[dict[str, Any]]:
+    """`closed`: it is decided, and nobody is asked to do anything any more."""
+    blocks = _lines(notice.title, weight="Bolder", size="Medium")
     if notice.content_withheld:
         blocks.append(
-            {
-                "type": "TextBlock",
-                "text": (
-                    "The content of this request may not go through Teams. "
-                    "Please open it in oc8 and decide there."
-                ),
-                "wrap": True,
-            }
+            _line(
+                "The content of this request may not go through Teams."
+                + ("" if closed else " Please open it in oc8 and decide there.")
+            )
         )
         return blocks
     if notice.amount_text:
-        blocks.append(
-            {"type": "TextBlock", "text": notice.amount_text, "weight": "Bolder", "wrap": True}
-        )
+        blocks += _lines(notice.amount_text, weight="Bolder")
     if notice.detail:
-        blocks.append({"type": "TextBlock", "text": notice.detail, "wrap": True})
+        blocks += _lines(notice.detail)
+    for field in notice.fields:
+        # The bar at every line of a value: no line of it looks like another field.
+        blocks += _lines(f"{field.label}:", weight="Bolder")
+        blocks += [_line(f"│ {line}") for line in field.value.splitlines() or [""]]
+    if closed:
+        pass
+    elif not notice.may_approve:
+        blocks.append(_line("This can only be approved in oc8."))
+    elif len(_offered(notice)) < len(notice.options):
+        blocks.append(_line("More answers are in oc8."))
     if notice.expires_at is not None:
-        blocks.append(
-            {
-                "type": "TextBlock",
-                "text": f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}",
-                "wrap": True,
-                "isSubtle": True,
-            }
-        )
+        blocks.append(_line(f"Expires: {notice.expires_at:%Y-%m-%d %H:%M}", isSubtle=True))
     return blocks
 
 
+def _submit(notice: ApprovalNotice, title: str, verdict: str, option: str = "") -> dict[str, Any]:
+    parts = [str(notice.approval_id), verdict, option, notice.mark]
+    while not parts[-1]:
+        parts.pop()
+    return {"type": "Action.Submit", "title": title, "data": {"payload": ":".join(parts)}}
+
+
+def _offered(notice: ApprovalNotice) -> list[dict[str, Any]]:
+    """An action for the options there is room for, beside the record, the way to oc8 when
+    some are left out, and "Reject"."""
+    fitting = [
+        action
+        for option in notice.options
+        if option.key and ":" not in option.key and option.label.strip()
+        for action in [_submit(notice, option.label, "approve", option.key)]
+        if len(action["data"]["payload"]) <= _MAX_PAYLOAD
+    ]
+    room = _MAX_ACTIONS - 1 - bool(notice.record_url)
+    if len(fitting) == len(notice.options) <= room:
+        return fitting
+    return fitting[: room - bool(notice.open_url)]
+
+
 def render_actions(notice: ApprovalNotice) -> list[dict[str, Any]]:
-    """A redacted notice gets NO buttons on purpose: a button labelled "Voll
+    """A redacted notice gets NO answers on purpose: a button labelled "Voll
     erstatten" tells you what the request is about even with the text
-    removed, which is exactly what withholding it was for."""
+    removed, which is exactly what withholding it was for. A plain Approve
+    stands only where the request has no options: with some, it would leave
+    open which one was meant."""
+    # Teams needs a title for an OpenUrl action; capa code is English-only.
+    in_oc8 = (
+        [{"type": "Action.OpenUrl", "title": "Open in oc8", "url": notice.open_url}]
+        if notice.open_url
+        else []
+    )
     if notice.content_withheld:
-        return []
+        return in_oc8
     actions: list[dict[str, Any]] = []
     if notice.record_url:
-        # Teams needs a title for an OpenUrl action, so this one string is
-        # English (capa code is English-only; see the plan's Global
-        # Constraints). A withheld notice returns above, before this.
         actions.append({"type": "Action.OpenUrl", "title": "Open record", "url": notice.record_url})
-    for option in notice.options:
-        actions.append(
-            {
-                "type": "Action.Submit",
-                "title": option.label,
-                "data": {"payload": f"{notice.approval_id}:approve:{option.key}"},
-            }
-        )
-    if not actions:
-        actions.append(
-            {
-                "type": "Action.Submit",
-                "title": "✅ Approve",
-                "data": {"payload": f"{notice.approval_id}:approve"},
-            }
-        )
-    actions.append(
-        {
-            "type": "Action.Submit",
-            "title": "✖️ Reject",
-            "data": {"payload": f"{notice.approval_id}:reject"},
-        }
-    )
+    if not notice.may_approve:
+        actions += in_oc8
+    elif not notice.options:
+        actions.append(_submit(notice, "✅ Approve", "approve"))
+    else:
+        offered = _offered(notice)
+        actions += offered
+        if len(offered) < len(notice.options):
+            actions += in_oc8
+    actions.append(_submit(notice, "✖️ Reject", "reject"))
     return actions
 
 
@@ -194,26 +224,56 @@ def render_card(notice: ApprovalNotice) -> dict[str, Any]:
     return card
 
 
+def _size(notice: ApprovalNotice) -> int:
+    """The bytes of the card, written as httpx writes it."""
+    card = json.dumps(render_card(notice), ensure_ascii=False, separators=(",", ":"))
+    return len(card.encode())
+
+
+def _fitting(notice: ApprovalNotice) -> ApprovalNotice:
+    """`notice`, or one that says it is too long and can only be rejected. Core makes a message
+    fit (`text_size`); this is for one it did not, as nothing is ever cut in silence."""
+    if _size(notice) <= MAX_TEXT:
+        return notice
+    short = replace(
+        notice,
+        detail="It is too long to be shown here.",
+        amount_text="",
+        options=(),
+        fields=(),
+        record_url="",
+        hint="",
+        hint_url="",
+        may_approve=False,
+    )
+    if _size(short) <= MAX_TEXT:
+        return short
+    return replace(short, title="A request waits for your decision.")
+
+
 def render_outcome_card(notice: ApprovalNotice, *, outcome: str) -> dict[str, Any]:
     said = {"approved": "approved", "rejected": "rejected"}.get(outcome, outcome)
-    body = render_body(notice)
-    body.append({"type": "TextBlock", "text": f"Decided: {said}", "wrap": True, "isSubtle": True})
     return {
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
-        "body": body,
+        "body": [*render_body(notice, closed=True), _line(f"Decided: {said}", isSubtle=True)],
     }
 
 
-def parse_payload(data: str) -> tuple[str, str, str | None] | None:
-    """`<approval-id>:<verdict>[:<option>]` -> its parts, or None if it is
-    not ours. Same encoding, and the same local-parser-per-plugin shape, as
-    Telegram's own `parse_callback`."""
-    parts = data.split(":")
-    if len(parts) < 2 or parts[1] not in ("approve", "reject"):
+def parse_payload(data: Any) -> tuple[str, str, str | None, str] | None:
+    """`<approval-id>:<verdict>[:<option>[:<mark>]]` -> its parts, or None if it is
+    not ours. A button from before there were marks has none. Same encoding, and
+    the same local-parser-per-plugin shape, as Telegram's own `parse_callback`."""
+    if not isinstance(data, str) or len(data) > _MAX_PAYLOAD:
         return None
-    return parts[0], parts[1], parts[2] if len(parts) > 2 and parts[2] else None
+    parts = data.split(":")
+    if len(parts) not in (2, 3, 4) or parts[1] not in ("approve", "reject"):
+        return None
+    option, mark = [*parts[2:], "", ""][:2]
+    if mark and not _MARK.fullmatch(mark):
+        return None
+    return parts[0], parts[1], option or None, mark
 
 
 def _conversation_reference(activity: Mapping[str, Any]) -> dict[str, Any]:
@@ -296,9 +356,9 @@ def parse_activity(
         return None
     value = activity.get("value")
     if isinstance(value, dict):
-        parsed = parse_payload(str(value.get("payload") or ""))
+        parsed = parse_payload(value.get("payload"))
         if parsed is not None:
-            approval_id, verdict, option = parsed
+            approval_id, verdict, option, mark = parsed
             try:
                 approval_uuid = _uuid.UUID(approval_id)
             except ValueError:
@@ -309,6 +369,7 @@ def parse_activity(
                 option_key=option,
                 external_id=_external_id_for(activity),
                 direct=_is_personal(activity),
+                mark=mark,
             )
     text = str(activity.get("text") or "").strip()
     if not text:
@@ -349,7 +410,12 @@ class TeamsChannel:
             max_classification=self._max_classification,
             unsolicited=True,
             supports_options=True,
+            max_text=MAX_TEXT,
+            returns_mark=True,
         )
+
+    def text_size(self, notice: ApprovalNotice) -> int:
+        return _size(notice)
 
     async def verify_inbound(self, *, headers: Mapping[str, str], body: bytes) -> bool:
         auth = headers.get("authorization") or headers.get("Authorization", "")
@@ -466,7 +532,7 @@ class TeamsChannel:
         activity["attachments"] = [
             {
                 "contentType": "application/vnd.microsoft.card.adaptive",
-                "content": render_card(notice),
+                "content": render_card(_fitting(notice)),
             }
         ]
         result = await self._post(conv_ref["serviceUrl"], conv_ref["conversationId"], activity)
@@ -489,7 +555,7 @@ class TeamsChannel:
             activity["attachments"] = [
                 {
                     "contentType": "application/vnd.microsoft.card.adaptive",
-                    "content": render_outcome_card(notice, outcome=outcome),
+                    "content": render_outcome_card(_fitting(notice), outcome=outcome),
                 }
             ]
             try:

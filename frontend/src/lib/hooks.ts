@@ -1113,6 +1113,39 @@ export function useUpdateCopilotSettings() {
   });
 }
 
+/** A system the administrators may block for people's own logins and for Oscar. */
+export interface BlockableSystem {
+  toolKey: string;
+  label: string;
+  blocked: boolean;
+}
+
+const BLOCKABLE_SYSTEMS = ["settings", "copilot", "systems"] as const;
+
+export function useBlockableSystems() {
+  return useQuery({
+    queryKey: BLOCKABLE_SYSTEMS,
+    queryFn: () => api.get<BlockableSystem[]>("/settings/copilot/systems"),
+  });
+}
+
+/** Block one system or open it. One at a time: a whole list sent back would open what
+ *  somebody else has blocked meanwhile. */
+export function useBlockSystem() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (one: { toolKey: string; blocked: boolean }) =>
+      api.put<BlockableSystem[]>("/settings/copilot/systems", one),
+    onSuccess: (systems) => {
+      qc.setQueryData(BLOCKABLE_SYSTEMS, systems);
+      qc.invalidateQueries({ queryKey: ["settings", "copilot"], exact: true });
+      qc.invalidateQueries({ queryKey: ["connections"] });
+    },
+    // Refused, the list was out of date: somebody else changed it, or the system is gone.
+    onError: () => qc.invalidateQueries({ queryKey: BLOCKABLE_SYSTEMS }),
+  });
+}
+
 /** One of the organisation's skills, with whether the Copilot offers it. */
 export interface CopilotSkillDTO {
   skillId: string;

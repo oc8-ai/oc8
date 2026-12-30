@@ -14,7 +14,9 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { Panel } from "@/components/app-shell";
+import { OSCAR_NAME } from "@/components/copilot-persona";
 import { ListToolbar, type ListQueryState } from "@/components/list-toolbar";
+import { OscarTile } from "@/components/oscar/tile";
 import { useMay } from "@/lib/governance-hooks";
 import {
   useAgents,
@@ -87,6 +89,9 @@ export function DepartmentsPage() {
     (!search || mine.data.department.name.toLowerCase().includes(search))
       ? mine.data.department
       : null;
+  // Oscar works for each person like something of their own: he stands with the personal
+  // department, and is there without one, too.
+  const showsOscar = may("copilot:use") && (!search || OSCAR_NAME.toLowerCase().includes(search));
   const [dialog, setDialog] = useState(false);
   const createDepartment = useCreateDepartment();
 
@@ -138,6 +143,7 @@ export function DepartmentsPage() {
       </Panel>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {showsOscar && <OscarTile />}
         {personal && (
           <Link to="/departments/$id" params={{ id: personal.id }} className="group block">
             <DepartmentCard
@@ -177,7 +183,7 @@ export function DepartmentsPage() {
           );
         })}
       </div>
-      {departments.length === 0 && !personal && (
+      {departments.length === 0 && !personal && !showsOscar && (
         <Panel className="p-10 text-center text-sm text-muted-foreground">
           {t("No departments match your filters.", "Keine Abteilungen entsprechen den Filtern.")}
         </Panel>

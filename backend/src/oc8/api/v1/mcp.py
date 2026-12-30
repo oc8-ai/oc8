@@ -46,6 +46,7 @@ from oc8.credentials.service import (
     test_credential,
 )
 from oc8.data_rights.lost_names import (
+    after_rename,
     claim_for_connection,
     claim_set_up,
     lost_now,
@@ -504,8 +505,7 @@ async def update_connection(
     # already been written. `tenant_session` commits when the request ends.
     await db.flush()
     if renamed:
-        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
-        await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
+        await after_rename(db, conn, old_name=old_name, was=was, principal=principal)
     elif moved:
         await withdraw(db, tenant_id=conn.tenant_id, name=old_name, principal=principal)
     return _to_dto(conn)

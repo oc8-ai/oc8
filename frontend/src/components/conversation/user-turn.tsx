@@ -173,7 +173,7 @@ export function UserTurn({
             </span>
           )}
           {m.contentHidden ? (
-            <ContentWithheld />
+            <ContentWithheld because={m.hiddenBecause} />
           ) : answered ? (
             <QuestionSummary questions={answered.questions} answers={answered.answers} />
           ) : (

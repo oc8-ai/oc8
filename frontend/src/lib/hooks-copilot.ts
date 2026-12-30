@@ -27,6 +27,8 @@ export interface CopilotProfileDTO {
   agentId: string;
   /** The messenger chosen for notices and approvals; null: the last used. */
   channel?: string | null;
+  /** What it is called, also when it is no longer linked. */
+  channelLabel?: string | null;
   /** The member's own time zone; null: the organisation's. */
   timezone?: string | null;
 }

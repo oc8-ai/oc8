@@ -24,6 +24,7 @@ import {
 import { BackupCodesReveal } from "@/components/totp-backup-codes";
 import { EmailEnroll, PasskeyEnroll } from "@/components/second-factor";
 import { TotpEnroll } from "@/components/totp-enroll";
+import { hintOnlyText } from "@/lib/channel-text";
 import { allowRuleLabel } from "@/lib/always-allow";
 import { useT } from "@/lib/i18n";
 import { signOutLocally } from "@/lib/sign-out";
@@ -331,7 +332,7 @@ export function ProfilePage() {
   const t = useT();
   const { data: currentUser } = useAuth();
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <AccountPanel initialDisplayName={currentUser?.displayName ?? ""} />
       <Panel className="p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">
@@ -949,12 +950,7 @@ function ApprovalChannelsPanel() {
       );
     }
     if (channels.find((c) => c.id === link.channel)?.carriesContent === false) {
-      notes.push(
-        t(
-          "Only a hint is sent there that something waits; the content stays in oc8.",
-          "Dorthin geht nur der Hinweis, dass etwas wartet; der Inhalt bleibt in oc8.",
-        ),
-      );
+      notes.push(hintOnlyText(t));
     }
     return notes;
   }
