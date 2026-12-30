@@ -67,7 +67,7 @@ def _instant(raw: str | None, what: str, zone: ZoneInfo, *, ends: bool = False) 
         )
     try:
         if day is not None:
-            value = dt.datetime.combine(day + dt.timedelta(days=1), dt.time())
+            value = dt.datetime.combine(day, dt.time(23, 59, 59))
         else:
             value = dt.datetime.fromisoformat(raw)
     except (ValueError, OverflowError) as exc:
