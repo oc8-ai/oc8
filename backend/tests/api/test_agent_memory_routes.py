@@ -125,10 +125,22 @@ async def _events(
 
 async def test_the_list_says_where_each_note_came_from(app_session: AppSessionFactory) -> None:
     w = await _api_world(app_session)
+    async with app_session(w.tenant) as db:
+        config = m.ModelConfig(
+            tenant_id=w.tenant, provider="zz_unknown", model="x", locality="cloud"
+        )
+        db.add(config)
+        await db.flush()
+        (await db.get_one(m.Agent, w.standard_agent)).model_config_id = config.id
     run_id = uuid.uuid4()
     lesson = await _note(app_session, w.tenant, w.standard_agent, source_run_id=run_id)
     noted = await _note(
-        app_session, w.tenant, w.standard_agent, content="Bob likes tea", origin="agent"
+        app_session,
+        w.tenant,
+        w.standard_agent,
+        content="Bob likes tea",
+        origin="agent",
+        metadata={"local_only": True},
     )
     archived = await _note(app_session, w.tenant, w.standard_agent, content="Old", archived=True)
     proposal = await _note(
@@ -149,8 +161,35 @@ async def test_the_list_says_where_each_note_came_from(app_session: AppSessionFa
     assert first["sourceRunId"] == str(run_id)
     assert first["archived"] is False and first["status"] == "approved"
     assert by_id[str(noted)]["origin"] == "agent" and by_id[str(noted)]["reason"] is None
+    assert by_id[str(noted)]["localModelOnly"] is True and first["localModelOnly"] is False
     assert by_id[str(archived)]["archived"] is True
     assert by_id[str(proposal)]["status"] == "pending"
+
+
+async def test_an_edited_note_still_says_that_it_is_for_a_local_model_only(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oc8.memory.router.get_model_router", lambda: _Embedder())
+    w = await _api_world(app_session)
+    note = await _note(app_session, w.tenant, w.standard_agent, metadata={"local_only": True})
+    said = []
+    for locality in ("cloud", "local"):
+        async with app_session(w.tenant) as db:
+            config = m.ModelConfig(
+                tenant_id=w.tenant, provider="zz_unknown", model="x", locality=locality
+            )
+            db.add(config)
+            await db.flush()
+            (await db.get_one(m.Agent, w.standard_agent)).model_config_id = config.id
+        async with _http() as http:
+            r = await http.patch(
+                f"/api/v1/agents/{w.standard_agent}/memory/{note}",
+                json={"content": f"Reworded, {locality}"},
+                headers=_admin(w.tenant),
+            )
+        assert r.status_code == 200, r.text
+        said.append(r.json()["localModelOnly"])
+    assert said == [True, False]
 
 
 async def test_an_agent_without_notes_lists_nothing(app_session: AppSessionFactory) -> None:

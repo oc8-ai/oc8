@@ -1418,7 +1418,8 @@ class MemoryRecordDTO(CamelModel):
     ("agent", "learned", "manual"); a learned one carries why (`reason`) and
     the run it came from (`source_run_id`). `archived`: retired -- shown
     under "Archiviert", recalled by no run, restorable. `edited`: a person
-    changed its wording."""
+    changed its wording. `local_model_only`: it may hold restricted content, and the agent
+    is not set to a local model: only a run on one is given it."""
 
     id: str
     content: str
@@ -1434,6 +1435,7 @@ class MemoryRecordDTO(CamelModel):
     use_count: int = 0
     edited: bool = False
     edited_at: str | None = None
+    local_model_only: bool = False
 
 
 class MemoryListDTO(CamelModel):
@@ -3143,6 +3145,9 @@ class CopilotNoteDTO(CamelModel):
     #: From protected knowledge: no conversation starts with it, whatever `kind` says;
     #: Oscar reads it when a question fits it.
     only_when_needed: bool = False
+    #: It may hold restricted content, and Oscar is not set to a local model: only a turn on
+    #: one is given it, whatever `kind` says.
+    local_model_only: bool = False
     #: Why its text is kept back (`title` and `content` are empty then). "blocked": it is
     #: from a system an administrator has blocked for people's own logins since. It can
     #: still be deleted.

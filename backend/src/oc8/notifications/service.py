@@ -18,7 +18,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 from sqlalchemy import event, func, text
 from sqlalchemy.dialects.postgresql import insert
@@ -62,6 +62,10 @@ _PENDING_KEY = "oc8_pending_notifications"
 #: that nothing holds can be garbage-collected mid-flight. Self-pruning via the
 #: done callback; tests await this set to wait for deliveries deterministically.
 _background_tasks: set[asyncio.Task[None]] = set()
+#: How long the app waits for them when it stops.
+SHUTDOWN_DELIVERY_TIMEOUT_S: Final = 5.0
+#: How often one that is late is told to stop, a second apart: it has three steps.
+_STOP_ROUNDS: Final = 3
 
 
 @dataclass(eq=False)
@@ -198,6 +202,26 @@ def _start(item: _Staged) -> None:
     )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+
+
+async def wait_for_deliveries(*, within_s: float) -> None:
+    """Before the connections are closed: a delivery still running would open new ones, on a
+    loop that ends. After `within_s` it is stopped; whom it had not reached by then has the
+    notice in oc8 only."""
+    if not _background_tasks:
+        return
+    _, late = await asyncio.wait(set(_background_tasks), timeout=within_s)
+    if not late:
+        return
+    logger.warning("%d notification deliveries were stopped at the end", len(late))
+    # Again for one that takes it for the failure of a step and goes on with the next.
+    for _ in range(_STOP_ROUNDS):
+        for task in late:
+            task.cancel()
+        _, late = await asyncio.wait(late, timeout=1)
+        if not late:
+            return
+    logger.warning("%d notification deliveries could not be stopped", len(late))
 
 
 @event.listens_for(Session, "after_commit")

@@ -18,6 +18,7 @@ from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.data_rights.touched import AREAS_KEY, CONFIDENTIAL_KNOWLEDGE
 from oc8.main import create_app
+from oc8.memory.router import LOCAL_ONLY_KEY
 from tests.api.test_copilot_member import _client, _headers
 from tests.backup.test_oscar_chats_stay_out import _export
 from tests.conftest import AppSessionFactory
@@ -310,6 +311,29 @@ async def test_an_administrator_reads_no_note(page: Page) -> None:
     async with page.sessions(page.tenant) as db:
         trail = " ".join(str(e.resource) for e in await db.scalars(select(m.AuditEvent)))
     assert words not in trail and "Job" not in trail
+
+
+async def test_the_page_says_which_notes_are_for_a_local_model_only(page: Page) -> None:
+    """Not while Oscar is set to one: it is given them all."""
+
+    async def set_to(locality: str) -> dict[str, bool]:
+        async with page.sessions(page.tenant) as db:
+            oscar = await get_or_create_assistant(db, tenant_id=page.tenant)
+            assert oscar.model_config_id is not None
+            (await db.get_one(m.ModelConfig, oscar.model_config_id)).locality = locality
+        listed = (await page.call("GET")).json()
+        return {note["title"]: note["localModelOnly"] for note in listed}
+
+    async with page.sessions(page.tenant) as db:
+        db.add(m.ModelConfig(tenant_id=page.tenant, provider="zz_unknown", model="x"))
+    await set_to("cloud")
+    held = [await page.save(f"{name} budget", kind="always") for name in ("Heron", "Kite")]
+    assert [note["localModelOnly"] for note in held] == [False, False]
+    async with page.sessions(page.tenant) as db:
+        note = await db.get_one(m.MemoryRecord, uuid.UUID(held[0]["id"]))
+        note.record_metadata = {**note.record_metadata, LOCAL_ONLY_KEY: True}
+    assert await set_to("cloud") == {"Heron budget": True, "Kite budget": False}
+    assert await set_to("local") == {"Heron budget": False, "Kite budget": False}
 
 
 async def test_the_page_says_which_notes_oscar_reads_only_when_needed(page: Page) -> None:

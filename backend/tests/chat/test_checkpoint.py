@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from oc8 import models as m
 from oc8.agent.engine import run_agent
@@ -498,6 +498,49 @@ async def test_a_summary_from_before_the_run_was_restricted_becomes_so_with_its_
             db, replay=ChatReplay(session.id, reply.id), model_locality="cloud", window=100_000
         )
         assert not any("WITH THE ANSWER" in str(turn.content) for turn in cloud)
+
+
+@pytest.mark.parametrize("kind", ["chat", "live"])
+async def test_only_the_summaries_over_a_marked_message_change_and_the_chat_is_read_once(
+    app_session: AppSessionFactory, redis_url: str, kind: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        rows = await _chain(db, session, _alternating(8, 10))
+        branch = m.ChatMessage(
+            tenant_id=tenant,
+            session_id=session.id,
+            role="user",
+            content="instead",
+            parent_id=rows[1].id,
+        )
+        session.kind = kind
+        db.add(branch)
+        await db.flush()
+        points = [rows[1], rows[4], rows[6], branch]
+        made = [_checkpoint_row(session, upto, "S") for upto in points]
+        db.add_all(made)
+        await db.flush()
+        reads: list[str] = []
+
+        def note(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+            if statement.startswith("SELECT") and "FROM chat_message" in statement:
+                reads.append(statement)
+
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", note)
+        try:
+            await checkpoint.restrict_checkpoints_over(
+                db, session=session, message_ids={rows[3].id}
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", note)
+        covered = [False, True, True, False]
+        if kind == "live":  # no branches: everything up to a point, in the order of the ids
+            covered = [rows[3].id <= upto.id for upto in points]
+        assert [one.restricted for one in made] == covered
+        assert len(reads) == (1 if kind == "chat" else 0)
 
 
 async def test_a_summary_is_restricted_when_a_run_became_so_while_it_was_made(

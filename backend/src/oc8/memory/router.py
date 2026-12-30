@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
@@ -55,6 +56,11 @@ logger = logging.getLogger(__name__)
 
 MAX_MEMORY_CONTENT_LENGTH = 4000
 _CANDIDATE_LIMIT = 50
+#: Of the notes without a vector, as many are found by words, by any of the first so many
+#: words of the question. One found so counts like one of this cosine similarity.
+_WORDS_LIMIT = 10
+_WORDS_WANTED = 40
+_WORDS_SCORE = 0.5
 _W_SIM = 0.7
 _W_RECENCY = 0.3
 _HALF_LIFE_DAYS = 14.0
@@ -211,18 +217,27 @@ def _recency_decay(created_at: datetime) -> float:
     return math.exp(-max(age_days, 0.0) / _HALF_LIFE_DAYS)
 
 
-def _blend_score(record: m.MemoryRecord, query_embedding: list[float] | None) -> float:
+def _blend_score(
+    record: m.MemoryRecord, query_embedding: list[float] | None, *, by_words: bool = False
+) -> float:
     recency = _recency_decay(record.created_at)
     if query_embedding is None or record.embedding is None:
-        return recency * _W_RECENCY
+        return (_WORDS_SCORE * _W_SIM if by_words else 0.0) + recency * _W_RECENCY
     sim = _cosine_similarity(record.embedding, query_embedding)
     return sim * _W_SIM + recency * _W_RECENCY
 
 
 def _trim_to_budget(
-    records: list[m.MemoryRecord], query_embedding: list[float] | None, token_budget: int
+    records: list[m.MemoryRecord],
+    query_embedding: list[float] | None,
+    token_budget: int,
+    by_words: Collection[uuid.UUID] = (),
 ) -> list[m.MemoryRecord]:
-    scored = sorted(records, key=lambda r: _blend_score(r, query_embedding), reverse=True)
+    scored = sorted(
+        records,
+        key=lambda r: _blend_score(r, query_embedding, by_words=r.id in by_words),
+        reverse=True,
+    )
     out: list[m.MemoryRecord] = []
     used = 0
     for r in scored:
@@ -239,11 +254,15 @@ async def _candidates(
     *,
     store_id: uuid.UUID,
     query_embedding: list[float] | None,
+    query_text: str,
     allowed: ColumnElement[bool],
     member_id: uuid.UUID | None = None,
     include_local_only: bool = False,
     exclude_ids: Collection[uuid.UUID] = (),
-) -> list[m.MemoryRecord]:
+) -> tuple[list[m.MemoryRecord], set[uuid.UUID]]:
+    """The notes to choose from, and those among them that were found by their words. Only
+    one without a vector is looked for so, as the search by vector cannot find it: which of
+    the others are recalled, and in what order, does not depend on it."""
     stmt = select(m.MemoryRecord).where(
         m.MemoryRecord.store_id == store_id,
         m.MemoryRecord.status == "approved",
@@ -259,12 +278,33 @@ async def _candidates(
         )
     if member_id is not None:
         stmt = stmt.where(m.MemoryRecord.record_metadata["member_id"].astext == str(member_id))
+    nearest: ColumnElement[Any] = m.MemoryRecord.created_at.desc()
     if query_embedding is not None:
-        stmt = stmt.order_by(m.MemoryRecord.embedding.cosine_distance(query_embedding))
-    else:
-        stmt = stmt.order_by(m.MemoryRecord.created_at.desc())
-    stmt = stmt.limit(_CANDIDATE_LIMIT)
-    return list((await db.execute(stmt)).scalars().all())
+        nearest = m.MemoryRecord.embedding.cosine_distance(query_embedding)
+    rest = list(await db.scalars(stmt.order_by(nearest).limit(_CANDIDATE_LIMIT)))
+    worded: list[m.MemoryRecord] = []
+    # Fewer than the limit are all there are.
+    may_lack = len(rest) == _CANDIDATE_LIMIT or any(note.embedding is None for note in rest)
+    if may_lack and (wanted := _words_wanted(query_text)):
+        said = func.to_tsvector(
+            "simple", func.concat_ws(" ", m.MemoryRecord.title, m.MemoryRecord.content)
+        )
+        tsq = func.websearch_to_tsquery("simple", wanted)
+        by_text = (
+            stmt.where(m.MemoryRecord.embedding.is_(None), said.bool_op("@@")(tsq))
+            .order_by(func.ts_rank_cd(said, tsq).desc(), m.MemoryRecord.id)
+            .limit(_WORDS_LIMIT)
+        )
+        worded = list(await db.scalars(by_text))
+    by_words = {note.id for note in worded}
+    return [*worded, *(note for note in rest if note.id not in by_words)], by_words
+
+
+def _words_wanted(question: str) -> str:
+    """Any of the telling words of `question`, for `websearch_to_tsquery`."""
+    words = dict.fromkeys(re.findall(r"\w+(?:-\w+)*", question))
+    telling = [w for w in words if len(w) >= 4 or any(ch.isdigit() for ch in w)]
+    return " or ".join(f'"{word}"' for word in telling[:_WORDS_WANTED])
 
 
 async def usable_notes(
@@ -382,10 +422,22 @@ async def pass_on_areas(
         await take_over(db, run, entries, readers=readers, unasked=asker.unasked)
 
 
-#: Set on a record written by an agent on a local model. Such an agent may
-#: hold restricted material (chat lets it reach local models only), so what it
-#: notes is recalled only into a run whose model is local too.
+#: Set on a record written by an agent on a local model, or by a run that holds
+#: restricted content. Such an agent may hold restricted material (chat lets it
+#: reach local models only), so what it notes is recalled only into a run whose
+#: model is local too, and embedded only by a local model, whenever that is.
 LOCAL_ONLY_KEY = "local_only"
+
+
+async def local_model_only(
+    db: AsyncSession, agent: m.Agent, notes: Collection[m.MemoryRecord]
+) -> set[uuid.UUID]:
+    """Those of the agent's `notes` that the model it is set to is not given, for whoever
+    looks at them. None while that is a local one: it is given all of them."""
+    marked = {note.id for note in notes if (note.record_metadata or {}).get(LOCAL_ONLY_KEY)}
+    if marked and await model_receives_local_content(db, agent, None):
+        return set()
+    return marked
 
 
 async def _embed_memory(
@@ -654,10 +706,11 @@ async def retrieve_context(
         store = await _tier_store(db, tenant_id=tenant_id, tier=tier, owner_id=owner_id)
         if store is None:
             continue
-        candidates = await _candidates(
+        candidates, by_words = await _candidates(
             db,
             store_id=store.id,
             query_embedding=query_embedding,
+            query_text=query_text,
             allowed=await usable_notes(db, store.id, agent=agent, asker=asker, run=run),
             member_id=member_id if own else None,
             include_local_only=include_local_only,
@@ -665,7 +718,7 @@ async def retrieve_context(
         )
         if not candidates:
             continue
-        selected = _trim_to_budget(candidates, query_embedding, token_budget_per_tier)
+        selected = _trim_to_budget(candidates, query_embedding, token_budget_per_tier, by_words)
         if not selected:
             continue
         recalled.extend(selected)
@@ -827,7 +880,12 @@ async def write_memory(
     elif kind != "lookup":
         raise MemoryWriteError("only a person's own note with Oscar is always present")
 
-    if any((note.record_metadata or {}).get(LOCAL_ONLY_KEY) for note in replaced):
+    from oc8.chat.told import restricted_runs
+
+    of_runs = [source_run_id, *also_from, *(note.source_run_id for note in replaced)]
+    if any((note.record_metadata or {}).get(LOCAL_ONLY_KEY) for note in replaced) or (
+        await restricted_runs(db, of_runs)
+    ):
         model_locality = "local"
     if await agent_runs_locally(db, agent, model_locality):
         metadata = {**(metadata or {}), LOCAL_ONLY_KEY: True}

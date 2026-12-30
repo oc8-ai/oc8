@@ -819,16 +819,43 @@ def _needs_local_model(run: m.AgentRun) -> bool:
 
 def _chat_run_failed_line(run: m.AgentRun) -> str:
     """What a channel sender is told of a crashed chat run: the one cause the
-    person can end themselves by name, else `_CHAT_RUN_FAILED`."""
-    return LOCAL_MODEL_NEEDED if _needs_local_model(run) else _CHAT_RUN_FAILED
+    person can end themselves by name, else `_CHAT_RUN_FAILED`. A follow-up is not named:
+    its title may be restricted itself, and any channel shows this line."""
+    if not _needs_local_model(run):
+        return _CHAT_RUN_FAILED
+    if isinstance((run.context or {}).get("followup"), dict):
+        return _followup_refused("A planned follow-up") + " Oscar's work panel shows which one."
+    return LOCAL_MODEL_NEEDED
 
 
-def _chat_run_failed_answer(run: m.AgentRun) -> str:
+def _followup_refused(which: str) -> str:
+    return (
+        f"{which} was not done: it involves restricted content that only a local model may "
+        "read, and none was available. Choose a local model for this chat in oc8, or have it "
+        "planned anew without that content."
+    )
+
+
+async def _refused_in_chat(db: AsyncSession, run: m.AgentRun) -> str:
+    """The refusal of restricted content in the chat itself, where the person may read
+    which follow-up it was: the answer counts as restricted like its run."""
+    from oc8.copilot.followups import load_responsibility_for_run
+    from oc8.runtime.fencing import one_line
+
+    if not isinstance((run.context or {}).get("followup"), dict):
+        return LOCAL_MODEL_NEEDED
+    duty = await load_responsibility_for_run(db, run=run)
+    if duty is None:
+        return _followup_refused("A planned follow-up")
+    return _followup_refused(f"The follow-up “{one_line(duty.title, 120)}”")
+
+
+async def _chat_run_failed_answer(db: AsyncSession, run: m.AgentRun) -> str:
     """The same for the chat transcript, with the run as an object link
     (`oc8://run/<id>`) the web chat opens in place. Channels get the plain
     `_CHAT_RUN_FAILED`: they cannot open an oc8 link."""
     if _needs_local_model(run):
-        return LOCAL_MODEL_NEEDED
+        return await _refused_in_chat(db, run)
     return f"That didn't work out \u2013 [see the run](oc8://run/{run.id}) for what happened."
 
 
@@ -906,7 +933,7 @@ async def answer_failed_chat_end(db: AsyncSession, run: m.AgentRun) -> None:
     from oc8.chat.carry_over import end_queued_inputs
     from oc8.chat.service import record_assistant_reply
 
-    await record_assistant_reply(db, run=run, output=_chat_run_failed_answer(run))
+    await record_assistant_reply(db, run=run, output=await _chat_run_failed_answer(db, run))
     await end_queued_inputs(db, run=run, carry_over=True)
 
 
@@ -3083,7 +3110,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         refused = new_state is RunState.FAILED and _needs_local_model(run)
                         if refused:
                             # In place of a harness's words for the refusal.
-                            chat_answer = result.output = LOCAL_MODEL_NEEDED
+                            chat_answer = await _refused_in_chat(db, run)
+                            result.output = _chat_run_failed_line(run)
                         await record_assistant_reply(
                             db, run=run, output=chat_answer or result.output
                         )
@@ -3097,8 +3125,10 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         if done_sender is not None:
                             done_channel = done_sender[0]
                             answer = result.output
-                            if answer != chat_answer and not await reaches_one_person(
-                                db, run.tenant_id, done_channel
+                            if (
+                                not refused
+                                and answer != chat_answer
+                                and not await reaches_one_person(db, run.tenant_id, done_channel)
                             ):
                                 answer = await without_sources(db, run, chat_answer)
                             # The refusal is oc8's own sentence: any channel may show it.

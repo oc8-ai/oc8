@@ -137,6 +137,14 @@ vi.mock("@/lib/hooks-copilot", () => ({
         title: "Heron budget",
         onlyWhenNeeded: true,
       },
+      {
+        id: "n8",
+        content: "Osprey budget",
+        createdAt: "2026-10-01T00:00:00Z",
+        kind: "always",
+        title: "Osprey budget",
+        localModelOnly: true,
+      },
     ],
     isLoading: false,
   }),
@@ -230,7 +238,7 @@ describe("CopilotWorkPanel", () => {
     m.lastSkipReason = "local_model_needed";
     wrap(<CopilotWorkPanel />);
     openTab(/scheduled/i);
-    expect(screen.getByText(/needs a local model/)).toBeInTheDocument();
+    expect(screen.getByText(/follow-up.*needs a local model.*planned anew/)).toBeInTheDocument();
   });
 
   it("names the weekday of a weekly schedule, and falls back to the raw cron", () => {
@@ -361,6 +369,14 @@ describe("CopilotWorkPanel", () => {
     expect(within(kept).getByText(/only when it is needed/)).toBeInTheDocument();
     expect(within(kept).queryByText("Always present")).toBeNull();
     expect(screen.getAllByText(/only when it is needed/)).toHaveLength(1);
+  });
+
+  it("notes tab says which note only a local model is given", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const kept = screen.getByText("Osprey budget").closest("li") as HTMLElement;
+    expect(within(kept).getByText(/Only used with a local model/)).toBeInTheDocument();
+    expect(within(kept).queryByText("Always present")).toBeNull();
+    expect(screen.getAllByText(/Only used with a local model/)).toHaveLength(1);
   });
 
   it("notes tab prolongs an expired note and sends nothing else", async () => {

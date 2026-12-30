@@ -287,6 +287,14 @@ describe("LearningSetting (organisation)", () => {
   });
 });
 
+describe("a note for a local model only", () => {
+  it("says so at an agent's note, and at no other", () => {
+    renderPanel([NOTED, { ...LEARNED, localModelOnly: true }]);
+    const line = screen.getByText(/^Wird nur mit einem lokalen Modell genutzt/);
+    expect(line.closest("li")).toHaveTextContent(LEARNED.content);
+  });
+});
+
 describe("a note from a blocked system", () => {
   it("says why its text is hidden, and leaves only throwing it away", () => {
     const kept = {
@@ -296,6 +304,7 @@ describe("a note from a blocked system", () => {
       hidden: "blocked",
       kind: "always" as const,
       onlyWhenNeeded: true,
+      localModelOnly: true,
     };
     const spies = { edit: vi.fn(), del: vi.fn(), reject: vi.fn() };
     render(
@@ -321,7 +330,7 @@ describe("a note from a blocked system", () => {
     fireEvent.click(screen.getByRole("button", { name: /Archiviert/ }));
     expect(screen.getAllByText(/^Ausgeblendet: .* gesperrt/)).toHaveLength(4);
     // Oscar reads it neither always nor when it is needed.
-    expect(screen.queryByText(/Immer dabei|gebraucht wird/)).toBeNull();
+    expect(screen.queryByText(/Immer dabei|gebraucht wird|lokalen Modell/)).toBeNull();
     for (const name of ["Bearbeiten", "Übernehmen", "Wiederherstellen"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }

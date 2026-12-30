@@ -131,8 +131,8 @@ function skipReasonLabel(t: ReturnType<typeof useT>, reason: string): string {
       return t("The schedule has ended", "Der Zeitplan ist beendet");
     case "local_model_needed":
       return t(
-        "Not done: this holds restricted content and needs a local model",
-        "Nicht erledigt: enthält eingeschränkte Inhalte und braucht ein lokales Modell",
+        "Not done: this follow-up holds restricted content and needs a local model. Choose one for the chat, or have it planned anew without that content.",
+        "Nicht erledigt: Diese Wiedervorlage enthält eingeschränkte Inhalte und braucht ein lokales Modell. Wähle eines für den Chat oder lass sie ohne diese Inhalte neu planen.",
       );
     case "tenant_inactive":
       return t("Skipped: the organisation is not active", "Übersprungen: Organisation nicht aktiv");

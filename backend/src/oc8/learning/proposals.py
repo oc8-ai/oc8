@@ -37,6 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.chat.told import restricted_runs
 from oc8.learning.reconcile import EDITED_BY_KEY, person_edited
 from oc8.learning.reflect import LESSON_MAX_CHARS
 from oc8.memory.router import (
@@ -86,7 +87,12 @@ async def edit_record(
         title = checked_title(title, content)
         refuse_secrets(content, title)
         record.title = title
-    local_only = bool((record.record_metadata or {}).get(LOCAL_ONLY_KEY))
+    # One from before a restricted run's notes were marked gets the mark now.
+    local_only = bool((record.record_metadata or {}).get(LOCAL_ONLY_KEY)) or bool(
+        await restricted_runs(db, [record.source_run_id])
+    )
+    if local_only:
+        record.record_metadata = {**(record.record_metadata or {}), LOCAL_ONLY_KEY: True}
     record.embedding = await embed_query(
         db,
         agent=agent,
