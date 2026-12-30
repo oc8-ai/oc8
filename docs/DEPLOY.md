@@ -1168,6 +1168,26 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.91.4:** an approval of one of oc8's own tools (handing a task to another
+  agent, writing a file, fetching a web page) or of a tool an edition adds now covers one
+  call in the in-process runtime too, as it already did for the tools of a connection and in
+  the isolated runtime. An identical call after it asks again. And a run that goes on after
+  an approval is told to carry out only what is still open; until now it was told every
+  approved action of the run again, in every runtime. Recommended for everybody who works
+  with approvals, above all where agents run in-process with the basic setting "Careful",
+  which asks before such calls: agents set to "Standard (in-process)", every agent without a
+  runtime of its own where `OC8_AGENT_ISOLATION` (`oc8.agentIsolation` in the Helm chart) is
+  off, and Oscar. No migration, no new environment variables, Helm chart 0.40.4.
+  - Restart the workers with the app: they run the agents. A rolling update is fine, and runs
+    that wait for an approval go on after it. What a run already did on an approval under
+    0.91.3 was not recorded for oc8's own tools, so such a run may do it once more.
+  - If you use the nanoclaw runtime, update the capas tree as well: it is told what is still
+    open with the nanoclaw capa 0.1.4. The other capas are unchanged.
+  - Where such a call fails after it was approved, its result now says that the approval is
+    used up. That includes a page that cannot be read or that leads to another host: another
+    try may ask again.
+  - An "Always allow" rule of a person answers the same call at most three times in one run;
+    from the fourth on the card waits for the person and says why.
 - **Upgrading to 0.91.3:** an approval that a messenger was only sent a hint of, because its
   content is above what the channel is cleared for (`max_classification`), stays a hint when
   it is approved, rejected, expired or cancelled. Until now Telegram and Teams showed its

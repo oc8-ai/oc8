@@ -36,6 +36,7 @@ from sqlalchemy import (
     extract,
     false,
     func,
+    literal,
     not_,
     or_,
     select,
@@ -620,6 +621,45 @@ async def pending_member_cards_of_run(
         .execution_options(populate_existing=True)
     )
     return list((await db.execute(stmt)).scalars().all())
+
+
+#: What the reason of a card answered by an "always allow" rule starts with
+#: (`approvals.allow_rules`).
+RULE_REASON: Final = "always-allow rule "
+#: The payload key of a card a rule left to the person because the call
+#: repeats, and what the card then says (`api/v1/_serializers`).
+RULE_LIMIT_KEY: Final = "rule_limit_reached"
+RULE_LIMIT_TEXT: Final = "Answered by your rule three times already, the call repeats."
+
+
+async def rule_answers_to_same_call(
+    db: AsyncSession, *, approval: ApprovalRequest, run_id: uuid.UUID
+) -> int:
+    """How often a rule has approved this very call -- same tool, system and
+    arguments -- in this run. Read off the run's cards, so it holds over all
+    its legs; what the person approved themselves is not counted.
+
+    No actor: asked for `approvals.allow_rules.auto_decide_by_rules` only."""
+    payload = approval.payload or {}
+    stmt = (
+        select(func.count())
+        .select_from(ApprovalRequest)
+        .where(
+            ApprovalRequest.task_id == approval.task_id,
+            ApprovalRequest.action_type == "tool_send",
+            ApprovalRequest.status == "approved",
+            ApprovalRequest.reason.startswith(RULE_REASON),
+            ApprovalRequest.payload["run_id"].astext == str(run_id),
+            ApprovalRequest.payload["tool"].astext == str(payload.get("tool")),
+            ApprovalRequest.payload["connection_id"].astext.is_not_distinct_from(
+                payload.get("connection_id")
+            ),
+            ApprovalRequest.payload["arguments"] == literal(payload.get("arguments"), JSONB),
+            func.coalesce(ApprovalRequest.payload["direct_access"]["decider"].astext, "")
+            == "member",
+        )
+    )
+    return int(await db.scalar(stmt) or 0)
 
 
 async def approved_awaiting_result(

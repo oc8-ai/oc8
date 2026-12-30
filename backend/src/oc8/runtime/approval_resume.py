@@ -446,24 +446,31 @@ def rejection_text(entry: Mapping[str, Any]) -> str:
     return f"rejected by {name}: {reason}. Adjust your approach instead of retrying the same call."
 
 
-def resume_instruction(entries: list[dict[str, Any]]) -> str:
+def _approved_line(entry: Mapping[str, Any]) -> str:
+    return (
+        "APPROVED — carry out exactly this action now: "
+        f"{_called(entry)} with {json.dumps(entry['arguments'], ensure_ascii=False)}"
+    )
+
+
+def resume_instruction(entries: list[dict[str, Any]], *, already_run: Collection[str] = ()) -> str:
     """A focused instruction for the resumed leg: perform exactly the
     approved calls (so the model reproduces them and the engine's pre-decision
     executes them), and do not perform the rejected ones. A run without a
     conversation gets it in place of its task, so the model does not replay
     earlier read/write steps; a chat turn of the in-process engine gets it
-    after its conversation (`agent.preamble.Resume`)."""
+    after its conversation (`agent.preamble.Resume`).
+
+    Every approved entry is an order: a run's text goes through `resume_told`,
+    which leaves out the ones used up and names them in `already_run`."""
     approved = [e for e in entries if e.get("decision") == "approve"]
     rejected = [e for e in entries if e.get("decision") == "reject"]
     lines: list[str] = [
         "Resuming after a decision. A person decided one or more actions. Do NOT "
-        "repeat earlier steps (no new searches, no new notes)."
+        "repeat earlier steps (no new searches, no new notes).",
+        *already_run,
+        *(_approved_line(e) for e in approved),
     ]
-    for e in approved:
-        lines.append(
-            "APPROVED — carry out exactly this action now: "
-            f"{_called(e)} with {json.dumps(e['arguments'], ensure_ascii=False)}"
-        )
     for e in rejected:
         if isinstance(e.get("edited_to"), dict):
             lines.append(
@@ -543,6 +550,17 @@ class Decisions:
             self.entries[key] = e
             if key not in used:
                 self.open.append(key)
+        states = {
+            str(c["id"]): str(c.get("state"))
+            for c in ctx.get("toolCalls") or []
+            if isinstance(c, dict) and c.get("id")
+        }
+        #: approval key -> how the call that used it ended, where the run recorded it.
+        self.outcomes: dict[str, str] = {
+            str(c.get("key")): states[str(c["call_id"])]
+            for c in consumed
+            if str(c.get("call_id") or "") in states
+        }
 
     @classmethod
     def of(cls, decided: Decisions | Mapping[str, str] | None) -> Decisions | None:
@@ -600,6 +618,10 @@ class Decisions:
             and call.connection_id in (UNRESOLVED, entry["connection_id"])
         ]
 
+    def open_entries(self) -> list[dict[str, Any]]:
+        """The approvals not yet used up, in order."""
+        return [self.entries[key] for key in self.open]
+
     def open_for(self, call: HeldCall) -> list[str]:
         """The keys of this call's approvals not yet used up, in order."""
         return [key for key in self.open if self._about(self.entries[key], call)]
@@ -642,6 +664,47 @@ class Decisions:
         if key is not None:
             self.open.remove(key)
         return key
+
+
+#: What is said of an action whose approval is used up, by the state its call
+#: was recorded with. A call without a record (the tool gateway keeps no call
+#: id with the use) may have failed, so nothing is claimed about it.
+_RUN_ALREADY: Final = {
+    "done": "ALREADY CARRIED OUT",
+    "failed": "ALREADY TRIED, IT FAILED",
+}
+_RUN_UNKNOWN: Final = "ALREADY RUN, whether it worked is not known"
+
+
+def _already_run(decisions: Decisions) -> list[str]:
+    """One line for each approved action that was run on its approval. One that
+    was approved anew since is an order again, not named here."""
+    ordered = {(e["sig"], e.get("connection_id")) for e in decisions.open_entries()}
+    lines: list[str] = []
+    for key, entry in decisions.entries.items():
+        if key in decisions.open or (entry["sig"], entry.get("connection_id")) in ordered:
+            continue
+        said = _RUN_ALREADY.get(decisions.outcomes.get(key, ""), _RUN_UNKNOWN)
+        call = f"{_called(entry)} with {json.dumps(entry.get('arguments'), ensure_ascii=False)}"
+        lines.append(f"{said} — do NOT repeat this action: {call}")
+    return lines
+
+
+def resume_told(decisions: Decisions) -> str | None:
+    """`resume_instruction` for a run as it stands: only the approvals still
+    open are orders, the used ones are named as run. None when nothing is open
+    and nothing was rejected -- then no decision is left to carry out, and the
+    leg goes on with its task (`with_actions_run`)."""
+    rejected = [e for e in decisions.resolved if e["decision"] == "reject"]
+    still = [*decisions.open_entries(), *rejected]
+    return resume_instruction(still, already_run=_already_run(decisions)) if still else None
+
+
+def with_actions_run(task_text: str, decisions: Decisions | None) -> str:
+    """The task of a leg no decision is left for, with the actions that were
+    already run on an approval, so that they are not done again."""
+    lines = _already_run(decisions) if decisions is not None else []
+    return "\n\n".join([task_text, "\n".join(lines)]) if lines else task_text
 
 
 def told_why(decision: Decision, decisions: Decisions | None, call: HeldCall) -> Decision:

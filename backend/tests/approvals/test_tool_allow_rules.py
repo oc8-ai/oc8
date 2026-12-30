@@ -22,6 +22,7 @@ from oc8.approvals.allow_rules import (
     revoke_rule,
     rule_eligible,
 )
+from oc8.approvals.repo import RULE_LIMIT_KEY
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.modelrouter import ToolCall
@@ -540,3 +541,56 @@ async def test_a_parked_write_carries_its_tier_and_connection(
         # Held by the Copilot's posture (every write asked): a plain hold.
         assert held.payload["guardrail"] == {"source": "basic"}
         assert rule_eligible(held)
+
+
+async def _answered(db: AsyncSession, office: DirectOffice, run: m.AgentRun, **kw: Any) -> bool:
+    """Whether the rule answers the next card of `run`."""
+    card = await _card(db, office, run, **kw)
+    await auto_decide_by_rules(db, run=run)
+    return bool((await _fresh(db, card)).status == "approved")
+
+
+async def test_a_persons_own_yes_is_not_counted(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await _rule(db, office)
+        run = await _parked(db, office)
+        anna = await _anna(db, office)
+        for reason in (None, "ok", None):
+            card = await _card(db, office, run)
+            await decide_approval(
+                db, card, decision="approve", tenant_id=tenant, actor=anna, reason=reason
+            )
+        assert [await _answered(db, office, run) for _ in range(4)] == [True, True, True, False]
+        # Another run of the same task has its own count.
+        assert await _answered(db, office, await _parked(db, office))
+
+
+async def test_the_departments_card_does_not_say_that_a_rule_stopped(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """The line is about the person's rule: their card alone carries it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await _rule(db, office)
+        run = await _parked(db, office)
+        for _ in range(3):
+            assert await _answered(db, office, run, department=True)
+        card = await _card(db, office, run, department=True)
+        assert await auto_decide_by_rules(db, run=run) == []
+        card = await _fresh(db, card)
+        assert card.status == "pending" and card.payload[RULE_LIMIT_KEY] is True
+        await decide_approval(
+            db, card, decision="approve", tenant_id=tenant, actor=await _anna(db, office)
+        )
+        stages = [
+            r
+            for r in await db.scalars(select(m.ApprovalRequest))
+            if (r.payload.get("direct_access") or {}).get("decider") == "department"
+        ]
+        assert len(stages) == 4
+        assert not any(RULE_LIMIT_KEY in stage.payload for stage in stages)

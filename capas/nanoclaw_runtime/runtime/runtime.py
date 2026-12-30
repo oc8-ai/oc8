@@ -37,7 +37,6 @@ from oc8.agent.preamble import roster_block, run_context, system_prompt
 from oc8.auth import get_identity_provider
 from oc8.config import get_settings
 from oc8.realtime.emit import record_activity
-from oc8.runtime.approval_resume import resume_instruction
 from oc8.sandbox import get_sandbox_driver
 from oc8.sandbox.driver import SandboxDriver
 from oc8.sandbox.mounts import validate_mounts
@@ -554,17 +553,9 @@ class NanoclawRuntime:
         # gateway has pre-decided one exact call, so the model must reproduce
         # that call rather than re-derive it -- different arguments would be a
         # different signature, and the pre-decision would refuse them.
-        entries = list(
-            (run_row.context or {}).get("resolved_tool_approvals", [])
-            if run_row is not None
-            else []
-        )
-        wake_text = (
-            context
-            + "\n\n"
-            + (resume_instruction(entries) if entries else task_text)
-            + _DELIVERY_REMINDER
-        )
+        # The executor says so in `task_text` (`approval_resume.resume_told`):
+        # only what is still to be done, which this runtime cannot tell itself.
+        wake_text = context + "\n\n" + task_text + _DELIVERY_REMINDER
         message_id = await asyncio.to_thread(
             write_message_in,
             session,
