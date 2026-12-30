@@ -147,6 +147,7 @@ from oc8.storage.attachments import (
 from oc8.world.tool_schemas import MAP_TOOL_NAMES, MAP_TOOLS, offered_of
 
 if TYPE_CHECKING:
+    from oc8.agent.harness.pipeline import Harness
     from oc8.chat.context.base import Viewer
 
 logger = logging.getLogger(__name__)
@@ -2653,24 +2654,54 @@ async def web_consent_now(
     """`person_web_consent` as it stands at this moment. Words from a messenger may come into
     a turn of the web, or into one it goes on from: what the person allowed for their own
     words does not hold for those, nor does a host allowed on the way to them. From then on
-    every scope asks, as in a messenger's turn."""
+    every scope asks, as in a messenger's turn.
+
+    The run's context alone says what was allowed since: whatever `state` brings along, from a
+    leg that ended before it could store that they came too, is replaced by it."""
     from oc8.agent.harness.stages.b_web_access import RUN_CONTEXT_KEY, SINCE_MESSENGER_KEY
     from oc8.copilot.door import door_of
+    from oc8.runtime.approval_resume import Decisions
+    from oc8.runtime.run_context import merge_context
 
-    if run is None or state.words_by_messenger:
+    if run is None:
         return frozenset()
-    if (run.context or {}).get(SINCE_MESSENGER_KEY):
-        # Found in an earlier leg: what the run holds was approved since.
-        state.words_by_messenger = True
-        return frozenset()
-    if door_of(run.context) == "web" and await words_came_by_messenger(db, run):
-        from oc8.runtime.run_context import merge_context
+    if SINCE_MESSENGER_KEY not in (run.context or {}):
+        if door_of(run.context) != "web" or not await words_came_by_messenger(db, run):
+            return person_web_consent(run.context)
+        # The approvals not used yet were given before them, or cannot be told from those.
+        given = list(Decisions(run.context).open)
+        await merge_context(db, run, {RUN_CONTEXT_KEY: [], SINCE_MESSENGER_KEY: given})
+    state.words_by_messenger = True
+    state.web_scopes = {str(scope) for scope in run.context.get(RUN_CONTEXT_KEY) or []}
+    return frozenset()
 
-        state.words_by_messenger = True
-        state.web_scopes.clear()
-        await merge_context(db, run, {RUN_CONTEXT_KEY: [], SINCE_MESSENGER_KEY: True})
-        return frozenset()
-    return person_web_consent(run.context)
+
+async def note_web_access(
+    db: AsyncSession, run: m.AgentRun | None, harness: Harness, tc: ToolCall, *, core: bool
+) -> None:
+    """The host (or search) a call reached, kept on the run: later calls to it pass, in later
+    legs too. Not what was let through or approved before words from a messenger came."""
+    from oc8.agent.harness.stages.b_web_access import (
+        RUN_CONTEXT_KEY,
+        SINCE_MESSENGER_KEY,
+        WEB_TOOLS,
+    )
+    from oc8.runtime.approval_resume import Decisions
+    from oc8.runtime.run_context import merge_context
+
+    if not core or tc.name not in WEB_TOOLS:
+        return
+    if run is not None:
+        # As stored: another request may have found them meanwhile.
+        stored = await db.scalar(select(m.AgentRun.context).where(m.AgentRun.id == run.id)) or {}
+        if SINCE_MESSENGER_KEY in stored:
+            harness.state.words_by_messenger = True
+            harness.state.web_scopes = {str(each) for each in stored.get(RUN_CONTEXT_KEY) or []}
+            _sig, key = Decisions(stored).claimed_calls.get(tc.id, ("", ""))
+            if key in stored[SINCE_MESSENGER_KEY]:
+                return
+    if harness.note_web_access(tc, core=core) and run is not None:
+        await merge_context(db, run, {RUN_CONTEXT_KEY: sorted(harness.state.web_scopes)})
 
 
 def _www_twin(host: str) -> str:

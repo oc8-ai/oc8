@@ -16,10 +16,12 @@ from tests.conftest import AppSessionFactory
 
 from oc8 import models as m
 from oc8.agent.harness.calls import call_sig
+from oc8.agent.harness.pipeline import Harness
 from oc8.agent.harness.stages.b_web_access import RUN_CONTEXT_KEY, WEB_SEARCH_SCOPE
 from oc8.agent.harness.state import HarnessState
 from oc8.modelrouter import ToolCall
 from oc8.runtime.person import SIGN_IN_ROLE_ENDED
+from oc8.runtime.run_context import merge_context
 
 pytestmark = pytest.mark.asyncio
 
@@ -92,7 +94,7 @@ async def test_what_the_person_allowed_ends_with_the_first_words_from_a_phone(
             return
         assert after == frozenset() and state.web_scopes == set()
         # What is allowed by a card from here on is kept, also over a leg.
-        state.web_scopes.add("later.example")
+        await merge_context(db, run, {RUN_CONTEXT_KEY: ["later.example"]})
         state = HarnessState.from_dict(state.to_dict())
         assert await web_consent_now(db, run, state) == frozenset()
         assert state.web_scopes == {"later.example"}
@@ -145,9 +147,8 @@ async def test_words_that_come_during_a_call_end_what_let_it_through(
         assert seen == [NAMED]
 
 
-async def test_what_a_card_allows_after_them_holds_for_the_next_leg(
-    app_session: AppSessionFactory,
-) -> None:
+async def test_the_run_alone_says_what_was_allowed_since(app_session: AppSessionFactory) -> None:
+    """Whatever a leg brings along that ended before it could store that they came."""
     from oc8.agent.control_tools import web_consent_now
 
     tenant = uuid.uuid4()
@@ -156,9 +157,40 @@ async def test_what_a_card_allows_after_them_holds_for_the_next_leg(
         await _phone_words(db, run)
         await web_consent_now(db, run, HarnessState(web_scopes={"old.example"}))
         assert run.context[RUN_CONTEXT_KEY] == []
-        state = HarnessState(web_scopes={"later.example"})
-        assert await web_consent_now(db, run, state) == frozenset()
-        assert state.web_scopes == {"later.example"}
+        for came in (False, True):
+            old = HarnessState(web_scopes={"old.example"}, words_by_messenger=came)
+            assert await web_consent_now(db, run, old) == frozenset()
+            assert old.web_scopes == set()
+        await merge_context(db, run, {RUN_CONTEXT_KEY: ["later.example"]})
+        old = HarnessState(web_scopes={"old.example"})
+        await web_consent_now(db, run, old)
+        assert old.web_scopes == {"later.example"}
+
+
+@pytest.mark.parametrize("given", ["before", "after"])
+async def test_only_what_a_card_allows_after_them_holds(
+    app_session: AppSessionFactory, given: str
+) -> None:
+    """In-process, over the legs: the approval is used once either way."""
+    from oc8.agent.control_tools import note_web_access, web_consent_now
+
+    entry = {"sig": "s", "decision": "approve", "approval_id": "a1"}
+    call = _fetch("c1", NAMED)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        _agent, run = await _copilot_chat(db, tenant, "Was kostet das?")
+        if given == "before":
+            await merge_context(db, run, {"resolved_tool_approvals": [entry]})
+        await _phone_words(db, run)
+        await web_consent_now(db, run, HarnessState())
+        used = {"sig": "s", "key": "a1", "call_id": "c1"}
+        await merge_context(
+            db, run, {"resolved_tool_approvals": [entry], "consumed_tool_approvals": [used]}
+        )
+        await note_web_access(db, run, Harness(), call, core=True)
+        state = HarnessState()
+        await web_consent_now(db, run, state)
+        assert state.web_scopes == ({"named.example"} if given == "after" else set())
 
 
 async def test_words_that_come_while_the_model_writes_hold_its_call(
@@ -260,3 +292,40 @@ async def test_an_isolated_run_asks_too_and_keeps_what_is_allowed_after(
         )
         assert code == 200, body
     assert fetched == [NAMED, again]
+
+
+@pytest.mark.parametrize("retried", [False, True])
+async def test_a_parked_card_does_not_bring_an_old_host_back(
+    app_session: AppSessionFactory, fetched: list[str], retried: bool
+) -> None:
+    """The host was reached for words of the web; then words come from a phone, a call to
+    another host waits for a card, and the run goes on with it."""
+    other = "https://other.example/a"
+    sig = call_sig(ToolCall(id="c2", name="fetch_url", arguments={"url": other}))
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        agent, _task, run = await _plain_agent_run(
+            db, tenant, turn_message=SAID, turn_role="user", originating_operator="anna"
+        )
+        run.source = "chat"
+        agent_id, run_id = agent.id, run.id
+    assert (await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": NAMED}))[0] == 200
+    assert fetched == [NAMED]
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert run.context[RUN_CONTEXT_KEY] == ["named.example"]
+        before = dict(run.context)
+        await _phone_words(db, run)
+    await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": other}, call_id="c2")
+    assert fetched == [NAMED]
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        entry = {"sig": sig, "decision": "approve", "approval_id": "a1"}
+        run.context = {**run.context, "resolved_tool_approvals": [entry]}
+        if retried:
+            # The harness state as it was before they came.
+            run.context = {**run.context, "harness": before["harness"]}
+        run.state = "running"
+    for call_id, url in (("c2", other), ("c3", other + "2"), ("c4", NAMED)):
+        await _post_tool(tenant, agent_id, run_id, "fetch_url", {"url": url}, call_id=call_id)
+    assert fetched == [NAMED, other, other + "2"]

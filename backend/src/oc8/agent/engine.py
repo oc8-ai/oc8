@@ -51,6 +51,7 @@ from oc8.agent.control_tools import (
     fetch_url_offered,
     has_readable_context,
     has_released_knowledge,
+    note_web_access,
     offered_tools,
     submit_result_tool,
     web_call_refusal,
@@ -5684,19 +5685,13 @@ async def run_agent(
                             record_tool(harness.state.ledger, tc.name)
                             # The host (or search) a person approved, once
                             # reached: later calls to it this run pass.
-                            if (
-                                harness.note_web_access(
-                                    auth_tc,
-                                    core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
-                                )
-                                and run_row is not None
-                            ):
-                                # Kept on the run, so a resumed leg passes too.
-                                await merge_context(
-                                    db,
-                                    run_row,
-                                    {WEB_SCOPES_CONTEXT_KEY: sorted(harness.state.web_scopes)},
-                                )
+                            await note_web_access(
+                                db,
+                                run_row,
+                                harness,
+                                auth_tc,
+                                core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
+                            )
                             # Under the connection the call RAN on -- the key
                             # the gate reads it back under -- not the run's
                             # single bound `mcp_conn`: a Copilot's granted
