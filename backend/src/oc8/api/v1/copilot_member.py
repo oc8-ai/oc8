@@ -33,7 +33,7 @@ from oc8.copilot import responsibilities as rs
 from oc8.data_rights.results import hidden_runs
 from oc8.db.once import each_query_once
 from oc8.learning import proposals as lp
-from oc8.memory.router import MemoryWriteError, title_of
+from oc8.memory.router import MemoryWriteError, local_model_only, title_of
 from oc8.realtime.emit import publish_copilot_changed
 from oc8.schemas.dto import (
     ChatSessionDTO,
@@ -330,6 +330,8 @@ async def _note_dtos(
     """The caller's own notes, as the page shows them."""
     hidden = await nt.hidden_notes(db, actor.principal.tenant_id, notes)
     only_when_needed = await nt.only_when_needed(db, notes, member_id=actor.member.id)
+    oscar = await get_or_create_assistant(db, tenant_id=actor.principal.tenant_id)
+    not_given = await local_model_only(db, oscar, notes)
     zone = await _zone(db, actor)
     return [
         CopilotNoteDTO(
@@ -347,6 +349,7 @@ async def _note_dtos(
             last_day=nt.last_day(note.expires_at, zone) if note.expires_at else None,
             written_by_me=nt.written_by_member(note),
             only_when_needed=note.id in only_when_needed,
+            local_model_only=note.id in not_given,
         )
         for note in notes
     ]

@@ -2326,6 +2326,8 @@ export interface MemoryRecord {
   useCount?: number;
   edited?: boolean;
   editedAt?: string | null;
+  /** It may hold restricted content: only a run on a local model is given it. */
+  localModelOnly?: boolean;
 }
 
 export interface MemoryList {

@@ -35,6 +35,8 @@ export interface MemoryItem {
   expiresAt?: string | null;
   lastDay?: string | null;
   onlyWhenNeeded?: boolean;
+  /** It may hold restricted content: only a run on a local model is given it. */
+  localModelOnly?: boolean;
   /** Its text is kept back while an administrator blocks the system it is from. */
   hidden?: string | null;
 }
@@ -425,9 +427,18 @@ function MemoryRow({
         </p>
       )}
 
+      {r.localModelOnly && !r.hidden && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {t(
+            "Only used with a local model, because it may hold restricted content.",
+            "Wird nur mit einem lokalen Modell genutzt, weil eingeschränkte Inhalte darin sein können.",
+          )}
+        </p>
+      )}
+
       <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <OriginBadge origin={r.origin} />
-        {r.kind === "always" && !r.onlyWhenNeeded && !r.hidden && (
+        {r.kind === "always" && !r.onlyWhenNeeded && !r.localModelOnly && !r.hidden && (
           <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
             {t("Always present", "Immer dabei")}
           </span>

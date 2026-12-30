@@ -429,6 +429,17 @@ async def pass_on_areas(
 LOCAL_ONLY_KEY = "local_only"
 
 
+async def local_model_only(
+    db: AsyncSession, agent: m.Agent, notes: Collection[m.MemoryRecord]
+) -> set[uuid.UUID]:
+    """Those of the agent's `notes` that the model it is set to is not given, for whoever
+    looks at them. None while that is a local one: it is given all of them."""
+    marked = {note.id for note in notes if (note.record_metadata or {}).get(LOCAL_ONLY_KEY)}
+    if marked and await model_receives_local_content(db, agent, None):
+        return set()
+    return marked
+
+
 async def _embed_memory(
     db: AsyncSession,
     *,
