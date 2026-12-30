@@ -87,7 +87,7 @@ async def messenger_turn(app_session: AppSessionFactory, tenant: uuid.UUID) -> u
     return run.id
 
 
-async def test_a_messenger_turn_is_its_owners_run_without_acting_for_her(
+async def test_a_messenger_turn_carries_its_person_and_no_right(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -95,7 +95,7 @@ async def test_a_messenger_turn_is_its_owners_run_without_acting_for_her(
     [run] = await _runs(app_session, tenant)
     # Whose run (steer, stop, watch) -- and still nobody's authority: the
     # secret gate, the audit trail and the PDP see no operator, as before.
-    assert run.context["for_person"] == "pat"
+    assert run.context["for_person"] == "pat" and run.context["for_member"]
     assert "originating_operator" not in run.context
     assert "operator_role" not in run.context
 

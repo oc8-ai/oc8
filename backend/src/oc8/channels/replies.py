@@ -84,10 +84,16 @@ def _class_of(entries: frozenset[str]) -> str:
 def withheld(run: m.AgentRun, *, question: bool = False) -> str:
     """Said in place of what a channel may not carry: that there is something, and where."""
     what = "a question" if question else "a reply"
+    return (
+        f"I have {what} for you that this channel may not show. Open the chat: {link_to_chat(run)}"
+    )
+
+
+def link_to_chat(run: m.AgentRun) -> str:
+    """Where the conversation `run` answers in is read in oc8."""
     base = get_settings().frontend_base_url.rstrip("/")
     session_id = uuid_or_none((run.context or {}).get("chat_session_id"))
-    path = f"/oscar?session={session_id}" if session_id is not None else "/oscar"
-    return f"I have {what} for you that this channel may not show. Open the chat: {base}{path}"
+    return f"{base}/oscar" + (f"?session={session_id}" if session_id is not None else "")
 
 
 async def member_of_chat(db: AsyncSession, run: m.AgentRun) -> uuid.UUID | None:

@@ -29,6 +29,7 @@ from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import decision_from, process_inbound
 from oc8.chat.carry_over import stage_carried_over_turn
 from oc8.chat.service import create_session, send_message
+from oc8.config import get_settings
 from oc8.connections.causal import words_came_by_messenger
 from oc8.connections.login import asker_with_own_login
 from oc8.runtime.executor import wake_parent_for
@@ -41,6 +42,7 @@ from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
 
+_BASE = get_settings().frontend_base_url.rstrip("/")
 _TEXT = "Gib die Karte Produktionszugang frei"
 
 
@@ -104,6 +106,7 @@ async def _world(
         await db.flush()
         oscar = await get_or_create_assistant(db, tenant_id=tenant)
         chat = await create_session(db, tenant_id=tenant, agent_id=oscar.id, member_id=pat.id)
+        chat.main = True
         ids = (pat.id, oscar.id, chat.id, card.id)
     async with app_session(tenant) as db:
         _msg, run = await send_message(
@@ -139,6 +142,10 @@ async def _write(app_session: AppSessionFactory, w: _World, text: str = _TEXT) -
     said = impl.say.await_args
     assert said is not None
     return str(said.args[1])
+
+
+def _steered_in_oc8(w: _World) -> str:
+    return dispatch._STEERED_IN_OC8.format(link=f"{_BASE}/oscar?session={w.chat}")
 
 
 async def _inputs(app_session: AppSessionFactory, w: _World) -> list[str]:
@@ -257,7 +264,7 @@ async def test_an_assigned_role_goes_on_steering_and_leaves_the_sign_in_role_beh
         await _grant_copilot_manage(
             db, tenant_id=w.tenant, member=await db.get_one(m.OrgMember, w.pat)
         )
-    assert await _write(app_session, w) == dispatch._STEERED
+    assert await _write(app_session, w) == _steered_in_oc8(w)
     assert await _inputs(app_session, w) == [_TEXT]
     async with app_session(w.tenant) as db:
         (await db.get_one(m.OrgMember, w.pat)).role_id = None
@@ -432,7 +439,7 @@ async def test_an_assigned_role_steers_what_goes_on_from_it(
         await _grant_copilot_manage(
             db, tenant_id=w.tenant, member=await db.get_one(m.OrgMember, w.pat)
         )
-    assert await _write(app_session, w) == dispatch._STEERED
+    assert await _write(app_session, w) == _steered_in_oc8(w)
     assert await _oscar_decides(app_session, w, wake) == "approved"
 
 

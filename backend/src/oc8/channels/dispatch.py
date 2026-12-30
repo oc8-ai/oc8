@@ -22,7 +22,7 @@ from dataclasses import replace
 from typing import Any, Final
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import Select, String, cast, select
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -785,6 +785,21 @@ async def bind_from_link(
         return False
 
 
+#: Said to who may decide a card whose approval changes nothing any more, by why
+#: (`approvals.EffectRefused.code`). The card stays open.
+_NOT_RECORDED: Final[Mapping[str, str]] = {
+    "": "That couldn't be recorded.",
+    "direct_access_revoked": (
+        "The access this needs was taken back meanwhile, so nothing was done. You can still "
+        "reject it."
+    ),
+    "direct_access_blocked": (
+        "An administrator no longer allows Oscar to use this system, so nothing was done. "
+        "You can still reject it."
+    ),
+}
+
+
 async def apply_decision(
     db: AsyncSession, impl: Any, *, tenant_id: uuid.UUID, channel: str, decision: ChannelDecision
 ) -> bool:
@@ -794,6 +809,7 @@ async def apply_decision(
     from oc8.approvals import (
         AlreadyDecided,
         ApprovalError,
+        EffectRefused,
         NotYourDepartment,
         NotYourSayAtAll,
         OnlyReject,
@@ -827,9 +843,11 @@ async def apply_decision(
         await db.rollback()
         await tell_sender(impl, decision.external_id, str(exc))
         return False
-    except ApprovalError:
+    except ApprovalError as exc:
         await db.rollback()
-        await tell_sender(impl, decision.external_id, "That couldn't be recorded.")
+        # Only who may decide the card gets here, so the reason is theirs to know.
+        code = exc.code if isinstance(exc, EffectRefused) else ""
+        await tell_sender(impl, decision.external_id, _NOT_RECORDED.get(code, _NOT_RECORDED[""]))
         return False
 
     run_id = result.resumed_run_id
@@ -954,27 +972,27 @@ async def continue_free_text(
     text: ChannelFreeText,
 ) -> None:
     """An authorized member's words -- typed, or a voice message's transcript
-    -- into their chat: the parked question they answer, the running turn
-    they steer, else a new turn with the tenant Assistant."""
+    -- into their main conversation (`chat.main`), whichever chat they were in
+    last: the parked question they answer, the running turn they steer, else a
+    new turn with the tenant Assistant. A question or a running answer that
+    came to them on this channel from an older chat is answered there."""
     from oc8.agent.assistant import get_or_create_assistant
-    from oc8.chat.service import _SECRET_REFUSAL, create_session, list_sessions, send_message
-
-    if await _answer_parked_question(
-        db, impl, tenant_id=tenant_id, channel=channel, member=member, text=text
-    ):
-        return
+    from oc8.chat.main import MemberGone, get_or_create_main_session
+    from oc8.chat.service import _SECRET_REFUSAL, send_message
 
     assistant = await get_or_create_assistant(db, tenant_id=tenant_id)
-    sessions = await list_sessions(
-        db, tenant_id=tenant_id, member_id=member.id, agent_id=assistant.id
-    )
-    session = (
-        sessions[0]
-        if sessions
-        else await create_session(
-            db, tenant_id=tenant_id, agent_id=assistant.id, member_id=member.id
+    try:
+        session = await get_or_create_main_session(
+            db, tenant_id=tenant_id, member_id=member.id, assistant_id=assistant.id
         )
-    )
+    except MemberGone:
+        await db.rollback()
+        await tell_sender(impl, text.external_id, REFUSED)
+        return
+    if await _answer_parked_question(
+        db, impl, main=session, channel=channel, member=member, text=text
+    ):
+        return
     if await _steer_running_turn(
         db, impl, session=session, channel=channel, member=member, text=text
     ):
@@ -985,13 +1003,11 @@ async def continue_free_text(
             session=session,
             tenant_id=tenant_id,
             message=text.text,
-            # Nobody acts for a messenger turn (its authority is the binding
-            # row), but it is the chat owner's turn (Ruling 58): stamped as
-            # `for_person`, which grants nothing, so the owner alone may
-            # steer and stop it -- here and in the web chat.
+            # Nobody acts for a messenger turn, but it is this member's: only
+            # they may steer and stop it, here and in the web chat, and it
+            # reads what they may read.
             originating_operator=None,
-            for_person=member.subject,
-            sender_id=member.id,
+            messenger_member=member,
             chat_channel=channel,
             chat_channel_external_id=text.external_id,
         )
@@ -1018,6 +1034,10 @@ async def continue_free_text(
 #: Sent when a message went to the sender's running answer (Ruling 52's
 #: "Goes to the running answer", on a messenger).
 _STEERED = "Got it, this goes to the running answer."
+#: The same for an answer that was asked for in oc8, where it appears.
+_STEERED_IN_OC8 = (
+    "Got it, this goes to the answer that is running in oc8. You will read it there: {link}"
+)
 #: Sent when a stop word stopped the sender's running answer.
 _STOPPED = "Stopped."
 #: Sent when the running answer's runtime takes no messages: it can only be
@@ -1072,14 +1092,92 @@ async def _steer_running_turn(
     """Free text while the sender's previous turn is still being answered goes
     to THAT run (Ruling 52, as in the web composer); a stop word stops it.
 
-    Only the sender's own run (Ruling 58: the same "whose run" rule as Live,
-    watch and the web's steer, `whose_run`) in the chat this message would
-    otherwise go to; one that somebody else wrote into takes the stop word
-    only, parked on a question too: it is their way out (R63). Returns True
-    when the message was consumed; False lets it start a new turn (nothing is
-    running, or the run is somebody else's)."""
-    from sqlalchemy import select
+    `session` is their main conversation, looked at first. Then the run that
+    asked: one in an older chat of theirs that came to them on this channel. A
+    stop word stops it; other words go into it only when it answers what they
+    wrote on a messenger and is at it, not into a follow-up, which answers
+    nothing.
 
+    Only the sender's own run (Ruling 58: the same "whose run" rule as Live,
+    watch and the web's steer, `whose_run`); one that somebody else wrote into
+    takes the stop word only, parked on a question too: it is their way out
+    (R63). Returns True when the message was consumed; False lets it start a
+    new turn (nothing is running, or the run is somebody else's)."""
+    stops = text.text.strip().lower() in _ESCAPE_WORDS
+    for run in (
+        await _unfinished_run(db, session),
+        await _unfinished_run_elsewhere(db, session, channel=channel, any_door=stops),
+    ):
+        if run is not None and await _goes_to_run(
+            db, impl, run=run, channel=channel, member=member, text=text, stops=stops
+        ):
+            return True
+    return False
+
+
+def _unfinished() -> Select[tuple[m.AgentRun]]:
+    return (
+        select(m.AgentRun)
+        .where(
+            m.AgentRun.source == "chat",
+            m.AgentRun.state.in_((*_STEERABLE_STATES, "waiting_for_input")),
+        )
+        # A parked one only when nothing is being answered.
+        .order_by(m.AgentRun.state == "waiting_for_input", m.AgentRun.created_at.desc())
+    )
+
+
+async def _unfinished_run(db: AsyncSession, session: m.ChatSession) -> m.AgentRun | None:
+    run: m.AgentRun | None = await db.scalar(
+        _unfinished()
+        .where(
+            m.AgentRun.tenant_id == session.tenant_id,
+            m.AgentRun.context["chat_session_id"].astext == str(session.id),
+        )
+        .limit(1)
+    )
+    return run
+
+
+async def _unfinished_run_elsewhere(
+    db: AsyncSession, main: m.ChatSession, *, channel: str, any_door: bool
+) -> m.AgentRun | None:
+    """In another chat of the member of `main`, one that is told on `channel`. `any_door`:
+    a follow-up counts too."""
+    from oc8.copilot.door import door_of
+
+    others = select(cast(m.ChatSession.id, String)).where(
+        m.ChatSession.tenant_id == main.tenant_id,
+        m.ChatSession.member_id == main.member_id,
+        m.ChatSession.id != main.id,
+    )
+    runs = await db.scalars(
+        _unfinished().where(
+            m.AgentRun.tenant_id == main.tenant_id,
+            m.AgentRun.context["chat_channel"].astext == channel,
+            m.AgentRun.context["chat_session_id"].astext.in_(others),
+        )
+    )
+    for run in runs:
+        # One that waits for an approval may do so for days: new words are a new turn.
+        answers = door_of(run.context) == "messenger" and run.state != "waiting_for_approval"
+        if any_door or answers:
+            return run
+    return None
+
+
+async def _goes_to_run(
+    db: AsyncSession,
+    impl: Any,
+    *,
+    run: m.AgentRun,
+    channel: str,
+    member: m.OrgMember,
+    text: ChannelFreeText,
+    stops: bool,
+) -> bool:
+    """`_steer_running_turn` for one run."""
+    from oc8.channels.replies import link_to_chat
     from oc8.connections.causal import goes_on_with_a_sign_in_role
     from oc8.runtime.person import whose_run
     from oc8.runtime.run_inputs import (
@@ -1089,26 +1187,13 @@ async def _steer_running_turn(
         run_accepts_inputs,
     )
 
-    run = (
-        await db.execute(
-            select(m.AgentRun)
-            .where(
-                m.AgentRun.tenant_id == session.tenant_id,
-                m.AgentRun.source == "chat",
-                m.AgentRun.context["chat_session_id"].astext == str(session.id),
-                m.AgentRun.state.in_((*_STEERABLE_STATES, "waiting_for_input")),
-            )
-            # A parked one only when nothing is being answered.
-            .order_by(m.AgentRun.state == "waiting_for_input", m.AgentRun.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    whose = await whose_run(db, run) if run is not None else None
-    if run is None or whose is None or not whose.is_own(member.id):
+    tenant_id = run.tenant_id
+    whose = await whose_run(db, run)
+    if not whose.is_own(member.id):
         return False
     if run.state not in _STEERABLE_STATES and whose.is_steered_by(member.id):
         return False  # their own parked question: a new turn, as before
-    if text.text.strip().lower() in _ESCAPE_WORDS:
+    if stops:
         await request_stop(db, run=run, actor_member_id=member.id, principal=None, door=channel)
         await db.commit()
         await tell_sender_gated(impl, text.external_id, _STOPPED)
@@ -1139,7 +1224,7 @@ async def _steer_running_turn(
             await db.commit()
             await db.execute(
                 sql_text("SELECT set_config('app.tenant_id', :tid, true)"),
-                {"tid": str(session.tenant_id)},
+                {"tid": str(tenant_id)},
             )
             return False
         # Refused before anything was written; said in German, and the
@@ -1147,8 +1232,10 @@ async def _steer_running_turn(
         # of a new turn.
         await tell_sender(impl, text.external_id, _input_refusal(exc))
         return True
+    here = (run.context or {}).get("chat_channel") == channel
+    said = _STEERED if here else _STEERED_IN_OC8.format(link=link_to_chat(run))
     await db.commit()
-    await tell_sender_gated(impl, text.external_id, _STEERED)
+    await tell_sender_gated(impl, text.external_id, said)
     return True
 
 
@@ -1165,7 +1252,7 @@ async def _answer_parked_question(
     db: AsyncSession,
     impl: Any,
     *,
-    tenant_id: uuid.UUID,
+    main: m.ChatSession,
     channel: str,
     member: m.OrgMember,
     text: ChannelFreeText,
@@ -1176,14 +1263,12 @@ async def _answer_parked_question(
     the one the sender was handed numbered options for (`executor.py`). A plain
     question keeps its old door (the sender was told to answer in oc8), so free
     text then starts a new turn as before. Only runs in the sender's OWN chat
-    sessions qualify, and only for a turn they wrote
-    (`person.may_answer_its_question`).
+    sessions qualify, `main`, their main conversation, before any other, and
+    only for a turn they wrote (`person.may_answer_its_question`).
 
     Returns True when the message was consumed (answered, or refused with the
     questions repeated), False to let it start a new turn.
     """
-    from sqlalchemy import select
-
     from oc8.chat.questions import QuestionError, format_for_messenger, questions_from_json
 
     if text.text.strip().lower() in _ESCAPE_WORDS:
@@ -1194,6 +1279,7 @@ async def _answer_parked_question(
     from oc8.runtime.clarification import AnswerRefused
     from oc8.runtime.person import may_answer_its_question
 
+    tenant_id = main.tenant_id
     own_sessions = [
         str(sid)
         for sid in (
@@ -1204,8 +1290,6 @@ async def _answer_parked_question(
             )
         ).scalars()
     ]
-    if not own_sessions:
-        return False
     run = (
         await db.execute(
             select(m.AgentRun)
@@ -1217,7 +1301,10 @@ async def _answer_parked_question(
                 m.AgentRun.context.has_key("pending_questions"),
                 m.AgentRun.context["chat_session_id"].astext.in_(own_sessions),
             )
-            .order_by(m.AgentRun.created_at.desc())
+            .order_by(
+                m.AgentRun.context["chat_session_id"].astext != str(main.id),
+                m.AgentRun.created_at.desc(),
+            )
             .limit(1)
         )
     ).scalar_one_or_none()

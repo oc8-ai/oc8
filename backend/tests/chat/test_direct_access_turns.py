@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat.modes import ACT, MODES, mode_from_context, parse_command
 from oc8.chat.service import delete_session, regenerate_reply, send_message
+from oc8.connections.direct_access import load_direct_access
 from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import approved_offer, direct_office, grant
 
@@ -86,7 +87,7 @@ async def test_someone_elses_words_carry_no_person(
         assert run.context["acting_person_withheld"] == "someone_elses_words"
 
 
-async def test_a_messenger_turn_carries_no_person(
+async def test_a_messenger_turn_carries_its_person_but_no_account(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -99,12 +100,16 @@ async def test_a_messenger_turn_carries_no_person(
             tenant_id=tenant,
             message="find it",
             originating_operator=None,
-            for_person="anna",
+            messenger_member=await db.get_one(m.OrgMember, office.member_id),
             chat_channel="telegram",
             chat_channel_external_id="42",
         )
         assert run is not None
+        assert run.context["for_member"] == str(office.member_id)
         assert "on_behalf_of" not in run.context and "chat_mode" not in run.context
+        # What the department lent for this chat stays on the web.
+        copilot = await db.get_one(m.Agent, office.copilot_id)
+        assert (await load_direct_access(db, run=run, agent=copilot)).granted == {}
 
 
 async def test_a_regenerated_reply_acts_for_the_owner_in_act(

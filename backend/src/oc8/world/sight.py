@@ -327,16 +327,16 @@ class _Granted:
 async def may_open_world(db: AsyncSession, run: m.AgentRun, member_id: uuid.UUID) -> bool:
     """Whether the member `run` works for has `world:view` now."""
     from oc8.authz.authority import authority_for_member
+    from oc8.authz.off_request import role_to_read_with
     from oc8.authz.permissions import MEMBER_ROLE, VIEW, WORLD, perm
     from oc8.data_rights.releases import live_member
-    from oc8.runtime.person import claimed_role
 
     member = await live_member(db, member_id)
     if member is None:
         return False
-    # Without an assigned role the token says which, and only a web turn has one. No
-    # person has less than a member.
-    role = await claimed_role(db, run, member.id) or MEMBER_ROLE
+    # Without an assigned role the one they sign in with says it. No person has less than a
+    # member.
+    role = await role_to_read_with(db, run, member) or MEMBER_ROLE
     authority = await authority_for_member(db, member, token_role=role)
     return perm(WORLD, VIEW) in authority.tenant_wide
 

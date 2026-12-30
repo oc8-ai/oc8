@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import APPROVAL_DECIDE, COPILOT_USE
@@ -21,6 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from oc8.models.identity import OrgMember
+    from oc8.runtime.person import KeptRole
 
 SIGN_IN_ROLE_MAX_AGE: Final = dt.timedelta(days=30)
 
@@ -51,6 +52,24 @@ async def off_request_rights(db: AsyncSession, member: OrgMember) -> OffRequestR
     return OffRequestRights(
         may_chat=COPILOT_USE in authority.tenant_wide, read_role=read_role, scope=scope
     )
+
+
+async def role_to_read_with(
+    db: AsyncSession, run: Any, member: OrgMember, kept: KeptRole = "operator_role"
+) -> str | None:
+    """The role beyond what is stored that `member` READS with in the chat turn `run`: the
+    one they signed in with for a web turn (`runtime.person.claimed_role`), and for one from
+    a messenger what `off_request_rights` finds now, whenever the turn was written. None for
+    any other run, and for a turn they did not write."""
+    from oc8.copilot.door import chat_door
+    from oc8.runtime.person import claimed_role, person_context, wrote_the_turn
+
+    if (role := await claimed_role(db, run, member.id, kept)) is not None:
+        return role
+    context = person_context(run)
+    if chat_door(run.source, context) != "messenger" or not wrote_the_turn(context, member.id):
+        return None
+    return (await off_request_rights(db, member)).read_role
 
 
 def _recent_sign_in_role(member: OrgMember) -> str | None:

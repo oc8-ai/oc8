@@ -35,6 +35,7 @@ from oc8 import models as m
 from oc8.approvals import expire_approval
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
+from oc8.authz.off_request import off_request_rights
 from oc8.chat import tree
 from oc8.chat.audience import session_audience_or_nobody
 from oc8.chat.audio_files import transcripts_pending, wait_for_transcripts
@@ -452,13 +453,14 @@ async def _turn_manifest(
     message_refs: Sequence[Mapping[str, Any]],
 ) -> Manifest | None:
     """The turn's pinned context, resolved with the acting member's rights --
-    or None when the turn has no member of its own behind it (a channel
-    sender, a follow-up) or the member is not the chat's owner (an overseer
-    replying in a colleague's chat must not release the owner's pins, nor
-    read them back under their own rights).
+    or None when the turn has no member of its own behind it (a follow-up) or
+    the member is not the chat's owner (an overseer replying in a colleague's
+    chat must not release the owner's pins, nor read them back under their own
+    rights).
 
     `token_role` MUST be the role on THIS member's live request token
-    (`viewer_for_member`)."""
+    (`viewer_for_member`), or for a messenger what `off_request_rights` lets
+    them read with now."""
     if acting_member is None or acting_member.id != session.member_id:
         return None
     viewer = await viewer_for_member(db, acting_member, token_role=token_role)
@@ -806,6 +808,7 @@ async def send_message(
     followup: Mapping[str, str] | None = None,
     author_member_id: uuid.UUID | None = None,
     acting_member: m.OrgMember | None = None,
+    messenger_member: m.OrgMember | None = None,
     notice: Mapping[str, object] | None = None,
     edit_of: m.ChatMessage | None = None,
     web_search: bool = False,
@@ -827,11 +830,16 @@ async def send_message(
     Teams, ...): that door carries no token, and its authority is the
     binding row.
 
-    `for_person` is whose turn it is when nobody acts for it: the messenger
-    door passes the chat owner's subject (Ruling 58), so the owner -- and only
-    the owner -- may steer and stop the run. It grants nothing: the secret
-    gate, the audit trail and every policy decision still see no operator.
-    Ignored when `originating_operator` is set.
+    `for_person` is whose turn it is when nobody acts for it (Ruling 58), so
+    that person -- and nobody else -- may steer and stop the run. It grants
+    nothing: the secret gate, the audit trail and every policy decision still
+    see no operator. Ignored when `originating_operator` is set.
+
+    `messenger_member` is the member who wrote this turn on a messenger
+    (`chat_channel`), authorized there. The turn is theirs by id and by
+    `for_person`, and gets its context manifest with what they may read now
+    (`authz.off_request`). Nobody acts for it: no operator, no account and no
+    role is stored on the run, whose later steps ask again.
 
     `attachment_ids` are `FileAttachment` rows uploaded via
     `POST /chat/sessions/{id}/attachments` while still owned by this
@@ -860,7 +868,7 @@ async def send_message(
     `operator_role` then MUST be the role on that member's live token. With
     both, the turn gets its context manifest (`chat.context.manifest`): every
     kind of `context_refs` plus the chat's and its project's pins, resolved
-    under the member's rights. Without it (a channel sender, a follow-up)
+    under the member's rights. Without it and `messenger_member` (a follow-up)
     only knowledge-base refs count, as before.
 
     A leading slash command is parsed out of `message` here (`chat.modes`) and
@@ -881,6 +889,11 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
+    if messenger_member is not None:
+        if chat_channel is None or acting_member is not None or originating_operator is not None:
+            raise ValueError("a messenger's turn comes by a channel, and nobody acts for it")
+        for_person, operator_role = messenger_member.subject, None
+        sender_id = author_member_id = messenger_member.id
     if acting_member is not None:
         sender_id = acting_member.id
     if (
@@ -936,18 +949,22 @@ async def send_message(
         mode, body = None, message
     else:
         mode, body = parse_command(message)
-        if mode is not None and mode.assistant_only and not await _is_assistant(db, session):
-            # Agent mode is the Copilot's alone (its tools exist nowhere else).
-            # A sender at the web composer is told; any other door (a carried-
-            # over run input) gets what it wrote sent as plain text, the way an
-            # unknown command is a message.
+        if (
+            mode is not None
+            and mode.assistant_only
+            and (chat_channel is not None or not await _is_assistant(db, session))
+        ):
+            # Agent mode is the Copilot's alone (its tools exist nowhere else),
+            # and on the web alone: its cards are there, and a message on a
+            # phone may be somebody else's, forwarded. A sender at the web
+            # composer is told; any other door gets what it wrote sent as plain
+            # text, the way an unknown command is a message.
             if acting_member is not None:
                 raise ModeNotAvailable(ASSISTANT_ONLY_REFUSAL)
             mode, body = None, message
         # A sticky mode lives only on the web door (Ruling A7): the chip and
         # its ✕ exist nowhere else, so a messenger turn neither inherits it
-        # (its sender could never leave it) nor sets it (`/agent` there is
-        # one turn).
+        # (its sender could never leave it) nor sets it.
         if chat_channel is None:
             if mode is not None and mode.sticky:
                 # `/agent ...` switches the chat, not just this turn.
@@ -960,11 +977,15 @@ async def send_message(
                 if mode is not None and mode.assistant_only:
                     if not await _is_assistant(db, session):
                         mode = None
+    reader, read_role = acting_member, operator_role
+    if messenger_member is not None:
+        reader = messenger_member
+        read_role = (await off_request_rights(db, messenger_member)).read_role
     manifest = await _turn_manifest(
         db,
         session=session,
-        acting_member=acting_member if role == "user" else None,
-        token_role=operator_role,
+        acting_member=reader if role == "user" else None,
+        token_role=read_role,
         message_refs=context_refs or [],
     )
     restricted_ids: set[str] = set()
@@ -975,8 +996,8 @@ async def send_message(
             db,
             tenant_id=tenant_id,
             refs=context_refs,
-            acting_member=acting_member if role == "user" else None,
-            token_role=operator_role,
+            acting_member=reader if role == "user" else None,
+            token_role=read_role,
         )
     user_message = m.ChatMessage(
         tenant_id=tenant_id,

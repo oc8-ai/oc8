@@ -51,6 +51,8 @@ class _Door:
     for_person: str | None
     chat_channel: str | None
     chat_channel_external_id: str | None
+    #: What the person may read with on a messenger (`authz.off_request`).
+    read_role: str | None = None
 
 
 async def run_still_open(db: AsyncSession, *, run_id: uuid.UUID) -> bool:
@@ -254,7 +256,8 @@ async def _refusal(
         )
         if not external_id:
             return "no live binding on the channel"
-        if not (await off_request_rights(db, member)).may_chat:
+        rights = await off_request_rights(db, member)
+        if not rights.may_chat:
             return "the owner may not talk to Oscar from there"
         return (
             member.id,
@@ -263,6 +266,7 @@ async def _refusal(
                 for_person=member.subject,
                 chat_channel=str(channel),
                 chat_channel_external_id=external_id,
+                read_role=rights.read_role,
             ),
         )
     # The web door (POST /chat/sessions/{id}/messages): reach the agent, and
@@ -302,19 +306,41 @@ async def _stage_turn(
     from_messenger: bool,
 ) -> uuid.UUID:
     """`send_message`'s turn, without its commit: the user message, the run
-    answering it (queued, unpublished) and its announcement after commit. No
-    context manifest: that needs the member's live token role.
+    answering it (queued, unpublished) and its announcement after commit. What
+    is pinned goes with it on a messenger only: on the web that needs the
+    member's live token role. No words from a phone open Agent mode.
 
     Placed as the ended run's write (`chat.tree.append_run_write`), anchored on
     the turn that run answered: it follows that run's answer, and moves the
     leaf only while the person is still on that branch."""
     from oc8.chat import tree
     from oc8.chat.modes import parse_command
-    from oc8.chat.service import WEB_SEARCH_CONTEXT_KEY, _build_turn_context, _kb_reference_text
+    from oc8.chat.service import (
+        WEB_SEARCH_CONTEXT_KEY,
+        _build_turn_context,
+        _kb_reference_text,
+        _turn_manifest,
+    )
     from oc8.realtime.emit import publish_chat_message_created
     from oc8.runtime.repository import RunRepository
 
     mode, body = parse_command(text)
+    if (
+        mode is not None
+        and mode.assistant_only
+        and (from_messenger or door.chat_channel is not None or not agent.is_tenant_assistant)
+    ):
+        mode, body = None, text
+    manifest = None
+    if door.chat_channel is not None:
+        member = await db.get(m.OrgMember, member_id, populate_existing=True)
+        manifest = await _turn_manifest(
+            db,
+            session=session,
+            acting_member=member,
+            token_role=door.read_role,
+            message_refs=[],
+        )
     message = m.ChatMessage(
         tenant_id=session.tenant_id,
         session_id=session.id,
@@ -329,7 +355,7 @@ async def _stage_turn(
     context = _build_turn_context(
         session=session,
         turn_message=body,
-        turn_text=body + _kb_reference_text([], mode, None),
+        turn_text=body + _kb_reference_text([], mode, manifest),
         turn_role="user",
         transcript_until=history[-1].id if history else None,
         reply_to_message_id=message.id,
@@ -344,6 +370,7 @@ async def _stage_turn(
         sender_id=member_id,
         resolved_refs=[],
         extra_context=None,
+        manifest=manifest,
     )
     if web_search:
         # As `send_message` sets it: never through `extra_context`.

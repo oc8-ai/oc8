@@ -38,13 +38,29 @@ def _count(told: str) -> int:
     return int(told.split(f"{NOT_SHOWN}\n", 1)[1].split(",", 1)[0])
 
 
+async def _by(desk: Desk, door: str) -> None:  # noqa: F811
+    """Lisa's turn comes from there."""
+    if door == "messenger":
+        context = {k: v for k, v in desk.run.context.items() if k != "originating_operator"}
+        desk.run.context = context | {
+            "door": door,
+            "for_person": desk.lisa.subject,
+            "chat_channel": "zz_unknown",
+            "chat_channel_external_id": "1",
+        }
+        await desk.db.flush()
+
+
+@pytest.mark.parametrize("door", ["web", "messenger"])
 @pytest.mark.parametrize("kind", NOTE_KINDS)
 @pytest.mark.parametrize("entry", [CONFIDENTIAL_KNOWLEDGE, RESTRICTED_KNOWLEDGE, HER_MAIL])
 async def test_a_turn_beside_a_marked_note_stays_unmarked(
     desk: Desk,  # noqa: F811
     kind: str,
     entry: str,
+    door: str,
 ) -> None:
+    await _by(desk, door)
     entry = entry.format(desk.lisa.member_id)
     await desk.note("Heron budget is 4,200", title="Heron", kind=kind, **_marked(entry))
     await desk.note("Lisa likes sailing", kind="always")
@@ -56,13 +72,16 @@ async def test_a_turn_beside_a_marked_note_stays_unmarked(
     assert await classification_of(desk.db, desk.run) == "internal"
 
 
+@pytest.mark.parametrize("door", ["web", "messenger"])
 @pytest.mark.parametrize("kind", NOTE_KINDS)
 @pytest.mark.parametrize("how", ["recall", "search"])
 async def test_what_reads_a_marked_note_is_marked(
     desk: Desk,  # noqa: F811
     kind: str,
     how: str,
+    door: str,
 ) -> None:
+    await _by(desk, door)
     await desk.note("heron budget is 4,200", kind=kind, **_marked())
     if how == "recall":
         told = await desk.told("what is the heron budget")

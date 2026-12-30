@@ -515,6 +515,14 @@ When your organisation runs the Telegram or WhatsApp approval channel and you
 have linked your account there, you can also **write or speak to the
 Assistant** in that chat:
 
+- What you write or say there goes to your **main conversation** with Oscar,
+  not to the chat you used last on the web. If an answer is running there, your
+  message goes into it, and you are told when that answer appears in oc8 only.
+  An answer you asked for from the messenger in an older chat still takes your
+  words while it runs.
+- He may do **no more there than for you on the web**. Agent mode, his
+  questions with buttons and the set-up of guardrails exist on the web only, and
+  `/agent` on a messenger is plain text.
 - A **voice message** is turned into text, and the words come back to you as
   **🎤 your words**, so you can see what was understood. The Assistant then
   answers them like a typed message.

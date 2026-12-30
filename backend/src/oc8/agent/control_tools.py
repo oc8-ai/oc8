@@ -2886,18 +2886,18 @@ async def _acting_token_role(
     chat API records the claim on the run it enqueues (`chat/service.send_message`)
     and this reads it back.
 
-    None for every other origin: a Telegram sender has no token at all (that
-    door's authority is the binding row, exactly as `scope_for_binding`
-    documents), and neither does a scheduled or delegated run. None means the
-    row terms decide alone, which is the fail-closed direction. Same for
+    None for every other origin: a messenger's sender has no token at all (what
+    is stored counts there, `authz.off_request`), and neither does a scheduled or
+    delegated run. None means the row terms decide alone, which is the fail-closed
+    direction. Same for
     `run_id is None`: a direct `run_agent` call with no run row behind it has
     no claim to read, and inventing one is the fail-open shape.
 
     Keyed on the id of the run EXECUTING this tool call, deliberately, and not
     on the task. Every turn of one member's Assistant conversation -- web and
-    Telegram alike -- shares one `ChatSession` and therefore one `Task`
-    (`channels/dispatch.bind_from_free_text` reuses the existing session for a
-    repeat sender), so several chat runs sit on the same task. This used to
+    messenger alike -- shares one `ChatSession` and therefore one `Task`
+    (a messenger's messages go to the member's main conversation, `chat.main`,
+    which the web has too), so several chat runs sit on the same task. This used to
     take "the newest chat run on the task", which meant a second message
     arriving while an earlier run was mid-delegation supplied the claim that
     the IN-FLIGHT run's guard then read -- one run's role claim deciding
@@ -3065,15 +3065,19 @@ async def _chat_owner_of_run(
     db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> m.OrgMember | None:
     """The member a chat turn acts for: the chat's OWNER, and only when they
-    sent the turn themselves on a live request, told by id. None (refuse) for
-    anything else -- no chat, another tenant's, a turn an overseer posted in a
-    colleague's chat, or an offboarded or vanished member."""
+    sent the turn themselves, on a live request or from their messenger, told by
+    id. None (refuse) for anything else -- no chat, another tenant's, a turn an
+    overseer posted in a colleague's chat, or an offboarded or vanished member."""
+    from oc8.copilot.door import chat_door
+
     ctx = run.context or {}
     if run.tenant_id != tenant_id or run.source != "chat":
         return None
     operator = ctx.get("originating_operator")
     raw_session = ctx.get("chat_session_id")
-    if not isinstance(operator, str) or not operator or not raw_session:
+    if not raw_session or not (
+        (isinstance(operator, str) and operator) or chat_door(run.source, ctx) == "messenger"
+    ):
         return None
     try:
         session_id = uuid.UUID(str(raw_session))
@@ -3107,13 +3111,15 @@ async def _acting_viewer(
     (`acting_token_role`, Ruling 33): written only by `chat/service.py` for
     the session owner's live request, reserved against every caller, and
     never copied into another run. `operator_role` is NOT used -- it is
-    recorded for whoever posted, which may be someone else."""
+    recorded for whoever posted, which may be someone else. A messenger's turn
+    carries none: what counts there is what they may read now."""
+    from oc8.authz.off_request import role_to_read_with
     from oc8.chat.context.base import viewer_for_member
 
     member = await _chat_owner_of_run(db, tenant_id=tenant_id, run=run)
     if member is None:
         return None
-    role = await claimed_role(db, run, member.id, "acting_token_role")
+    role = await role_to_read_with(db, run, member, "acting_token_role")
     return await viewer_for_member(db, member, token_role=role)
 
 
