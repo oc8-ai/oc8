@@ -1979,10 +1979,11 @@ SCHEDULE_FOLLOWUP = NeutralTool(
     name="schedule_followup",
     description=(
         "Schedule yourself to come back to a responsibility. kind 'once' needs run_at "
-        "(ISO-8601 with UTC offset); kind 'cron' needs cron_expression AND ends_at. "
-        "timezone (IANA, e.g. Europe/Berlin) is always required -- ask if you do not "
-        "know it. Minimum spacing 15 minutes, at most one year out. Tell the person "
-        "what you scheduled."
+        "(ISO-8601 local time, e.g. 2026-10-06T09:00); kind 'cron' needs cron_expression "
+        "AND ends_at. All of them are read in the person's own time zone, the one the "
+        "current date and time are given in; pass timezone (IANA, e.g. Europe/Berlin) only "
+        "when they name another place. Minimum spacing 15 minutes, at most one "
+        "year out. Tell the person what you scheduled."
     ),
     parameters={
         "type": "object",
@@ -1995,7 +1996,7 @@ SCHEDULE_FOLLOWUP = NeutralTool(
             "ends_at": {"type": "string"},
             "prompt": {"type": "string", "description": "What to do when it fires."},
         },
-        "required": ["responsibility_id", "kind", "timezone", "prompt"],
+        "required": ["responsibility_id", "kind", "prompt"],
     },
 )
 CANCEL_FOLLOWUP = NeutralTool(

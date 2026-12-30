@@ -45,16 +45,25 @@ def test_unknown_timezone_rejected() -> None:
         )
 
 
-def test_naive_run_at_is_rejected() -> None:
-    with pytest.raises(FollowupRejected, match="offset"):
-        validate_followup(
-            kind="once",
-            timezone="Europe/Berlin",
-            run_at="2026-10-06T09:00:00",
-            cron_expression=None,
-            ends_at=None,
-            now=NOW,
-        )
+@pytest.mark.parametrize(
+    ("said", "meant"),
+    [
+        ("2026-10-24T09:00", dt.datetime(2026, 10, 24, 7, tzinfo=dt.UTC)),
+        # The clocks were changed that night.
+        ("2026-10-25T09:00", dt.datetime(2026, 10, 25, 8, tzinfo=dt.UTC)),
+        ("2026-10-25T09:00+02:00", dt.datetime(2026, 10, 25, 7, tzinfo=dt.UTC)),
+    ],
+)
+def test_a_time_without_an_offset_is_of_the_zone(said: str, meant: dt.datetime) -> None:
+    spec = validate_followup(
+        kind="once",
+        timezone="Europe/Berlin",
+        run_at=said,
+        cron_expression=None,
+        ends_at=None,
+        now=NOW,
+    )
+    assert spec.run_at == meant
 
 
 def test_interval_below_fifteen_minutes_rejected() -> None:

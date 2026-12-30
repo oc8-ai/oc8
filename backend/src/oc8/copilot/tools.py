@@ -39,6 +39,7 @@ from oc8.data_rights.touched import runs_mark, take_over
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import ToolCall
 from oc8.realtime.emit import publish_copilot_changed
+from oc8.triggers.zones import zone_for_member
 
 logger = logging.getLogger(__name__)
 
@@ -289,9 +290,10 @@ async def _dispatch(
                 output="ERROR: this responsibility already has another follow-up scheduled"
             )
     prompt = _text(args, "prompt") or ""
+    theirs = await zone_for_member(db, tenant_id=tenant_id, member_id=member.id)
     spec = validate_followup(
         kind=kind,
-        timezone=_text(args, "timezone"),
+        timezone=_text(args, "timezone") or theirs.key,
         run_at=_text(args, "run_at"),
         cron_expression=_text(args, "cron_expression"),
         ends_at=_text(args, "ends_at"),

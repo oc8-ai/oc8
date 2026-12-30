@@ -167,7 +167,7 @@ async def test_open_then_schedule_renders_cards(app_session: AppSessionFactory) 
         )
         assert len(triggers) == 1
 
-        no_zone = await execute_copilot_tool(
+        wrong_zone = await execute_copilot_tool(
             db,
             tenant_id=tenant,
             agent=cop,
@@ -179,13 +179,14 @@ async def test_open_then_schedule_renders_cards(app_session: AppSessionFactory) 
                 arguments={
                     "responsibility_id": str(r.id),
                     "kind": "once",
+                    "timezone": "Mars/Olympus",
                     "run_at": "2030-01-01T09:00:00+01:00",
                     "prompt": "x",
                 },
             ),
         )
-        assert no_zone is not None and no_zone.output.startswith("ERROR:")
-        assert "time zone" in no_zone.output
+        assert wrong_zone is not None and wrong_zone.output.startswith("ERROR:")
+        assert "time zone" in wrong_zone.output
 
         foreign = await execute_copilot_tool(
             db,

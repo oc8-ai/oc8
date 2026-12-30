@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
@@ -21,6 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.models.copilot import CopilotProfile
 from oc8.models.core import Organization
+
+if TYPE_CHECKING:
+    from oc8.models.run import AgentRun
 
 
 class UnknownTimezone(ValueError):
@@ -62,7 +65,7 @@ async def organisation_timezone(db: AsyncSession, tenant_id: uuid.UUID) -> str:
 
 async def zone_for_member(
     db: AsyncSession, *, tenant_id: uuid.UUID, member_id: uuid.UUID
-) -> dt.tzinfo:
+) -> ZoneInfo:
     """The zone the member's browser last named, else the organisation's. Never raises for
     what is stored: another server may have known it."""
     name = await db.scalar(
@@ -74,3 +77,15 @@ async def zone_for_member(
         return ZoneInfo(valid_timezone(name or ""))
     except UnknownTimezone:
         return ZoneInfo(await organisation_timezone(db, tenant_id))
+
+
+async def zone_of_run(db: AsyncSession, *, tenant_id: uuid.UUID, run: AgentRun | None) -> ZoneInfo:
+    """The zone of the clock `run` goes by: the person's in Oscar's own turns for them, on
+    every door, else the organisation's."""
+    from oc8.copilot.privacy import oscar_run_members
+
+    if run is not None and run.tenant_id == tenant_id and run.source == "chat":
+        member_id = (await oscar_run_members(db, [run.id])).get(run.id)
+        if member_id is not None:
+            return await zone_for_member(db, tenant_id=tenant_id, member_id=member_id)
+    return ZoneInfo(await organisation_timezone(db, tenant_id))

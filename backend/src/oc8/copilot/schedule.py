@@ -45,7 +45,9 @@ def _zone(name: str | None) -> ZoneInfo:
         ) from exc
 
 
-def _instant(raw: str | None, what: str) -> dt.datetime:
+def _instant(raw: str | None, what: str, zone: ZoneInfo) -> dt.datetime:
+    """Without an offset it is what the clock shows in `zone`: which offset that is on the
+    day is not the model's to work out."""
     if not raw:
         raise FollowupRejected(f"{what} is required")
     try:
@@ -53,7 +55,7 @@ def _instant(raw: str | None, what: str) -> dt.datetime:
     except ValueError as exc:
         raise FollowupRejected(f"{what} must be an ISO-8601 timestamp") from exc
     if value.tzinfo is None:
-        raise FollowupRejected(f"{what} must include a UTC offset, e.g. 2026-10-06T09:00:00+02:00")
+        value = value.replace(tzinfo=zone)
     return value.astimezone(dt.UTC)
 
 
@@ -78,7 +80,7 @@ def validate_followup(
 ) -> FollowupSpec:
     zone = _zone(timezone)
     if kind == "once":
-        at = _instant(run_at, "run_at")
+        at = _instant(run_at, "run_at", zone)
         if at <= now:
             raise FollowupRejected("run_at must be in the future")
         # Same floor as a recurring one: a follow-up rescheduling itself must
@@ -96,7 +98,7 @@ def validate_followup(
         raise FollowupRejected(
             "a recurring follow-up needs an end date -- ask the member until when"
         )
-    end = _instant(ends_at, "ends_at")
+    end = _instant(ends_at, "ends_at", zone)
     if end <= now:
         raise FollowupRejected("ends_at must be in the future")
     if end - now > MAX_HORIZON:
