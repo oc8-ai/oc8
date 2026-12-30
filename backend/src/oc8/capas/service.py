@@ -465,8 +465,9 @@ async def install_with_dependencies(
             principal=principal,
             confirmed=confirmed,
         )
-    except DuplicateVersionError:
-        raise
+    except ManifestError as exc:
+        # As one that could not be read from the disk.
+        raise PluginError(str(exc)) from exc
 
 
 async def _assign_named_skills(

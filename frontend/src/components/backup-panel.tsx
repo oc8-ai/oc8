@@ -301,9 +301,18 @@ export function BackupPanel() {
             )}
             <div className="mt-2">
               <Warning>
+                {"blocked_systems" in preview.data.manifest
+                  ? t(
+                      "The blocked systems of this archive are added to yours.",
+                      "Die gesperrten Systeme dieses Archivs kommen zu deinen dazu.",
+                    )
+                  : t(
+                      "This archive has no list of blocked systems. What is blocked here stays blocked; on a new installation block them again.",
+                      "Dieses Archiv enthält keine Liste gesperrter Systeme. Was hier gesperrt ist, bleibt gesperrt; auf einer neuen Installation musst du sie neu sperren.",
+                    )}{" "}
                 {t(
-                  "The blocked systems of this archive are added to yours. The other settings stay as they are here. On a new installation check them afterwards: two-factor authentication, approval of new agents, learning, web search and the others.",
-                  "Die gesperrten Systeme dieses Archivs kommen zu deinen dazu. Die übrigen Einstellungen bleiben, wie sie hier sind. Prüfe sie danach auf einer neuen Installation: Zwei-Faktor-Authentifizierung, Freigabe neuer Agenten, Lernen, Websuche und die übrigen.",
+                  "The other settings stay as they are here. On a new installation check them afterwards: two-factor authentication, approval of new agents, learning, web search and the others.",
+                  "Die übrigen Einstellungen bleiben, wie sie hier sind. Prüfe sie danach auf einer neuen Installation: Zwei-Faktor-Authentifizierung, Freigabe neuer Agenten, Lernen, Websuche und die übrigen.",
                 )}
               </Warning>
             </div>

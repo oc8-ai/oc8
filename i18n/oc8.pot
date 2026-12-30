@@ -10742,7 +10742,7 @@ msgstr ""
 msgid "The batch pauses itself when the rows have used this many tokens. It starts at 50,000 tokens per row; between 1,000 and 100,000,000."
 msgstr ""
 
-msgid "The blocked systems of this archive are added to yours. The other settings stay as they are here. On a new installation check them afterwards: two-factor authentication, approval of new agents, learning, web search and the others."
+msgid "The blocked systems of this archive are added to yours."
 msgstr ""
 
 msgid "The builder can take it once it reads $.<field> <comparison> <value>."
@@ -11070,6 +11070,9 @@ msgid "The organisation already has a login for this system. Every department us
 msgstr ""
 
 msgid "The Oscar draft could not be opened."
+msgstr ""
+
+msgid "The other settings stay as they are here. On a new installation check them afterwards: two-factor authentication, approval of new agents, learning, web search and the others."
 msgstr ""
 
 msgid "The other version was not opened. Try again."
@@ -11607,6 +11610,9 @@ msgid "This archive carries provider credentials and OAuth tokens, encrypted und
 msgstr ""
 
 msgid "This archive has no chats with Oscar. After restoring they are missing, also the ones you have now, along with his notes, proposals, open cards, \"always allow\" answers and responsibilities, and runs of other agents that quote an Oscar chat."
+msgstr ""
+
+msgid "This archive has no list of blocked systems. What is blocked here stays blocked; on a new installation block them again."
 msgstr ""
 
 msgid "This assistant changed while you were looking at it. Please review it again."

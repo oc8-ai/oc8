@@ -64,6 +64,17 @@ DEFERRABLE_PERMISSIONS: frozenset[str] = frozenset({"knowledge:write"})
 class ManifestError(ValueError):
     """A manifest failed schema validation."""
 
+    def reason(self) -> str:
+        """What is wrong, for whoever sent it. Its text repeats what was sent, where an address
+        may hold a password."""
+        cause = self.__cause__
+        if not isinstance(cause, ValidationError):
+            return str(self)
+        return "; ".join(
+            ": ".join(filter(None, (".".join(map(str, one["loc"])), one["msg"])))
+            for one in cause.errors(include_url=False, include_context=False, include_input=False)
+        )
+
 
 class HookBinding(BaseModel):
     model_config = ConfigDict(extra="forbid")

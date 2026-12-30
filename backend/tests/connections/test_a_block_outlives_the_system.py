@@ -35,7 +35,7 @@ from oc8.backup.tables import dependency_order, exported_tables, table_by_name
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.capas.manifest import ManifestError, check_connection_names, parse_manifest
 from oc8.capas.materialise import tool_pack_row
-from oc8.capas.service import install_plugin
+from oc8.capas.service import PluginError, install_plugin, install_with_dependencies
 from oc8.config import get_settings
 from oc8.connections.access import blocked_login
 from oc8.connections.blocked import (
@@ -666,6 +666,22 @@ async def test_a_connection_has_a_name_of_a_sound_length(acme: Office, name: str
             }
         with pytest.raises(ManifestError, match="200 characters"):
             check_connection_names(parse_manifest(manifest), before=None)
+
+
+async def test_a_capa_on_the_disk_with_such_a_name_is_refused_in_words(
+    acme: Office, pack: Path
+) -> None:
+    declared = pack / "tool_pack.toml"
+    declared.write_text(declared.read_text().replace(f'name = "{KEY}"', f'name = "{KEY} "'))
+    invalidate_discovery_cache()
+    found = find_plugin(KEY)
+    assert found is not None and found.valid
+    tenant = uuid.uuid4()
+    async with acme.sessions(tenant) as db:
+        db.add(m.Organization(id=tenant, name="New", slug=f"new-{tenant.hex[:8]}"))
+        await db.flush()
+        with pytest.raises(PluginError, match="without a blank"):
+            await install_with_dependencies(db, tenant_id=tenant, found=found, origin="local")
 
 
 async def test_a_long_name_that_is_stored_comes_off_the_list(acme: Office) -> None:

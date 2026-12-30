@@ -356,6 +356,22 @@ describe("CustomMcpWizard", () => {
     });
   });
 
+  it("says why the server refused the manifest", async () => {
+    const why = "a connection's name must have 1 to 200 characters";
+    postMock.mockRejectedValue(new Error(why));
+    render(<CustomMcpWizard open onOpenChange={() => {}} />, { wrapper });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "x".repeat(201) } });
+    fireEvent.click(screen.getByText("Plain HTTP API"));
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    fireEvent.change(screen.getByPlaceholderText("https://api.example.com"), {
+      target: { value: "https://tickets.acme.test" },
+    });
+    addTool("list_tickets");
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Run test call" }));
+    expect(await screen.findByText(why)).toBeInTheDocument();
+  });
+
   it("installs the edited connection again when it changed after a test call", async () => {
     let setups = 0;
     let installCount = 0;
