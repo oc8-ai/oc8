@@ -101,7 +101,9 @@ class Words:
         oscar = Principal(
             subject=str(self.office.assistant_id), tenant_id=tenant, role="agent", kind="agent"
         )
-        person = Principal(subject="admin", tenant_id=tenant, role="org_admin")
+        # Who confirms it is who the chat belongs to.
+        subject = (run.context or {})["originating_operator"] if run is not None else "admin"
+        person = Principal(subject=subject, tenant_id=tenant, role="org_admin")
         proposal = await create_proposal(
             self.db,
             oscar if run is not None else person,

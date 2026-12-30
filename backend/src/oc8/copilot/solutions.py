@@ -94,7 +94,6 @@ from oc8.copilot.builder import (
     create_step,
     expire_if_due,
     is_system_entry,
-    leaf_texts,
     lock_agent_name,
     operation_texts,
     owned_by,
@@ -131,7 +130,7 @@ from oc8.copilot.guardrail_rules import RULE_REFUSALS
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.privacy import agent_of_chat
 from oc8.copilot.proposals import read_operation_rules
-from oc8.copilot.redaction import carries_secret_value
+from oc8.copilot.redaction import carries_secret_value, leaf_texts
 from oc8.copilot.solution_triggers import (
     MAX_FLOW_TRIGGERS,
     TRIGGER_REFUSALS_KEY,

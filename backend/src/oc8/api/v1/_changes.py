@@ -33,6 +33,7 @@ from oc8.copilot.guardrail_rules import (
     removal_cards,
     rule_cards,
 )
+from oc8.copilot.redaction import hide_secrets
 from oc8.schemas.dto import BuilderOwnActionDTO, BuilderRuleDTO, ChangeDTO, ChangeLineDTO
 from oc8.triggers.zones import organisation_timezone
 
@@ -158,9 +159,11 @@ async def change_dto(
     without: frozenset[str] = frozenset(),
 ) -> ChangeDTO:
     """A stored operation as the person who confirms it reads it. `result`: what was read of
-    its rules when it was proposed. `without`: fields the card says itself."""
+    its rules when it was proposed. `without`: fields the card says itself. A credential in
+    one from before they were refused is not shown."""
+    result = hide_secrets(dict(result))
     try:
-        operation = parse_operations([dict(configuration)])[0]
+        operation = parse_operations([hide_secrets(dict(configuration))])[0]
     except InvalidOperation:
         return ChangeDTO()
     if isinstance(operation, AgentGuardrailsSet):

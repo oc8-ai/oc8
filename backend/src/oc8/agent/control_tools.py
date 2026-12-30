@@ -1135,7 +1135,8 @@ _RULES_HOW = (
 PROPOSE_CHANGE = NeutralTool(
     name="propose_change",
     description=(
-        "Propose a structural change to the system for a human to review -- "
+        "Propose a structural change to the system. The person you talk to reviews "
+        "it, if they may make such changes; nobody else sees it -- "
         "you NEVER apply one yourself. Use this for anything that changes how "
         "oc8 itself is set up: a new department, a new agent, changing an "
         "agent's mission, enabling a plugin, preparing an integration, or "
@@ -3142,6 +3143,24 @@ async def _chat_owner_of_run(
     ):
         return None
     return member
+
+
+async def _confirms_changes(db: AsyncSession, run: m.AgentRun | None) -> bool:
+    """Whether the person whose chat `run` is may confirm a change of oc8's setup. Only says
+    whether proposing one has a point: confirming asks again, with their live sign-in."""
+    from oc8.authz.off_request import off_request_rights, role_to_read_with
+    from oc8.authz.permissions import COPILOT, MANAGE, perm
+    from oc8.copilot.privacy import run_member
+
+    member_id = await run_member(db, run) if run is not None else None
+    member = await db.get(m.OrgMember, member_id) if member_id is not None else None
+    if run is None or member is None or member.deleted_at is not None:
+        return False
+    role = await role_to_read_with(db, run, member, "acting_token_role")
+    if role is None:
+        role = (await off_request_rights(db, member)).read_role
+    authority = await authority_for_member(db, member, token_role=role)
+    return perm(COPILOT, MANAGE) in authority.tenant_wide
 
 
 async def _acting_viewer(
@@ -6033,6 +6052,17 @@ async def execute_control_tool(
                 )
             )
 
+        run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        if not await _confirms_changes(db, run):
+            return ControlOutcome(
+                output=(
+                    "ERROR: nothing was proposed. The person you talk to may not make such a "
+                    "change themselves, and nobody else sees what you propose in their chat. "
+                    "Tell them so, and that the administration of their organisation makes "
+                    "such changes. A new agent they can have built in Agent mode in oc8 and "
+                    "send for approval"
+                )
+            )
         actor = Principal(
             subject=str(agent.id),
             tenant_id=tenant_id,
@@ -6047,7 +6077,6 @@ async def execute_control_tool(
             # and commits with the run as an operation-less draft: something a
             # human is asked to approve that could never be applied.
             async with db.begin_nested():
-                run = await db.get(m.AgentRun, run_id) if run_id is not None else None
                 proposal = await create_proposal(
                     db,
                     actor,
@@ -6057,6 +6086,12 @@ async def execute_control_tool(
         except InvalidOperation as exc:
             from oc8.copilot.guardrail_rules import RULE_REFUSALS
 
+            if exc.reason == "secret_value":
+                return ControlOutcome(
+                    output="ERROR: nothing was proposed: it holds a credential (a password, a "
+                    "key or a token). Leave it out. The person enters credentials themselves "
+                    "where oc8 asks for them, never in this chat"
+                )
             if exc.reason in RULE_REFUSALS:
                 # A fixed code and its fixed hint, never submitted text.
                 return ControlOutcome(
@@ -6085,8 +6120,9 @@ async def execute_control_tool(
                 )
         return ControlOutcome(
             output=(
-                f"Proposal created ({proposal.id}). A person has to confirm it "
-                f"in oc8 before it takes effect.{hint}"
+                f"Proposal created ({proposal.id}). It takes effect once the person you "
+                f"talk to has confirmed it in oc8, under Pending proposals; nobody else "
+                f"sees it.{hint}"
             )
         )
 

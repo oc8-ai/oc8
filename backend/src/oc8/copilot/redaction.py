@@ -39,7 +39,8 @@ is capped or windowed, so a long key or value is read to its delimiter.
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections.abc import Iterator
+from typing import Any, Final
 
 _SENSITIVE_KEY = re.compile(
     r"(?:secret|password|passwort|kennwort|credential|token|api[_-]?key|authorization)",
@@ -479,3 +480,48 @@ def redact_value(value: Any) -> Any:
             for key, item in value.items()
         }
     return value
+
+
+def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
+    """Every key and every leaf of a JSON-shaped value, and `key=value` for a
+    keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
+    gate, at any depth (Ruling A20)."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield str(k)
+            yield from leaf_texts(v, str(k))
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from leaf_texts(item, key)
+    elif value is not None:
+        yield str(value)
+        if key is not None:
+            yield f"{key}={value}"
+
+
+#: Rights a capa asks for that read like an assignment and are none.
+_RIGHTS: Final = frozenset({"secrets:use"})
+
+#: What stands where a credential was.
+HIDDEN: Final = "[hidden]"
+
+
+def carries_secret(value: object) -> bool:
+    """Whether a JSON-shaped value holds a credential anywhere, by its text or its key."""
+    return any(carries_secret_value(text) for text in leaf_texts(value) if text not in _RIGHTS)
+
+
+def hide_secrets(value: Any, key: str | None = None) -> Any:
+    """A JSON-shaped value with `HIDDEN` for every part `carries_secret` finds."""
+    if isinstance(value, dict):
+        return {
+            HIDDEN if carries_secret_value(str(k)) else k: hide_secrets(v, str(k))
+            for k, v in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [hide_secrets(item, key) for item in value]
+    if value is None or value in _RIGHTS:
+        return value
+    said = str(value)
+    keyed = key is not None and carries_secret_value(f"{key}={said}")
+    return HIDDEN if keyed or carries_secret_value(said) else value

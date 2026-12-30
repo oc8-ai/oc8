@@ -97,22 +97,25 @@ async def test_an_older_proposal_of_oscars_is_read_and_rejected_but_not_applied(
 ) -> None:
     """Made before Oscar was held to the kinds he is offered: its card says too little to
     confirm it. The same proposal of a person or an outside program goes on as before."""
+    from oc8.auth import Principal
     from oc8.copilot.proposals import (
         ProposalRejected,
         apply_proposal,
         create_proposal,
         reject_proposal,
     )
+    from tests.copilot.builder_helpers import builder_office, copilot_run
 
-    person = _actor(acme_tenant)
     async with app_session(acme_tenant) as db:
-        oscar = m.Agent(tenant_id=acme_tenant, department_id=uuid.uuid4(), name="Oscar")
+        office = await builder_office(db, acme_tenant)
+        run, _task = await copilot_run(db, office)
+        person = Principal(subject=office.admin.subject, tenant_id=acme_tenant, role="org_admin")
         target = m.Agent(tenant_id=acme_tenant, department_id=uuid.uuid4(), name="Alt")
-        db.add_all([oscar, target])
+        db.add(target)
         await db.flush()
         rename = [{"type": "agent.rename", "agentId": str(target.id), "name": "Neu"}]
         old = await create_proposal(db, person, rename)
-        old.created_by = str(oscar.id)
+        old.created_by, old.run_id = str(office.assistant_id), run.id
         # Not "expired" either, as one whose target changed: it can still be rejected.
         target.mission = "changed since"
         await db.flush()

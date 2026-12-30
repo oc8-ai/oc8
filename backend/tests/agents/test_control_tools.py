@@ -2274,14 +2274,44 @@ async def _assistant_and_task(db: Any, tenant: uuid.UUID) -> tuple[m.Agent, m.Ta
     return assistant, task
 
 
+async def _administrators_turn(
+    db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task
+) -> m.AgentRun:
+    session = await db.scalar(select(m.ChatSession).where(m.ChatSession.task_id == task.id))
+    if session is None:
+        await _human_behind(db, tenant, task)
+        session = await db.scalar(select(m.ChatSession).where(m.ChatSession.task_id == task.id))
+    member = await db.get(m.OrgMember, session.member_id)
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        source="chat",
+        state="running",
+        context={
+            "chat_session_id": str(session.id),
+            "door": "web",
+            "originating_operator": member.subject,
+            "for_member": str(member.id),
+            "acting_token_role": "org_admin",
+        },
+    )
+    db.add(run)
+    await db.flush()
+    return run
+
+
 async def _propose(
     db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task, arguments: dict[str, Any]
 ) -> ControlOutcome:
+    """In a chat turn of an administrator's."""
+    run = await _administrators_turn(db, tenant, agent, task)
     outcome = await execute_control_tool(
         db,
         tenant_id=tenant,
         agent=agent,
         task=task,
+        run_id=run.id,
         tc=ToolCall(id="c1", name="propose_change", arguments=arguments),
         decision=Decision(Effect.ALLOW),
         assigned_skills=[],

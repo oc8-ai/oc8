@@ -535,6 +535,20 @@ describe("CopilotDock", () => {
     expect(screen.getByRole("button", { name: /^reject$/i })).toBeInTheDocument();
   });
 
+  it("one that cannot be applied says why and offers only Reject", () => {
+    const line = { field: "event_setting", value: "password: [hidden]" };
+    const operation = { label: "trigger.create", references: {}, lines: [line] };
+    const older = { ...draft, refusal: "secret_value", operations: [operation] };
+    proposalsMock.mockReturnValue({ data: [older] });
+    renderDock();
+    openDock();
+    const card = screen.getByRole("region", { name: /pending proposals/i });
+    expect(card).toHaveTextContent(/holds a password.*propose it again without/);
+    expect(card).toHaveTextContent("password: [hidden]");
+    expect(screen.queryByRole("button", { name: /^apply$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^reject$/i })).toBeInTheDocument();
+  });
+
   it("an Apply held in an agent's draft says to publish it", () => {
     proposalsMock.mockReturnValue({ data: [draft] });
     applyProposalMock.mockImplementation(

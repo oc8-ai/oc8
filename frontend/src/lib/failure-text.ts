@@ -44,11 +44,21 @@ export function connectFailureText(error: unknown, t: T, fallback: string): stri
   return nameRefusalText(error, t) ?? (error instanceof Error ? error.message : fallback);
 }
 
-/** A proposal of Oscar's from before he was held to the kinds its card shows
- *  (`proposals.OSCARS_KINDS`); null for any other error. */
+/** The same for an error of applying one; null for any other error. */
 export function kindRefusalText(error: unknown, t: T): string | null {
   const detail = (error as { body?: { detail?: unknown } } | null)?.body?.detail;
-  if (typeof detail !== "string" || !detail.endsWith(": kind_not_offered")) return null;
+  return typeof detail === "string" ? proposalRefusalText(detail.split(": ").at(-1), t) : null;
+}
+
+/** Why an older proposal of Oscar's cannot be applied (`proposals.refusal_of`); null for
+ *  any other code. */
+export function proposalRefusalText(code: string | null | undefined, t: T): string | null {
+  if (code === "secret_value")
+    return t(
+      "This proposal holds a password, a key or a token, so it cannot be applied. Reject it and have Oscar propose it again without.",
+      "Dieser Vorschlag enthält ein Passwort, einen Schlüssel oder ein Token und lässt sich deshalb nicht übernehmen. Lehne ihn ab und lass Oscar ihn ohne diese Angabe neu vorschlagen.",
+    );
+  if (code !== "kind_not_offered") return null;
   return t(
     "This proposal changes something this card cannot show you, so it cannot be applied. Reject it and make the change yourself, in the agent's settings if it is about an agent.",
     "Dieser Vorschlag ändert etwas, das diese Karte dir nicht zeigen kann, und lässt sich deshalb nicht übernehmen. Lehne ihn ab und nimm die Änderung selbst vor, bei einem Agenten in seinen Einstellungen.",

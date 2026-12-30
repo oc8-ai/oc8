@@ -21,6 +21,8 @@ from oc8.copilot.proposals import (
     ProposalRejected,
     apply_proposal,
     create_proposal,
+    readable_proposals,
+    refusal_of,
     reject_proposal,
 )
 
@@ -33,8 +35,7 @@ def _safe_invalid() -> HTTPException:
 
 
 async def _confirms(request: Request, db: DbSession, principal: Principal) -> bool:
-    """Who may confirm a proposal reads what is in it; who only looks on does not, for it may
-    be worded from somebody's own chat."""
+    """Who may confirm a proposal reads what is in it; who only looks on does not."""
     authority = await authority_for_principal(request, db, principal)
     return perm(COPILOT, MANAGE) in authority.tenant_wide
 
@@ -65,6 +66,8 @@ async def _response(
         "id": str(proposal.id),
         "status": proposal.status,
         "revision": proposal.revision,
+        # Why it cannot be applied, whoever asks; it can still be rejected.
+        "refusal": await refusal_of(db, proposal, operations),
         # Applied, but held in these agents' pending drafts: publish to take effect.
         "awaitingPublish": awaiting,
         "operations": [
@@ -112,7 +115,8 @@ async def propose(request: Request, db: DbSession, principal: CurrentPrincipal) 
 async def list_proposals(
     request: Request, db: DbSession, principal: CurrentPrincipal, status_filter: str = "draft"
 ) -> list[dict[str, Any]]:
-    """Every proposal in this tenant with a given status, newest first.
+    """The proposals with a given status, newest first: those of people and outside
+    programs, and of Oscar's the reader's own (`proposals.readable_proposals`).
 
     Exists so Oscar's dock can show what is waiting without parsing a
     proposal id out of a free-text chat message: `propose_change` answers the
@@ -140,7 +144,10 @@ async def list_proposals(
         .all()
     )
     confirms = await _confirms(request, db, principal)
-    return [await _response(db, row, confirms=confirms) for row in rows]
+    return [
+        await _response(db, row, confirms=confirms)
+        for row in await readable_proposals(db, rows, principal)
+    ]
 
 
 @router.get(
@@ -152,8 +159,13 @@ async def review(
 ) -> dict[str, Any]:
     proposal = await db.get(CopilotProposal, proposal_id)
     # A builder proposal is its owner's chat content, read through its own
-    # route (Ruling A10): here it does not exist.
-    if proposal is None or proposal.kind != "operations":
+    # route (Ruling A10): here it does not exist. Nor does what Oscar proposed
+    # in somebody else's chat.
+    if (
+        proposal is None
+        or proposal.kind != "operations"
+        or not await readable_proposals(db, [proposal], principal)
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "proposal not found")
     return await _response(db, proposal, confirms=await _confirms(request, db, principal))
 

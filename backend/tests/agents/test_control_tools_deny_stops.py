@@ -325,6 +325,9 @@ async def _live(
         approval = await _pending_approval(db, tenant, department_id=task.department_id)
         args["approval_id"] = str(approval.id)
     elif tool == "propose_change":
+        from tests.agents.test_control_tools import _administrators_turn
+
+        run = await _administrators_turn(db, tenant, assistant, task)
         args = {
             "operation_type": "department.create",
             "payload": {"name": "Support EU", "goal": "", "icon": "building"},

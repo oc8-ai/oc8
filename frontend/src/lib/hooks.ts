@@ -4740,6 +4740,8 @@ export interface CopilotProposal {
   status: string;
   revision: number;
   operations: CopilotOperationRef[];
+  /** Why it cannot be applied by anybody (`proposals.refusal_of`); it can be rejected. */
+  refusal?: string | null;
   /** Applied, but held in these agents' pending drafts: runs keep the
    *  published version until somebody publishes the draft. */
   awaitingPublish?: { agentId: string; name: string }[];

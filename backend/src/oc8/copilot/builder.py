@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -92,7 +92,7 @@ from oc8.copilot.guardrail_rules import (
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.privacy import agent_of_chat
-from oc8.copilot.redaction import carries_secret_value
+from oc8.copilot.redaction import carries_secret_value, leaf_texts
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
 from oc8.guardrails.catalog import internal_domains
@@ -253,7 +253,7 @@ def operation_texts(operation: Operation) -> list[str]:
                 operation.taskText,
                 operation.eventSource,
                 operation.eventType,
-                *(operation.eventConfig or {}).values(),
+                *leaf_texts(operation.eventConfig or {}),
                 operation.precondition,
             )
             if text is not None
@@ -270,23 +270,6 @@ def operation_texts(operation: Operation) -> list[str]:
             if text is not None
         ]
     return []
-
-
-def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
-    """Every key and every leaf of a JSON-shaped value, and `key=value` for a
-    keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
-    gate, at any depth (Ruling A20)."""
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield str(k)
-            yield from leaf_texts(v, str(k))
-    elif isinstance(value, list | tuple):
-        for item in value:
-            yield from leaf_texts(item, key)
-    elif value is not None:
-        yield str(value)
-        if key is not None:
-            yield f"{key}={value}"
 
 
 #: All a proposed step says of a system: that the agent gets it. Which login it uses, a

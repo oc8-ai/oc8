@@ -55,6 +55,15 @@ Oscar does not replace [My work](my-work.md) approvals for tool calls.
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
 
+A change of the setup that Oscar proposes in your chat waits for you under **Pending
+proposals** (German: **Offene Vorschläge**) in the dock, with every value it sets. It may be worded
+from your own mails or appointments, so **only you** see it and can apply or reject it.
+Administrators do not see it. Applying needs the right **Use Oscar to configure**
+(German: **Oscar zum Konfigurieren nutzen**); without it Oscar tells you that your administration makes such changes, and proposes nothing. A new
+agent you can still have built in Agent mode and [send for approval](#send-a-proposal-for-approval).
+Proposals hold no passwords, keys or tokens. In an older one that does, the value reads
+**[hidden]**, and it can only be rejected.
+
 ## Send a proposal for approval
 
 If you may not create agents in the department yourself, the card of a proposed agent or

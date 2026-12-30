@@ -98,6 +98,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr ""
 
+msgid "[hidden]"
+msgstr ""
+
 msgid "{a} and {b}"
 msgstr ""
 
@@ -12048,6 +12051,9 @@ msgid "This proposal changes something this card cannot show you, so it cannot b
 msgstr ""
 
 msgid "This proposal has expired."
+msgstr ""
+
+msgid "This proposal holds a password, a key or a token, so it cannot be applied. Reject it and have Oscar propose it again without."
 msgstr ""
 
 msgid "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again."

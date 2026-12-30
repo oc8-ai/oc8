@@ -142,6 +142,7 @@ export function changeValue(line: ChangeLineDTO, t: Translate): string {
       return said.includes(line.value) ? said : `${said} (${line.value})`;
     }
     default:
-      return line.value;
+      // A credential in an older proposal (`copilot.redaction.HIDDEN`).
+      return line.value.replace(/\[hidden\]$/, () => t("[hidden]", "[ausgeblendet]"));
   }
 }

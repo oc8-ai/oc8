@@ -15,7 +15,7 @@ import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import type { SigilItem } from "@/components/composer-sigils";
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
-import { kindRefusalText, nameRefusalText } from "@/lib/failure-text";
+import { kindRefusalText, nameRefusalText, proposalRefusalText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import { changeLabel, changeValue, operationText } from "@/lib/change-lines";
 import { useCan, useMay } from "@/lib/governance-hooks";
@@ -73,6 +73,8 @@ function untitledChatText(de: boolean): string {
 // rewrite and this, there was no live surface that could: the mutations
 // existed and had zero call sites, so every proposal the Assistant made --
 // over the web or over Telegram -- simply sat in the database.
+//
+// Of Oscar's the server lists only those from the reader's own chats.
 export function PendingProposals({ de }: { de: boolean }) {
   const t = useT();
   const can = useCan();
@@ -200,18 +202,25 @@ export function PendingProposals({ de }: { de: boolean }) {
                 </li>
               ))}
             </ul>
+            {proposal.refusal && (
+              <p className="mt-2 text-[11px] text-status-warning">
+                {proposalRefusalText(proposal.refusal, t) ?? proposalFailedText(de)}
+              </p>
+            )}
             {can("copilot:manage") && (
               <div className="mt-2 flex gap-2">
-                <button
-                  type="button"
-                  disabled={apply.isPending || reject.isPending}
-                  onClick={() =>
-                    answer(proposal.id, (options) => apply.mutate(proposal.id, options))
-                  }
-                  className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
-                >
-                  {de ? "Anwenden" : "Apply"}
-                </button>
+                {!proposal.refusal && (
+                  <button
+                    type="button"
+                    disabled={apply.isPending || reject.isPending}
+                    onClick={() =>
+                      answer(proposal.id, (options) => apply.mutate(proposal.id, options))
+                    }
+                    className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
+                  >
+                    {de ? "Anwenden" : "Apply"}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={apply.isPending || reject.isPending}
