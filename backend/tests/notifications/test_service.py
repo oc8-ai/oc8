@@ -267,3 +267,50 @@ async def test_notify_without_members_is_a_noop(
         await _notify(db, tenant, [], uuid.uuid4())
     await _drain()
     assert delivered == []
+
+
+async def test_the_app_ends_after_the_deliveries_it_began(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One left behind opened a new pool after the app had closed its own."""
+    from asgi_lifespan import LifespanManager
+
+    from oc8.db import engine
+    from oc8.db.session import tenant_session
+    from oc8.main import create_app
+
+    tenant = uuid.uuid4()
+    members = await _seed_members(app_session, tenant, 1)
+    done: list[bool] = []
+
+    async def slow(**_: Any) -> None:
+        await asyncio.sleep(0.2)
+        async with tenant_session(tenant) as db:
+            await db.execute(select(1))
+        done.append(True)
+
+    monkeypatch.setattr(delivery, "deliver", slow)
+    async with LifespanManager(create_app()):
+        async with app_session(tenant) as db:
+            await _notify(db, tenant, members, None)
+        assert done == []
+    at_the_end = list(done)
+    await _drain()
+    assert at_the_end == [True]
+    assert engine._engine is None
+
+
+async def test_the_wait_for_deliveries_has_an_end(caplog: pytest.LogCaptureFixture) -> None:
+    gate = asyncio.Event()
+
+    async def stuck() -> None:
+        await gate.wait()
+
+    task = asyncio.create_task(stuck())
+    service._background_tasks.add(task)
+    task.add_done_callback(service._background_tasks.discard)
+    with caplog.at_level("WARNING", logger="oc8.notifications.service"):
+        await service.wait_for_deliveries(within_s=0.05)
+    assert "1 notification deliveries still running" in caplog.text
+    gate.set()
+    await task

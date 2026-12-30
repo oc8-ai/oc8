@@ -18,7 +18,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 from sqlalchemy import event, func, text
 from sqlalchemy.dialects.postgresql import insert
@@ -62,6 +62,8 @@ _PENDING_KEY = "oc8_pending_notifications"
 #: that nothing holds can be garbage-collected mid-flight. Self-pruning via the
 #: done callback; tests await this set to wait for deliveries deterministically.
 _background_tasks: set[asyncio.Task[None]] = set()
+#: How long the app waits for them when it stops.
+SHUTDOWN_DELIVERY_TIMEOUT_S: Final = 5.0
 
 
 @dataclass(eq=False)
@@ -198,6 +200,15 @@ def _start(item: _Staged) -> None:
     )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
+
+
+async def wait_for_deliveries(*, within_s: float) -> None:
+    """Before the connections are closed: a delivery still running would open new ones, on a
+    loop that ends. Whom it had not reached by then has the notice in oc8 only."""
+    if _background_tasks:
+        _, late = await asyncio.wait(set(_background_tasks), timeout=within_s)
+        if late:
+            logger.warning("%d notification deliveries still running at the end", len(late))
 
 
 @event.listens_for(Session, "after_commit")
