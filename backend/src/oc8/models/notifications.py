@@ -78,6 +78,9 @@ class MemberNotification(Base, PkMixin, TenantMixin):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Of an agent's own message: the run that wrote it. NULL for those from before 0.92.0
+    #: and for one without a run. Provenance only, so no FK.
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
     __table_args__ = (
         Index("ix_member_notification_member_created", "member_id", text("created_at DESC")),

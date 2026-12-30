@@ -376,6 +376,13 @@ WITHHELD: Localized = (
     "This content isn't shared with you.",
     "Dieser Inhalt ist für dich nicht freigegeben.",
 )
+#: Its sentence for what comes from a system an administrator blocks (`useBlockedText`).
+BLOCKED: Localized = (
+    "Hidden: this comes from a system your administrators have blocked for personal logins at "
+    "the moment. It comes back when the block ends.",
+    "Ausgeblendet: Das stammt aus einem System, das die Administration gerade für persönliche "
+    "Logins gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
+)
 _BODY_CHARS = 200
 
 
