@@ -364,11 +364,27 @@ async def test_whoever_was_deleted_comes_back_with_their_logins_and_knowledge(
     _, archive = await _set_up(app_session, tenant)
     grants = (m.CredentialAgent, m.KnowledgeGrant) if gone is m.Agent else (m.CredentialDepartment,)
     async with app_session(tenant) as db:
-        await db.execute(update(gone).values(deleted_at=dt.datetime.now(dt.UTC)))
         for grant in grants:
             await db.execute(delete(grant))
-    assert await _restore(app_session, tenant, archive) == 0
+        await db.execute(delete(gone))
+    await _restore(app_session, tenant, archive)
     assert _names(grants) <= await _held(app_session, tenant)
+
+
+@pytest.mark.parametrize("gone", [m.Agent, m.Department])
+async def test_what_was_taken_from_one_archived_since_stays_taken_away(
+    app_session: AppSessionFactory, gone: type[m.Agent] | type[m.Department]
+) -> None:
+    """Archiving leaves the grants where they are, so somebody took these back."""
+    tenant = uuid.uuid4()
+    _, archive = await _set_up(app_session, tenant)
+    grants = (m.CredentialAgent, m.KnowledgeGrant) if gone is m.Agent else (m.CredentialDepartment,)
+    async with app_session(tenant) as db:
+        for grant in grants:
+            await db.execute(delete(grant))
+        await db.execute(update(gone).values(deleted_at=dt.datetime.now(dt.UTC)))
+    assert await _restore(app_session, tenant, archive) == len(grants)
+    assert not _names(grants) & await _held(app_session, tenant)
 
 
 async def test_a_login_and_knowledge_taken_from_an_agent_stay_taken_away(

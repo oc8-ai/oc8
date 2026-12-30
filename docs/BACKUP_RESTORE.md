@@ -79,8 +79,8 @@ out, the sharing of a board, data areas released for a department or an agent, a
 knowledge, to components and to a login of the organisation, a sentence somebody
 shared, and deciding in every department. The same rule holds: whom or what it belongs to is
 there today, and the permission is not. They are counted with the others. A deleted knowledge
-base comes back with who could read it, and a deleted agent or department with its logins and
-its knowledge. An API key that is still there keeps its end and its
+base comes back with who could read it, and an agent or department that was deleted
+for good with its logins and its knowledge. An API key that is still there keeps its end and its
 origins of today, and a webhook its address of today. A trigger acts through the account of
 whoever made it only if it did so in the backup and does so today, for the same member, and
 a webhook counts as carrying messages from outside if it did then or does today.

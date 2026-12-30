@@ -53,8 +53,8 @@ class _Standing:
     of: Mapping[str, tuple[str, ...]]
     what: tuple[str, ...]
     holds: Callable[[_Row], bool] = lambda _row: True
-    #: Who has it, where a grant goes with whoever is deleted: they have to be there as well,
-    #: or nobody took it back.
+    #: Who has it, where a grant goes with whoever is deleted for good: they have to be there
+    #: as well, or nobody took it back.
     to: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def key(self, row: _Row) -> tuple[str | None, ...]:
@@ -365,11 +365,9 @@ async def _taken_back(
     db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows
 ) -> dict[str, set[str]]:
     there: dict[str, set[str]] = {}
-    live = {
-        table: {
-            str(row["id"]) for row in await _today(db, tenant_id, table) if not row["deleted_at"]
-        }
-        for table in _GRANTEE
+    # An archived one as well: it keeps its grants, so one it lacks was taken back.
+    grantees = {
+        table: {str(row["id"]) for row in await _today(db, tenant_id, table)} for table in _GRANTEE
     }
     out: dict[str, set[str]] = {}
     for name, standing in STANDING.items():
@@ -393,7 +391,7 @@ async def _taken_back(
                 for table in tables
             )
             and all(
-                any(_text(row[column]) in live[table] for table in tables)
+                any(_text(row[column]) in grantees[table] for table in tables)
                 for column, tables in standing.to.items()
             )
         }
