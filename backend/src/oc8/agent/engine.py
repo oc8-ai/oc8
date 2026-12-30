@@ -424,6 +424,12 @@ _APPROVAL_USED = (
     "it did not run. Do not retry it."
 )
 
+#: Put before the error of an oc8 tool that ran on an approval: it is spent, and
+#: a repeat is a new question. First, because the record keeps only the start.
+_APPROVAL_SPENT = (
+    "this did not work, and the approval given for it is used up: another try asks again. Reason: "
+)
+
 
 @dataclass
 class RunResult:
@@ -4862,9 +4868,26 @@ async def run_agent(
                                     view_refusal = read
                                 else:
                                     view_local = read
+                        # One approval, one call -- for a tool oc8 carries out
+                        # itself as for a connection's, which is claimed at its
+                        # own dispatch below, after what may still refuse it.
+                        on_approval = (
+                            simulated is None
+                            and view_refusal is None
+                            and decision.effect is Effect.ALLOW
+                            and (
+                                tc.name in CONTROL_TOOL_NAMES
+                                or tc.name in skill_tool_names
+                                or edition.claims(tc.name)
+                            )
+                            and reserved.get(tc.id) == this_call
+                        )
+                        approval_lost = on_approval and not await _claim_at_dispatch(
+                            tc.id, this_call
+                        )
                         control = (
                             None
-                            if simulated is not None
+                            if simulated is not None or approval_lost
                             else ControlOutcome(output=f"ERROR: {view_refusal}")
                             if view_refusal is not None
                             else await execute_control_tool(
@@ -4889,6 +4912,13 @@ async def run_agent(
                                 local_result=view_local,
                             )
                         )
+                        if (
+                            control is not None
+                            and on_approval
+                            and control.output.startswith("ERROR:")
+                        ):
+                            cause = control.output.removeprefix("ERROR:").strip()
+                            control.output = f"ERROR: {_APPROVAL_SPENT}{cause}"
                         if control is not None:
                             if tc.name == ENTER_AGENT_MODE.name and not control.output.startswith(
                                 "ERROR"
@@ -5055,6 +5085,12 @@ async def run_agent(
                             # result as the tool's answer.
                             output = simulated.output
                             source = "oc8"
+                            _tool_call_dispatched = False
+                        elif approval_lost:
+                            # A racing request used it: the call does not run.
+                            output = f"ERROR: {_APPROVAL_USED}"
+                            source = "oc8"
+                            tool_error = ToolError(kind="deny", message=_APPROVAL_USED)
                             _tool_call_dispatched = False
                         elif decision.effect is Effect.DENY or server is None:
                             reason = decision.reason or "no tool server available"
