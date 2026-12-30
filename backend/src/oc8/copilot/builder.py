@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -92,7 +92,7 @@ from oc8.copilot.guardrail_rules import (
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.privacy import agent_of_chat
-from oc8.copilot.redaction import carries_secret_value
+from oc8.copilot.redaction import carries_secret_value, leaf_texts
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
 from oc8.guardrails.catalog import internal_domains
@@ -253,7 +253,7 @@ def operation_texts(operation: Operation) -> list[str]:
                 operation.taskText,
                 operation.eventSource,
                 operation.eventType,
-                *(operation.eventConfig or {}).values(),
+                *leaf_texts(operation.eventConfig or {}),
                 operation.precondition,
             )
             if text is not None
@@ -272,41 +272,30 @@ def operation_texts(operation: Operation) -> list[str]:
     return []
 
 
-def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
-    """Every key and every leaf of a JSON-shaped value, and `key=value` for a
-    keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
-    gate, at any depth (Ruling A20)."""
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield str(k)
-            yield from leaf_texts(v, str(k))
-    elif isinstance(value, list | tuple):
-        for item in value:
-            yield from leaf_texts(item, key)
-    elif value is not None:
-        yield str(value)
-        if key is not None:
-            yield f"{key}={value}"
-
-
 #: All a proposed step says of a system: that the agent gets it. Which login it uses, a
 #: person chooses in the agent's settings, never a model.
 _SYSTEM_ENTRY: Final = frozenset({"enabled", "read", "modify"})
 
 
-def _a_system(entry: object) -> bool:
-    return (
-        isinstance(entry, dict)
-        and entry.keys() <= _SYSTEM_ENTRY
-        and entry.get("enabled") is True
-        and all(isinstance(value, bool) for value in entry.values())
-    )
+def is_system_entry(entry: object, *, may_be_off: bool = False) -> bool:
+    """Whether a proposed system entry says that the agent has the system, and no more: what
+    it may do there is its rules, and a person chooses the login. With `may_be_off`, for an
+    agent that exists, also that it has it no longer."""
+    if not isinstance(entry, dict) or not entry.keys() <= _SYSTEM_ENTRY:
+        return False
+    if may_be_off and entry.get("enabled") is False:
+        return all(isinstance(value, bool) for value in entry.values())
+    return entry.get("enabled") is True and all(value is True for value in entry.values())
 
 
 def _rule_is_shown(rule: RuleInput) -> bool:
     """A rule still in the person's words is shown with those and its system, one that is read
-    in oc8's words, which name one place for each condition."""
-    return not (rule.scope.except_tools and is_text_only(rule.rule(accepted=False))) and all(
+    in oc8's words, which name one place for each condition, and the kind beside an action
+    (`instant.understood_as`)."""
+    unread = is_text_only(rule.rule(accepted=False))
+    if unread and (rule.scope.except_tools or (rule.scope.tool and rule.scope.kind)):
+        return False
+    return all(
         not (where.source == "arg" and where.key is not None)
         and not (where.source == "capa" and where.path is not None)
         for where in (condition.field for condition in rule.conditions)
@@ -318,7 +307,7 @@ def is_shown(operation: Operation) -> bool:
     the agent, or who decides, without anybody having been told of it."""
     if isinstance(operation, AgentNarrowingSet):
         tools = operation.narrowing.get("tools", {})
-        return isinstance(tools, dict) and all(map(_a_system, tools.values()))
+        return isinstance(tools, dict) and all(map(is_system_entry, tools.values()))
     if isinstance(operation, TriggerCreate):
         if operation.kind == "cron":
             others = (operation.eventSource, operation.eventType, operation.eventConfig)

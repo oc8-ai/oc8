@@ -60,6 +60,7 @@ import type {
 import type { RuleSuggestion } from "@/lib/guardrails-api";
 import { CREATE_TRIGGER } from "@/lib/schedule-work";
 import type { Skill } from "@/lib/skills";
+import type { ChangeLineDTO } from "@/lib/change-lines";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
 import { useLang } from "@/lib/i18n";
 import {
@@ -4726,6 +4727,8 @@ export interface CopilotOperationRef {
   // a flat {agentId|pluginId|integrationId|configurationRef: string} record,
   // never an array.
   references: Record<string, string>;
+  /** Every field it changes, for who may confirm it (`ChangeDTO`). */
+  lines?: ChangeLineDTO[] | null;
   /** The rules it sets, with ⏳ / ✅ / ⚠️ and "Verstanden als …". */
   rules?: BuilderRuleDTO[];
   /** The rules it removes ("Wird entfernt"), as they read today. */
@@ -4739,6 +4742,8 @@ export interface CopilotProposal {
   status: string;
   revision: number;
   operations: CopilotOperationRef[];
+  /** Why it cannot be applied by anybody (`proposals.refusal_of`); it can be rejected. */
+  refusal?: string | null;
   /** Applied, but held in these agents' pending drafts: runs keep the
    *  published version until somebody publishes the draft. */
   awaitingPublish?: { agentId: string; name: string }[];

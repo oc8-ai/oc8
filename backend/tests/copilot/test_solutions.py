@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 import uuid
 from typing import Any
 
@@ -1120,3 +1121,227 @@ async def test_apply_names_no_agent_the_applier_may_not_see(
         assert "Geheimprojekt" not in messages
         assert "Geheimprojekt" not in json.dumps(proposal.result["issues"])
         assert proposal.result["failedPart"] == "flow"
+
+
+_ON = {"enabled": True, "read": True, "modify": True}
+
+
+def _systems(agent: m.Agent, narrowing: dict[str, Any]) -> dict[str, Any]:
+    change = {"type": "agent.narrowing.set", "agentId": str(agent.id), "narrowing": narrowing}
+    return {
+        "summary": "Bewerter bekommt ein System",
+        "agentChanges": [{"key": "systems", "operation": change}],
+    }
+
+
+@pytest.mark.parametrize(
+    "narrowing",
+    [
+        {"tools": {"odoo": {**_ON, "connection_id": str(uuid.uuid4())}}},
+        {"tools": {"odoo": {**_ON, "default_connection_id": "Meier hat gekuendigt"}}},
+        {"tools": {"odoo": {**_ON, "note": "x"}}},
+        {"tools": {"odoo": {**_ON, "read": "x"}}},
+        {"tools": {"odoo": {**_ON, "modify": False}}},
+        {"tools": {"odoo": {"read": True}}},
+        {"tools": {"odoo": "x"}},
+        {"tools": {"odoo": _ON}, "memory": {"company": ["x"]}},
+    ],
+)
+async def test_a_change_of_systems_says_nothing_but_on_off_read_and_modify(
+    app_session: AppSessionFactory, narrowing: dict[str, Any]
+) -> None:
+    """Refused when it is proposed, and when an older one is applied."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        with pytest.raises(SolutionInvalid) as proposed:
+            await _propose(db, office, _systems(rater, narrowing))
+        (issue,) = proposed.value.issues
+        assert issue.code == "system_not_shown"
+        for word in ("enabled", "read", "modify", "login", "agent's settings"):
+            assert word in issue.message
+
+        proposal = await _propose(db, office, _systems(rater, {"tools": {"odoo": _ON}}))
+        row = await db.scalar(
+            select(CopilotOperation).where(CopilotOperation.proposal_id == proposal.id)
+        )
+        assert row is not None
+        stored = json.loads(json.dumps(row.configuration))
+        (stored.get("operation") or stored)["narrowing"] = narrowing
+        row.configuration = stored
+        await db.flush()
+        with pytest.raises(SolutionInvalid) as applied:
+            await _apply(db, office, proposal.id)
+        assert applied.value.code == "system_not_shown"
+        assert proposal.result["failedPart"] == "systems"
+        assert not rater.narrowing
+
+
+@pytest.mark.parametrize("pin", ["connection_id", "default_connection_id"])
+async def test_a_change_of_systems_keeps_what_it_does_not_name(
+    app_session: AppSessionFactory, pin: str
+) -> None:
+    """What was off stays off, a chosen login stays, and so does what the agent may remember:
+    also what a person set only after it was proposed."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        proposal = await _propose(db, office, _systems(rater, {"tools": {"odoo": _ON}}))
+        chosen = {**_ON, pin: str(uuid.uuid4())}
+        rater.narrowing = {
+            "tools": {"zz_off": {"enabled": False}, "zz_login": chosen},
+            "memory": {"company": []},
+            "kbs": [],
+        }
+        await db.flush()
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing == {
+            "tools": {"zz_off": {**_ON, "enabled": False}, "zz_login": chosen, "odoo": _ON},
+            "memory": {"company": []},
+            "kbs": [],
+        }
+
+
+async def test_two_changes_of_one_agents_systems_both_hold(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        rater.narrowing = {"tools": {"odoo": _ON}}
+        await db.flush()
+        payload = _systems(rater, {"tools": {"odoo": {"enabled": False}}})
+        second = _systems(rater, {"tools": {}})["agentChanges"][0]
+        payload["agentChanges"].append({**second, "key": "again"})
+        proposal = await _propose(db, office, payload)
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing["tools"]["odoo"]["enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("held", "code"),
+    [
+        ({"zz_other": {**_ON, "limits": [{"tools": ["a"], "max": 1, "per": "day"}]}}, "limits"),
+        ({"zz_other": {**_ON, "only": ["read_one"]}}, "limits"),
+        ({"zz_other": {**_ON, "modify": False}}, "limits"),
+        ({"zz_other": {"enabled": False, "approval_eur": 5}}, "limits"),
+        ({"odoo": {"enabled": False, "read": True, "modify": False}}, "limits"),
+        ({"odoo": {**_ON, "limits": [{"tools": ["a"], "max": 1, "per": "day"}]}}, "limits"),
+        ({"odoo": {"enabled": False, "connection_id": "x"}}, "login"),
+    ],
+)
+async def test_a_change_of_systems_that_cannot_keep_a_limit_is_refused(
+    app_session: AppSessionFactory, held: dict[str, Any], code: str
+) -> None:
+    """A limit from before rules cannot be written again, and a login that was off would be
+    used without anybody having read of it."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        change = _systems(rater, {"tools": {"odoo": _ON}})
+        proposal = await _propose(db, office, change)
+        rater.narrowing = {"tools": held}
+        await db.flush()
+        with pytest.raises(SolutionInvalid) as applied:
+            await _apply(db, office, proposal.id)
+        assert applied.value.code == f"system_{code}_held"
+        with pytest.raises(SolutionInvalid) as proposed:
+            await _propose(db, office, change)
+        (issue,) = proposed.value.issues
+        assert issue.code == f"system_{code}_held" and "agent's settings" in issue.message
+        assert rater.narrowing == {"tools": held}
+
+
+async def test_after_a_change_of_systems_an_agent_may_do_no_more_than_it_names() -> None:
+    """Whatever the agent held."""
+    from oc8.api.v1.agents_write import assignment_narrowing
+    from oc8.copilot.solutions import merged_systems
+    from oc8.guardrails.runtime import assigned_policies
+    from oc8.memory.policy import authorize_memory_read
+
+    rng = random.Random(87)
+    names = ["odoo", "mail", "files", "crm"]
+    extras: list[dict[str, Any]] = [
+        *({}, {}, {}, {"connection_id": "c1"}, {"default_connection_id": "c2"}),
+        *({"limits": [{"tools": ["a"], "max": 1, "per": "day"}]}, {"only": ["a"]}),
+        *({"approval_eur": 5}, {"read": False}, {"modify": False}),
+    ]
+    frame = {
+        "tools": {"odoo": {"enabled": True}, "mail": {"enabled": False}, "crm": {"enabled": True}},
+        "memory": {"company": ["read"]},
+    }
+    merged_ones = 0
+    for _ in range(3000):
+        held: dict[str, Any] = {
+            "tools": {
+                name: {**_ON, "enabled": rng.random() < 0.5, **rng.choice(extras)}
+                for name in names
+                if rng.random() < 0.5
+            }
+        }
+        if rng.random() < 0.5:
+            held["memory"] = {"company": rng.choice([[], ["read"]])}
+        named = {name: {"enabled": rng.random() < 0.5} for name in names if rng.random() < 0.4}
+        merged = merged_systems(held, {"tools": named})
+        if isinstance(merged, str):
+            continue
+        merged_ones += 1
+        after = assignment_narrowing(merged, frame)
+        was, now = assigned_policies(frame, held), assigned_policies(frame, after)
+        for name in names:
+            may = name in now and now[name].enabled
+            if name in named:
+                assert not may or named[name]["enabled"]
+            else:
+                assert was.get(name) == now.get(name), (held, named, name)
+        assert authorize_memory_read(frame, after, "company") is authorize_memory_read(
+            frame, held, "company"
+        )
+    assert merged_ones > 500
+
+
+@pytest.mark.parametrize("entry", [{"enabled": True}, {"enabled": False}])
+async def test_a_kept_system_the_department_switched_off_is_no_reason_to_refuse(
+    app_session: AppSessionFactory, entry: dict[str, bool]
+) -> None:
+    """Only what the change names is checked against the department."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        rater.narrowing = {"tools": {"crm": _ON}}
+        department = await db.get_one(m.Department, rater.department_id)
+        frame = dict(department.frame)
+        department.frame = {**frame, "tools": {**frame["tools"], "crm": {"enabled": False}}}
+        await db.flush()
+        proposal = await _propose(db, office, _systems(rater, {"tools": {"odoo": entry}}))
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing["tools"]["odoo"]["enabled"] is entry["enabled"]
+        assert rater.narrowing["tools"]["crm"]["enabled"] is True
+        assert "crm" not in (rater.narrowing_overridden_keys or [])
+        with pytest.raises(SolutionInvalid):
+            await _propose(db, office, _systems(rater, {"tools": {"crm": _ON}}))
+
+
+def test_a_system_that_was_only_off_can_be_switched_on() -> None:
+    from oc8.copilot.solutions import merged_systems
+
+    held = {"tools": {"odoo": {"enabled": False, "read": False, "modify": False}}}
+    assert merged_systems(held, {"tools": {"odoo": _ON}}) == {"tools": {"odoo": _ON}}
+
+
+@pytest.mark.parametrize("entry", [_ON, {"enabled": False}])
+async def test_a_plain_change_of_systems_goes_on(
+    app_session: AppSessionFactory, entry: dict[str, bool]
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        proposal = await _propose(db, office, _systems(rater, {"tools": {"odoo": entry}}))
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing["tools"]["odoo"]["enabled"] is entry["enabled"]

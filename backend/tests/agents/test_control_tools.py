@@ -2274,14 +2274,44 @@ async def _assistant_and_task(db: Any, tenant: uuid.UUID) -> tuple[m.Agent, m.Ta
     return assistant, task
 
 
+async def _administrators_turn(
+    db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task
+) -> m.AgentRun:
+    session = await db.scalar(select(m.ChatSession).where(m.ChatSession.task_id == task.id))
+    if session is None:
+        await _human_behind(db, tenant, task)
+        session = await db.scalar(select(m.ChatSession).where(m.ChatSession.task_id == task.id))
+    member = await db.get(m.OrgMember, session.member_id)
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        source="chat",
+        state="running",
+        context={
+            "chat_session_id": str(session.id),
+            "door": "web",
+            "originating_operator": member.subject,
+            "for_member": str(member.id),
+            "acting_token_role": "org_admin",
+        },
+    )
+    db.add(run)
+    await db.flush()
+    return run
+
+
 async def _propose(
     db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task, arguments: dict[str, Any]
 ) -> ControlOutcome:
+    """In a chat turn of an administrator's."""
+    run = await _administrators_turn(db, tenant, agent, task)
     outcome = await execute_control_tool(
         db,
         tenant_id=tenant,
         agent=agent,
         task=task,
+        run_id=run.id,
         tc=ToolCall(id="c1", name="propose_change", arguments=arguments),
         decision=Decision(Effect.ALLOW),
         assigned_skills=[],
@@ -2357,6 +2387,51 @@ async def test_propose_change_rejects_an_unknown_operation_type(app_session: Any
             .all()
         )
         assert proposals == []
+
+
+def test_propose_change_offers_exactly_what_it_takes() -> None:
+    from oc8.agent.control_tools import PROPOSE_CHANGE
+    from oc8.copilot.proposals import OSCARS_KINDS
+
+    kind = PROPOSE_CHANGE.parameters["properties"]["operation_type"]
+    assert set(kind["enum"]) == OSCARS_KINDS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "payload"),
+    [
+        (
+            "agent.narrowing.set",
+            {"narrowing": {"tools": {"odoo": {"enabled": True, "connection_id": "x"}}}},
+        ),
+        ("agent.narrowing.reset", {"connectionName": "odoo"}),
+        ("agent.rename", {"name": "Anders"}),
+        ("agent.delete", {}),
+        ("agent.lifecycle.set", {"action": "pause"}),
+        ("agent.model.switch", {"modelConfigId": str(uuid.uuid4())}),
+    ],
+)
+async def test_propose_change_takes_only_the_kinds_it_offers(
+    app_session: Any, kind: str, payload: dict[str, Any]
+) -> None:
+    """The card says little of any other: nobody is to confirm it unseen."""
+    from oc8.copilot.models import CopilotProposal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        target = m.Agent(
+            tenant_id=tenant, department_id=assistant.department_id, name="Ziel", status="idle"
+        )
+        db.add(target)
+        await db.flush()
+        arguments = {"operation_type": kind, "payload": {"agentId": str(target.id), **payload}}
+        output = (await _propose(db, tenant, assistant, task, arguments)).output
+        assert output.startswith("ERROR")
+        for word in ("agent.mission.set", "agent.guardrails.set", "login", "agent's settings"):
+            assert word in output
+        assert (await db.scalars(select(CopilotProposal))).all() == []
 
 
 @pytest.mark.asyncio

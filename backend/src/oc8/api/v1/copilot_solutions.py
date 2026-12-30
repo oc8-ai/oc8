@@ -28,6 +28,7 @@ from oc8.api.deps import (
     require_flow_write,
     require_permission,
 )
+from oc8.api.v1._changes import change_dto
 from oc8.api.v1._trigger_names import TriggerNames
 from oc8.api.v1.flows import _may_not_manage_here
 from oc8.authz.authority import Authority, authority_for_principal, tenant_wide_read
@@ -42,7 +43,13 @@ from oc8.copilot.builder import (
     announce_solution,
     expire_if_due,
 )
-from oc8.copilot.capabilities import AgentModelSwitch, AgentSkillAssign, TriggerCreate
+from oc8.copilot.capabilities import (
+    AgentModelSwitch,
+    AgentSkillAssign,
+    Operation,
+    TriggerCreate,
+    operation_data,
+)
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.solution_triggers import (
     ON_PUBLISH,
@@ -74,6 +81,7 @@ from oc8.ids import uuid_or_none
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import (
     BuilderTriggerDTO,
+    ChangeDTO,
     FlowDraftDTO,
     SolutionCreatedDTO,
     SolutionDTO,
@@ -170,7 +178,7 @@ async def _hire_gated(db: AsyncSession, agent: AgentPart, tenant_id: uuid.UUID) 
 
 async def _agent_setup(db: AsyncSession, agent: AgentPart, tenant_id: uuid.UUID) -> dict[str, Any]:
     """A new agent's model, skills and triggers, as its builder card reads
-    them -- without the trigger's task, which is mission text -- and what
+    them -- a trigger's task is in the part's `changes` -- and what
     applying it will leave to do: a hire approval, or a trigger on a polled
     event, which a brand-new agent has no login to listen on yet (the builder
     then creates it without that trigger)."""
@@ -439,8 +447,30 @@ async def _parts(
             **extra,
         )
 
+    async def changes(key: str, *operations: Operation) -> list[ChangeDTO]:
+        """The part says itself which agent or department it is."""
+        read = reader.result.get("rules")
+        found = read.get(key) if isinstance(read, Mapping) else None
+        return [
+            await change_dto(
+                db,
+                operation_data(operation),
+                found if isinstance(found, Mapping) else {},
+                tenant_id=solution_tenant,
+                without=frozenset({"agentId", "departmentId"}),
+            )
+            for operation in operations
+        ]
+
     for department in solution.departments:
-        parts.append(part(department.key, department.operation.name, department.operation.goal))
+        parts.append(
+            part(
+                department.key,
+                department.operation.name,
+                department.operation.goal,
+                changes=await changes(department.key, department.operation),
+            )
+        )
     for agent in solution.agents:
         create = agent.create
         parts.append(
@@ -449,13 +479,19 @@ async def _parts(
                 create.name,
                 create.roleTitle,
                 new_department=agent.new_department,
+                changes=await changes(agent.key, *(step.operation for step in agent.steps)),
                 **await _agent_setup(db, agent, solution_tenant),
             )
         )
     for change in solution.changes:
         target = await tenant_row(db, m.Agent, change.agent_id, solution_tenant)
         parts.append(
-            part(change.key, target.name if target is not None else "", change.operation.type)
+            part(
+                change.key,
+                target.name if target is not None else "",
+                change.operation.type,
+                changes=await changes(change.key, change.operation),
+            )
         )
     if solution.flow is not None:
         spec = solution.flow.spec

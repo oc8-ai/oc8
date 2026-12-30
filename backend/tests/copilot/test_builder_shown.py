@@ -452,6 +452,15 @@ _OUT_OF_PLACE: Final = [
     _cron(eventType=WORD),
     _event(cronExpression=WORD),
     _guards(state=None, text="Frag mich", scope={"connection": "odoo", "except_tools": [WORD]}),
+    # Not on the card, and creation would refuse it: that is said as a rule.
+    _entry(read=False),
+    _entry(modify=False),
+    # In the person's words the card names the system alone.
+    _guards(
+        state=None,
+        text="Frag mich",
+        scope={"connection": "odoo", "tool": "search", "kind": "delete"},
+    ),
 ]
 _IN_BOARDS: Final = [
     _board(lambda spec: spec.update(note=WORD)),
@@ -504,7 +513,7 @@ async def test_what_the_card_does_not_show_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", [_entry(), _entry(read=False), _event(), _cron()])
+@pytest.mark.parametrize("step", [_entry(), _event(), _cron()])
 async def test_the_same_steps_without_the_word_are_taken(
     app_session: AppSessionFactory, step: dict[str, Any]
 ) -> None:

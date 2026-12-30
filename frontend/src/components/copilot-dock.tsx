@@ -15,8 +15,9 @@ import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import type { SigilItem } from "@/components/composer-sigils";
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
-import { nameRefusalText } from "@/lib/failure-text";
+import { kindRefusalText, nameRefusalText, proposalRefusalText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
+import { changeLabel, changeValue, operationText } from "@/lib/change-lines";
 import { useCan, useMay } from "@/lib/governance-hooks";
 import type { CopilotProposal } from "@/lib/hooks";
 import {
@@ -32,8 +33,7 @@ import { mostRecentSession } from "@/lib/chat-sessions";
 import { useChatSessions } from "@/lib/hooks-chat";
 import { useLiveConnectionStatus } from "@/lib/live/provider";
 import { ChatTitleText } from "@/components/conversation/chat-title";
-import { ProposedRules } from "@/components/conversation/proposed-rules";
-import { builderBasicText } from "@/lib/agent-builder-api";
+import { ChangeLines } from "@/components/conversation/change-lines";
 import { useChatLabel, useTemporaryChatText } from "@/components/conversation/new-chat-label";
 import { TemporaryChatLease } from "@/components/conversation/temporary-chat";
 import { SessionPicker } from "@/components/conversation/session-picker";
@@ -73,12 +73,20 @@ function untitledChatText(de: boolean): string {
 // rewrite and this, there was no live surface that could: the mutations
 // existed and had zero call sites, so every proposal the Assistant made --
 // over the web or over Telegram -- simply sat in the database.
+//
+// Of Oscar's the server lists only those from the reader's own chats.
 export function PendingProposals({ de }: { de: boolean }) {
   const t = useT();
   const can = useCan();
   const { data: proposals } = useCopilotProposals({ poll: true, enabled: can("copilot:view") });
   const apply = useApplyCopilotProposal();
   const reject = useRejectCopilotProposal();
+  const { data: agents } = useAgents({ pageSize: 100 });
+  const { data: departments } = useDepartments({ pageSize: 100 });
+  const nameOf = (field: string, id: string) =>
+    (field === "agent" ? agents : field === "department" ? departments : undefined)?.items.find(
+      (one) => one.id === id,
+    )?.name;
   // Answered here-and-now, on top of what the server last said: the list is
   // refetched after each mutation, but until that lands the card the reader
   // just answered must not sit there looking unanswered.
@@ -110,7 +118,7 @@ export function PendingProposals({ de }: { de: boolean }) {
     run({
       onError: (error) => {
         setAnswered((ids) => ids.filter((answeredId) => answeredId !== id));
-        setFailed(nameRefusalText(error, t) ?? proposalFailedText(de));
+        setFailed(nameRefusalText(error, t) ?? kindRefusalText(error, t) ?? proposalFailedText(de));
       },
       onSuccess: (proposal) => setAwaiting(proposal?.awaitingPublish ?? []),
     });
@@ -175,46 +183,44 @@ export function PendingProposals({ de }: { de: boolean }) {
             <ul className="space-y-1">
               {proposal.operations.map((operation, index) => (
                 <li key={`${operation.label}-${index}`}>
-                  <span className="font-mono text-foreground">{operation.label}</span>
-                  {Object.entries(operation.references)
-                    .filter(([label]) => label !== "basic")
-                    .map(([label, reference]) => (
+                  <span className="font-medium text-foreground">
+                    {operationText(operation.label, t)}
+                  </span>
+                  {operation.lines == null &&
+                    Object.entries(operation.references).map(([label, reference]) => (
                       <span key={label} className="ml-2 text-muted-foreground">
-                        {label}: <code>{reference}</code>
+                        {label === "basic" ? (
+                          `${changeLabel(label, t)}: ${changeValue({ field: label, value: reference }, t)}`
+                        ) : (
+                          <>
+                            {label}: <code>{reference}</code>
+                          </>
+                        )}
                       </span>
                     ))}
-                  {operation.references.basic && (
-                    <span className="ml-2 text-muted-foreground">
-                      {t("Basic setting", "Grundeinstellung")}:{" "}
-                      {builderBasicText(operation.references.basic, t)}
-                    </span>
-                  )}
-                  {((operation.rules?.length ?? 0) > 0 ||
-                    (operation.removed?.length ?? 0) > 0 ||
-                    (operation.ownActions?.length ?? 0) > 0) && (
-                    <div className="mt-1">
-                      <ProposedRules
-                        rules={operation.rules ?? []}
-                        removed={operation.removed ?? []}
-                        ownActions={operation.ownActions ?? []}
-                      />
-                    </div>
-                  )}
+                  <ChangeLines change={operation} nameOf={nameOf} />
                 </li>
               ))}
             </ul>
+            {proposal.refusal && (
+              <p className="mt-2 text-[11px] text-status-warning">
+                {proposalRefusalText(proposal.refusal, t) ?? proposalFailedText(de)}
+              </p>
+            )}
             {can("copilot:manage") && (
               <div className="mt-2 flex gap-2">
-                <button
-                  type="button"
-                  disabled={apply.isPending || reject.isPending}
-                  onClick={() =>
-                    answer(proposal.id, (options) => apply.mutate(proposal.id, options))
-                  }
-                  className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
-                >
-                  {de ? "Anwenden" : "Apply"}
-                </button>
+                {!proposal.refusal && (
+                  <button
+                    type="button"
+                    disabled={apply.isPending || reject.isPending}
+                    onClick={() =>
+                      answer(proposal.id, (options) => apply.mutate(proposal.id, options))
+                    }
+                    className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
+                  >
+                    {de ? "Anwenden" : "Apply"}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={apply.isPending || reject.isPending}

@@ -23,7 +23,13 @@ from oc8.guardrails.facts import CallFacts
 from oc8.guardrails.legacy import guardrails_json
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, parse_guardrails, rule_hash
 from oc8.guardrails.runtime import load_guardrail_context
-from oc8.guardrails.status import check_rule, needs_refresh, refresh_statuses, upsert_statuses
+from oc8.guardrails.status import (
+    RuleStatus,
+    check_rule,
+    needs_refresh,
+    refresh_statuses,
+    upsert_statuses,
+)
 from oc8.modelrouter.types import CompletionResult, ToolCall, Usage
 from tests.conftest import AppSessionFactory
 from tests.guardrails.test_instant import _catalog
@@ -321,9 +327,9 @@ def test_a_domain_rule_on_a_tool_with_its_kind_is_checkable() -> None:
     """The learned rule's shape: `{connection, tool, kind: tier}`."""
     scope = {"connection": "mail", "tool": "mail_send", "kind": "outward"}
     assert check_rule(_domain_rule(scope), _mail()).check == "checkable"
-    # A kind the tool is not: the rule covers no call, the field is not there.
+    # A kind the tool is not: the rule covers no call.
     found = check_rule(_domain_rule({**scope, "kind": "read"}), _mail())
-    assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "kind_not_of_tool")
 
 
 @pytest.mark.parametrize(
@@ -854,3 +860,113 @@ def test_a_domain_rule_on_an_undeclared_read_is_not_offered(
     rule = _domain_rule({"connection": "mail", "tool": tool}, then, state)
     found = check_rule(rule, _mail(declared))
     assert (found.check, found.detail["reason"]) == ("uncheckable", "field_not_offered")
+
+
+@pytest.mark.parametrize("state", ["auto", "approval", "never"])
+def test_a_rule_on_an_action_that_is_not_of_its_kind_never_applies(state: str) -> None:
+    def found(kind: str) -> RuleStatus:
+        scope = {"connection": "email", "tool": "mail_send", "kind": kind}
+        return check_rule(_rule(scope=scope, state=state), _catalog("mail"))
+
+    assert found("outward").check == "checkable"
+    for other in ("read", "delete"):
+        status = found(other)
+        assert (status.check, status.detail["reason"]) == ("uncheckable", "kind_not_of_tool")
+
+
+# -- an action whose calls have more than one tier ------------------------------------
+
+
+def _shipped(tool: str = "post_message") -> ConnectionActions:
+    """The shipped pack's catalogue: its `post_message` goes outward, but a
+    note (`outward_skip_spec`) is only a write."""
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from oc8.capas.discovery import find_plugin
+    from oc8.capas.manifest import parse_manifest
+    from oc8.guardrails.catalog import build_connection_actions
+
+    found = find_plugin("odoo_mcp", [str(Path(__file__).resolve().parents[3] / "capas")])
+    assert found is not None and found.manifest is not None
+    pack = parse_manifest(found.manifest).tool_pack
+    assert pack is not None
+    declared = next(c for c in pack.connections if c.key == "primary")
+    schema = {"type": "object", "properties": {"subtype": {"type": "string"}}}
+    return build_connection_actions(
+        "odoo",
+        label="Odoo",
+        scopes=declared.scopes,
+        config=declared.config,
+        tool_labels=declared.tool_labels,
+        guardrail_attributes=declared.guardrail_attributes,
+        value_spec=False,
+        listing=[SimpleNamespace(name=tool, parameters=schema, annotations=None)],
+        capa=True,
+    )
+
+
+def _on_message(kind: str, state: str = "auto", **raw: Any) -> GuardrailRule:
+    scope = {"connection": "odoo", "tool": "post_message", "kind": kind}
+    return _rule(scope=scope, state=state, **raw)
+
+
+@pytest.mark.parametrize("kind", ["write", "outward", "change"])
+def test_a_rule_on_one_tier_of_an_action_with_two_is_checkable(kind: str) -> None:
+    assert check_rule(_on_message(kind), [_shipped()]).check == "checkable"
+
+
+@pytest.mark.parametrize("kind", ["read", "delete"])
+def test_a_rule_on_a_kind_no_call_of_the_action_has_never_applies(kind: str) -> None:
+    found = check_rule(_on_message(kind), [_shipped()])
+    assert (found.check, found.detail["reason"]) == ("uncheckable", "kind_not_of_tool")
+
+
+def test_a_condition_on_the_second_tier_of_an_action_is_offered_its_fields() -> None:
+    cond = _cond({"source": "arg", "path": "subtype"}, "eq", "note", "auto", "text")
+    rule = _on_message("write", "approval", conditions=[cond])
+    assert check_rule(rule, [_shipped()]).check == "checkable"
+
+
+def test_always_allow_notes_lets_the_note_through_and_holds_the_message() -> None:
+    """The learned rule, with the shipped pack's own tiers for both calls."""
+    rule = _on_message("write")
+    gs = GuardrailSet(basic="vorsichtig", rules=[rule])
+    found = check_rule(rule, [_shipped()])
+
+    def state(tier: Any) -> str:
+        facts = CallFacts("odoo", "post_message", tier, "modify", {})
+        return evaluate_rules(gs, {"r1": found}, facts, today=dt.date(2026, 7, 1)).state
+
+    action = next(a for a in _shipped().actions if a.tool == "post_message")
+    assert (action.tier, action.skipped_tier) == ("outward", "write")
+    assert state("write") == "auto"
+    assert state("outward") == "approval"
+
+
+def test_a_rule_on_one_tier_of_an_action_names_its_kind() -> None:
+    from oc8.guardrails.instant import understood_as
+
+    de, en = understood_as(_on_message("write"), [_shipped()])
+    assert "nur was schreibt" in de and "only what writes" in en
+    # Every call of the action changes something: nothing to add.
+    assert "nur" not in understood_as(_on_message("change"), [_shipped()])[0]
+
+
+def test_a_whole_action_is_wider_than_one_of_its_kinds() -> None:
+    """A reading of the person's words stays within the kind they picked."""
+    from oc8.copilot.guardrail_interpret import _within
+    from oc8.guardrails.model import RuleScope
+
+    whole = RuleScope(connection="odoo", tool="post_message")
+    assert not _within(whole, RuleScope(connection="odoo", kind="outward"), [_shipped()])
+    assert _within(whole, RuleScope(connection="odoo", kind="change"), [_shipped()])
+
+
+def test_a_limit_on_a_kind_does_not_count_an_action_that_has_it_only_at_times() -> None:
+    from oc8.guardrails.instant import _limit_scope
+    from oc8.guardrails.model import RuleScope
+
+    found = _limit_scope("", [_shipped()], RuleScope(connection="odoo", kind="write"))
+    assert found is not None and found[1] is not None
+    assert "create_record" in found[1] and "post_message" not in found[1]

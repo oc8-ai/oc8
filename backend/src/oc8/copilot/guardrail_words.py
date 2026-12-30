@@ -83,6 +83,10 @@ REASON_WORDS: Final[dict[str, tuple[str, str]]] = {
         "A maximum count only works for a connection or one of its actions, not for a "
         "kind of action or an own action",
     ),
+    "kind_not_of_tool": (
+        "Gilt nie: Die Aktion ist nicht von der Art, die die Regel nennt",
+        "Never applies: the action is not of the kind the rule names",
+    ),
 }
 #: Why an own action can never be recognised (`match_not_in_schema`'s
 #: `problem`).

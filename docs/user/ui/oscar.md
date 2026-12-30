@@ -56,6 +56,15 @@ Oscar does not replace [My work](my-work.md) approvals for tool calls.
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
 
+A change of the setup that Oscar proposes in your chat waits for you under **Pending
+proposals** (German: **Offene Vorschläge**) in the dock, with every value it sets. It may be worded
+from your own mails or appointments, so **only you** see it and can apply or reject it.
+Administrators do not see it. Applying needs the right **Use Oscar to configure**
+(German: **Oscar zum Konfigurieren nutzen**); without it Oscar tells you that your administration makes such changes, and proposes nothing. A new
+agent you can still have built in Agent mode and [send for approval](#send-a-proposal-for-approval).
+Proposals hold no passwords, keys or tokens. In an older one that does, the value reads
+**[hidden]**, and it can only be rejected.
+
 ## Your main conversation
 
 You have **one lasting conversation** with Oscar. The Oscar page opens it, and it stands
@@ -135,7 +144,9 @@ words ("Enquiries should become offers, and sales approves anything above
    may not apply yourself says what it **needs** (for example "Needs agent
    management in Sales") and is skipped; a part that depends on one you left
    out says so. Warnings, such as a change that will only be saved as a draft
-   because you may not publish agents, are shown on the part.
+   because you may not publish agents, are shown on the part. A change to an
+   existing agent lists every field it sets, with its new value; for a new
+   department or agent the same list is folded under **Everything it gets**.
 4. **Create selected** (German: **Anlegen**). The departments and agents are
    created and published as **your own** changes, exactly as if you had made
    them yourself, with your rights. If any selected part can no longer be
@@ -153,7 +164,9 @@ without you seeing it.
 
 **What Oscar never does:** publish a flow, start a flow run, or archive
 a flow. It also never applies a solution on its own: nothing is created until
-you choose **Create selected**.
+you choose **Create selected**. For an agent you already have, it
+switches on or off only the systems it names and leaves everything else as it
+is. It never picks the login of a system: you do that in the agent's settings.
 
 ## Your appointments and mails
 

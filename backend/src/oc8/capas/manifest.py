@@ -60,6 +60,27 @@ CLAUDE_HOOK_PERMISSIONS = {
 DEFERRABLE_PERMISSIONS: frozenset[str] = frozenset({"knowledge:write"})
 
 
+#: The names of oc8's own rights a capa asks for in `permissions`. Some read like an
+#: assignment ("secrets:use"), so the credential check (`copilot.redaction`) knows them.
+KNOWN_PERMISSIONS: Final = frozenset(
+    {
+        "approvals:notify",
+        "channel.channel:register",
+        "connector.connector:register",
+        "events.source:register",
+        "knowledge:view",
+        "knowledge:write",
+        "mcp:connect",
+        "own:register",
+        "runtime.runtime:register",
+        "sandbox:run",
+        "secrets:use",
+        "vector_index.index:register",
+        *CLAUDE_HOOK_PERMISSIONS.values(),
+    }
+)
+
+
 class ManifestError(ValueError):
     """A manifest failed schema validation."""
 

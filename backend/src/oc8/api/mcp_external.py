@@ -63,6 +63,7 @@ from oc8.copilot.proposals import (
     ProposalRejected,
     apply_proposal,
     create_proposal,
+    readable_proposals,
     reject_proposal,
 )
 from oc8.db.session import tenant_session
@@ -256,7 +257,10 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "copilot_list_proposals",
-        "description": "List this tenant's proposals from Oscar by status (default: draft).",
+        "description": (
+            "List proposals by status (default: draft). What Oscar proposed in the chat of "
+            "somebody else is not among them."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"status": {"type": "string", "default": "draft"}},
@@ -408,7 +412,10 @@ async def _call_tool(
             .scalars()
             .all()
         )
-        payload = [await _proposal_payload(db, row) for row in rows]
+        payload = [
+            await _proposal_payload(db, row)
+            for row in await readable_proposals(db, rows, principal)
+        ]
         return _tool_result(json.dumps(payload))
 
     if name == "copilot_review_proposal":
@@ -417,7 +424,11 @@ async def _call_tool(
         if proposal_id is None:
             return _tool_result("proposalId is required", is_error=True)
         found = await db.get(CopilotProposal, proposal_id)
-        if found is None or found.kind != "operations":
+        if (
+            found is None
+            or found.kind != "operations"
+            or not await readable_proposals(db, [found], principal)
+        ):
             return _tool_result("proposal not found", is_error=True)
         return _tool_result(json.dumps(await _proposal_payload(db, found)))
 

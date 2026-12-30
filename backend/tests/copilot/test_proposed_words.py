@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.auth import Principal
 from oc8.channels.replies import classification_of
+from oc8.copilot import proposals
 from oc8.copilot.models import CopilotProposal
 from oc8.copilot.proposals import apply_proposal, create_proposal
 from oc8.data_rights.results import hidden_among
@@ -100,7 +101,9 @@ class Words:
         oscar = Principal(
             subject=str(self.office.assistant_id), tenant_id=tenant, role="agent", kind="agent"
         )
-        person = Principal(subject="admin", tenant_id=tenant, role="org_admin")
+        # Who confirms it is who the chat belongs to.
+        subject = (run.context or {})["originating_operator"] if run is not None else "admin"
+        person = Principal(subject=subject, tenant_id=tenant, role="org_admin")
         proposal = await create_proposal(
             self.db,
             oscar if run is not None else person,
@@ -206,6 +209,13 @@ class Words:
             )
         )
         await self.db.flush()
+
+
+@pytest.fixture(autouse=True)
+def _goals_from_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Oscar proposes no change of a goal any more (`OSCARS_KINDS`), but the goals he once
+    changed are still there, and as sensitive as they were."""
+    monkeypatch.setattr(proposals, "OSCARS_KINDS", proposals.OSCARS_KINDS | {"department.update"})
 
 
 @pytest.fixture(autouse=True)

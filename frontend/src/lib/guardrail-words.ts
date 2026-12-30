@@ -89,6 +89,11 @@ export const REASON_WORDS: Readonly<Record<string, Words>> = {
       "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action",
       "Eine Höchstzahl geht nur für eine Verbindung oder eine ihrer Aktionen, nicht für eine Art von Aktionen oder eine eigene Aktion",
     ),
+  kind_not_of_tool: (t) =>
+    t(
+      "Never applies: the action is not of the kind the rule names",
+      "Gilt nie: Die Aktion ist nicht von der Art, die die Regel nennt",
+    ),
 };
 
 /** `guardrail_words.MATCH_PROBLEM_WORDS`; `{path}` is the match path. */

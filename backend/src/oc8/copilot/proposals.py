@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,12 +43,28 @@ from oc8.copilot.guardrail_rules import (
     with_selbststaendig_rules,
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
+from oc8.copilot.privacy import oscar_run_members
+from oc8.copilot.redaction import carries_secret
 from oc8.data_rights.systems import SystemNameTaken
 from oc8.guardrails.catalog import internal_domains
 from oc8.guardrails.model import GuardrailRule, GuardrailSet, OwnAction, parse_guardrails
 from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 from oc8.ids import uuid_or_none
+
+#: What Oscar may propose with `propose_change`. Of any other kind the card says too little
+#: for a person to know what they confirm.
+OSCARS_KINDS: Final = frozenset(
+    {
+        "agent.mission.set",
+        "trigger.create",
+        "plugin.enable",
+        "integration.prepare",
+        "department.create",
+        "agent.create",
+        "agent.guardrails.set",
+    }
+)
 
 
 class ProposalRejected(ValueError):
@@ -92,6 +108,8 @@ async def create_proposal(
         # Boards reach a tenant only through builder proposals, which apply the
         # department rule (apply, or ask for approval); this path has none.
         raise InvalidOperation("board_builder_only")
+    if any(carries_secret(operation_data(operation)) for operation in parsed):
+        raise InvalidOperation("secret_value")
     parsed, result = await read_operation_rules(db, actor.tenant_id, parsed)
     proposal = CopilotProposal(
         tenant_id=actor.tenant_id,
@@ -305,12 +323,59 @@ async def _may_write_rules(
     return True
 
 
+async def _by_an_agent(db: AsyncSession, proposal: CopilotProposal) -> bool:
+    """Whether Oscar proposed it, not a person or an outside program: only his carry a run,
+    and those from before runs were kept name him as their author."""
+    if proposal.run_id is not None:
+        return True
+    author = uuid_or_none(proposal.created_by)
+    return author is not None and await db.get(m.Agent, author) is not None
+
+
+async def readable_proposals(
+    db: AsyncSession, proposals: Collection[CopilotProposal], reader: Principal
+) -> list[CopilotProposal]:
+    """Those `reader` may know of. One Oscar made in somebody's chat is that person's alone,
+    whatever others may manage (`copilot.privacy`): it may be worded from their own data, and
+    they never sent it to anybody. One whose person is not known is nobody's. Those of people
+    and outside programs are read as before."""
+    members = await oscar_run_members(db, {p.run_id for p in proposals if p.run_id is not None})
+    try:
+        member, _scope = await scope_for_principal(db, reader)
+    except PermissionError:
+        member = None
+    out: list[CopilotProposal] = []
+    for proposal in proposals:
+        if await _by_an_agent(db, proposal):
+            whose = members.get(proposal.run_id) if proposal.run_id is not None else None
+            if whose is None or member is None or whose != member.id:
+                continue
+        out.append(proposal)
+    return out
+
+
+async def refusal_of(
+    db: AsyncSession, proposal: CopilotProposal, operations: Collection[CopilotOperation]
+) -> str | None:
+    """Why an older draft cannot be applied, whoever asks; it can still be rejected."""
+    if any(carries_secret(operation.configuration) for operation in operations):
+        return "secret_value"
+    if any(
+        operation.operation_type not in OSCARS_KINDS for operation in operations
+    ) and await _by_an_agent(db, proposal):
+        # From before `propose_change` was held to them.
+        return "kind_not_offered"
+    return None
+
+
 async def reject_proposal(
     db: AsyncSession, proposal_id: uuid.UUID, actor: Principal
 ) -> CopilotProposal:
     """Reject a draft without calling any capability applier."""
     proposal = await db.get(CopilotProposal, proposal_id)
     if proposal is None or proposal.status != "draft" or proposal.kind != "operations":
+        raise ProposalNotRejectable()
+    if not await readable_proposals(db, [proposal], actor):
         raise ProposalNotRejectable()
     proposal.status = "rejected"
     proposal.applied_by = actor.subject
@@ -333,6 +398,9 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
     proposal = await db.get(CopilotProposal, proposal_id)
     if proposal is None or proposal.status != "draft" or proposal.kind != "operations":
         raise ProposalRejected()
+    if not await readable_proposals(db, [proposal], actor):
+        # As one that is not there: only who was shown it applies it.
+        raise ProposalRejected()
     operations = (
         (
             await db.execute(
@@ -349,6 +417,9 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
         proposal.status = "rejected"
         await db.flush()
         raise ProposalRejected()
+    refusal = await refusal_of(db, proposal, operations)
+    if refusal is not None:
+        raise ProposalRejected(refusal)
     stale = [await _is_stale(db, operation) for operation in operations]
     if not operations or any(stale):
         proposal.status = "expired"

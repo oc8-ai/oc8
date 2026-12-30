@@ -98,6 +98,9 @@ msgstr ""
 msgid "(requires settings:manage)"
 msgstr ""
 
+msgid "[hidden]"
+msgstr ""
+
 msgid "{a} and {b}"
 msgstr ""
 
@@ -506,6 +509,9 @@ msgstr ""
 msgid "A list result of an earlier agent stage"
 msgstr ""
 
+msgid "A login is already chosen for a system this change would switch on. Check the login and switch the system on in the agent's settings."
+msgstr ""
+
 msgid "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"
 msgstr ""
 
@@ -792,6 +798,9 @@ msgid "Add a passkey"
 msgstr ""
 
 msgid "Add a test case first."
+msgstr ""
+
+msgid "Add a trigger"
 msgstr ""
 
 msgid "Add another provider"
@@ -1158,6 +1167,9 @@ msgid "Also move the {count} agents using this skill to the shipped version"
 msgstr ""
 
 msgid "Also require approval for a specific tool (optional)"
+msgstr ""
+
+msgid "Also set"
 msgstr ""
 
 msgid "Also their subdomains"
@@ -1979,10 +1991,16 @@ msgstr ""
 msgid "Building preview…"
 msgstr ""
 
+msgid "by a schedule"
+msgstr ""
+
 msgid "by a setup"
 msgstr ""
 
 msgid "By Agent"
+msgstr ""
+
+msgid "by an event"
 msgstr ""
 
 msgid "By Department"
@@ -2103,6 +2121,12 @@ msgid "Change"
 msgstr ""
 
 msgid "Change {name}"
+msgstr ""
+
+msgid "Change an agent's mission"
+msgstr ""
+
+msgid "Change an agent's rules"
 msgstr ""
 
 msgid "Change color"
@@ -2648,6 +2672,9 @@ msgstr ""
 msgid "Connect now →"
 msgstr ""
 
+msgid "connect to an outside system"
+msgstr ""
+
 msgid "Connect your Microsoft account to see documents shared with you."
 msgstr ""
 
@@ -2718,6 +2745,9 @@ msgid "contains"
 msgstr ""
 
 msgid "Content"
+msgstr ""
+
+msgid "Contents of the dashboard"
 msgstr ""
 
 msgid "context"
@@ -3335,6 +3365,9 @@ msgstr ""
 msgid "Create"
 msgstr ""
 
+msgid "Create a department"
+msgstr ""
+
 msgid "Create a flow to coordinate a handoff between departments."
 msgstr ""
 
@@ -3354,6 +3387,9 @@ msgid "Create Admin Account"
 msgstr ""
 
 msgid "Create agent"
+msgstr ""
+
+msgid "Create an agent"
 msgstr ""
 
 msgid "Create an own action"
@@ -4343,6 +4379,9 @@ msgstr ""
 msgid "Event"
 msgstr ""
 
+msgid "Event from"
+msgstr ""
+
 msgid "Event to handoff"
 msgstr ""
 
@@ -4416,6 +4455,9 @@ msgid "Everything"
 msgstr ""
 
 msgid "Everything else"
+msgstr ""
+
+msgid "Everything it gets ({count} entries)"
 msgstr ""
 
 msgid "Everything that changes something"
@@ -4848,6 +4890,12 @@ msgid "Get a URL with New URL"
 msgstr ""
 
 msgid "Get codes by email"
+msgstr ""
+
+msgid "Gets the permission"
+msgstr ""
+
+msgid "Gets the skill"
 msgstr ""
 
 msgid "Git repository or archive"
@@ -5319,6 +5367,9 @@ msgid "Instructions"
 msgstr ""
 
 msgid "Instructions saved"
+msgstr ""
+
+msgid "Integration"
 msgstr ""
 
 msgid "Internal"
@@ -6309,6 +6360,9 @@ msgid "Needs your permission"
 msgstr ""
 
 msgid "Never"
+msgstr ""
+
+msgid "Never applies: the action is not of the kind the rule names"
 msgstr ""
 
 msgid "Never expires"
@@ -7520,6 +7574,9 @@ msgstr ""
 msgid "Only someone who may change the test gate can edit cases while publishing is blocked."
 msgstr ""
 
+msgid "Only start if"
+msgstr ""
+
 msgid "Only start if …"
 msgstr ""
 
@@ -8195,6 +8252,9 @@ msgstr ""
 msgid "Preference router"
 msgstr ""
 
+msgid "Prepare an integration"
+msgstr ""
+
 msgid "Preparing a preview …"
 msgstr ""
 
@@ -8481,6 +8541,9 @@ msgid "Read its instructions"
 msgstr ""
 
 msgid "Read now"
+msgstr ""
+
+msgid "read the knowledge"
 msgstr ""
 
 msgid "Read the text before importing"
@@ -9014,6 +9077,9 @@ msgstr ""
 msgid "Run on behalf of the creator"
 msgstr ""
 
+msgid "run programs in a sandbox"
+msgstr ""
+
 msgid "Run scripts"
 msgstr ""
 
@@ -9461,6 +9527,9 @@ msgstr ""
 msgid "Send for approval"
 msgstr ""
 
+msgid "send notices about approvals"
+msgstr ""
+
 msgid "Send reset link"
 msgstr ""
 
@@ -9540,6 +9609,9 @@ msgid "Set up two-factor authentication"
 msgstr ""
 
 msgid "Set up your first administrator account to get started."
+msgstr ""
+
+msgid "Setting of the event"
 msgstr ""
 
 msgid "Setting up an agent"
@@ -10190,6 +10262,9 @@ msgstr ""
 msgid "Store a provider credential"
 msgstr ""
 
+msgid "Stored setup"
+msgstr ""
+
 msgid "subject"
 msgstr ""
 
@@ -10289,6 +10364,9 @@ msgstr ""
 msgid "Switch on {account}"
 msgstr ""
 
+msgid "Switch on a capa"
+msgstr ""
+
 msgid "Switch schedule off"
 msgstr ""
 
@@ -10311,6 +10389,12 @@ msgid "Switched off now: {names}."
 msgstr ""
 
 msgid "Switched on"
+msgstr ""
+
+msgid "Switches off the system"
+msgstr ""
+
+msgid "Switches on the system"
 msgstr ""
 
 msgid "Switching the schedule off, then the webhook starts…"
@@ -11597,6 +11681,9 @@ msgstr ""
 msgid "This agent has not run yet. Its runs will appear here."
 msgstr ""
 
+msgid "This agent has older limits on a system that would be lost with this change. Change the systems in the agent's settings."
+msgstr ""
+
 msgid "This agent hasn't noted or learned anything yet. What it learns from your feedback shows up here."
 msgstr ""
 
@@ -11702,7 +11789,13 @@ msgstr ""
 msgid "This cannot be undone."
 msgstr ""
 
+msgid "This card cannot show you what this changes."
+msgstr ""
+
 msgid "This case has not run yet."
+msgstr ""
+
+msgid "This change holds something about a system that this card cannot show you, such as a login, so it is not used. Choose the login in the agent's settings."
 msgstr ""
 
 msgid "This chat belongs to "
@@ -11969,7 +12062,13 @@ msgstr ""
 msgid "This person is no longer in oc8."
 msgstr ""
 
+msgid "This proposal changes something this card cannot show you, so it cannot be applied. Reject it and make the change yourself, in the agent's settings if it is about an agent."
+msgstr ""
+
 msgid "This proposal has expired."
+msgstr ""
+
+msgid "This proposal holds a password, a key or a token, so it cannot be applied. Reject it and have Oscar propose it again without."
 msgstr ""
 
 msgid "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again."
@@ -12669,6 +12768,9 @@ msgid "Use passkey"
 msgstr ""
 
 msgid "Use sign-in default"
+msgstr ""
+
+msgid "use stored credentials"
 msgstr ""
 
 msgid "Use the built-in default"
@@ -13413,6 +13515,9 @@ msgid "write the instruction."
 msgstr ""
 
 msgid "Write the steps Oscar should follow."
+msgstr ""
+
+msgid "write to the knowledge"
 msgstr ""
 
 msgid "Write what the agent should do for each row. Click a column name to insert it at the cursor."

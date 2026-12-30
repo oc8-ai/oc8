@@ -3413,6 +3413,25 @@ class SolutionFlowTriggerDTO(CamelModel):
     reason: str | None = None
 
 
+class ChangeLineDTO(CamelModel):
+    """One field of a proposed change: which (a code the page words) and its new value in full."""
+
+    field: str
+    value: str
+
+
+class ChangeDTO(CamelModel):
+    """What one operation of a proposal changes, for who confirms it (`api.v1._changes`)."""
+
+    #: None for a kind no list was made for: the card says that it does not show it.
+    lines: list[ChangeLineDTO] | None = None
+    #: The rules it sets, each with its status and "Verstanden als ..." (and what it
+    #: replaces), every rule it removes, as read, and the own actions it adds.
+    rules: list[BuilderRuleDTO] = []
+    removed: list[BuilderRuleDTO] = []
+    own_actions: list[BuilderOwnActionDTO] = []
+
+
 class SolutionPartDTO(CamelModel):
     """One part of a Copilot solution card, with the reader's verdict: may
     they apply it, and if not, what it needs."""
@@ -3440,6 +3459,8 @@ class SolutionPartDTO(CamelModel):
     model: str | None = None
     skills: list[str] = []
     triggers: list[BuilderTriggerDTO] = []
+    #: All that a department, agent or change part does, step by step.
+    changes: list[ChangeDTO] = []
     #: What applying a new agent will leave to do, as fixed codes:
     #: "hire_approval" (the hire gate holds it), "trigger_needs_login" (a
     #: trigger on a polled event is left out until it has a login).
@@ -3805,7 +3826,8 @@ class ActionDTO(CamelModel):
     `basic`, `row`, `rule`, `admin`, `strict`, or `shared_name` (a rule allows
     it, but another system has the connection's name too). An own action's row carries
     its id (`own_action_id`) and label, with its tool's kind, tier and
-    right."""
+    right. `skipped_tier`: the tier some calls of it have instead of `tier`
+    (`guardrails.catalog.ActionEntry`)."""
 
     tool: str
     label: str
@@ -3818,6 +3840,7 @@ class ActionDTO(CamelModel):
     locked: bool = False
     fields: list[FieldOptionDTO] = []
     own_action_id: str | None = None
+    skipped_tier: str | None = None
 
 
 class SuggestionDTO(CamelModel):
