@@ -60,7 +60,8 @@ happened since, and a request approved in between would otherwise be carried out
 requests come back as expired, and runs that waited, were queued or at work as ended, with
 their flows, lists and tests. Each says that it was restored and may already have been carried
 out: ask for it again if you still need it. The result of the restore counts them. An agent
-whose hire was not decided gets a new request, and a list that a person had paused stays paused.
+whose hire was not decided gets a new request. A list that a person had paused is ended as well:
+it may have been finished since, and resuming it would do every row again.
 Schedules and triggers go on: a schedule whose time passed since the backup runs **once** right
 after the restore, not once for each missed time. A trigger on events starts from the restore
 and catches nothing up.

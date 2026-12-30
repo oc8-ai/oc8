@@ -255,12 +255,11 @@ async def test_a_flow_and_a_list_do_not_go_on(app_session: AppSessionFactory) ->
             "completed",
             "skipped",
         ]
-        ended = await db.get_one(m.AgentBatch, lists[0].id)
-        assert (ended.status, ended.error) == ("failed", REASON)
-        assert (await db.get_one(m.AgentBatchRow, rows[0].id)).status == "skipped"
-        # A person paused it: it goes on when they say so, and not before.
-        assert (await db.get_one(m.AgentBatch, lists[1].id)).status == "paused"
-        assert (await db.get_one(m.AgentBatchRow, rows[1].id)).status == "queued"
+        # The paused one too: it may have been finished since, and one click would do it all again.
+        for one, row in zip(lists, rows, strict=True):
+            ended = await db.get_one(m.AgentBatch, one.id)
+            assert (ended.status, ended.pause_reason, ended.error) == ("failed", None, REASON)
+            assert (await db.get_one(m.AgentBatchRow, row.id)).status == "skipped"
         assert len(list(await db.scalars(select(m.AgentRun)))) == 1
 
 

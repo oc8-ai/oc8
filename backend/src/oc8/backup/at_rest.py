@@ -118,10 +118,11 @@ def _goes_on(run: Mapping[str, Any]) -> bool:
 
 
 def _batch_goes_on(batch: Mapping[str, Any]) -> bool:
-    """One a person started and paused stays paused: it goes on when they say so."""
+    """A paused one too: it may have been resumed and finished since, and one click would do
+    every row again. One not started yet stays as it is."""
     if batch["flow_run_id"] is not None:
         return batch["status"] not in _ENDED_BATCHES
-    return batch["status"] in ("running", "rehearsing")
+    return batch["status"] in ("rehearsing", "running", "paused")
 
 
 def _stages(stages: Mapping[str, Any]) -> dict[str, Any]:
