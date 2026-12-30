@@ -156,7 +156,15 @@ export function useCopilotFlowDraft({
               "You have no access to this Oscar draft.",
               "Du hast keinen Zugriff auf diesen Oscar-Entwurf.",
             )
-          : t("The Oscar draft could not be opened.", "Der Oscar-Entwurf ließ sich nicht öffnen.");
+          : status === 409
+            ? t(
+                "This Oscar draft comes from a system your administrators have blocked. You can open it when the block ends.",
+                "Dieser Oscar-Entwurf stammt aus einem System, das die Administration gesperrt hat. Du kannst ihn öffnen, wenn die Sperre endet.",
+              )
+            : t(
+                "The Oscar draft could not be opened.",
+                "Der Oscar-Entwurf ließ sich nicht öffnen.",
+              );
   }
   return { pending: !!id && query.isPending, incoming, notice };
 }

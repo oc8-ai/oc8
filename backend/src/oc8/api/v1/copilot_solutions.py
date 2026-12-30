@@ -42,6 +42,7 @@ from oc8.copilot.builder import (
     TRIGGER_NEEDS_LOGIN,
     announce_solution,
     expire_if_due,
+    is_blocked,
 )
 from oc8.copilot.capabilities import (
     AgentModelSwitch,
@@ -510,6 +511,14 @@ async def _parts(
 async def _dto(
     request: Request, db: AsyncSession, actor: HumanActor, proposal: CopilotProposal
 ) -> SolutionDTO:
+    if await is_blocked(db, proposal):
+        return SolutionDTO(
+            id=str(proposal.id),
+            status=proposal.status,
+            session_id=str(proposal.session_id) if proposal.session_id else None,
+            expires_at=proposal.expires_at.isoformat() if proposal.expires_at else None,
+            hidden_because="blocked",
+        )
     try:
         solution = await load_solution(db, proposal)
     except SolutionInvalid:
@@ -665,6 +674,8 @@ async def get_flow_draft(
     expires_at = flow_draft_expires_at(proposal)
     if expires_at is not None and expires_at <= _now():
         raise HTTPException(status.HTTP_410_GONE, "flow draft expired")
+    if await is_blocked(db, proposal):
+        raise _refused(SolutionInvalid("system_blocked"))
     flow_id = draft.get("flowId")
     authority = await authority_for_principal(request, db, actor.principal)
     spec = draft["spec"] if isinstance(draft.get("spec"), dict) else {}

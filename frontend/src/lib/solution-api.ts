@@ -138,6 +138,8 @@ export interface SolutionDTO {
   issues: SolutionIssueDTO[];
   /** Fixed codes per part for what apply left to do. */
   notices: Record<string, string[]>;
+  /** Set, with nothing of its content beside it, while its system is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export const solutionKeys = {

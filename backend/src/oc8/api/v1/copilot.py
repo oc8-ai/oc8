@@ -14,6 +14,7 @@ from oc8.api.v1._changes import change_dto
 from oc8.auth import Principal
 from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import COPILOT, MANAGE, VIEW, perm
+from oc8.copilot.builder import closed_proposals, is_blocked
 from oc8.copilot.capabilities import InvalidOperation, operation_references
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
@@ -41,8 +42,18 @@ async def _confirms(request: Request, db: DbSession, principal: Principal) -> bo
 
 
 async def _response(
-    db: DbSession, proposal: CopilotProposal, *, confirms: bool = True
+    db: DbSession, proposal: CopilotProposal, *, confirms: bool = True, blocked: bool = False
 ) -> dict[str, Any]:
+    if blocked:
+        return {
+            "id": str(proposal.id),
+            "status": proposal.status,
+            "revision": proposal.revision,
+            "refusal": await refusal_of(db, proposal, (), blocked=True),
+            "awaitingPublish": [],
+            "operations": [],
+            "hiddenBecause": "blocked",
+        }
     operations = (
         (
             await db.execute(
@@ -67,7 +78,7 @@ async def _response(
         "status": proposal.status,
         "revision": proposal.revision,
         # Why it cannot be applied, whoever asks; it can still be rejected.
-        "refusal": await refusal_of(db, proposal, operations),
+        "refusal": await refusal_of(db, proposal, operations, blocked=False),
         # Applied, but held in these agents' pending drafts: publish to take effect.
         "awaitingPublish": awaiting,
         "operations": [
@@ -86,6 +97,7 @@ async def _response(
             }
             for operation in operations
         ],
+        "hiddenBecause": None,
     }
 
 
@@ -144,9 +156,10 @@ async def list_proposals(
         .all()
     )
     confirms = await _confirms(request, db, principal)
+    readable = await readable_proposals(db, rows, principal)
+    closed = await closed_proposals(db, readable)
     return [
-        await _response(db, row, confirms=confirms)
-        for row in await readable_proposals(db, rows, principal)
+        await _response(db, row, confirms=confirms, blocked=row.id in closed) for row in readable
     ]
 
 
@@ -167,7 +180,12 @@ async def review(
         or not await readable_proposals(db, [proposal], principal)
     ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "proposal not found")
-    return await _response(db, proposal, confirms=await _confirms(request, db, principal))
+    return await _response(
+        db,
+        proposal,
+        confirms=await _confirms(request, db, principal),
+        blocked=await is_blocked(db, proposal),
+    )
 
 
 @router.post(
@@ -201,4 +219,4 @@ async def reject(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "proposal from Oscar cannot be rejected"
         ) from None
-    return await _response(db, proposal)
+    return await _response(db, proposal, blocked=await is_blocked(db, proposal))

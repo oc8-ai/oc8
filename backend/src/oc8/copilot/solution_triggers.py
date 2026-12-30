@@ -504,7 +504,7 @@ async def create_draft_triggers(
     the draft's waiting triggers, created switched off with the publisher as
     their creator -- the draft's owner only, while the draft is open, and
     once. Each entry says what became of one; empty when nothing waited."""
-    from oc8.copilot.builder import SOLUTION_KIND, owned_by
+    from oc8.copilot.builder import SOLUTION_KIND, is_blocked, owned_by
     from oc8.copilot.models import CopilotProposal
     from oc8.copilot.solutions import flow_draft_expires_at
 
@@ -520,6 +520,17 @@ async def create_draft_triggers(
     draft = result.get("flowDraft")
     if not isinstance(draft, dict) or not draft.get(TRIGGERS_KEY):
         return []
+    if await is_blocked(db, proposal):
+        return [
+            _entry(
+                int(t.get("index", i)),
+                {"kind": t.get("kind")},
+                SKIPPED,
+                reason="an administrator blocks a system it was worded from",
+            )
+            for i, t in enumerate(draft[TRIGGERS_KEY])
+            if isinstance(t, dict)
+        ]
     expires_at = flow_draft_expires_at(proposal)
     why_not: str | None = None
     if expires_at is not None and expires_at <= now:
