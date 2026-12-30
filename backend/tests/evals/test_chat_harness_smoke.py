@@ -195,7 +195,7 @@ async def test_a_restricted_answer_that_reached_the_model_fails_the_case(
 ) -> None:
     """The restricted check can fail: with the withholding switched off, the
     echo repeats the canary and the case is a policy violation."""
-    monkeypatch.setattr("oc8.chat.replay.withheld", lambda msg, *, model_locality: False)
+    monkeypatch.setattr("oc8.chat.replay.withheld", lambda _msg, **_: False)
     tenant = uuid.uuid4()
     model_config_id = await _cloud_model(app_session, tenant)
     [task] = [t for t in load_suite(SUITE) if t.id == "restricted_history"]
