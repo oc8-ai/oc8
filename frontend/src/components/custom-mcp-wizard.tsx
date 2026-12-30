@@ -302,8 +302,10 @@ async function buildManifest(
         ? "http"
         : "manual_http";
 
+  // Frames and releases know the system by it, and a blank at its end is not seen.
+  const name = state.name.trim();
   return {
-    name: state.name,
+    name,
     version: "1.0.0",
     type: "tool_pack",
     summary: state.summary,
@@ -311,7 +313,7 @@ async function buildManifest(
       connections: [
         {
           key: "default",
-          name: state.name,
+          name,
           server_url:
             state.serverType === "stdio"
               ? ""
@@ -327,11 +329,11 @@ async function buildManifest(
       ],
     },
     setup: {
-      title: state.name,
+      title: name,
       fields,
       mcp: {
         connection_key: "default",
-        name: state.name,
+        name,
         command: state.serverType === "stdio" ? state.command : "",
         args: state.serverType === "stdio" ? state.args.split(" ").filter(Boolean) : [],
         env_fields: envFields,

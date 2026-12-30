@@ -330,7 +330,7 @@ describe("CustomMcpWizard", () => {
       return Promise.reject(new Error(`unexpected POST ${path}`));
     });
     render(<CustomMcpWizard open onOpenChange={() => {}} />, { wrapper });
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tickets" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: " Tickets " } });
     fireEvent.click(screen.getByText("Plain HTTP API"));
     fireEvent.click(screen.getByRole("button", { name: /next/i }));
     fireEvent.change(screen.getByPlaceholderText("https://api.example.com"), {
@@ -347,6 +347,13 @@ describe("CustomMcpWizard", () => {
       }),
     );
     expect(await screen.findByText("The call worked.")).toBeInTheDocument();
+    // A blank at the end is not seen, and rules know the system by its name.
+    const [, sent] = postMock.mock.calls.find(([path]) => path === "/capas")!;
+    expect(sent.manifest).toMatchObject({
+      name: "Tickets",
+      tool_pack: { connections: [{ name: "Tickets" }] },
+      setup: { mcp: { name: "Tickets" } },
+    });
   });
 
   it("installs the edited connection again when it changed after a test call", async () => {

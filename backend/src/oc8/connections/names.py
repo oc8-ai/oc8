@@ -20,7 +20,5 @@ def _plain(value: Any) -> Any:
     return plain_name(value) if isinstance(value, str) else value
 
 
-#: As a stored manifest may have it, whose length `check_manifest_limits` checks when it comes in.
-PlainName = Annotated[str, BeforeValidator(_plain)]
 #: As somebody types it.
 SystemName = Annotated[str, BeforeValidator(_plain), Field(min_length=1, max_length=LONGEST_NAME)]

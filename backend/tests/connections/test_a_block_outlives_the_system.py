@@ -4,11 +4,14 @@ hidden when its connection is deleted or its capa is gone, and comes back with t
 from __future__ import annotations
 
 import copy
+import io
+import json
 import random
 import shutil
+import tarfile
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,9 +29,11 @@ from oc8.auth import get_identity_provider
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_principal
 from oc8.backup.archive import export_archive
-from oc8.backup.service import restore_from_archive
+from oc8.backup.errors import BackupError
+from oc8.backup.service import RestoreResult, preview_restore, restore_from_archive
+from oc8.backup.tables import dependency_order, exported_tables, table_by_name
 from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
-from oc8.capas.manifest import ManifestError, check_manifest_limits, parse_manifest
+from oc8.capas.manifest import ManifestError, check_connection_names, parse_manifest
 from oc8.capas.materialise import tool_pack_row
 from oc8.capas.service import install_plugin
 from oc8.config import get_settings
@@ -660,7 +665,7 @@ async def test_a_connection_has_a_name_of_a_sound_length(acme: Office, name: str
                 "mcp": {"connection_key": "primary", "name": name},
             }
         with pytest.raises(ManifestError, match="200 characters"):
-            check_manifest_limits(parse_manifest(manifest))
+            check_connection_names(parse_manifest(manifest), before=None)
 
 
 async def test_a_long_name_that_is_stored_comes_off_the_list(acme: Office) -> None:
@@ -671,11 +676,12 @@ async def test_a_long_name_that_is_stored_comes_off_the_list(acme: Office) -> No
     assert not await acme.barred(conn)
 
 
-async def _restored(acme: Office, archive: bytes) -> None:
-    async with acme.sessions(acme.tenant) as db:
-        await restore_from_archive(
+async def _restored(acme: Office, archive: bytes, into: uuid.UUID | None = None) -> RestoreResult:
+    tenant = into or acme.tenant
+    async with acme.sessions(tenant) as db:
+        return await restore_from_archive(
             db,
-            tenant_id=acme.tenant,
+            tenant_id=tenant,
             archive_bytes=archive,
             passphrase=None,
             actor_type="human",
@@ -688,10 +694,189 @@ async def _backup(acme: Office) -> bytes:
         return (await export_archive(db, tenant_id=acme.tenant, passphrase=None))[1]
 
 
+def _with_manifest(archive: bytes, change: Callable[[dict[str, Any]], None]) -> bytes:
+    out = io.BytesIO()
+    with (
+        tarfile.open(fileobj=io.BytesIO(archive)) as was,
+        tarfile.open(fileobj=out, mode="w:gz") as now,
+    ):
+        for info in was.getmembers():
+            content = was.extractfile(info)
+            assert content is not None
+            data = content.read()
+            if info.name == "manifest.json":
+                manifest = json.loads(data)
+                change(manifest)
+                data = json.dumps(manifest).encode()
+            info.size = len(data)
+            now.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _of_before(manifest: dict[str, Any]) -> None:
+    """As an archive was before it had the blocks."""
+    del manifest["blocked_systems"], manifest["blocked_systems_gone"]
+
+
+async def test_a_new_installation_gets_the_blocks_of_the_backup(acme: Office) -> None:
+    """Also of a system that was gone by then, and nothing that stood open is closed."""
+    old, twin = await acme.by_hand(), await acme.by_hand("Twin")
+    gone = await acme.by_hand("Gone", "https://b.test/mcp")
+    await acme.of_the_capa("Office")
+    systems = [await acme.key_of(one) for one in (old, gone, twin)]
+    for name in (NAME, "Gone", "Office"):
+        await acme.block(name)
+    await acme.delete(gone)
+    archive = await _backup(acme)
+
+    # The first installation is lost: an id is there once only.
+    async with acme.sessions(acme.tenant) as db:
+        for name in reversed(await dependency_order(db, exported_tables())):
+            table = table_by_name(name)
+            await db.execute(delete(table).where(table.c.tenant_id == acme.tenant))
+    new = uuid.uuid4()
+    async with acme.sessions(new) as db:
+        db.add(m.Organization(id=new, name="New", slug=f"new-{new.hex[:8]}"))
+    result = await _restored(acme, archive, into=new)
+    assert "organization_settings" in result.excluded
+    async with acme.sessions(new) as db:
+        assert await blocked_systems(db, new) == {NAME, "Gone", "Office"}
+        assert await blocked_among(db, new, systems) == set(systems[:2])
+        assert await own_login_keys(db, member_id=acme.member_id) == []
+
+
+async def test_a_block_that_was_ended_since_the_backup_is_back(acme: Office) -> None:
+    """A restore can close and never open: what was blocked since stays blocked as well."""
+    conn, other = await acme.by_hand(), await acme.by_hand("Second", "https://b.test/mcp")
+    await acme.block(NAME)
+    archive = await _backup(acme)
+    await acme.block(NAME, False)
+    await acme.block("Second")
+    await _restored(acme, archive)
+    assert await acme.names() == {NAME, "Second"}
+    assert await acme.barred(conn) and await acme.barred(other)
+    async with acme.sessions(acme.tenant) as db:
+        said = await db.scalar(
+            select(m.AuditEvent.resource).where(m.AuditEvent.action == "restore")
+        )
+    assert said is not None and said["blocked_systems"] == [NAME]
+
+
+async def test_an_archive_without_the_blocks_restores_as_before(acme: Office) -> None:
+    conn = await acme.by_hand()
+    await acme.block(NAME)
+    archive = _with_manifest(await _backup(acme), _of_before)
+    await _restored(acme, archive)
+    assert await acme.names() == {NAME} and await acme.barred(conn)
+    await acme.block(NAME, False)
+    await _restored(acme, archive)
+    assert await acme.names() == frozenset() and not await acme.barred(conn)
+
+
+@pytest.mark.parametrize(
+    ("key", "wrong"),
+    [
+        ("blocked_systems", "By hand"),
+        ("blocked_systems", [1]),
+        ("blocked_systems_gone", []),
+        ("blocked_systems_gone", {NAME: "/x"}),
+        ("blocked_systems_gone", {NAME: [1]}),
+    ],
+)
+async def test_a_damaged_list_is_not_passed_over(acme: Office, key: str, wrong: Any) -> None:
+    archive = _with_manifest(await _backup(acme), lambda manifest: manifest.update({key: wrong}))
+    async with acme.sessions(acme.tenant) as db:
+        seen = await preview_restore(db, tenant_id=acme.tenant, archive_bytes=archive)
+        assert any(key in one for one in seen.problems)
+        # It says where a server led, which nobody is told.
+        assert "blocked_systems_gone" not in seen.manifest
+    with pytest.raises(BackupError, match=key):
+        await _restored(acme, archive)
+
+
+async def test_a_restore_renames_nothing(acme: Office) -> None:
+    """Two spellings from before names were checked are two servers for whoever may use one."""
+    long = "x" * 230
+    named = {
+        name: await acme.by_hand(name, f"https://{at}.test/mcp")
+        for at, name in enumerate(("Sales", "Sales ", "", long, f"{long[:-1]}y"))
+    }
+    await _restored(acme, await _backup(acme))
+    async with acme.sessions(acme.tenant) as db:
+        rows = await db.scalars(
+            select(m.McpConnection).where(m.McpConnection.id.in_(named.values()))
+        )
+        assert {row.name: row.id for row in rows} == named
+
+
+@pytest.mark.parametrize(
+    "change", [{"env": {"A": "1"}}, {"secretEnv": {"A": "x"}}, {"name": "New"}]
+)
+async def test_an_edit_that_leads_nowhere_else_closes_no_twin(acme: Office, change: Any) -> None:
+    await acme.by_hand()
+    twin = await acme.by_hand("Twin")
+    await acme.block(NAME)
+    await acme.call("PATCH", f"/mcp/connections/{twin}", change)
+    assert not await acme.barred(twin)
+
+
+async def test_an_edit_that_leads_to_a_blocked_one_closes(acme: Office) -> None:
+    """Of a command the settings say where it leads."""
+
+    async def run(name: str, env: dict[str, str]) -> uuid.UUID:
+        body = {"name": name, "transport": "stdio", "command": "server", "scopes": [], "env": env}
+        return uuid.UUID((await acme.call("POST", "/mcp/connections", body))["id"])
+
+    await run(NAME, {"HOST": "a"})
+    await acme.block(NAME)
+    other = await run("Other", {"HOST": "b"})
+    await acme.call("PATCH", f"/mcp/connections/{other}", {"env": {"HOST": "c"}})
+    assert not await acme.barred(other)
+    await acme.call("PATCH", f"/mcp/connections/{other}", {"env": {"HOST": "a"}})
+    assert await acme.barred(other)
+
+
+async def test_a_stored_capa_is_read_as_it_is(acme: Office) -> None:
+    """A name with an outer blank from before: only a new one is refused."""
+    found = find_plugin(KEY)
+    assert found is not None and found.manifest is not None
+    manifest = copy.deepcopy(found.manifest)
+    manifest |= {"name": "zz_custom", "version": "1.0.0"}
+    connection = manifest["tool_pack"]["connections"][0]
+    connection["name"] = "My server"
+
+    async def installed(version: str) -> str:
+        async with acme.sessions(acme.tenant) as db:
+            version_ = await install_plugin(
+                db,
+                tenant_id=acme.tenant,
+                manifest_data={**manifest, "version": version},
+                origin="custom",
+            )
+            return str(version_.manifest["tool_pack"]["connections"][0]["name"])
+
+    assert await installed("1.0.0") == "My server"
+    connection["name"] = "My server "
+    with pytest.raises(ManifestError, match="blank"):
+        await installed("1.0.1")
+    async with acme.sessions(acme.tenant) as db:
+        stored = (
+            await db.scalars(
+                select(m.CapaVersion)
+                .join(m.Capa, m.Capa.current_version_id == m.CapaVersion.id)
+                .where(m.Capa.name == "zz_custom")
+            )
+        ).one()
+        stored.manifest = copy.deepcopy(manifest)
+    pack = parse_manifest(manifest).tool_pack
+    assert pack is not None and pack.connections[0].name == "My server "
+    # It keeps its name in the next version: frames know the system by it.
+    assert await installed("1.0.2") == "My server "
+
+
 @pytest.mark.parametrize("whose", ["capa", "hand", "added since"])
 async def test_a_restore_ends_no_block(acme: Office, whose: str) -> None:
-    """The backup is from before the block, and calls the system by an earlier name. The list
-    is not in it: the one of today stays."""
+    """The backup is from before the block, and calls the system by an earlier name."""
     if whose == "added since":
         archive = await _backup(acme)
     conn = await (acme.of_the_capa("Old") if whose == "capa" else acme.by_hand("Old"))

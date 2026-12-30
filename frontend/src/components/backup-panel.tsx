@@ -20,7 +20,11 @@ function manifestExcluded(manifest: Record<string, unknown> | undefined): string
  * them (`oc8.backup.oscar`). An archive from before that rule has no such
  * entry, and still carries them. */
 const OSCAR_CHATS = "oscar_chats";
-const tablesOf = (excluded: string[]) => excluded.filter((one) => one !== OSCAR_CHATS);
+/** Its entry for the settings of the organisation, all but the blocked systems. They were
+ * in no older archive either, which does not say so. */
+const ORGANIZATION_SETTINGS = "organization_settings";
+const SAID_IN_WORDS = [OSCAR_CHATS, ORGANIZATION_SETTINGS];
+const tablesOf = (excluded: string[]) => excluded.filter((one) => !SAID_IN_WORDS.includes(one));
 
 export function BackupPanel() {
   const t = useT();
@@ -147,6 +151,12 @@ export function BackupPanel() {
           {t(
             'Chats with Oscar are not in the backup, nor are his notes, proposals, open cards, "always allow" answers and responsibilities, nor runs of other agents that quote an Oscar chat.',
             "Chats mit Oscar sind nicht in der Sicherung, ebenso wenig seine Notizen, Vorschläge, offenen Karten, „Immer erlauben“-Antworten und Aufgaben, die er verfolgt, und Läufe anderer Agenten, die einen Oscar-Chat zitieren.",
+          )}
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t(
+            "Of the settings only the blocked systems are in the backup. Two-factor authentication, approval of new agents, learning, web search and the others are not.",
+            "Von den Einstellungen sind nur die gesperrten Systeme in der Sicherung. Zwei-Faktor-Authentifizierung, Freigabe neuer Agenten, Lernen, Websuche und die übrigen sind es nicht.",
           )}
         </p>
 
@@ -289,6 +299,14 @@ export function BackupPanel() {
                 </Warning>
               </div>
             )}
+            <div className="mt-2">
+              <Warning>
+                {t(
+                  "The blocked systems of this archive are added to yours. The other settings stay as they are here. On a new installation check them afterwards: two-factor authentication, approval of new agents, learning, web search and the others.",
+                  "Die gesperrten Systeme dieses Archivs kommen zu deinen dazu. Die übrigen Einstellungen bleiben, wie sie hier sind. Prüfe sie danach auf einer neuen Installation: Zwei-Faktor-Authentifizierung, Freigabe neuer Agenten, Lernen, Websuche und die übrigen.",
+                )}
+              </Warning>
+            </div>
             {tablesOf(manifestExcluded(preview.data.manifest)).length > 0 && (
               <p className="mt-2 text-[11px] text-muted-foreground">
                 {t("Not part of any backup:", "Nicht Teil einer Sicherung:")}{" "}
@@ -428,6 +446,14 @@ export function BackupPanel() {
                 {t(
                   "Chats with Oscar were not restored, nor what belongs to them.",
                   "Chats mit Oscar und was dazugehört wurden nicht wiederhergestellt.",
+                )}
+              </p>
+            )}
+            {restore.data.excluded.includes(ORGANIZATION_SETTINGS) && (
+              <p className="mt-1 text-muted-foreground">
+                {t(
+                  "If this is a new installation, check the settings now: two-factor authentication, approval of new agents, learning, web search and the others were not in the backup.",
+                  "Ist das eine neue Installation, prüfe jetzt die Einstellungen: Zwei-Faktor-Authentifizierung, Freigabe neuer Agenten, Lernen, Websuche und die übrigen waren nicht in der Sicherung.",
                 )}
               </p>
             )}

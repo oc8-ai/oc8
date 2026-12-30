@@ -68,6 +68,28 @@ def _gone_by_name(settings: Any) -> dict[str, frozenset[str]]:
     )
 
 
+def blocks_for_backup(settings: Any) -> dict[str, Any]:
+    """What a backup carries of the settings, under their own keys in its manifest."""
+    gone = {name: sorted(places) for name, places in _gone_by_name(settings).items()}
+    return {BLOCKED_SYSTEMS_SETTING: sorted(_named(settings)), GONE_SETTING: gone}
+
+
+def damaged_in_backup(manifest: Mapping[str, Any]) -> list[str]:
+    """The keys of `blocks_for_backup` that are there and cannot be read. A backup from before
+    has none of them."""
+
+    def names(value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(one, str) for one in value)
+
+    names_, gone = manifest.get(BLOCKED_SYSTEMS_SETTING, []), manifest.get(GONE_SETTING, {})
+    sound = isinstance(gone, dict) and all(map(names, gone.values()))
+    return [
+        key
+        for key, fine in ((BLOCKED_SYSTEMS_SETTING, names(names_)), (GONE_SETTING, sound))
+        if not fine
+    ]
+
+
 def _merged(*several: Iterable[tuple[str, Iterable[str]]]) -> dict[str, frozenset[str]]:
     found: dict[str, frozenset[str]] = {}
     for pairs in several:
@@ -299,6 +321,16 @@ def _led_to(conn: m.McpConnection) -> frozenset[str]:
     return found | {f"@{hashlib.sha256(address.encode()).hexdigest()[:_DIGEST]}"}
 
 
+def where_to(conn: m.McpConnection) -> frozenset[str]:
+    """Where a server added by hand leads and nothing else of it: the address of one reached
+    over the web, the command and its settings of another."""
+    return _only_where(_led_to(conn))
+
+
+def _only_where(led_to: frozenset[str]) -> frozenset[str]:
+    return frozenset(one for one in led_to if one.startswith("@")) or led_to
+
+
 def _last_names(lost: Collection[m.LostSystemName]) -> dict[str, str]:
     """The name a system lost last, which one that is gone had to its end, by the system as in
     `GONE_SETTING`."""
@@ -323,7 +355,7 @@ def _connections_in(manifest: Any) -> dict[str, tuple[str, str]]:
         return {}
     pack = parsed.tool_pack
     label = parsed.label or parsed.name
-    return {conn.key: (conn.name, label) for conn in pack.connections} if pack else {}
+    return {conn.key: (plain_name(conn.name), label) for conn in pack.connections} if pack else {}
 
 
 # ------------------------------------------------------ what is kept while a block lasts
@@ -335,11 +367,13 @@ async def _lost(db: AsyncSession, tenant_id: uuid.UUID) -> list[m.LostSystemName
 
 
 async def _keep(
-    db: AsyncSession, tenant_id: uuid.UUID, gone: Mapping[str, Collection[str]]
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    gone: Mapping[str, Collection[str]],
+    changed: Mapping[str, Any] | None = None,
 ) -> None:
-    await change_settings(
-        db, tenant_id, {GONE_SETTING: {name: sorted(places) for name, places in gone.items()}}
-    )
+    kept = {name: sorted(places) for name, places in gone.items()}
+    await change_settings(db, tenant_id, {**(changed or {}), GONE_SETTING: kept})
 
 
 async def keep_blocked(db: AsyncSession, tenant_id: uuid.UUID) -> None:
@@ -415,9 +449,10 @@ async def keep_names(
 
 
 async def keep_out(db: AsyncSession, conn: m.McpConnection) -> None:
-    """After a server was added by hand or its settings changed: if it is the very server of a
-    blocked one, there or deleted, that block closes it too, whatever its name is. Otherwise a
-    block would end by adding the server once more. One that leads elsewhere is another."""
+    """After a server was added by hand or leads elsewhere than before (`where_to`): if it is
+    the very server of a blocked one, there or deleted, that block closes it too, whatever its
+    name is. Otherwise a block would end by adding the server once more. One that leads
+    elsewhere is another."""
     if _made_by(conn)[0] or not await blocked_systems(db, conn.tenant_id):
         return
     if await locked_organization(db, conn.tenant_id) is None:
@@ -458,25 +493,37 @@ async def before_restore(db: AsyncSession, tenant_id: uuid.UUID) -> BeforeRestor
     return BeforeRestore(told, _as_gone(blocks, blocks.connections))
 
 
-async def after_restore(db: AsyncSession, tenant_id: uuid.UUID, before: BeforeRestore) -> None:
-    """The list is not in a backup and stays as it is, so what it closed before stays closed,
-    whatever the connections of the backup are called. Late, as it holds the organisation."""
+async def after_restore(
+    db: AsyncSession, tenant_id: uuid.UUID, before: BeforeRestore, manifest: Mapping[str, Any]
+) -> frozenset[str]:
+    """The list of the backup is joined with the one of today: a restore can close and never
+    opens. What today's closed before stays closed, whatever the connections of the backup are
+    called. The names the backup added. Late, as it holds the organisation."""
     if await locked_organization(db, tenant_id) is None:
-        return
+        return frozenset()
     for one in list(db.identity_map.values()):
         if isinstance(one, m.McpConnection | m.LostSystemName):
             db.expire(one)  # as it was before
     blocks = await _load(db, tenant_id, whole=True)
+    today = blocks.names
+    blocks = replace(
+        blocks,
+        names=today | _named(manifest),
+        kept=_merged(blocks.kept.items(), _gone_by_name(manifest).items()),
+    )
     told = _of(blocks.names, [*before.told, *blocks.told_by_now(await _lost(db, tenant_id))])
     gone = _with_gone(blocks, _merged(blocks.kept.items(), told), before.gone)
-    blocks = replace(blocks, kept=gone)
+    # What the list of the backup closes among its own connections it says itself.
+    of_today = replace(blocks, names=today, kept=gone)
     # One that is as it was stays as it was: also one that stood open beside a blocked one.
-    were = {(one.place, one.led_to) for one in before.gone}
+    were = {(one.place, _only_where(one.led_to)) for one in before.gone}
     more: list[tuple[str, frozenset[str]]] = []
     for conn in blocks.connections:
-        if not _made_by(conn)[0] and (_place(conn), _led_to(conn)) not in were:
-            more += _same_as_a_blocked_one(blocks, conn)
-    await _keep(db, tenant_id, _merged(gone.items(), more))
+        if not _made_by(conn)[0] and (_place(conn), where_to(conn)) not in were:
+            more += _same_as_a_blocked_one(of_today, conn)
+    names = {BLOCKED_SYSTEMS_SETTING: sorted(blocks.names)}
+    await _keep(db, tenant_id, _merged(gone.items(), more), names)
+    return blocks.names - today
 
 
 # -------------------------------------------------------------------- the settings page
@@ -518,14 +565,14 @@ async def blockable_systems(db: AsyncSession, tenant_id: uuid.UUID) -> list[Bloc
     blocks = await _load(db, tenant_id, whole=True)
     blocked = blocks.names
     installed = await installed_integrations(db)
-    labels = {one.integration.tool_key: one.integration.label for one in installed}
-    keys = {one.integration.tool_key for one in installed if one.available} | blocked
+    labels = {plain_name(one.integration.tool_key): one.integration.label for one in installed}
+    keys = {plain_name(one.integration.tool_key) for one in installed if one.available} | blocked
     for conn in blocks.connections:
         if RETIRED_KEY in (conn.config or {}):
             continue
         # A capa that is switched off is not among the installed ones.
         if (integration := integration_of_row(conn)) is not None:
-            labels.setdefault(integration.tool_key, integration.label)
+            labels.setdefault(plain_name(integration.tool_key), integration.label)
         # A renamed connection is the system its capa says it is (`is_blocked`).
         capa, at = _made_by(conn)
         name, label = blocks.declared(capa).get(at, (plain_name(conn.name), ""))
@@ -659,8 +706,10 @@ __all__ = [
     "blocked_by",
     "blocked_keys",
     "blocked_systems",
+    "blocks_for_backup",
     "carry_block",
     "change_blocked_systems",
+    "damaged_in_backup",
     "integration_blocked_by",
     "is_blocked",
     "keep_blocked",
@@ -669,4 +718,5 @@ __all__ = [
     "load_blocks",
     "set_blocked_systems",
     "unknown_systems",
+    "where_to",
 ]

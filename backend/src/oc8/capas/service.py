@@ -29,6 +29,7 @@ from oc8.capas.manifest import (
     ManifestError,
     PluginSetupSpec,
     SetupFieldSpec,
+    check_connection_names,
     check_manifest_limits,
     field_shown,
     parse_manifest,
@@ -330,6 +331,16 @@ async def install_plugin(
     ).scalar_one_or_none()
     if plugin is not None and (origin == "custom") != (plugin.origin == "custom"):
         raise PluginError(f"{manifest.name!r} is already installed from elsewhere")
+    current = (
+        await db.get(CapaVersion, plugin.current_version_id)
+        if plugin is not None and plugin.current_version_id
+        else None
+    )
+    try:
+        before = parse_manifest(current.manifest) if current is not None else None
+    except ManifestError:
+        before = None  # no name to keep in one that cannot be read
+    check_connection_names(manifest, before=before)
     await claim_capa_names(
         db,
         tenant_id=tenant_id,
@@ -362,9 +373,6 @@ async def install_plugin(
     if dup is not None:
         raise DuplicateVersionError(f"{manifest.name}@{manifest.version} already installed")
 
-    current = (
-        await db.get(CapaVersion, plugin.current_version_id) if plugin.current_version_id else None
-    )
     version = CapaVersion(tenant_id=tenant_id, capa_id=plugin.id, semver=manifest.version)
     _fill_version(version, manifest)
     if shipped is None and current is not None:
