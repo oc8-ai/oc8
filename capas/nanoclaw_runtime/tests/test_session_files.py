@@ -260,7 +260,7 @@ conn.commit()
 """
 _MEASURES = """
 import resource, sys, uuid
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = [sys.argv[1]]
 from runtime.session import write_routing
 from runtime.session_db import read_messages_out
 unit = 1 if sys.platform == "darwin" else 1024
@@ -741,7 +741,7 @@ def test_a_swap_during_the_reading_changes_nothing(session: str, other: str) -> 
 
 _ANSWERS = """
 import sys
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = [sys.argv[1]]
 from runtime.runtime import _unsent_answer
 print(len(_unsent_answer(sys.argv[2]) or ""))
 """

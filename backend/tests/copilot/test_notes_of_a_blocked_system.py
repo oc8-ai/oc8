@@ -167,6 +167,21 @@ async def test_it_can_be_neither_changed_nor_replaced(page: Page) -> None:  # no
     await page.save("heron budget is 5", replaces=[note])
 
 
+async def test_an_older_version_does_not_put_it_aside(page: Page) -> None:  # noqa: F811
+    old = (await page.save("sailing on sunday"))["id"]
+    [newer] = await _hidden(page, TEXT, replaces=[old])
+    refused = await page.call("POST", f"/{old}/restore")
+    detail = refused.json()["detail"]
+    assert (refused.status_code, detail["code"], detail["notes"]) == (409, "newer_note_blocked", [])
+    # It is about the other one: this one can be read, and is not the one to delete.
+    assert "newer version" in detail["message"] and "delete" not in detail["message"]
+    assert "heron" not in refused.text
+    listed = {n["id"]: n["archived"] for n in (await page.call("GET")).json()}
+    assert listed == {old: True, newer: False}
+    await _open_again(page)
+    assert (await page.call("POST", f"/{old}/restore")).status_code == 200
+
+
 @pytest.mark.parametrize("words", [TEXT, "heron budget is 5"])
 async def test_nobody_learns_what_it_says_by_writing_it(
     page: Page,  # noqa: F811
