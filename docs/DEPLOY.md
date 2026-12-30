@@ -1298,8 +1298,11 @@ connections themselves.
   - After a restore of an organisation's export, requests that were open in it come back as
     expired, and work that was under way as ended. A schedule whose time has passed since
     runs once, right after the restore.
-  - Such a restore leaves out messenger links and own logins that their member has ended
-    since the export. On a new installation everything comes along. More is in
+  - Such a restore leaves out what somebody has ended or taken back since the export:
+    messenger links, own logins, "always allow" answers, shares and grants. Members who are
+    there keep the password and second factor they have today. **Members who were removed
+    since the export are back in the organisation**: the page says so before, and the result
+    names them. On a new installation everything comes along. More is in
     [backup and restore](BACKUP_RESTORE.md).
   - When a member is removed, their main conversation is deleted. Their other chats stay in
     the database, as before.
