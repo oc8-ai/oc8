@@ -130,6 +130,20 @@ async def request_clarification(
     return clar
 
 
+async def woken_by_an_answer(db: AsyncSession, run_id: uuid.UUID) -> bool:
+    """Whether the run last waited for an answer, not for a decision. A
+    decision on another of its cards may have come while it waited to go on."""
+    change = m.RunStateTransition
+    waits = (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
+    last = await db.scalar(
+        select(change.to_state)
+        .where(change.run_id == run_id, change.to_state.in_(waits))
+        .order_by(change.at.desc())
+        .limit(1)
+    )
+    return last == RunState.WAITING_FOR_INPUT.value
+
+
 async def resolve_clarification(
     db: AsyncSession,
     *,

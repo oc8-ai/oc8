@@ -2334,7 +2334,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 live_decisions,
                 pre_decided_map,
                 resume_told,
-                with_actions_run,
+                with_decisions,
             )
 
             if approvals:
@@ -2346,7 +2346,14 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # What is left to do of them, None when nothing is: told now, before
             # this leg uses any up.
             decided_text = resume_told(pre_decided) if pre_decided is not None else None
-            actions_run = with_actions_run("", pre_decided)
+            decided_so_far = with_decisions("", pre_decided)
+            # A person's answer woke this leg: it goes on with the task and the
+            # answer, and the decisions stand beside them.
+            answered = False
+            if decided_text is not None and clarifications:
+                from oc8.runtime.clarification import woken_by_an_answer
+
+                answered = await woken_by_an_answer(db, run.id)
             # The calls the legs before this one recorded: this leg's final
             # write replaces `toolCalls` with its own, so a resumed run would
             # lose the reads that led up to its held write (E2E F10).
@@ -2399,14 +2406,16 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
 
             def _with_resume(task_text: str) -> str:
                 """The task as this leg tells it: clarifications answered so
-                far, then the answer that woke it -- a held call's decision
-                in place of the task."""
+                far, then what woke it -- a held call's decision in place of
+                the task, unless it was an answer."""
                 task_text = _with_clarifications(task_text)
                 if isinstance(resolved_access, dict):
                     from oc8.copilot.direct_access import direct_access_resume_text
 
                     return direct_access_resume_text(task_text, resolved_access)
-                return decided_text if decided_text is not None else f"{task_text}{actions_run}"
+                if decided_text is not None and not answered:
+                    return decided_text
+                return f"{task_text}{decided_so_far}"
 
             def _chat_resume(context: dict[str, Any]) -> Resume | None:
                 """A chat turn's leg woken by a decision, as the in-process
