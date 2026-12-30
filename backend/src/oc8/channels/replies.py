@@ -74,9 +74,22 @@ async def classification_of_flow(db: AsyncSession, flow_run: m.FlowRun) -> str:
     return _class_of(entries) if told_restricted is None else _NEVER_LEAVES
 
 
+#: Payload key of a card that names no run for a decision to go on with: the one whose words
+#: it says. What that has read may grow while the card waits.
+SAID_BY_RUN: Final = "said_by_run"
+
+
+async def class_of_run(db: AsyncSession, run: m.AgentRun | None) -> dict[str, str]:
+    """For the payload of such a card."""
+    if run is None:
+        return {}
+    return {"classification": await classification_of(db, run), SAID_BY_RUN: str(run.id)}
+
+
 async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> str:
     """How sensitive what an approval says is: by what the run or the flow that raised it
-    read. Whoever raises one that names neither says it (`payload.classification`). A
+    read, as it is now and never below what was stated when it was raised
+    (`payload.classification`, which one that names neither has to have). A
     person's own card is confidential at least, and so is every one about a call for them,
     whoever decides it. `restricted` when it cannot be told."""
     from oc8.approvals.content import work_of
@@ -87,6 +100,12 @@ async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> s
     try:
         async with contained(db):
             runs, flow_runs, lost = await work_of(db, card)
+            if (said_by := (card.payload or {}).get(SAID_BY_RUN)) is not None:
+                run_id = uuid_or_none(said_by)
+                run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+                if run is None:
+                    return _NEVER_LEAVES
+                runs.append(run)
             if lost or not (stated or runs or flow_runs):
                 return _NEVER_LEAVES
             found += [await classification_of(db, run) for run in runs]

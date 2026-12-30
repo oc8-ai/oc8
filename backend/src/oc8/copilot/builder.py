@@ -47,7 +47,7 @@ from oc8.authz.scope import (
 )
 from oc8.boards.lifecycle import lock_live_board
 from oc8.boards.spec import BoardSpecInvalid, parse_board_spec, uses_artifact
-from oc8.channels.replies import classification_of
+from oc8.channels.replies import class_of_run
 from oc8.chat.model_choice import chat_enabled_model_ids
 from oc8.connections.usable import department_systems
 from oc8.copilot.builder_ops import (
@@ -1548,7 +1548,7 @@ async def request_builder_approval(
             "proposal_id": str(proposal.id),
             "requested_by": str(requester.id),
             "i18n": {"de": {"title": title_de}},
-            **({"classification": await classification_of(db, drafted_in)} if drafted_in else {}),
+            **(await class_of_run(db, drafted_in)),
         },
         expires_at=proposal.expires_at,
         department_id=department_id,

@@ -22,7 +22,7 @@ from oc8.channels import ChannelCapabilities, dispatch
 from oc8.channels.base import ApprovalChannel
 from oc8.channels.dispatch import apply_decision
 from oc8.channels.notice import ApprovalNotice, ChannelDecision
-from oc8.channels.replies import classification_of_card
+from oc8.channels.replies import class_of_run, classification_of_card
 from tests.channels.test_what_a_phone_may_do import _role, _with_a_phone
 from tests.conftest import AppSessionFactory
 
@@ -539,6 +539,26 @@ async def _silent_for_a_day(office: Office) -> None:
 
 
 async def test_after_the_window_only_that_something_waits_is_said_and_once(
+async def test_what_a_run_reads_while_its_note_waits_counts(office: Office) -> None:
+    """A card that names no run for a decision to go on with still says one's words."""
+    async with office.app_session(office.tenant) as db:
+        said = await class_of_run(db, await db.get_one(m.AgentRun, office.run))
+    await _seat(office, office.anna)
+    note = {"tier": "company", "content": "Rabatt: 3 %", **said}
+    card = await office.raises(action_type="memory_write", payload=note)
+    assert office.phone.shown[-1][1].classification == "internal"
+    async with office.app_session(office.tenant) as db:
+        run = await db.get_one(m.AgentRun, office.run)
+        run.context = {**run.context, "contains_restricted": True}
+    async with office.app_session(office.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, card)
+        assert "run_id" not in row.payload
+        assert await classification_of_card(db, row) == "restricted"
+        await expire_approval(db, row)
+    notice = office.phone.closed[-1][2]
+    assert notice.content_withheld and "Rabatt" not in repr(notice)
+
+
     office: Office, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _silent_for_a_day(office)

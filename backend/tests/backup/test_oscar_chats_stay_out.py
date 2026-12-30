@@ -1133,11 +1133,15 @@ async def test_the_other_turns_of_that_chat_stay(
             )
 
         hers, nobodys = await card({"run_id": str(run)}), await card({})
+        # One that says a run's words and goes on with none (`replies.class_of_run`).
+        says = await card({"said_by_run": str(run)})
+        oscars = await card({"said_by_run": str(turn.run)})
         await add("tool_invocation", task_id=turn.task, tool="t", args_hash="y")
     _, tables = _read(await _export(app_session, world.tenant))
     assert _by_id(tables, "agent_run")[str(run)]["task_id"] == str(turn.task)
     cards = _by_id(tables, "approval_request")
     assert str(hers) in cards and str(nobodys) not in cards
+    assert str(says) in cards and str(oscars) not in cards
     assert str(turn.task) not in {r["task_id"] for r in tables["tool_invocation"]}
 
 
@@ -1284,6 +1288,7 @@ async def test_the_card_that_lifts_a_budget_pause_stays(
     kept = _by_id(tables, "approval_request")[str(card_id)]
     # Which messengers were told: none, and every card says so.
     assert kept["payload"].pop("channel_handles") == {}
+    assert kept["payload"].pop("classification") == "internal"
     assert set(kept["payload"]) == {"scope", "department_id", "usage_tokens", "hard_limit_tokens"}
     assert kept["task_id"] is None and kept["reason_context"] is None
     assert kept["related_links"] == [] and kept["record_url"] is None

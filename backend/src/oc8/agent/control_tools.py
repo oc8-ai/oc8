@@ -2650,12 +2650,11 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
 
 
 async def class_of_run(db: AsyncSession, run_id: uuid.UUID | None) -> dict[str, str]:
-    """For the payload of a card that does not name its run: how sensitive what the run says
-    is (`channels.replies.classification_of_card`)."""
-    from oc8.channels.replies import classification_of
+    """`channels.replies.class_of_run`, by the run's id."""
+    from oc8.channels import replies
 
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
-    return {"classification": await classification_of(db, run)} if run is not None else {}
+    return await replies.class_of_run(db, run)
 
 
 async def web_consent_now(
@@ -2707,11 +2706,11 @@ def web_call_refusal(
     `definition`: the run's pinned one (`resolve_version`)."""
     from oc8.websearch.service import wanted
 
+    ctx = context or {}
     for web in (WEB_SEARCH, FETCH_URL):
         # Nobody is asked about words that do nothing: they are there to be read on a card.
         if tool == web.name and not set(arguments) <= set(web.parameters["properties"]):
             return f"ERROR: {tool} takes only: {', '.join(web.parameters['properties'])}"
-    ctx = context or {}
     if tool == WEB_SEARCH.name:
         if not " ".join(str(arguments.get("query", "")).split()):
             return "ERROR: web_search requires a query"
