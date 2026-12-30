@@ -29,6 +29,7 @@ from oc8.channels.notice import ChannelDecision, ChannelFreeText
 from oc8.channels.replies import classification_of
 from oc8.chat.carry_over import stage_carried_over_turn
 from oc8.chat.main import get_or_create_main_session
+from oc8.chat.replay import chat_replay_of, replay_path
 from oc8.chat.service import create_session, record_assistant_reply, send_message
 from oc8.data_rights.touched import CONFIDENTIAL_KNOWLEDGE, entries_of, note_knowledge
 from oc8.modelrouter import CompletionResult, ToolCall, Usage, chunk_from_result
@@ -605,3 +606,51 @@ async def test_a_yes_that_changes_nothing_any_more_says_why(
         )
     assert not recorded
     assert part in desk.phone.said[-1][1]
+
+
+@pytest.mark.parametrize("reports", [False, True])
+async def test_a_message_during_a_followup_keeps_the_conversation(
+    desk: Desk, reports: bool
+) -> None:
+    """Also when the follow-up has nothing to report and its prompt goes."""
+    first = await desk.asks_on_the_web(text="Mein Projekt heisst Reiher")
+    await desk.answers(first, "Notiert", "confidential")
+    async with desk.app_session(desk.tenant) as db:
+        open_one = m.Responsibility(
+            tenant_id=desk.tenant,
+            member_id=desk.anna,
+            chat_session_id=await desk.main(),
+            title="Offsite",
+            goal="g",
+            notify_rule="risks_and_decisions",
+            state="active",
+        )
+        db.add(open_one)
+        await db.flush()
+        resp_id = open_one.id
+        _, followup = await send_message(
+            db,
+            session=await db.get_one(m.ChatSession, open_one.chat_session_id),
+            tenant_id=desk.tenant,
+            message="Follow-up for Offsite: look",
+            originating_operator="anna",
+            sender_id=desk.anna,
+            role="followup",
+            followup={"responsibility_id": str(resp_id), "trigger_id": str(uuid.uuid4())},
+        )
+        followup_id = followup.id
+    await desk.changes(m.AgentRun, followup_id, state="running")
+    await desk.writes("Wie heisst mein Projekt?")
+    phone = (await desk.newest()).id
+    assert phone != followup_id
+    if reports:
+        await desk.changes(m.Responsibility, resp_id, last_report_run_id=followup_id)
+    await desk.answers(followup_id, "nichts Neues")
+    async with desk.app_session(desk.tenant) as db:
+        run = await db.get_one(m.AgentRun, phone)
+        replay = chat_replay_of(run.context)
+        assert replay is not None
+        path = await replay_path(db, replay=replay)
+    said = [message.content for message in path]
+    assert said[:2] == ["Mein Projekt heisst Reiher", "Notiert"]
+    assert len(said) == (3 if reports else 2)

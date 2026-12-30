@@ -360,7 +360,8 @@ async def remove_message(
     db: AsyncSession, *, session: m.ChatSession, message_id: uuid.UUID
 ) -> None:
     """Delete one message without breaking the tree: its children move up to
-    its parent, and when it was the leaf, the leaf moves to its parent."""
+    its parent, and when it was the leaf, the leaf moves to its parent. A run
+    that reads the conversation up to it reads it up to its parent."""
     if not _has_tree(session):
         await db.execute(
             delete(m.ChatMessage).where(
@@ -387,5 +388,18 @@ async def remove_message(
         .execution_options(synchronize_session="fetch")
     )
     await db.execute(delete(m.ChatMessage).where(*in_session, m.ChatMessage.id == message_id))
+    from oc8.runtime.run_context import merge_context
+
+    until = {"transcript_until": str(parent) if parent is not None else None}
+    runs = await db.scalars(
+        select(m.AgentRun).where(
+            m.AgentRun.tenant_id == session.tenant_id,
+            m.AgentRun.source == "chat",
+            m.AgentRun.context["chat_session_id"].astext == str(session.id),
+            m.AgentRun.context["transcript_until"].astext == str(message_id),
+        )
+    )
+    for run in runs.all():
+        await merge_context(db, run, until)
     if leaf == message_id:
         await _set_leaf(db, session=session, leaf=parent)
