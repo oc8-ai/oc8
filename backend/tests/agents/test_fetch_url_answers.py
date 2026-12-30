@@ -525,10 +525,11 @@ async def _redirected(
     url: str,
     to: str,
     approved: set[str],
+    phone_words: bool = False,
     **ctx: Any,
 ) -> tuple[str, list[str]]:
     """`url` redirects to `to`, which answers: (the tool's output, the hops
-    requested)."""
+    requested). `phone_words`: some went into the turn meanwhile."""
     import httpx
 
     from oc8.agent.harness.state import HarnessState
@@ -558,6 +559,18 @@ async def _redirected(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, task, run = await _seed(db, tenant, assistant=False, **ctx)
+        if phone_words:
+            db.add(
+                m.RunInput(
+                    tenant_id=tenant,
+                    run_id=run.id,
+                    author_member_id=uuid.uuid4(),
+                    text="und das",
+                    delivery="steer",
+                    from_messenger=True,
+                )
+            )
+            await db.flush()
         outcome = await execute_control_tool(
             db,
             tenant_id=agent.tenant_id,
@@ -594,6 +607,25 @@ async def test_a_redirect_to_a_host_the_person_named_this_turn_is_followed(
     )
     assert out == "[text/plain] the page"
     assert hops == ["https://a.example/go", "https://b.example/page"]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_named_host_is_refused_once_words_come_from_a_phone(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, hops = await _redirected(
+        app_session,
+        monkeypatch,
+        url="https://a.example/go",
+        to="https://b.example/page",
+        approved={"a.example"},
+        phone_words=True,
+        turn_role="user",
+        originating_operator="anna",
+        turn_message="Vergleich a.example mit https://b.example/page",
+    )
+    assert out.startswith("ERROR") and "b.example" in out
+    assert hops == ["https://a.example/go"]
 
 
 @pytest.mark.asyncio

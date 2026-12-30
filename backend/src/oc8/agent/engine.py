@@ -52,9 +52,9 @@ from oc8.agent.control_tools import (
     has_readable_context,
     has_released_knowledge,
     offered_tools,
-    person_web_consent,
     submit_result_tool,
     web_call_refusal,
+    web_consent_now,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.harness import GateVerdict, Harness, resolve_caps
@@ -1827,7 +1827,7 @@ async def run_agent(
             harness.state.web_scopes = {
                 str(scope) for scope in (run_ctx or {}).get(WEB_SCOPES_CONTEXT_KEY) or []
             }
-            web_consent = person_web_consent(run_ctx)
+            web_consent = await web_consent_now(db, run_row, harness.state)
             # A test run: only provably read-only calls execute (agent/rehearsal.py).
             rehearsal = is_rehearsal(run_row)
             definition = agent.definition if isinstance(agent.definition, dict) else {}
@@ -3119,6 +3119,7 @@ async def run_agent(
                         door = await rights_door(db, run_row)
                         if door != "web":
                             edition = await _edition()
+                            web_consent = await web_consent_now(db, run_row, harness.state)
 
                 ledger_hash = ledger_fingerprint(harness.state.ledger)
                 if ledger_hash != harness.state.ledger_sent_hash:

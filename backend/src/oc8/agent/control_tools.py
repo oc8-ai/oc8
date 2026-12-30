@@ -2647,6 +2647,24 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     return frozenset(scopes)
 
 
+async def web_consent_now(
+    db: AsyncSession, run: m.AgentRun | None, state: HarnessState
+) -> frozenset[str]:
+    """`person_web_consent` as it stands at this moment. Words from a messenger may come into
+    a turn of the web, or into one it goes on from: what the person allowed for their own
+    words does not hold for those, nor does a host allowed on the way to them. From then on
+    every scope asks, as in a messenger's turn."""
+    from oc8.copilot.door import door_of
+
+    if run is None or state.words_by_messenger:
+        return frozenset()
+    if door_of(run.context) == "web" and await words_came_by_messenger(db, run):
+        state.words_by_messenger = True
+        state.web_scopes.clear()
+        return frozenset()
+    return person_web_consent(run.context)
+
+
 def _www_twin(host: str) -> str:
     """`example.com` for `www.example.com` and the other way round (a port
     stays): the redirect check's one equivalence (`execute_control_tool`'s
@@ -5210,16 +5228,16 @@ async def execute_control_tool(
         # Each redirect hop stays on a host this run may reach: the one the
         # gate let through for this call, one a person approved before, or
         # one the person approved themselves on this turn (named it, or
-        # switched Web on: `person_web_consent`). Without the run's harness
+        # switched Web on: `web_consent_now`). Without the run's harness
         # state (a run-less direct call) only the search-page check applies.
         allowed_hosts: frozenset[str] | None = None
         if harness_state is not None:
-            consent: frozenset[str] = frozenset()
-            if run_id is not None:
-                consent_run = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
-                consent = person_web_consent(
-                    consent_run.context if consent_run is not None else None
-                )
+            consent_run = (
+                await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
+                if run_id is not None
+                else None
+            )
+            consent = await web_consent_now(db, consent_run, harness_state)
             allowed_hosts = (
                 frozenset(harness_state.web_scopes) | consent | {normalize_host(url) or ""}
             )

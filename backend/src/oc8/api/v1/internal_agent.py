@@ -59,11 +59,11 @@ from oc8.agent.control_tools import (
     has_readable_context,
     has_released_knowledge,
     offered_tools,
-    person_web_consent,
     pinned_model_locality,
     runs_under_routine_denial,
     submit_result_tool,
     web_call_refusal,
+    web_consent_now,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
@@ -796,7 +796,7 @@ def _b_gate(
     sent; `advertised` is the name the model saw (annotations are listed under
     it); `renamed` says the route rewrote it to a connection's tool.
     `web_consent`: the web scopes the person approved themselves on this turn
-    (`person_web_consent`); only a web call reads it. `web_refusal`: the
+    (`web_consent_now`); only a web call reads it. `web_refusal`: the
     web tool's own refusal of this call (`web_call_refusal`), denied with
     before anybody is asked. Only the core web tools are asked about: a
     renamed call is a connection's tool of the same name. `rules_decided`:
@@ -4916,7 +4916,11 @@ async def _dispatch_one_tool(
             schemas=ctx.get("tool_schemas", []),
             guardrails=guardrails,
             rules_decided=guardrail_runtime.rules_decided(decision),
-            web_consent=person_web_consent(ctx),
+            web_consent=(
+                await web_consent_now(db, run, harness.state)
+                if tc.name in WEB_TOOLS
+                else frozenset()
+            ),
             web_refusal=(
                 web_call_refusal(
                     agent,
