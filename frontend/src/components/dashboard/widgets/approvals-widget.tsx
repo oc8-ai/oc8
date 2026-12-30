@@ -804,7 +804,7 @@ function WithheldApprovalPane({ approval }: { approval: Approval }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-5">
         <ApprovalAsker approval={approval} />
-        <ContentWithheld className="mt-2" />
+        <ContentWithheld className="mt-2" because={approval.hiddenBecause} />
       </div>
       <footer className="flex shrink-0 items-center border-t border-border bg-panel px-6 py-3">
         <p className="text-xs text-muted-foreground">
@@ -861,8 +861,10 @@ export function ApprovalPane({
   // A part of it is told to somebody else alone, and decided unseen.
   const part = !!approval.partWithheld;
   const needsConfirm = hasAmount || part || approval.actionType === "tool_send";
+  // Nobody reads it until the block ends.
+  const blocked = approval.hiddenBecause === "blocked";
   // Its options are among what is withheld: a yes would pick none of them.
-  const onlyReject = part && approval.actionType === "decision";
+  const onlyReject = part && (blocked || approval.actionType === "decision");
   const canReject = reason.trim().length > 0;
 
   const approve = () => onDecide(approval, "approve", reason, choice, always && !!alwaysLabel);
@@ -874,7 +876,7 @@ export function ApprovalPane({
         <section>
           <ApprovalAsker approval={approval} />
           {part ? (
-            <ContentWithheld part className="mt-2" />
+            <ContentWithheld part because={approval.hiddenBecause} className="mt-2" />
           ) : (
             <>
               <h2 className="mt-2 font-serif text-2xl leading-tight">{approval.title}</h2>
@@ -885,10 +887,15 @@ export function ApprovalPane({
           )}
           {onlyReject && (
             <p className="mt-2 text-sm text-muted-foreground">
-              {t(
-                "The choice is between things you cannot see. You can only reject it, and say why.",
-                "Zur Auswahl steht etwas, das du nicht siehst. Du kannst nur ablehnen und sagen, warum.",
-              )}
+              {blocked
+                ? t(
+                    "Until then you can only reject it, and say why.",
+                    "Bis dahin kannst du nur ablehnen und sagen, warum.",
+                  )
+                : t(
+                    "The choice is between things you cannot see. You can only reject it, and say why.",
+                    "Zur Auswahl steht etwas, das du nicht siehst. Du kannst nur ablehnen und sagen, warum.",
+                  )}
             </p>
           )}
           {reasonSentence ? (

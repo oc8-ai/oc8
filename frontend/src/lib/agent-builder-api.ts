@@ -122,6 +122,8 @@ export interface BuilderBoardDTO {
 
 export interface AgentBuilderDTO {
   id: string;
+  /** "blocked": an administrator blocks a system it was worded from. Nothing of it is here. */
+  hiddenBecause?: "blocked" | null;
   /** What is shown: sent back with "Send for approval". */
   revision: number;
   status: BuilderStatus;
@@ -485,6 +487,11 @@ export function builderRefusalText(
       return t(
         "This proposal is no longer as you saw it, so it was not sent. Read it again, then send it.",
         "Dieser Vorschlag ist nicht mehr so, wie du ihn gesehen hast, und wurde nicht gesendet. Lies ihn noch einmal und sende ihn dann.",
+      );
+    case "system_blocked":
+      return t(
+        "This comes from a system your administrators have blocked, so nothing was done. It is possible again when the block ends.",
+        "Das stammt aus einem System, das die Administration gesperrt hat. Es ist nichts passiert. Es geht wieder, wenn die Sperre endet.",
       );
     case "not_open":
       return t("This proposal is no longer open.", "Dieser Vorschlag ist nicht mehr offen.");

@@ -208,8 +208,11 @@ export interface Approval {
   // rest are empty. Who asks, where and since when stay.
   contentHidden?: boolean;
   // `contentHidden`, and the reader decides it all the same: a part of it is
-  // meant for another person alone.
+  // meant for another person alone, or `hiddenBecause` says why.
   partWithheld?: boolean;
+  // "blocked": an administrator blocks a system it was worded from. Nobody reads
+  // it for now, and who decides it can only reject it.
+  hiddenBecause?: "blocked" | null;
   // "Immer erlauben" adds a visible rule to the agent (the caller may edit
   // it, and a plain hold raised the card); false: a personal approval only.
   alwaysAllowAsRule?: boolean;

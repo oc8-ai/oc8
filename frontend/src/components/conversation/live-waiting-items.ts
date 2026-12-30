@@ -9,6 +9,7 @@ export interface WaitingItem {
   withheld?: boolean;
   /** `title` is empty too, but they decide it (`Approval.partWithheld`). */
   partWithheld?: boolean;
+  hiddenBecause?: "blocked" | null;
   createdAt: string;
 }
 
@@ -39,6 +40,7 @@ export function waitingItems(
           title: a.title,
           withheld: a.contentHidden && !a.partWithheld,
           partWithheld: a.partWithheld,
+          hiddenBecause: a.hiddenBecause,
           createdAt: a.createdAt ?? "",
         }),
       ),

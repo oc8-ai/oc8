@@ -7,6 +7,7 @@ import { useNavigate, Link } from "@tanstack/react-router";
 import { Bot, LayoutDashboard } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -193,6 +194,16 @@ export function AgentBuilderCard({
       <p className="text-xs text-muted-foreground">
         {t("Replaced by a newer proposal", "Durch einen neueren Vorschlag ersetzt")}
       </p>
+    );
+  }
+  if (card.hiddenBecause) {
+    return (
+      <section className="space-y-2 rounded-lg border border-border bg-card p-4">
+        <div className="flex justify-end">
+          <StatusLine card={card} t={t} />
+        </div>
+        <ContentWithheld because={card.hiddenBecause} />
+      </section>
     );
   }
   const actionsAllowed = !readOnly && !card.readOnly;

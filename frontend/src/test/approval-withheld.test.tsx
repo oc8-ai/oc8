@@ -218,6 +218,23 @@ describe("an approval with a part that is for somebody else alone", () => {
     expect(screen.getByText(/Zur Auswahl steht etwas, das du nicht siehst/)).toBeInTheDocument();
   });
 
+  it("can only be rejected while a system it comes from is blocked, and says why", () => {
+    const BLOCKED: hooks.Approval = {
+      ...PART,
+      actionType: "copilot.agent_builder",
+      hiddenBecause: "blocked",
+    };
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({ data: [BLOCKED], isPending: false } as never);
+    pane();
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(
+      /Administration gerade für persönliche Zugänge gesperrt/,
+    );
+    expect(screen.queryByText(PART_DE)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Zustimmen" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Ablehnen" })).toBeInTheDocument();
+    expect(screen.getByText("Bis dahin kannst du nur ablehnen und sagen, warum.")).toBeVisible();
+  });
+
   it("leads to the decision from the dashboard and the Live tab", () => {
     show(<NeedsMeWidget config={{}} onConfigChange={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: PART_DE }));

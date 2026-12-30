@@ -149,6 +149,14 @@ beforeEach(() => {
 });
 
 describe("AgentBuilderCard", () => {
+  it("shows nothing of a proposal from a blocked system, and offers nothing", () => {
+    m.card = { ...draft, name: "", mission: "", hiddenBecause: "blocked" };
+    render(<AgentBuilderCard proposalId="p1" />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/gesperrt|blocked/);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("heading")).toBeNull();
+  });
+
   it("reads a schedule without a zone as UTC", () => {
     m.card = { ...draft, triggers: [{ ...draft.triggers[0], timezone: null }] };
     render(<AgentBuilderCard proposalId="p1" />);
