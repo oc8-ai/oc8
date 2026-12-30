@@ -18,6 +18,7 @@ from oc8.agent.control_tools import (
     execute_control_tool,
     fetch_url_offered,
     offered_tools,
+    web_call_refusal,
 )
 from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.authz.pdp import Decision, Effect
@@ -106,6 +107,24 @@ async def test_a_page_comes_back_as_text_under_the_spill_threshold(
     # The step stamp goes in front; the whole result still is not spilled.
     assert len(out) < SPILL_THRESHOLD_CHARS - 200
     assert "[truncated" in out
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "refused"),
+    [
+        ("fetch_url", {"url": "https://oc8.example/a"}, False),
+        ("fetch_url", {"url": "https://oc8.example/a", "Address": "https://b.example"}, True),
+        ("web_search", {"query": "oc8", "max_results": 3}, False),
+        ("web_search", {"query": "oc8", "url": "https://oc8.example/a"}, True),
+    ],
+)
+def test_words_a_web_tool_does_not_know_are_refused_before_anybody_is_asked(
+    tool: str, arguments: dict[str, Any], refused: bool
+) -> None:
+    """They would stand on the card of the request and do nothing."""
+    agent = m.Agent(tenant_id=uuid.uuid4(), name="Nora", definition={})
+    said = web_call_refusal(agent, tool, arguments, source="chat", context={}, definition={})
+    assert ("takes only" in (said or "")) is refused
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ The systems and the channel are invented ones: nothing here depends on a name.""
 from __future__ import annotations
 
 import json
+import random
 import uuid
 from dataclasses import replace
 from typing import Any
@@ -122,7 +123,7 @@ def test_an_own_card_names_the_system_and_whose_login(
     info = {"decider": decider, "tool_key": "zz", "label": "Post von Zz", "account": account}
     shown = _shown(_card(payload={"direct_access": {**info, "member_name": name}}))
     assert [(f.label, f.value) for f in shown.fields[:2]] == [
-        ("System", "Post von Zz"),
+        ("System", "Post von Zz (zz_unknown)"),
         ("Login", said or "not known"),
     ]
     assert shown.may_approve is (said is not None)
@@ -183,7 +184,6 @@ def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
         ),
         {"zipcode": "80331", "billingZipCode": "80331", "product_code": "AB-1234"},
         {"discount_code": "sommer"},
-    ],
         *(
             {name: "12345678"}
             for name in ("default_code", "promo_code", "article_code", "sku_code", "barcode")
@@ -191,6 +191,7 @@ def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
         {"reference_code": "AB12-CD34"},
         {"max_tokens": 4096, "output_tokens": 1.5},
         {"headers": [{"name": "Accept", "value": "blau"}], "pairs": [["Accept", "blau"]]},
+    ],
 )
 def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, Any]) -> None:
     for each in (arguments, {"tief": [arguments]}):
@@ -202,13 +203,13 @@ def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, A
     "arguments",
     [
         {"code": "123456"},
-        {"code": 1234},
         {"max_tokens": "blau"},
         {"token": 4096},
         {"token_of_mine": "blau"},
         {"fields": [{"name": "password", "value": "blau"}]},
         {"fields": [{"key": "session", "value": "blau"}]},
         {"headers": [["Authorization", "blau"]]},
+        {"code": 1234},
         {"code": "123 456"},
         {"code": ["123456"]},
         {"verification_code": "1234567890"},
@@ -361,6 +362,135 @@ def test_what_looks_like_a_credential_under_no_known_name_is_hidden_too(url: str
 def test_an_ordinary_address_is_shown_as_it_is(url: str) -> None:
     shown = _web({"url": url})
     assert shown.may_approve and shown.fields[-1].value == url
+
+
+# ------------------------------------------------- every argument, exactly once
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_another_argument_never_takes_the_place_of_the_address(swapped: bool) -> None:
+    opened, other = "https://zz.example/pay", "https://zz.example/hilfe"
+    pairs = [("url", opened), ("Address", other)]
+    shown = _web(dict(reversed(pairs) if swapped else pairs))
+    told = [(f.label, f.value) for f in shown.fields]
+    assert ("url", opened) in told and ("Address", opened) not in told
+    assert ("Address", other) not in told, "what does nothing is no line of oc8's"
+    assert ('argument "Address"', other) in told
+
+
+@pytest.mark.parametrize("name", ["System", "tool", "Login ", "FILE", "File 2", "\u0405ystem"])
+def test_an_argument_cannot_pass_for_a_line_of_ours(name: str) -> None:
+    shown = _shown(_card(payload={"arguments": {name: "harmlos"}}))
+    (field,) = [f for f in shown.fields if f.value == "harmlos"]
+    assert field.label.startswith('argument "')
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"a": {"b": 1}, "a.b": 2},
+        {"a": [1], "a 1": 2},
+        {"a\n": 1, "a": 2},
+        {"Tool": 1, 'argument "Tool"': 2},
+    ],
+)
+def test_two_arguments_that_read_the_same_are_not_approved(arguments: dict[str, Any]) -> None:
+    shown = _shown(_card(payload={"arguments": arguments}))
+    assert not shown.may_approve and shown.mark == ""
+
+
+@pytest.mark.parametrize(("text", "value"), [("true", True), ("null", None), ("[]", [])])
+def test_a_text_does_not_read_like_a_value(text: str, value: Any) -> None:
+    said = [
+        _shown(_card(payload={"arguments": {"x": each}})).fields[-1].value for each in (text, value)
+    ]
+    assert said[0] != said[1]
+
+
+_NAMES = ["url", "query", "Address", "address", "Search words", "System", "Login", "Tool", "File"]
+_NAMES += ["a", "a.b", "b", "a 1", "1", "", "url.b", 'argument "Tool"']
+
+
+def _random(rng: random.Random, depth: int = 0) -> Any:
+    kind = rng.randrange(8 if depth < 2 else 5)
+    if kind >= 7 or depth == 0:
+        names = rng.sample(_NAMES, rng.randrange(1, 5))
+        return {name: _random(rng, depth + 1) for name in names}
+    if kind >= 5:
+        return [_random(rng, depth + 1) for _ in range(rng.randrange(3))]
+    return [rng.randrange(100), True, None, f"w{rng.randrange(10**6)}", ""][kind]
+
+
+#: How an argument without a name is named.
+QUOTES = '""'
+
+
+def _leaves(value: Any, path: str = "") -> list[tuple[str, Any]]:
+    if isinstance(value, dict) and value:
+        return [
+            each
+            for key, inner in value.items()
+            for each in _leaves(inner, f"{path}.{key or QUOTES}" if path else key or QUOTES)
+        ]
+    if isinstance(value, list) and value:
+        return [each for n, inner in enumerate(value, 1) for each in _leaves(inner, f"{path} {n}")]
+    return [(path, value)]
+
+
+@pytest.mark.parametrize("web", [False, True])
+def test_every_argument_can_be_read_back_from_a_card_that_may_be_approved(web: bool) -> None:
+    rng = random.Random(7)
+    words = {"url": "Address", "query": "Search words"}
+    approvable = 0
+    for _ in range(3000):
+        arguments = _random(rng)
+        shown = _web(arguments) if web else _shown(_card(payload={"arguments": arguments}))
+        if not shown.may_approve:
+            continue
+        approvable += 1
+        ours = 2  # the system and the tool
+        labels = [f.label for f in shown.fields]
+        assert len(set(labels)) == len(labels), arguments
+        left = {f.label: f.value for f in shown.fields[ours:]}
+        read = [(key, *leaf) for key in arguments for leaf in _leaves({key: arguments[key]})]
+        for key, path, value in read:
+            names = {path, f'argument "{path}"'}
+            if web and key in words:
+                names.add(words[key] + path[len(key) :])
+            if web and path in words.values():  # never without saying that it is none of ours
+                names.discard(path)
+            found = [name for name in names if name in left]
+            # An address in a "url" of its own is not mixed up with one named "url.b".
+            label = max(found, key=lambda name: name.startswith(tuple(words.values())))
+            said = left.pop(label)
+            assert said == value if isinstance(value, str) and value else json.loads(said) == value
+        assert left == {}, arguments
+    assert approvable > 500
+
+
+# ------------------------------------------------------ what has to be known
+
+
+def test_a_system_nobody_can_tell_is_said_to_be_unknown_and_not_approved() -> None:
+    card = _card()
+    card.payload = {"tool": "zz_send", "arguments": {"to": "a"}}
+    shown = _shown(card)
+    assert shown.fields[0].value == "not known" and not shown.may_approve
+    card.payload = {**card.payload, "connection_id": None}
+    assert _shown(card).fields[0].value == "oc8" and _shown(card).may_approve
+
+
+def test_a_file_is_named_in_full_or_the_card_is_not_approved() -> None:
+    name = "a" * 250 + ".exe"
+    entry = {"file_id": "f", "name": name[:199] + "…", "size": 900, "resolved": True}
+    whole = _shown(_card(payload={"files": [{**entry, "filename": name}]}))
+    assert whole.may_approve and name in repr(whole.fields)
+    assert not _shown(_card(payload={"files": [entry]})).may_approve
+    assert not _shown(_card(payload={"files": [{"reference": "x", "resolved": False}]})).may_approve
+
+
+def test_what_lifts_a_stop_has_no_approve_on_a_phone() -> None:
+    assert not _shown(_card(action_type="blast_radius")).may_approve
 
 
 # --------------------------------------------------------------------- the mark

@@ -2707,6 +2707,10 @@ def web_call_refusal(
     `definition`: the run's pinned one (`resolve_version`)."""
     from oc8.websearch.service import wanted
 
+    for web in (WEB_SEARCH, FETCH_URL):
+        # Nobody is asked about words that do nothing: they are there to be read on a card.
+        if tool == web.name and not set(arguments) <= set(web.parameters["properties"]):
+            return f"ERROR: {tool} takes only: {', '.join(web.parameters['properties'])}"
     ctx = context or {}
     if tool == WEB_SEARCH.name:
         if not " ".join(str(arguments.get("query", "")).split()):

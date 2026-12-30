@@ -124,7 +124,7 @@ class Office:
                     "task_id": self.task,
                     "action_type": "tool_send",
                     "title": "Nora wants to call zz_send",
-                    "payload": {"tool": "zz_send", "arguments": {"to": "a"}},
+                    "payload": {"tool": "zz_send", "arguments": {"to": "a"}, "connection_id": None},
                     **kw,
                 },
             )
@@ -461,7 +461,9 @@ async def test_an_answer_to_a_card_without_any_is_refused(office: Office) -> Non
 
 async def _anna_decides(office: Office, **payload: Any) -> ApprovalNotice:
     await _seat(office, office.anna)
-    await office.raises(payload={"tool": "zz_send", "arguments": {"to": "a"}, **payload})
+    await office.raises(
+        payload={"tool": "zz_send", "arguments": {"to": "a"}, "connection_id": None, **payload}
+    )
     return office.phone.shown[-1][1]
 
 

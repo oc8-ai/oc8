@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final
@@ -29,7 +30,8 @@ from oc8.channels.notice import (
     outranks,
 )
 from oc8.channels.secrets_shown import safe_text, safe_value
-from oc8.channels.shown import clean
+from oc8.channels.shown import _looks, clean, one_line
+from oc8.previews.card import held_files
 
 logger = logging.getLogger(__name__)
 
@@ -48,10 +50,12 @@ _WRITTEN_LATER: Final = frozenset(
         "card_rule",
         "private_words",
         "world_place",
+        "shown_again",
     }
 )
-#: Cards that say in their words all there is to them.
-_SAID_IN_WORDS: Final = frozenset({"decision", "flow_approval", "blast_radius"})
+#: Cards that say in their words all there is to them, and that somebody may approve on a
+#: phone at all: what lifts a stop takes a right nobody has there.
+_SAID_IN_WORDS: Final = frozenset({"decision", "flow_approval"})
 
 
 @dataclass(frozen=True)
@@ -67,17 +71,27 @@ def _payload(approval: m.ApprovalRequest) -> dict[str, Any]:
     return approval.payload if isinstance(approval.payload, dict) else {}
 
 
+#: Texts that would read like a value that is none.
+_NO_WORDS: Final = frozenset({"", '""', "true", "false", "null", "[]", "{}"})
+
+
 def _said(value: Any) -> str:
-    if isinstance(value, str):
-        return value or '""'
+    if isinstance(value, str) and value not in _NO_WORDS:
+        return value
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _named(key: Any) -> str:
+    """The name of an argument, a blank one so that it is seen."""
+    name = str(key)
+    return name if name.strip() else json.dumps(name)
 
 
 def _flat(value: Any, label: str) -> Iterator[NoticeField]:
     """Every value in `value` on its own, under the way that leads to it."""
     if isinstance(value, Mapping) and value:
         for key, inner in value.items():
-            yield from _flat(inner, f"{label}.{key}" if label else str(key))
+            yield from _flat(inner, f"{label}.{_named(key)}")
     elif isinstance(value, list) and value:
         for number, inner in enumerate(value, 1):
             yield from _flat(inner, f"{label} {number}")
@@ -85,11 +99,22 @@ def _flat(value: Any, label: str) -> Iterator[NoticeField]:
         yield NoticeField(label=label, value=_said(value))
 
 
-def _system(payload: Mapping[str, Any]) -> str:
-    """The name the person knows the system by; oc8's own for a tool of core."""
+#: oc8's own word where a card names something it cannot tell.
+_NOT_KNOWN: Final = "not known"
+
+
+def _system(payload: Mapping[str, Any]) -> str | None:
+    """The name the person knows the system by, and the connection's where that is another:
+    there may be two of one system. oc8's own for a tool of core, which is held on no
+    connection and says so. None: not known."""
     info = payload.get("direct_access")
-    label = info.get("label") if isinstance(info, Mapping) else None
-    return str(label or payload.get(HELD_ON_NAME) or "oc8")
+    own = info if isinstance(info, Mapping) else {}
+    name, label = str(payload.get(HELD_ON_NAME) or ""), str(own.get("label") or "")
+    if label and name and label.casefold() != name.casefold():
+        return f"{label} ({name})"
+    if label or name:
+        return label or name
+    return "oc8" if payload.get("connection_id", "") is None else None
 
 
 def _login(info: Mapping[str, Any]) -> str | None:
@@ -101,34 +126,74 @@ def _login(info: Mapping[str, Any]) -> str | None:
     return "the organisation's" if info.get("account") == "organisation" else None
 
 
-def _web_labels(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    names = {"url": "Address", "query": "Search words"}
-    return {names.get(key, key): value for key, value in arguments.items()}
+#: The arguments of the tools of the web, in the words a person knows.
+_WEB_WORDS: Final[Mapping[str, str]] = {"url": "Address", "query": "Search words"}
+
+
+def _reads(label: str) -> str:
+    """What a label reads like at a glance, its number aside: there is a "File 2"."""
+    return _looks(re.sub(r"[\s\d]+$", "", label))
+
+
+#: Labels of oc8's own, above the arguments.
+_OUR_LABELS: Final = frozenset(map(_reads, ("System", "Login", "Tool", "File")))
+
+
+def _arguments(shown: Mapping[str, Any], *, web: bool) -> Iterator[NoticeField]:
+    """The arguments of a call, each under its own name. One that reads like a line of oc8's
+    is said to be an argument; a name gets our word only if no other argument has it."""
+    ours = _OUR_LABELS | ({_reads(word) for word in _WEB_WORDS.values()} if web else set())
+    taken = {_reads(str(key)) for key in shown}
+    words = {k: v for k, v in _WEB_WORDS.items() if web and _reads(v) not in taken}
+    for key, value in shown.items():
+        word = words.get(key)
+        for each in _flat(value, word or _named(key)):
+            if word is None and _reads(each.label) in ours:
+                each = replace(each, label=f'argument "{each.label}"')
+            yield each
+
+
+def _held_call(payload: Mapping[str, Any]) -> CardContent:
+    arguments = payload.get("arguments")
+    # Compared under their own names, before any of them is said in another word.
+    shown = safe_value(arguments)
+    raw = payload.get("direct_access")
+    info = raw if isinstance(raw, Mapping) else None
+    # The web needs no login. The department's card after a person's is one too.
+    web = info is not None and bool(info.get("web_scope"))
+    system, tool = _system(payload), str(payload.get("tool") or "")
+    ours, known = [NoticeField("System", system or _NOT_KNOWN)], bool(system and tool)
+    if info is not None and not web:
+        login = _login(info)
+        ours.append(NoticeField("Login", login or _NOT_KNOWN))
+        known = known and login is not None
+    ours.append(NoticeField("Tool", tool or _NOT_KNOWN))
+    files, whole = held_files(payload)
+    safe = [(label, safe_text(value)) for label, value in files]
+    ours += [NoticeField(label, value) for label, value in safe]
+    theirs = list(_arguments(shown, web=web)) if isinstance(shown, Mapping) else []
+    fields = (*ours, *theirs)
+    # Two that read the same say neither which is which nor that there are two.
+    labels = [one_line(each.label) for each in fields]
+    return CardContent(
+        fields,
+        known
+        and isinstance(arguments, Mapping)
+        and shown == arguments
+        and whole
+        and safe == files
+        and len(set(labels)) == len(labels),
+    )
 
 
 def card_content(approval: m.ApprovalRequest) -> CardContent:
-    """What `approval` would do, for a messenger: of a held call the system, the tool and
-    every argument in its order. A value that carries a secret is not shown. Whose login it
-    runs on is part of it, if it is a person's call: not known, it is not all there."""
+    """What `approval` would do, for a messenger: of a held call the system, the tool, its
+    files and every argument in its order. A value that carries a secret is not shown. Whose
+    login it runs on is part of it, if it is a person's call: what is not known, or cannot be
+    told from the fields again, makes it incomplete."""
     payload = _payload(approval)
     if approval.action_type == "tool_send":
-        arguments = payload.get("arguments")
-        shown = safe_value(arguments)
-        info = payload.get("direct_access")
-        # The web needs no login. The department's card after a person's is one too.
-        web = isinstance(info, Mapping) and bool(info.get("web_scope"))
-        if web and isinstance(arguments, Mapping):
-            shown, arguments = _web_labels(shown), _web_labels(arguments)
-        on_a_login = isinstance(info, Mapping) and not web
-        login = _login(info) if isinstance(info, Mapping) and on_a_login else None
-        fields = (
-            NoticeField("System", _system(payload)),
-            *((NoticeField("Login", login or "not known"),) if on_a_login else ()),
-            NoticeField("Tool", str(payload.get("tool") or "")),
-            *(_flat(shown, "" if isinstance(shown, Mapping) else "Arguments") if arguments else ()),
-        )
-        known = bool(payload.get("tool")) and (login is not None or not on_a_login)
-        return CardContent(fields, known and shown == arguments)
+        return _held_call(payload)
     if approval.action_type == "memory_write":
         note = str(payload.get("content") or "")
         shown_note = safe_text(note)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 
 from oc8 import models as m
-from oc8.previews.card import file_lines, plain, target_of
+from oc8.previews.card import held_files, plain, target_of
 
 
 def test_the_target_is_the_other_arguments_in_plain_words() -> None:
@@ -48,15 +48,26 @@ def test_a_messenger_reads_every_file_as_text() -> None:
         ],
         "file_target": "itemId: 01ABC",
     }
-    assert file_lines(payload) == [
-        "File: deck.pptx (2.4 MB)",
-        "File not resolved: /workspace/output/gone.pptx",
-        "Target: itemId: 01ABC",
-    ]
-    assert file_lines({}) == []
+    assert held_files(payload) == (
+        [
+            ("File 1", "deck.pptx (2.4 MB)"),
+            ("File 2", "not resolved: /workspace/output/gone.pptx"),
+        ],
+        False,
+    )
+    assert held_files({}) == ([], True)
 
 
-def test_the_messenger_notice_carries_the_file_lines() -> None:
+def test_a_name_that_may_be_cut_is_not_all_there_is_to_know() -> None:
+    long = "a" * 200
+    entry = {"file_id": "f", "name": long, "size": 1, "resolved": True}
+    assert not held_files({"files": [entry]})[1]
+    whole = {**entry, "filename": long + ".exe"}
+    assert held_files({"files": [whole]}) == ([("File", f"{long}.exe (1 bytes)")], True)
+    assert not held_files({"files": ["zz"]})[1]
+
+
+def test_the_messenger_notice_names_the_file_and_all_of_where_it_goes() -> None:
     from oc8.channels.dispatch import notice_for
 
     approval = m.ApprovalRequest(
@@ -68,6 +79,7 @@ def test_the_messenger_notice_carries_the_file_lines() -> None:
         detail="Replace 01ABC?",
         payload={
             "tool": "files_update_content",
+            "arguments": {"itemId": "01", "folder": "x" * 400},
             "files": [{"file_id": "f", "name": "deck.pptx", "size": 900, "resolved": True}],
             "file_target": "itemId: 01",
         },
@@ -76,5 +88,7 @@ def test_the_messenger_notice_carries_the_file_lines() -> None:
 
     notice = notice_for(approval)
 
-    assert notice.detail == "Replace 01ABC?\nFile: deck.pptx (900 bytes)\nTarget: itemId: 01"
-    assert notice.redacted().detail == ""
+    assert notice.detail == "Replace 01ABC?"
+    told = [(each.label, each.value) for each in notice.fields]
+    assert ("File", "deck.pptx (900 bytes)") in told and ("folder", "x" * 400) in told
+    assert notice.redacted().detail == "" and not notice.redacted().fields

@@ -82,15 +82,13 @@ def notice_for(
 
     A person's own web card (`is_member_web_card`) has all there is to it in its fields."""
     from oc8.approvals.repo import is_member_web_card
-    from oc8.previews.card import file_lines
 
     content = card_content(approval)
     payload = approval.payload if isinstance(approval.payload, dict) else {}
     words: list[str] = []
     if not is_member_web_card(approval):
-        # A held upload names its files as text -- name, size, where they go; the
-        # preview images stay in oc8.
-        said = (payload.get("preview"), approval.detail, *file_lines(payload))
+        # What a call would do is in its fields, its files too; previews stay in oc8.
+        said = (payload.get("preview"), approval.detail)
         words = [part for part in dict.fromkeys(said) if isinstance(part, str) and part]
     labels = option_labels(approval) if approval.action_type == "decision" else {}
     masked = False
