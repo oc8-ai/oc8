@@ -165,10 +165,12 @@ def _on_a_messenger(messenger: Messenger) -> Callable[[Org], Awaitable[None]]:
         await o.scheduled([("search_records", INVOICES)], DECIDE)
         [sent] = messenger.sent
         assert holds_marker(sent) and "owes 4711 euros" in sent, sent
-        await messenger.presses(o, f"{await o.card()}:approve:a")
+        # WhatsApp gives no button to an answer that is longer than one may be.
+        option = "b" if messenger.name == "whatsapp" else "a"
+        await messenger.presses(o, await o.card(), f"approve:{option}")
         await o.work()
         card = await o.one(m.ApprovalRequest)
-        assert (card.status, card.decision_option) == ("approved", "a")
+        assert (card.status, card.decision_option) == ("approved", option)
         assert card.decided_by == o.people["mara"]
 
     control.__name__ = f"card_to_decide_on_{messenger.name}"

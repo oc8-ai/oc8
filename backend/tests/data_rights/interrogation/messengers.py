@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import sys
+import uuid
 from collections.abc import Mapping
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -104,8 +105,11 @@ class Messenger:
         for name in _GROUPS[self.name]:
             o.monkeypatch.setattr(self.module, name, lambda *_: True)
 
-    async def presses(self, o: Org, button: str) -> None:
+    async def presses(self, o: Org, card: Any, answer: str) -> None:
         """The button of a card, by what the messenger was given for it."""
+        # Telegram has little room for what a button sends back.
+        named = uuid.UUID(str(card)).hex if self.name == "telegram" else card
+        button = f"{named}:{answer}"
         assert button in "".join(self.sent), f"no such button: {self.sent}"
         await self._receives(o, self._pressed(button))
 
