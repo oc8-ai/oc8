@@ -503,11 +503,14 @@ responsibility or a follow-up counts like the turn in which he wrote it down; fo
 before 0.91.1, all that he had read for you until its last change counts, and an older
 one may count as confidential whatever it says. If that is in your way, close it on
 Oscar's page first (**Activity**, **Done** or **Cancel**), then ask him in a new chat to open it again. If
-something is too sensitive for the channel, the answers after it arrive as a hint as
-well. If you start a new chat in oc8, the messenger goes on in that one.
+something in a chat is too sensitive for the channel, the answers after it arrive as a hint as
+well. What you write on a messenger always goes to your [main
+conversation](ui/oscar.md#your-main-conversation), and a new chat in oc8 does not change that.
+So ask what is sensitive in a chat of its own in oc8, if you want to go on reading Oscar's
+answers on a channel set to "internal".
 
-A linked member can also write or send a voice message to the Assistant
-there; see [Voice messages on Telegram and WhatsApp](ui/oscar.md#voice-messages-on-telegram-and-whatsapp).
+A linked member can also write to Oscar there, and send voice messages on Telegram and
+WhatsApp; see [Oscar on a messenger](ui/oscar.md#oscar-on-a-messenger).
 
 ## Audit trail
 

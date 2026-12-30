@@ -71,10 +71,16 @@ You have **one lasting conversation** with Oscar. The Oscar page opens it, and i
 above your other chats as **Main conversation**. It starts empty; your older chats stay in the
 list, and you can start others beside it.
 
+It is the same conversation on the web and on your
+[messenger](#oscar-on-a-messenger): what you write on the phone stands there in oc8, and
+Oscar knows on the phone what you talked about on the web.
+
 - It cannot be deleted, renamed, pinned or moved into a project. When you leave the
   organisation it is deleted.
 - What you allow for a conversation, such as using a login of your organisation, ends there
   after 24 hours. The card says until when.
+- When he has read something confidential there, his later answers in it count as confidential
+  too. A messenger that may not show that gets a hint with a link instead.
 
 ## Oscar's settings
 
@@ -88,7 +94,8 @@ is yours alone.
   hint arrives there.
 - **What Oscar may do:** what he does alone and what needs your yes.
 - **What Oscar remembers:** the way to your [notes](#what-oscar-remembers-about-you).
-- **Time zone:** the one of the browser you opened oc8 in last.
+- **Time zone:** the one of the browser you opened oc8 in last. Oscar goes by it for times and
+  days. The last day of a note is meant in your organisation's time zone.
 
 **Pause**, at the top of his page, stops what he is doing and his follow-ups. You can still
 write to him.
@@ -100,7 +107,8 @@ has to lend you the system for that.
 
 - **He reads without asking.** The connected system decides what he finds, as it does for you.
 - **He changes nothing without your yes.** Every change asks you anew, and there is no
-  **Always allow** for it. If a department of yours lends the system too, its limits and
+  **Always allow** for it. The card shows the system, the login and everything that would be
+  sent. You can also [decide it on your phone](#approve-on-your-phone). If a department of yours lends the system too, its limits and
   approvers count as well.
 - **In a follow-up he only reads.** If Oscar was changed since you planned it, he may not use
   your logins there until you plan it anew.
@@ -108,6 +116,22 @@ has to lend you the system for that.
   in the conversation, on the web. That goes for a server your administrators added by hand
   too: it has one login for everybody.
 - **A system your administrators have blocked** he does not use at all.
+
+## Approve on your phone
+
+If you have [linked a messenger](profile.md#link-a-messenger), a card for one of your own logins
+or for the web comes to your phone, and only to yours.
+
+- The message shows the request in full: the system, the login, the action and every value.
+  What somebody says about the request stands last, under **Text of the request:**.
+- **Your yes counts for exactly what the message showed.** If the request has changed since,
+  nothing is done and you get it anew.
+- Only the buttons decide. "Yes, do it" as a message approves nothing.
+- You can only reject there, and approve in oc8, when the request is too long for the messenger
+  or holds a password or key, which is hidden.
+- If the channel may not show confidential content, you get a hint with a link and no buttons.
+
+All rules are in [Approval channels](../governance-and-approvals.md#approval-channels).
 
 ## Send a proposal for approval
 
@@ -587,11 +611,11 @@ Shown only when your admin set up speech models (Settings → **Speech**).
 - Recorded dictation and voice messages are not stored; an audio file you
   attach is stored like any other file.
 
-### Voice messages on Telegram and WhatsApp
+### Oscar on a messenger
 
-When your organisation runs the Telegram or WhatsApp approval channel and you
-have linked your account there, you can also **write or speak to the
-Assistant** in that chat:
+When your organisation runs an approval channel for Telegram, WhatsApp or Microsoft Teams and
+you have [linked your account](profile.md#link-a-messenger) there, you can also **write to
+Oscar** in that chat, and on Telegram and WhatsApp speak to him:
 
 - What you write or say there goes to your **main conversation** with Oscar,
   not to the chat you used last on the web. If an answer is running there, your
