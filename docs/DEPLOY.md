@@ -1168,6 +1168,180 @@ connections themselves.
   If you upgrade from a release whose MinIO ran as root, the bundled
   `minio-perms` service hands the existing `oc8-miniodata` volume to the MinIO
   user (uid 65532) on the next `up`, so no manual `chown` is needed.
+- **Upgrading to 0.92.0:** everybody who may use Oscar can link a messenger, and has one
+  lasting conversation with him on the web and on the phone. He works with a person's own
+  logins, and what he changes there needs that person's yes, also by phone. The guide is
+  [Oscar](user/ui/oscar.md). **Five migrations** (0203 to 0207; 0207 changes data), no new
+  environment variables you have to set, Helm chart 0.41.0. Capas: `telegram_approvals`
+  1.6.0, `teams_approvals` 1.2.0, `whatsapp_approvals` 1.5.0, `nanoclaw_runtime` 0.1.5.
+
+  **What you have to do**
+
+  - **Update the app, the workers, the runtime provisioner and the capas tree together.**
+    The capas are not in the image. The new messenger capas on an older app send nothing and
+    only log it. The nanoclaw capa 0.1.5 needs an app and a provisioner of 0.92.0: with an
+    older provisioner its runs fail.
+  - **Stop everything before the migration, the backend as much as the workers**, not as a
+    rolling update. oc8 is away until the new version has started. Whatever of 0.91.5 still
+    runs beside it does not know that a permission or a note has an end, can delete
+    somebody's main conversation, and saves notes without the mark that 0207 sets.
+    - **Compose:**
+      1. `docker compose stop backend worker ingestion-worker scheduler runtime-provisioner`
+      2. Back up the database ([backup and restore](BACKUP_RESTORE.md)).
+      3. Update as usual, app **and** `capas/`.
+    - **Helm** (release and namespace `oc8`):
+      1. `kubectl -n oc8 scale --replicas=0 deploy/oc8-backend deploy/oc8-worker
+         deploy/oc8-ingestion-worker deploy/oc8-scheduler`
+      2. Wait until these pods are gone.
+      3. Back up the database.
+      4. Put the new capas tree in place, then `helm upgrade`. The new backend pod migrates
+         before it starts, and the others wait for it.
+      5. Check that all four are back with as many pods as before, and scale up those that
+         are not.
+  - **Make a new export of each organisation afterwards.** An export made in oc8 before the
+    upgrade cannot be restored after it, because a restore takes only an archive of its own
+    database version. For the way back keep the backup of the database.
+  - **Decide what may be shown on each messenger.** A channel left at *public* sends only
+    hints, and a hint cannot be approved on the phone. Set *Highest allowed confidentiality*
+    in the setup of the capa:
+    - **internal** at least, to decide cards of departments there;
+    - **confidential**, to decide cards for one's own logins there, and to read answers that
+      rest on business data, on one's own logins or on confidential knowledge.
+    - A card counts as sensitive as what was read for it, so one of a department can need
+      *confidential* too. Restricted content is never sent, whatever the setting, and no
+      longer on approval cards either.
+    - A channel keeps its present setting. The form does not show it: it says "Please
+      choose" when you next save it. **Settings → Oscar → Oscar on messengers** shows which
+      channel sends text and which only hints.
+  - **People whose role comes only from the sign-in** have to open oc8 once in the browser.
+    Until then they are refused on messengers; afterwards the role counts there for 30 days
+    after their last visit. It does not decide cards of departments by phone: that needs a
+    role given in oc8, a seat in the department or **All departments**. This holds for
+    administrators too.
+  - **Look through Settings → Oscar → Decide in every department since linking a messenger.**
+    Before 0.92.0 linking gave this right. It no longer does, but whoever got it still has
+    it: **Take back** ends it, and the link stays. The list is missing when there is nobody.
+  - **If a system is not to be used with people's own logins**, block it under **Settings →
+    Oscar → Blocked systems**. Without a block Oscar may use every login of their own that
+    people have connected, for them alone.
+  - **If you have restricted knowledge**, set up a local chat model and a local embedding
+    model. See "Restricted content" below.
+  - **If you run the provisioner yourself**, not with the shipped Compose file:
+    - The session root (`OC8_RUNTIME_SESSION_ROOT`) must be mounted in it at the same path as
+      on the host; read-only is enough. Without it the provisioner starts and logs an error,
+      but refuses every sandbox that mounts a run's folder, those of nanoclaw among them.
+    - It now reads the names the runtime uses: `OC8_NANOCLAW_RUNNER_SRC`,
+      `OC8_NANOCLAW_SKILLS_SRC`, `OC8_NANOCLAW_BRIDGE_SRC`. The former ones
+      (`OC8_NANOCLAW_RUNNER_ROOT`, `OC8_NANOCLAW_SKILLS_ROOT`, `OC8_NANOCLAW_BRIDGE_PATH`)
+      still work. If both are set to different paths it does not start: remove the former.
+
+  **While it migrates**
+
+  - 0203 to 0206 add columns, two checks and three indexes. The two indexes on large tables
+    (the audit log and the passages of the knowledge) are built without holding up writers.
+    The rest needs its tables for itself: 0203 reads `chat_session` and 0205
+    `memory_record` once in full. With the app stopped nobody notices. If one of them does
+    not get its lock within five seconds, it stops: run the upgrade again, that is safe.
+  - **0207 changes data.** It marks the older notes of agents' runs with restricted content,
+    a hundred at a time, so that they are recalled only on a local model from now on. With
+    20,000 runs and 20,000 notes this took about 5 seconds. If it stops with "notes are held
+    by work that goes on", somebody held some of these notes for more than 60 seconds: all
+    others are done, and it is safe to run again once that work is over.
+  - **Compose:** if `migrate` failed, run `docker compose up -d` again.
+  - **Helm with more than one backend pod:** the pods migrate at the same time. The init
+    container `migrate` of one of them can then fail ("expected to match one row when
+    updating"), starts again by itself and passes. That is normal and does no harm.
+
+  **What people will notice**
+
+  - Oscar has one main conversation for the web and the phone. It starts empty. Older chats
+    stay in the list, and older follow-ups stay in their chat.
+  - Notices and approvals arrive on **one** messenger: the one chosen in the profile, else the
+    one last used. If it cannot be reached, no other is tried.
+  - A yes on the phone counts only for exactly what the message showed. If the request has
+    changed since, nothing is approved and it is shown again. **Buttons sent before the
+    upgrade can only reject**: whoever taps **Approve** there gets the request anew. Such
+    messages can also stay open on the phone after somebody decided in oc8.
+  - A request whose time is over can only be rejected, in oc8 too.
+  - A permission for Oscar to use a login of the organisation ends after 24 hours in the main
+    conversation. In other chats it lasts as long as the chat, as before.
+  - More hints instead of answers are possible on messengers, above all after older notes that
+    do not say what they rest on. Once an answer in the main conversation has read something
+    confidential, those after it count as confidential as well, on the web and on the phone.
+    On a channel set to *internal* they arrive as hints from then on.
+  - Changes of the setup that Oscar proposed before 0.92.0 and nobody has applied are no
+    longer listed. Have them proposed again; only the person in whose chat it was sees and
+    applies them now. The same goes for requests for a new agent or dashboard that oc8 now
+    refuses because a part of them was not on the card.
+  - A follow-up may have to be planned again before it uses somebody's own login: when Oscar
+    was changed since, or when it was never confirmed.
+  - On WhatsApp oc8 may write freely only within 24 hours after the person last wrote. If it
+    knows that this time is over, it sends the template `oc8_approval_waiting`, which must be
+    approved in your Meta account and says only that something waits. Without the template the
+    request waits in oc8. For links from before the upgrade it does not know the time yet,
+    and tries.
+  - When Oscar asks for the web, the message shows the search words or the whole address, on a
+    channel set to *confidential* or higher. One that holds a password or key is shown without
+    it and is approved in oc8.
+  - When a member is removed, their main conversation is deleted. Their other chats stay in
+    the database, as before.
+  - With nanoclaw, a message the agent sends while it works now stands before its closing
+    answer, and a turn that ends without text can take up to 10 seconds longer. Final answers
+    that used to be missing arrive. A run whose model call fails ends as failed.
+  - **Output of commands in a sandbox is complete.** Until now it could, rarely and under
+    load, come back empty or without its beginning. The correction is in the app and in the
+    provisioner. It does not cover a Docker host reached over `ssh://`.
+
+  **Restricted content** reaches only local models, also later in the same chat, in a summary,
+  in the name of a chat, when it is read aloud, and with nanoclaw, Codex, Claude Code and
+  OpenCode. On another model there is a placeholder in its place, and a question that needs it
+  is refused with that reason. From this follows:
+
+  - Without a local embedding model such a run finds knowledge and notes by words only. Its
+    question is not sent to an external index.
+  - Notes of such runs are no longer recalled by agents on a cloud model. 0207 marks the older
+    ones, now and then one too many. A note whose run was deleted cannot be told and stays as
+    it was.
+  - A repeated follow-up that rests on restricted content, in a chat on a cloud model, says so
+    once and then rests until the chat has a local model. A single one is not carried out and
+    says why.
+
+  **If you use the API**
+
+  - `POST /members` with somebody who is a member already sends a new invitation only with
+    `"invite": true`, or when the request changes nothing. For a new person `"invite": false`
+    is refused (422) where an external service invites.
+  - A yes to a request whose time is over is refused (409). A no is still taken.
+  - The main conversation cannot be deleted, renamed, pinned or moved (409).
+  - `/copilot/notes`: a note that holds a password or key is refused (422).
+
+  **Capas of your own or of a third party**
+
+  - A messenger channel offers **Approve** only once it meets the rules in
+    [plugin types](developer/plugin-types.md#an-approval-channel-shows-what-is-approved).
+    Until then people can reject there and approve in oc8.
+  - A runtime that mounts a run's folder has to follow the rules in
+    [plugin types](developer/plugin-types.md#a-runtime-mounts-only-the-folder-of-its-run),
+    and what it hands in from there is limited.
+
+  **Going back to 0.91.5:** stop the app first, run `alembic downgrade 0202` with the code of
+  0.92.0, then start 0.91.5 with **its** capas tree and provisioner. Without the downgrade the
+  migration of 0.91.5 stops at a revision it does not know.
+
+  - **Compose:**
+    1. `docker compose stop backend worker ingestion-worker scheduler runtime-provisioner`
+    2. `docker compose run --rm migrate alembic downgrade 0202`
+    3. Check out 0.91.5, app **and** `capas/`, then `docker compose up -d --build`
+  - **Helm:** as in "Going back to 0.90.0" below, with `0202`, and with the capas tree, the
+    chart and the images of 0.91.5.
+  - **What is lost:** titles, kinds and ends of notes, so **notes that had expired are used
+    again**: delete those first that must not come back. Also the chosen messenger, time
+    zones and the dates of the last visit. Permissions with an end are withdrawn.
+  - **What stays:** main conversations, as ordinary chats. The marks of 0207, by which 0.91.5
+    goes too: those notes stay away from cloud models.
+  - **Blocked systems do not hold in 0.91.5**, which knows no blocks: people's own logins for
+    them can be used again, and what was hidden is shown. An export made on 0.92.0 cannot be
+    restored there.
 - **Upgrading to 0.91.5:** an agent works through the connections and logins of its own
   department. A connection chosen for an agent, or as a department's default, must now be the
   department's own, a shared one without a login, or a login that is set up for it. Another
