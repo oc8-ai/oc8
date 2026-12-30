@@ -235,6 +235,16 @@ describe("an approval with a part that is for somebody else alone", () => {
     expect(screen.getByText("Bis dahin kannst du nur ablehnen und sagen, warum.")).toBeVisible();
   });
 
+  it("can be rejected on the page by its own person, who has no seat", () => {
+    decidesEverywhere = false;
+    vi.spyOn(hooks, "useApprovals").mockReturnValue({
+      data: [{ ...PART, hiddenBecause: "blocked" }],
+      isPending: false,
+    } as never);
+    pane();
+    expect(screen.getByRole("button", { name: "Ablehnen" })).toBeInTheDocument();
+  });
+
   it("leads to the decision from the dashboard and the Live tab", () => {
     show(<NeedsMeWidget config={{}} onConfigChange={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: PART_DE }));
@@ -254,6 +264,26 @@ describe("an approval with a part that is for somebody else alone", () => {
     expect(asked).toHaveTextContent(OUTWARD);
     fireEvent.click(within(asked).getByRole("button", { name: "Ja, zustimmen" }));
     expect(decide.mock.calls[0][0]).toMatchObject({ approvalId: "a1", decision: "approve" });
+  });
+
+  it.each([true, false])(
+    "can only be rejected in a chat while its system is blocked (decides everywhere: %s)",
+    (everywhere) => {
+      // Without a seat: a person's own card is decided by them alone, as the server says.
+      decidesEverywhere = everywhere;
+      const blocked: hooks.Approval = { ...PART, hiddenBecause: "blocked" };
+      show(<HeldCallCard approval={blocked} />);
+      expect(screen.getByTestId("content-withheld")).toHaveTextContent(/gerade.*gesperrt/);
+      expect(screen.queryByRole("button", { name: "Erlauben" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Ablehnen" }));
+      expect(decide.mock.calls[0][0]).toMatchObject({ approvalId: "a1", decision: "reject" });
+    },
+  );
+
+  it("says on a choice in a chat that its system is blocked", () => {
+    const blocked: hooks.Approval = { ...PART, actionType: "decision", hiddenBecause: "blocked" };
+    show(<DecisionCard approval={blocked} mayDecide />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/gerade.*gesperrt/);
   });
 
   it("is a choice in a chat that can only be rejected, with a reason", () => {

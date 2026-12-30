@@ -111,9 +111,11 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
   const [sentEdit, setSentEdit] = useState<Record<string, unknown> | null>(null);
   const withheld = !!approval.contentHidden;
-  const mayDecide =
-    (!withheld || !!approval.partWithheld) &&
-    mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
+  // Of a hidden card the server says who decides it all the same.
+  const mayDecide = withheld
+    ? !!approval.partWithheld
+    : mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
+  const blocked = approval.hiddenBecause === "blocked";
   const held = approval.toolArguments ?? {};
   const message = messageShape(held);
   // Once approved with an edit, the card shows what was actually approved.
@@ -279,7 +281,13 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
         )
       )}
 
-      {withheld && <ContentWithheld part={approval.partWithheld} className="mt-3" />}
+      {withheld && (
+        <ContentWithheld
+          part={approval.partWithheld}
+          because={approval.hiddenBecause}
+          className="mt-3"
+        />
+      )}
       <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (
@@ -291,14 +299,16 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {status === null && mayDecide && (
           <>
-            <Button
-              size="sm"
-              disabled={decide.isPending}
-              onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
-            >
-              {message ? <Send /> : <Check />}
-              {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
-            </Button>
+            {!blocked && (
+              <Button
+                size="sm"
+                disabled={decide.isPending}
+                onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
+              >
+                {message ? <Send /> : <Check />}
+                {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
+              </Button>
+            )}
             {message && !draft && (
               <Button
                 size="sm"

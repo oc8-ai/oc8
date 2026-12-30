@@ -4,8 +4,8 @@ A card quotes the work that raised it, so its words are for whoever may read
 that work (`data_rights.results`), and for whoever may decide it while it
 waits: nobody decides blind. The one exception is what is somebody's own, their
 appointments and mails (`in_part_for_one_alone`): that is told to nobody else, unless they
-sent it off themselves (`approvals.repo.SENT_BY_ITS_PERSON`). What was sent off is told to
-nobody while a system it was worded from is blocked (`sent_and_blocked`). Everybody else
+sent it off themselves (`approvals.repo.SENT_BY_ITS_PERSON`). While a system a card was
+worded from is blocked, it is told to nobody (`closed_cards`). Everybody else
 who sees the card learns its kind, agent, department, state and times, and who
 decided it. This only withholds; whether somebody sees a card at all is `approvals.repo`'s to say.
 
@@ -30,7 +30,13 @@ from oc8.approvals.repo import (
     run_behind,
 )
 from oc8.authz.scope import DecisionActor
-from oc8.data_rights.results import closed_runs, flows_hidden, for_one_alone, hidden_among
+from oc8.data_rights.results import (
+    closed_flows,
+    closed_runs,
+    flows_hidden,
+    for_one_alone,
+    hidden_among,
+)
 from oc8.data_rights.touched import (
     FLOW_AREAS_KEY,
     KNOWLEDGE_MARKS,
@@ -199,18 +205,21 @@ async def in_part_for_one_alone(
     )
 
 
-async def sent_and_blocked(
+async def closed_cards(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest]
 ) -> frozenset[uuid.UUID]:
-    """Those of `cards` their person sent off (`SENT_BY_ITS_PERSON`) with words from a system
-    an administrator has blocked since: nobody reads them, not to decide them either, and they
-    can only be rejected until the block ends."""
-    sent = [card for card in cards if card.action_type in SENT_BY_ITS_PERSON]
-    if not sent:
+    """Those of `cards` with words from a system an administrator has blocked since
+    (`results.closed_runs`): nobody reads them, not to decide them either, and they can only
+    be rejected until the block ends."""
+    if not cards:
         return frozenset()
-    work = await _work_behind(db, sent)
-    closed = await closed_runs(db, set().union(*work.runs.values()), tenant_id=sent[0].tenant_id)
-    return frozenset(card_id for card_id, of_card in work.runs.items() if of_card & closed)
+    work, tenant_id = await _work_behind(db, cards), cards[0].tenant_id
+    runs = await closed_runs(db, set().union(*work.runs.values()), tenant_id=tenant_id)
+    flows = await closed_flows(db, list(work.flow_runs.values()), tenant_id=tenant_id)
+    return frozenset(
+        {card_id for card_id, of_card in work.runs.items() if of_card & runs}
+        | {card_id for card_id, flow in work.flows.items() if flow in flows}
+    )
 
 
 @dataclass(frozen=True)
@@ -221,7 +230,7 @@ class Kept:
     #: Those of `hidden` they are to decide all the same: a part is for another person
     #: alone, or `blocked`. They have to be told that something is missing.
     part: frozenset[uuid.UUID] = frozenset()
-    #: Those of `hidden` nobody reads for now (`sent_and_blocked`).
+    #: Those of `hidden` nobody reads for now (`closed_cards`).
     blocked: frozenset[uuid.UUID] = frozenset()
 
 
@@ -249,7 +258,7 @@ async def kept_from(
     own = await in_part_for_one_alone(
         db, [c for c in cards if c.id in withheld and c.status == "pending"]
     )
-    blocked = await sent_and_blocked(db, [c for c in cards if c.id in withheld])
+    blocked = await closed_cards(db, [c for c in cards if c.id in withheld])
     hidden: set[uuid.UUID] = set()
     undecided: set[uuid.UUID] = set()
     for card in cards:

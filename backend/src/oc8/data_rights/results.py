@@ -47,6 +47,7 @@ from oc8.data_rights.touched import (
     distinct_entries,
     entries_of,
     flow_agent_runs,
+    flows_agent_runs,
     handed_to,
     holds_only,
     is_unasked,
@@ -146,6 +147,19 @@ async def closed_runs(
     }
     closed = await closed_entries(db, tenant_id, frozenset().union(*holds.values()))
     return frozenset(run_id for run_id, entries in holds.items() if entries & closed)
+
+
+async def closed_flows(
+    db: AsyncSession, flow_runs: Collection[m.FlowRun], *, tenant_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """`closed_runs` for flow runs: by what started one and by the runs of its stages."""
+    if not flow_runs:
+        return frozenset()
+    begun = {run.id: mark_of((run.context or {}).get(FLOW_AREAS_KEY)).entries for run in flow_runs}
+    entries = await closed_entries(db, tenant_id, frozenset().union(*begun.values()))
+    stages = await flows_agent_runs(db, flow_runs)
+    runs = await closed_runs(db, set().union(*stages.values()), tenant_id=tenant_id)
+    return frozenset(id_ for id_ in begun if begun[id_] & entries or stages[id_] & runs)
 
 
 async def _withheld(

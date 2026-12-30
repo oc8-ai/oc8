@@ -81,7 +81,7 @@ export function DecisionCard({
         </span>
       </div>
       {withheld ? (
-        <ContentWithheld part={onlyReject} />
+        <ContentWithheld part={onlyReject} because={approval.hiddenBecause} />
       ) : (
         <h3 className="text-base font-semibold">{approval.title}</h3>
       )}

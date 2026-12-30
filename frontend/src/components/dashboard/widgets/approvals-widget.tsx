@@ -432,11 +432,11 @@ export function ApprovalsWidgetBody({
       <ApprovalPane
         key={currentApproval.id}
         approval={currentApproval}
-        mayAct={mayActOn(
-          standing.seats,
-          standing.decidesEverywhere,
-          currentApproval.departmentId ?? null,
-        )}
+        mayAct={
+          // Of a hidden card the server says who decides it all the same.
+          !!currentApproval.partWithheld ||
+          mayActOn(standing.seats, standing.decidesEverywhere, currentApproval.departmentId ?? null)
+        }
         viewOnlyBecause={viewOnlyBecause}
         busy={decide.isPending}
         onDecide={onDecide}
