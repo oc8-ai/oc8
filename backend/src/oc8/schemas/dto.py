@@ -381,6 +381,9 @@ class ApprovalDTO(CamelModel):
     #: `None` for every approval not raised that way -- `detail` remains the
     #: only "why" for those.
     reason_context: dict[str, Any] | None = None
+    #: The person's own "always allow" rule left the card to them, because the
+    #: run makes the same call again and again. The page says it in words.
+    rule_limit_reached: bool = False
     #: The record in the source system, when the held call names one.
     record_url: str | None = None
     #: The builder proposal a `copilot.agent_builder` approval decides, so the
@@ -2891,6 +2894,7 @@ class EffectiveLoginDTO(CamelModel):
     #: "agent" | "own" | "department" | "organisation" | "legacy"
     source: str | None = None
     #: None | "not_configured" | "ambiguous" | "incomplete" | "not_connected"
+    #: | "login_unusable"
     reason: str | None = None
     #: `incomplete`: the required field keys the login leaves empty.
     missing: list[str] = []

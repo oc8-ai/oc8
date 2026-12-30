@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
-import { formatReasonContext } from "@/lib/approval-reason";
+import { formatReasonContext, ruleLimitText } from "@/lib/approval-reason";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { useMay } from "@/lib/governance-hooks";
 import { mayActOn, useApprovals, useDecideApproval, useStanding, type Approval } from "@/lib/hooks";
@@ -141,9 +141,13 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const title = resolveTranslation(approval.title, approval.titleTranslations, lang);
   // Why it waits: in words when the reason is known (an agent rule, a
   // condition), else the server's own detail.
-  const why =
+  const why = [
     formatReasonContext(approval.reasonContext, t) ??
-    resolveTranslation(approval.detail, approval.detailTranslations, lang);
+      resolveTranslation(approval.detail, approval.detailTranslations, lang),
+    ruleLimitText(approval, t),
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   /** The held arguments with the draft's text, or undefined when the
    *  draft changes nothing (then it is a plain approval). */

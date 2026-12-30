@@ -178,6 +178,15 @@ async def live_member_for(db: AsyncSession, run: m.AgentRun | None) -> uuid.UUID
     return await asker_with_own_login(db, run)
 
 
+async def _own_is_blocked(
+    db: AsyncSession, integration: Integration, conn: m.McpConnection
+) -> bool:
+    """Whether an own login would be refused in the system, by either rule: the one
+    `own_login` asks and the one of the connection the call takes (`access.blocked_login`)."""
+    blocks = await load_blocks(db, conn.tenant_id)
+    return bool(blocks.of_integration(integration) or blocks.of(conn))
+
+
 async def own_login(
     db: AsyncSession,
     integration: Integration,
@@ -361,9 +370,22 @@ async def resolve_login(
         ):
             return own
         acting = acting if acting is not None else await resolve_acting_person(db, run)
-        chosen = await _agent_choice(
-            db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
-        )
+        try:
+            chosen = await _agent_choice(
+                db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
+            )
+        except ConnectionRequired as exc:
+            if (
+                exc.reason == "login_unusable"
+                and integration.kind == "oauth"
+                and live_member_id is not None
+                and not await _own_is_blocked(db, integration, conn)
+                and not await _released_to(db, agent, conn, live_member_id)
+            ):
+                # The account chosen for the agent is gone, but whoever asks can
+                # connect their own, which comes first (step 1).
+                raise ConnectionRequired(integration, "not_connected") from None
+            raise
         if chosen is not None:
             return chosen
     if own is not None:

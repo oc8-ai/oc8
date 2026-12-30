@@ -57,6 +57,22 @@ describe("ToolNotices", () => {
     );
   });
 
+  it("names a login that is gone or a person's own", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotices([
+      {
+        tool: "billing",
+        integration: "billing",
+        label: "billing",
+        reason: "login_unusable",
+        missing: [],
+      },
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "billing war in diesem Lauf nicht verfügbar: Der gewählte Zugang ist gelöscht oder gehört einer Person. Bitte eine Admin-Person, einen anderen zu wählen.",
+    );
+  });
+
   it("renders nothing without notices", () => {
     const { container } = renderNotices([]);
     expect(container).toBeEmptyDOMElement();

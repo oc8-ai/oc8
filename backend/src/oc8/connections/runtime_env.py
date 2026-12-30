@@ -23,6 +23,7 @@ before the pool is asked for a session.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -56,6 +57,7 @@ from oc8.connections.integrations import (
     enabled_tool_pack_connection,
     integration_enabled,
     integration_for_connection,
+    named_after_row,
 )
 from oc8.connections.login import asker_with_own_login, holds_copied_login, offer_problem
 from oc8.connections.own_launch import require_own_launch
@@ -63,11 +65,13 @@ from oc8.connections.pins import login_unusable
 from oc8.connections.tool_connection import tool_connections
 from oc8.credentials.registry import CredentialTypeNotFound, get_credential_type
 from oc8.credentials.service import missing_required
-from oc8.data_rights.decide import OWN_LOGIN_NEEDED
+from oc8.data_rights.decide import OWN_LOGIN_NEEDED, LoginGone
 from oc8.data_rights.lost_names import may_be_made
 from oc8.data_rights.systems import add_made_by_a_call
 from oc8.oauth.errors import OAuthReauthRequired
 from oc8.runtime.run_context import merge_context
+
+logger = logging.getLogger(__name__)
 
 #: Told to a bridge when its token is one person's own sign-in (not an app's).
 OAUTH_GRANT_ENV: Final = "OC8_OAUTH_GRANT"
@@ -215,15 +219,27 @@ async def require_enabled(db: AsyncSession, conn: m.McpConnection) -> None:
 async def require_usable_login(db: AsyncSession, conn: m.McpConnection) -> None:
     """Refuse a row whose own login is gone or a person's own, for a call that
     would use it. A row that names no login is not touched."""
-    if not await login_unusable(db, conn):
-        return
-    integration = integration_for_connection(conn)
-    if integration is not None:
-        raise ConnectionRequired(integration, "not_configured")
-    raise RuntimeError(
-        f"the login of the connection {conn.name!r} is gone or a person's own: "
-        "choose another connection for this system"
+    if await login_unusable(db, conn):
+        raise _login_unusable(conn)
+
+
+def _login_unusable(conn: m.McpConnection) -> ConnectionRequired:
+    return ConnectionRequired(
+        integration_for_connection(conn) or named_after_row(conn), "login_unusable"
     )
+
+
+async def _access(
+    db: AsyncSession, *, run: m.AgentRun, agent: m.Agent, conn: m.McpConnection, **asked: Any
+) -> ToolAccess:
+    """`resolve_tool_access`, complete. A row's login that was removed is told
+    like any other that cannot be used."""
+    try:
+        access = await resolve_tool_access(db, run=run, agent=agent, conn=conn, **asked)
+    except LoginGone:
+        raise _login_unusable(conn) from None
+    await _require_complete(db, access, run.tenant_id, conn)
+    return access
 
 
 async def _effective(
@@ -329,16 +345,18 @@ async def record_tool_notice(
     current = _notices(run.context)
     if notice in current:
         return
+    logger.warning("connection %s is not offered to run %s: %s", tool, run.id, exc.reason)
     notices = [n for n in current if n.get("tool") != tool] + [notice]
     await merge_context(db, run, {TOOL_NOTICES: notices})
     if ctx is not None:
         ctx[TOOL_NOTICES] = [n for n in _notices(ctx) if n.get("tool") != tool] + [notice]
 
 
-async def _clear_tool_notice(
-    db: AsyncSession, run: m.AgentRun, tool: str, ctx: dict[str, Any] | None
+async def clear_tool_notice(
+    db: AsyncSession, run: m.AgentRun, tool: str, ctx: dict[str, Any] | None = None
 ) -> None:
-    """The tool works now: its notice is stale."""
+    """The tool works now, or is refused for another reason than a login's
+    configuration (blocked): its notice is stale."""
     current = _notices(run.context)
     if any(n.get("tool") == tool for n in current):
         await merge_context(db, run, {TOOL_NOTICES: [n for n in current if n.get("tool") != tool]})
@@ -428,14 +446,17 @@ async def run_mcp_env(
         # No agent, no department, nobody acting: the connection's own account.
         return McpLaunchEnv(env, reusable=True)
     try:
-        access = await resolve_tool_access(
-            db, run=run, agent=agent, conn=conn, tool=tool, right=right
-        )
-        await _require_complete(db, access, run.tenant_id, conn)
+        access = await _access(db, run=run, agent=agent, conn=conn, tool=tool, right=right)
         effective = await _effective(db, cfg, access, run.tenant_id)
         # `resolve_mcp_env` refuses it too; here it is recorded on the run.
         require_own_launch(effective)
+    except PermissionError:
+        if clear:
+            await clear_tool_notice(db, run, conn.name, ctx)
+        raise
     except ConnectionRequired as exc:
+        if clear and exc.reason == "blocked":
+            await clear_tool_notice(db, run, conn.name, ctx)
         if listing and exc.integration.kind == "credential":
             # A login integration's bridge cannot start without its login (it
             # would only report "Connection closed"): the tool is skipped. No
@@ -505,12 +526,11 @@ async def run_mcp_env(
             if ctx is not None:
                 ctx.update(patch)
         raise required from None
-    if clear and not listing and access.integration is not None:
-        await clear_connection_required(
-            db, run, access.integration.name, ctx, own=account_of(access) == "own"
-        )
-    if clear and access.integration is not None:
-        await _clear_tool_notice(db, run, conn.name, ctx)
+    if clear and not listing:
+        name = access.integration.name if access.integration is not None else conn.name
+        await clear_connection_required(db, run, name, ctx, own=account_of(access) == "own")
+    if clear:
+        await clear_tool_notice(db, run, conn.name, ctx)
     if tool is not None:
         await append_event(
             db,
@@ -600,28 +620,29 @@ async def listing_notice(
     db: AsyncSession, *, run: m.AgentRun, conn: m.McpConnection
 ) -> ConnectionRequired | None:
     """The configuration notice a listing of `conn` would record (an
-    incomplete or ambiguous login, a capa that needs its update), recorded
-    now -- without starting a bridge or minting a token. None when the login
-    resolves, or when what is missing is nobody's configuration error (no
-    login at all)."""
+    incomplete or ambiguous login, one that is gone or a person's own, a capa
+    that needs its update), recorded now -- without starting a bridge or
+    minting a token. None when the login resolves, or when what is missing is
+    nobody's configuration error (no login at all)."""
     integration = integration_for_connection(conn)
-    if integration is None or integration.kind != "credential":
+    if integration is not None and integration.kind != "credential":
         return None
     agent = await db.get(m.Agent, run.agent_id)
     if agent is None:
         return None
     try:
         await require_enabled(db, conn)
-        access = await resolve_tool_access(db, run=run, agent=agent, conn=conn)
-        await _require_complete(db, access, run.tenant_id, conn)
+        access = await _access(db, run=run, agent=agent, conn=conn)
         require_own_launch(await _effective(db, _cfg(conn), access, run.tenant_id))
     except ConnectionRequired as exc:
         if exc.is_notice:
             await record_tool_notice(db, run, exc, tool=conn.name)
             return exc
+        if exc.reason == "blocked":
+            await clear_tool_notice(db, run, conn.name)
     except PermissionError:
-        # The connection still names a login that was removed (`LoginGone`): no login at all.
-        return None
+        # Not usable by the person the run acts for: nobody's configuration error.
+        await clear_tool_notice(db, run, conn.name)
     return None
 
 

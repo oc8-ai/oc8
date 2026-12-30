@@ -189,7 +189,7 @@ async def test_deleting_the_login_keeps_the_confirmations_and_refuses_the_tool(
     # The run refuses the tool: a gone login is never re-chosen.
     with pytest.raises(ConnectionRequired) as refused:
         await _resolve(app_session, world, conn_id)
-    assert refused.value.reason == "not_connected"
+    assert refused.value.reason == "login_unusable"
 
 
 async def test_a_new_login_in_its_place_needs_consent(app_session: AppSessionFactory) -> None:

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from oc8 import models as m
+from oc8.approvals.repo import RULE_LIMIT_KEY, RULE_LIMIT_TEXT
 from oc8.channels import ChannelCapabilities
 from oc8.channels.content import WAITS, card_content, content_mark, for_channel
 from oc8.channels.dispatch import notice_for
@@ -330,6 +331,22 @@ def test_an_own_web_card_shows_the_whole_address_and_the_search_words() -> None:
     words = _web({"query": "lohn von anna"}, "web_search")
     assert words.may_approve and words.fields[-1].value == "lohn von anna"
     assert words.fields[-1].label == "Search words"
+
+
+@pytest.mark.parametrize("web", [False, True], ids=["call", "web"])
+def test_a_card_its_rule_no_longer_answers_says_so(web: bool) -> None:
+    """Told again on a messenger, it is the same card: a yes given to it counts."""
+    card = _card()
+    if web:
+        info = {"decider": "member", "label": "zz.example", "web_scope": "zz.example"}
+        arguments = {"url": "https://zz.example/a"}
+        card.payload = {"tool": "zz_open", "arguments": arguments, "direct_access": info}
+    before = _shown(card)
+    card.payload = {**card.payload, RULE_LIMIT_KEY: True}
+    told = _shown(card)
+    assert RULE_LIMIT_TEXT not in before.detail
+    assert told.detail.splitlines()[-1] == RULE_LIMIT_TEXT
+    assert (told.mark, told.may_approve) == (before.mark, before.may_approve)
 
 
 def test_a_departments_web_card_after_it_says_the_same_and_needs_no_login() -> None:

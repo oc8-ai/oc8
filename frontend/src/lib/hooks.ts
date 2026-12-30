@@ -190,6 +190,8 @@ export interface Approval {
   // via `authorize_tool_call` (e.g. agent decision requests) -- `detail`
   // remains the only "why" for those.
   reasonContext?: Record<string, unknown> | null;
+  // The person's "Always allow" rule left this card to them: the call repeats.
+  ruleLimitReached?: boolean;
   recordUrl?: string | null;
   // Other records the held call names (a customer, a product), and once it
   // ran, the record it created. Both already pass the server's safe-URL check.

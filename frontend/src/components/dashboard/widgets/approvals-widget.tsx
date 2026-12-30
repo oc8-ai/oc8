@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { ConfirmApprove } from "@/components/approvals/confirm-approve";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { formatReasonContext } from "@/lib/approval-reason";
+import { formatReasonContext, ruleLimitText } from "@/lib/approval-reason";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import { HeldFilePreview } from "@/components/conversation/held-file-preview";
@@ -869,6 +869,7 @@ export function ApprovalPane({
 
   const approve = () => onDecide(approval, "approve", reason, choice, always && !!alwaysLabel);
   const reasonSentence = formatReasonContext(approval.reasonContext, t);
+  const ruleLimit = ruleLimitText(approval, t);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -907,6 +908,9 @@ export function ApprovalPane({
             approval.detail && (
               <p className="mt-2 text-sm leading-relaxed text-foreground/90">{approval.detail}</p>
             )
+          )}
+          {ruleLimit && (
+            <p className="mt-2 text-sm leading-relaxed text-foreground/90">{ruleLimit}</p>
           )}
           {approval.directAccess && (
             <p className="mt-2 text-xs text-muted-foreground">

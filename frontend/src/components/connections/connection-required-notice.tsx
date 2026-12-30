@@ -112,6 +112,14 @@ export function ConnectionRequiredNotice({
       );
       linkLabel = t("Set up now →", "Jetzt einrichten →");
       break;
+    case "login_unusable":
+      text = t(
+        `The login chosen for ${value.label} is gone or a person's own, so it is not used. Choose another one for this agent.`,
+        `Der gewählte Zugang für ${value.label} ist gelöscht oder gehört einer Person und wird deshalb nicht genutzt. Wähle für diesen Agenten einen anderen.`,
+      );
+      target = agentId ? "agent" : null;
+      linkLabel = t("Check access →", "Zugang prüfen →");
+      break;
     case "update_required":
       text = t(
         `The chosen ${value.label} login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand, then try again.`,
