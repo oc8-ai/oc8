@@ -7,6 +7,7 @@ import { Link } from "@tanstack/react-router";
 import { Lightbulb, Workflow } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { ChangeLines } from "@/components/conversation/change-lines";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,7 +43,8 @@ const BUILDER_WORDED = new Set([
   "connection_not_allowed",
   "not_shown",
   "system_not_shown",
-  "login_would_go",
+  "system_login_held",
+  "system_limits_held",
   "model_not_allowed",
   "skill_not_allowed",
   "skill_needs_system",
@@ -288,6 +290,41 @@ export function SolutionCard({
     ];
   }
 
+  /** All that a part does; of a new agent or department, whose main things stand above it,
+   *  folded, and the line says how much there is. */
+  function partChanges(p: SolutionPartDTO, folded = false): ReactNode {
+    const changes = p.changes ?? [];
+    const count = changes.reduce(
+      (sum, c) =>
+        sum +
+        (c.lines?.length ?? 1) +
+        (c.rules?.length ?? 0) +
+        (c.removed?.length ?? 0) +
+        (c.ownActions?.length ?? 0),
+      0,
+    );
+    if (!count) return null;
+    const list = (
+      <div className="space-y-1 text-xs">
+        {changes.map((change, index) => (
+          <ChangeLines key={index} change={change} />
+        ))}
+      </div>
+    );
+    if (!folded) return list;
+    return (
+      <details className="text-xs">
+        <summary className="min-h-9 cursor-pointer text-muted-foreground">
+          {t(
+            "Everything it gets ({count} entries)",
+            "Alles, was angelegt wird ({count} Angaben)",
+          ).replace("{count}", () => String(count))}
+        </summary>
+        {list}
+      </details>
+    );
+  }
+
   /** " · Kind · who", a handoff as " · Handoff · type → department". */
   function stageLine(stage: SolutionStageDTO): string {
     const who = stage.target ? solutionTargetText(stage.target, t) : "";
@@ -410,6 +447,7 @@ export function SolutionCard({
         <>
           <div className="font-medium">{p.title}</div>
           {p.detail && <p className="text-xs text-muted-foreground">{p.detail}</p>}
+          {partChanges(p, true)}
         </>
       ))}
       {group(t("New agents", "Neue Agenten"), ofKind("agent"), (p) => (
@@ -426,6 +464,7 @@ export function SolutionCard({
               </div>
             ))}
           </dl>
+          {partChanges(p, true)}
           {isDraft &&
             p.warnings.map((code) => {
               const text = solutionWarningText(code, t);
@@ -438,10 +477,13 @@ export function SolutionCard({
         </>
       ))}
       {group(t("Changes", "Änderungen"), ofKind("change"), (p) => (
-        <div className="flex flex-wrap items-baseline gap-2">
-          <span className="font-medium">{p.title}</span>
-          <span className="text-xs text-muted-foreground">{solutionChangeText(p.detail, t)}</span>
-        </div>
+        <>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="font-medium">{p.title}</span>
+            <span className="text-xs text-muted-foreground">{solutionChangeText(p.detail, t)}</span>
+          </div>
+          {partChanges(p)}
+        </>
       ))}
       {group(t("Flow", "Flow"), ofKind("flow"), flowBody)}
 

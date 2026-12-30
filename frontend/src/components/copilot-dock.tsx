@@ -17,6 +17,7 @@ import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
 import { kindRefusalText, nameRefusalText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
+import { changeLabel, changeValue, operationText } from "@/lib/change-lines";
 import { useCan, useMay } from "@/lib/governance-hooks";
 import type { CopilotProposal } from "@/lib/hooks";
 import {
@@ -32,8 +33,7 @@ import { mostRecentSession } from "@/lib/chat-sessions";
 import { useChatSessions } from "@/lib/hooks-chat";
 import { useLiveConnectionStatus } from "@/lib/live/provider";
 import { ChatTitleText } from "@/components/conversation/chat-title";
-import { ProposedRules } from "@/components/conversation/proposed-rules";
-import { builderBasicText } from "@/lib/agent-builder-api";
+import { ChangeLines } from "@/components/conversation/change-lines";
 import { useChatLabel, useTemporaryChatText } from "@/components/conversation/new-chat-label";
 import { TemporaryChatLease } from "@/components/conversation/temporary-chat";
 import { SessionPicker } from "@/components/conversation/session-picker";
@@ -79,6 +79,12 @@ export function PendingProposals({ de }: { de: boolean }) {
   const { data: proposals } = useCopilotProposals({ poll: true, enabled: can("copilot:view") });
   const apply = useApplyCopilotProposal();
   const reject = useRejectCopilotProposal();
+  const { data: agents } = useAgents({ pageSize: 100 });
+  const { data: departments } = useDepartments({ pageSize: 100 });
+  const nameOf = (field: string, id: string) =>
+    (field === "agent" ? agents : field === "department" ? departments : undefined)?.items.find(
+      (one) => one.id === id,
+    )?.name;
   // Answered here-and-now, on top of what the server last said: the list is
   // refetched after each mutation, but until that lands the card the reader
   // just answered must not sit there looking unanswered.
@@ -175,31 +181,22 @@ export function PendingProposals({ de }: { de: boolean }) {
             <ul className="space-y-1">
               {proposal.operations.map((operation, index) => (
                 <li key={`${operation.label}-${index}`}>
-                  <span className="font-mono text-foreground">{operation.label}</span>
-                  {Object.entries(operation.references)
-                    .filter(([label]) => label !== "basic")
-                    .map(([label, reference]) => (
+                  <span className="font-medium text-foreground">
+                    {operationText(operation.label, t)}
+                  </span>
+                  {operation.lines == null &&
+                    Object.entries(operation.references).map(([label, reference]) => (
                       <span key={label} className="ml-2 text-muted-foreground">
-                        {label}: <code>{reference}</code>
+                        {label === "basic" ? (
+                          `${changeLabel(label, t)}: ${changeValue({ field: label, value: reference }, t)}`
+                        ) : (
+                          <>
+                            {label}: <code>{reference}</code>
+                          </>
+                        )}
                       </span>
                     ))}
-                  {operation.references.basic && (
-                    <span className="ml-2 text-muted-foreground">
-                      {t("Basic setting", "Grundeinstellung")}:{" "}
-                      {builderBasicText(operation.references.basic, t)}
-                    </span>
-                  )}
-                  {((operation.rules?.length ?? 0) > 0 ||
-                    (operation.removed?.length ?? 0) > 0 ||
-                    (operation.ownActions?.length ?? 0) > 0) && (
-                    <div className="mt-1">
-                      <ProposedRules
-                        rules={operation.rules ?? []}
-                        removed={operation.removed ?? []}
-                        ownActions={operation.ownActions ?? []}
-                      />
-                    </div>
-                  )}
+                  <ChangeLines change={operation} nameOf={nameOf} />
                 </li>
               ))}
             </ul>

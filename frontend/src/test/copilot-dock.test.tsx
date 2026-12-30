@@ -405,7 +405,7 @@ describe("CopilotDock", () => {
     renderDock();
     openDock();
     expect(screen.getByRole("region", { name: /pending proposals/i })).toBeInTheDocument();
-    expect(screen.getByText("agent.mission.set")).toBeInTheDocument();
+    expect(screen.getByText("Change an agent's mission")).toBeInTheDocument();
     expect(screen.getByText("a-1")).toBeInTheDocument();
   });
 
@@ -435,6 +435,45 @@ describe("CopilotDock", () => {
     expect(screen.queryByRole("region", { name: /pending proposals/i })).not.toBeInTheDocument();
   });
 
+  it("lists every field of the change, the permissions of a capa in words", () => {
+    const mission = `Zeile eins\n${"lang ".repeat(60)}ENDE`;
+    agentsMock.mockReturnValue({ data: { items: [{ id: "a-1", name: "Nora" }] } });
+    proposalsMock.mockReturnValue({
+      data: [
+        {
+          ...draft,
+          operations: [
+            {
+              ...draft.operations[0],
+              lines: [
+                { field: "agent", value: "a-1" },
+                { field: "mission", value: mission },
+              ],
+            },
+            {
+              label: "plugin.enable",
+              references: {},
+              lines: [
+                { field: "permission", value: "secrets:use" },
+                { field: "zz_new", value: "Neuwert" },
+              ],
+            },
+            { label: "agent.lifecycle.set", references: { agentId: "a-1" }, lines: null },
+          ],
+        },
+      ],
+    });
+    renderDock();
+    openDock();
+    const card = screen.getByRole("region", { name: /pending proposals/i });
+    expect(card).toHaveTextContent("Agent: Nora");
+    expect(card).toHaveTextContent("New mission");
+    expect(card.textContent).toContain(mission);
+    expect(card).toHaveTextContent("Gets the permission: use stored credentials");
+    expect(card).toHaveTextContent("zz_new: Neuwert");
+    expect(card).toHaveTextContent("This card cannot show you what this changes.");
+  });
+
   // A failed apply/reject is the case the optimistic mark gets WRONG: the card
   // was hidden the moment the button was pressed and never came back, so the
   // reader was left believing a structural change went through while the
@@ -450,7 +489,7 @@ describe("CopilotDock", () => {
     fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
 
     expect(screen.getByRole("region", { name: /pending proposals/i })).toBeInTheDocument();
-    expect(screen.getByText("agent.mission.set")).toBeInTheDocument();
+    expect(screen.getByText("Change an agent's mission")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^apply$/i })).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(/could not be answered/i);
   });
@@ -592,7 +631,7 @@ describe("CopilotDock", () => {
     renderDock();
     openDock();
     expect(screen.getByRole("region", { name: /pending proposals/i })).toBeInTheDocument();
-    expect(screen.getByText("agent.mission.set")).toBeInTheDocument();
+    expect(screen.getByText("Change an agent's mission")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^apply$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^reject$/i })).not.toBeInTheDocument();
   });

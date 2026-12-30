@@ -90,7 +90,9 @@ words ("Enquiries should become offers, and sales approves anything above
    may not apply yourself says what it **needs** (for example "Needs agent
    management in Sales") and is skipped; a part that depends on one you left
    out says so. Warnings, such as a change that will only be saved as a draft
-   because you may not publish agents, are shown on the part.
+   because you may not publish agents, are shown on the part. A change to an
+   existing agent lists every field it sets, with its new value; for a new
+   department or agent the same list is folded under **Everything it gets**.
 4. **Create selected** (German: **Anlegen**). The departments and agents are
    created and published as **your own** changes, exactly as if you had made
    them yourself, with your rights. If any selected part can no longer be
@@ -109,8 +111,8 @@ without you seeing it.
 **What Oscar never does:** publish a flow, start a flow run, or archive
 a flow. It also never applies a solution on its own: nothing is created until
 you choose **Create selected**. For an agent you already have, it
-never picks the login of a system, nor changes the systems of an agent for
-which a login is chosen: you do that in the agent's settings.
+switches on or off only the systems it names and leaves everything else as it
+is. It never picks the login of a system: you do that in the agent's settings.
 
 ## Your appointments and mails
 

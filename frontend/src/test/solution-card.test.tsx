@@ -395,6 +395,20 @@ describe("SolutionCard", () => {
     );
   });
 
+  it("lists what a change does, and all that a new agent gets", () => {
+    const changes = (value: string) => [{ lines: [{ field: "mission", value }] }];
+    m.card = {
+      ...draft,
+      parts: parts.map((p) =>
+        p.kind === "change" || p.kind === "agent" ? { ...p, changes: changes(`Tu ${p.key}`) } : p,
+      ),
+    };
+    render(<SolutionCard proposalId="p1" />);
+    expect(screen.getByText("Tu mission")).toBeVisible();
+    expect(screen.getByText("Tu writer")).toBeInTheDocument();
+    expect(screen.getAllByText("Everything it gets (1 entries)")).toHaveLength(2);
+  });
+
   it("names the part a refused apply failed on", () => {
     m.card = {
       ...draft,
@@ -408,12 +422,12 @@ describe("SolutionCard", () => {
     );
   });
 
-  it.each(["system_not_shown", "login_would_go"])(
-    "sends the person to the agent's settings for a login (%s)",
+  it.each(["system_not_shown", "system_login_held", "system_limits_held"])(
+    "sends the person to the agent's settings (%s)",
     (refusal) => {
       m.card = { ...draft, refusal, failedPart: "mission" };
       render(<SolutionCard proposalId="p1" />);
-      expect(screen.getByRole("alert")).toHaveTextContent(/login.*agent's settings/);
+      expect(screen.getByRole("alert")).toHaveTextContent(/agent's settings/);
     },
   );
 

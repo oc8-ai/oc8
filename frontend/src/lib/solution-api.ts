@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiError, retryUnlessRefused } from "@/lib/api";
 import type { BuilderTriggerDTO } from "@/lib/agent-builder-api";
+import type { ChangeDTO } from "@/lib/change-lines";
 import { describeSchedule } from "@/lib/describe-cron";
 import type { Translate } from "@/lib/tool-labels";
 
@@ -77,6 +78,8 @@ export interface SolutionPartDTO {
   model: string | null;
   skills: string[];
   triggers: BuilderTriggerDTO[];
+  /** All that a department, agent or change part does, step by step. */
+  changes?: ChangeDTO[];
   /** What applying a new agent will leave to do (`solutionWarningText`). */
   warnings: string[];
   /** The flow part edits an existing flow. */

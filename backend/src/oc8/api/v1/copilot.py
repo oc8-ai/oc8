@@ -10,22 +10,11 @@ from sqlalchemy import select
 
 from oc8 import models as m
 from oc8.api.deps import CurrentPrincipal, DbSession, require_permission
+from oc8.api.v1._changes import change_dto
+from oc8.auth import Principal
+from oc8.authz.authority import authority_for_principal
 from oc8.authz.permissions import COPILOT, MANAGE, VIEW, perm
-from oc8.copilot.capabilities import (
-    AgentCreate,
-    AgentGuardrailsSet,
-    InvalidOperation,
-    operation_references,
-    parse_operations,
-)
-from oc8.copilot.guardrail_rules import (
-    OWN_ACTIONS_KEY,
-    REMOVALS_KEY,
-    STATUSES_KEY,
-    own_action_cards,
-    removal_cards,
-    rule_cards,
-)
+from oc8.copilot.capabilities import InvalidOperation, operation_references
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.proposals import (
     ProposalNotRejectable,
@@ -34,7 +23,6 @@ from oc8.copilot.proposals import (
     create_proposal,
     reject_proposal,
 )
-from oc8.schemas.dto import BuilderOwnActionDTO, BuilderRuleDTO
 
 router = APIRouter()
 
@@ -44,7 +32,16 @@ def _safe_invalid() -> HTTPException:
     return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid proposal from Oscar")
 
 
-async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
+async def _confirms(request: Request, db: DbSession, principal: Principal) -> bool:
+    """Who may confirm a proposal reads what is in it; who only looks on does not, for it may
+    be worded from somebody's own chat."""
+    authority = await authority_for_principal(request, db, principal)
+    return perm(COPILOT, MANAGE) in authority.tenant_wide
+
+
+async def _response(
+    db: DbSession, proposal: CopilotProposal, *, confirms: bool = True
+) -> dict[str, Any]:
     operations = (
         (
             await db.execute(
@@ -56,9 +53,6 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
         .scalars()
         .all()
     )
-    statuses = (proposal.result or {}).get(STATUSES_KEY)
-    removals = (proposal.result or {}).get(REMOVALS_KEY)
-    own_checks = (proposal.result or {}).get(OWN_ACTIONS_KEY)
     awaiting: list[dict[str, str]] = []
     for raw in (proposal.result or {}).get("awaitingPublish") or []:
         try:
@@ -77,61 +71,19 @@ async def _response(db: DbSession, proposal: CopilotProposal) -> dict[str, Any]:
             {
                 "label": operation.operation_type,
                 "references": operation_references(operation.configuration),
-                # The rules it sets, each with ⏳ / ✅ / ⚠️ and "Verstanden als …"
-                # (and what it replaces), and every rule it removes, as read.
-                "rules": _rules(operation.configuration, statuses),
-                "removed": _removed(operation.configuration, removals),
-                # The own actions it adds, each with its check.
-                "ownActions": _own_actions(operation.configuration, own_checks),
+                # What it changes, field by field, the rules it sets and removes among it.
+                **(
+                    await change_dto(
+                        db,
+                        operation.configuration,
+                        proposal.result or {},
+                        tenant_id=proposal.tenant_id,
+                    )
+                ).model_dump(by_alias=True, exclude=None if confirms else {"lines"}),
             }
             for operation in operations
         ],
     }
-
-
-def _rules(configuration: dict[str, Any], statuses: Any) -> list[dict[str, Any]]:
-    """A stored operation's proposed rules as the card shows them (camelCase)."""
-    try:
-        operation = parse_operations([configuration])[0]
-    except InvalidOperation:
-        return []
-    if isinstance(operation, AgentGuardrailsSet):
-        rules = operation.upsert
-    elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
-        rules = operation.guardrails.rules
-    else:
-        return []
-    cards = rule_cards(rules, statuses if isinstance(statuses, dict) else None)
-    return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
-
-
-def _own_actions(configuration: dict[str, Any], checks: Any) -> list[dict[str, Any]]:
-    """A stored operation's own actions as the card shows them (camelCase)."""
-    try:
-        operation = parse_operations([configuration])[0]
-    except InvalidOperation:
-        return []
-    if isinstance(operation, AgentGuardrailsSet):
-        actions = operation.own_actions
-    elif isinstance(operation, AgentCreate) and operation.guardrails is not None:
-        actions = operation.guardrails.own_actions
-    else:
-        return []
-    cards = own_action_cards([a.model_dump(mode="json") for a in actions], checks)
-    return [BuilderOwnActionDTO(**card).model_dump(by_alias=True) for card in cards]
-
-
-def _removed(configuration: dict[str, Any], removals: Any) -> list[dict[str, Any]]:
-    """The rules a stored operation removes ("Wird entfernt"), as read when
-    it was proposed."""
-    try:
-        operation = parse_operations([configuration])[0]
-    except InvalidOperation:
-        return []
-    if not isinstance(operation, AgentGuardrailsSet):
-        return []
-    cards = removal_cards(removals, operation.remove)
-    return [BuilderRuleDTO(**card).model_dump(by_alias=True) for card in cards]
 
 
 @router.post(
@@ -158,7 +110,7 @@ async def propose(request: Request, db: DbSession, principal: CurrentPrincipal) 
 
 @router.get("/copilot/proposals", dependencies=[Depends(require_permission(perm(COPILOT, VIEW)))])
 async def list_proposals(
-    db: DbSession, principal: CurrentPrincipal, status_filter: str = "draft"
+    request: Request, db: DbSession, principal: CurrentPrincipal, status_filter: str = "draft"
 ) -> list[dict[str, Any]]:
     """Every proposal in this tenant with a given status, newest first.
 
@@ -187,20 +139,23 @@ async def list_proposals(
         .scalars()
         .all()
     )
-    return [await _response(db, row) for row in rows]
+    confirms = await _confirms(request, db, principal)
+    return [await _response(db, row, confirms=confirms) for row in rows]
 
 
 @router.get(
     "/copilot/proposals/{proposal_id}",
     dependencies=[Depends(require_permission(perm(COPILOT, VIEW)))],
 )
-async def review(proposal_id: uuid.UUID, db: DbSession) -> dict[str, Any]:
+async def review(
+    request: Request, proposal_id: uuid.UUID, db: DbSession, principal: CurrentPrincipal
+) -> dict[str, Any]:
     proposal = await db.get(CopilotProposal, proposal_id)
     # A builder proposal is its owner's chat content, read through its own
     # route (Ruling A10): here it does not exist.
     if proposal is None or proposal.kind != "operations":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "proposal not found")
-    return await _response(db, proposal)
+    return await _response(db, proposal, confirms=await _confirms(request, db, principal))
 
 
 @router.post(
