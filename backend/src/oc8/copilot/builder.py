@@ -294,13 +294,15 @@ def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
 _SYSTEM_ENTRY: Final = frozenset({"enabled", "read", "modify"})
 
 
-def _a_system(entry: object) -> bool:
-    return (
-        isinstance(entry, dict)
-        and entry.keys() <= _SYSTEM_ENTRY
-        and entry.get("enabled") is True
-        and all(isinstance(value, bool) for value in entry.values())
-    )
+def is_system_entry(entry: object, *, may_be_off: bool = False) -> bool:
+    """Whether a proposed system entry says that the agent has the system, and no more: what
+    it may do there is its rules, and a person chooses the login. With `may_be_off`, for an
+    agent that exists, also that it has it no longer."""
+    if not isinstance(entry, dict) or not entry.keys() <= _SYSTEM_ENTRY:
+        return False
+    if may_be_off and entry.get("enabled") is False:
+        return all(isinstance(value, bool) for value in entry.values())
+    return entry.get("enabled") is True and all(value is True for value in entry.values())
 
 
 def _rule_is_shown(rule: RuleInput) -> bool:
@@ -320,7 +322,7 @@ def is_shown(operation: Operation) -> bool:
     the agent, or who decides, without anybody having been told of it."""
     if isinstance(operation, AgentNarrowingSet):
         tools = operation.narrowing.get("tools", {})
-        return isinstance(tools, dict) and all(map(_a_system, tools.values()))
+        return isinstance(tools, dict) and all(map(is_system_entry, tools.values()))
     if isinstance(operation, TriggerCreate):
         if operation.kind == "cron":
             others = (operation.eventSource, operation.eventType, operation.eventConfig)

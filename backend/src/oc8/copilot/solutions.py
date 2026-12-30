@@ -93,6 +93,7 @@ from oc8.copilot.builder import (
     check_selections,
     create_step,
     expire_if_due,
+    is_system_entry,
     leaf_texts,
     lock_agent_name,
     operation_texts,
@@ -142,6 +143,7 @@ from oc8.copilot.solution_triggers import (
 )
 from oc8.db.base import Base
 from oc8.departments.repo import department_visible, visible_department
+from oc8.guardrails.assignment import LOGIN_KEYS
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 #: The key of a solution's flow part.
@@ -231,10 +233,19 @@ _HINTS: Final[dict[str, str]] = {
     "skill_not_allowed": "use a current skill version from builder_options",
     "connection_not_allowed": "use a system the agent's department can use",
     "not_shown": (
-        'a system takes only "enabled": true, "read" and "modify" (true or false), never a '
-        "login; a schedule no event fields and an event no schedule; a rule an "
-        "action or a kind, never both, one given as text no except_tools, and a condition "
-        "only the path or the key its source uses"
+        'a system takes only "enabled", "read" and "modify", each true, never a login; what '
+        "the agent may do there is said as rules; a schedule no event fields and "
+        "an event no schedule; a rule an action or a kind, never both, one given as "
+        "text no except_tools, and a condition only the path or the key its source uses"
+    ),
+    "system_not_shown": (
+        'narrowing holds only "tools", and a system there only "enabled" (true or false), '
+        '"read" and "modify" (true): what the agent may do there is said as rules '
+        "(agent.guardrails.set). Name no login: the person chooses it in the agent's settings"
+    ),
+    "login_would_go": (
+        "a login is chosen for one of this agent's systems, and this change would take it "
+        "away. Leave the change out; the person changes the systems in the agent's settings"
     ),
     "flow_unknown": "no such flow to change",
     "flow_not_visible": ("this person may not see this flow; propose a new flow instead"),
@@ -1123,6 +1134,22 @@ async def check_solution(
     return solution, issues, rules, verdicts
 
 
+def _systems_refused(agent: m.Agent, narrowing: Mapping[str, Any]) -> str | None:
+    """Why the agent's systems are not changed this way. The card names no login, so a change
+    brings none, and it takes none away: it replaces the agent's whole narrowing."""
+    tools = narrowing.get("tools", {})
+    if not narrowing.keys() <= {"tools"} or not (
+        isinstance(tools, dict)
+        and all(is_system_entry(entry, may_be_off=True) for entry in tools.values())
+    ):
+        return "system_not_shown"
+    held = (agent.narrowing or {}).get("tools")
+    entries = held.values() if isinstance(held, dict) else ()
+    if any(isinstance(e, dict) and any(e.get(key) for key in LOGIN_KEYS) for e in entries):
+        return "login_would_go"
+    return None
+
+
 async def _check_change(
     db: AsyncSession,
     change: ChangePart,
@@ -1163,6 +1190,9 @@ async def _check_change(
         if not current:
             return _issue("skill_not_allowed", change.key)
     if isinstance(operation, AgentNarrowingSet):
+        refused = _systems_refused(agent, operation.narrowing)
+        if refused is not None:
+            return _issue(refused, change.key)
         department = await tenant_row(db, m.Department, agent.department_id, tenant_id)
         tools = operation.narrowing.get("tools", {})
         systems = (

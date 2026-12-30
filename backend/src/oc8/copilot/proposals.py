@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,20 @@ from oc8.guardrails.model import GuardrailRule, GuardrailSet, OwnAction, parse_g
 from oc8.guardrails.status import agent_catalog
 from oc8.guardrails.validate import RuleRefused
 from oc8.ids import uuid_or_none
+
+#: What Oscar may propose with `propose_change`. Of any other kind the card says too little
+#: for a person to know what they confirm.
+OSCARS_KINDS: Final = frozenset(
+    {
+        "agent.mission.set",
+        "trigger.create",
+        "plugin.enable",
+        "integration.prepare",
+        "department.create",
+        "agent.create",
+        "agent.guardrails.set",
+    }
+)
 
 
 class ProposalRejected(ValueError):
@@ -305,6 +319,15 @@ async def _may_write_rules(
     return True
 
 
+async def _by_an_agent(db: AsyncSession, proposal: CopilotProposal) -> bool:
+    """Whether Oscar proposed it, not a person or an outside program: only his carry a run,
+    and those from before runs were kept name him as their author."""
+    if proposal.run_id is not None:
+        return True
+    author = uuid_or_none(proposal.created_by)
+    return author is not None and await db.get(m.Agent, author) is not None
+
+
 async def reject_proposal(
     db: AsyncSession, proposal_id: uuid.UUID, actor: Principal
 ) -> CopilotProposal:
@@ -349,6 +372,11 @@ async def apply_proposal(db: AsyncSession, proposal_id: uuid.UUID, actor: Princi
         proposal.status = "rejected"
         await db.flush()
         raise ProposalRejected()
+    if any(
+        operation.operation_type not in OSCARS_KINDS for operation in operations
+    ) and await _by_an_agent(db, proposal):
+        # From before `propose_change` was held to them: still there to read and to reject.
+        raise ProposalRejected("kind_not_offered")
     stale = [await _is_stale(db, operation) for operation in operations]
     if not operations or any(stale):
         proposal.status = "expired"

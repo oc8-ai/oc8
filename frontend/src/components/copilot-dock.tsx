@@ -15,7 +15,7 @@ import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import type { SigilItem } from "@/components/composer-sigils";
 import { Conversation } from "@/components/conversation";
 import { copilotStarters } from "@/components/conversation/copilot-starters";
-import { nameRefusalText } from "@/lib/failure-text";
+import { kindRefusalText, nameRefusalText } from "@/lib/failure-text";
 import { useT } from "@/lib/i18n";
 import { useCan, useMay } from "@/lib/governance-hooks";
 import type { CopilotProposal } from "@/lib/hooks";
@@ -110,7 +110,7 @@ export function PendingProposals({ de }: { de: boolean }) {
     run({
       onError: (error) => {
         setAnswered((ids) => ids.filter((answeredId) => answeredId !== id));
-        setFailed(nameRefusalText(error, t) ?? proposalFailedText(de));
+        setFailed(nameRefusalText(error, t) ?? kindRefusalText(error, t) ?? proposalFailedText(de));
       },
       onSuccess: (proposal) => setAwaiting(proposal?.awaitingPublish ?? []),
     });

@@ -479,6 +479,23 @@ describe("CopilotDock", () => {
     expect(alert).not.toHaveTextContent(/could not be answered/i);
   });
 
+  it("an Apply the card says too little for tells where to change it, and Reject stays", () => {
+    proposalsMock.mockReturnValue({ data: [draft] });
+    applyProposalMock.mockImplementation(
+      (_id: string, options: { onError: (error: unknown) => void }) => {
+        const detail = "proposal from Oscar cannot be applied: kind_not_offered";
+        options.onError(new ApiError(detail, 409, { detail }));
+      },
+    );
+    renderDock();
+    openDock();
+    fireEvent.click(screen.getByRole("button", { name: /^apply$/i }));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/cannot show you.*Reject it.*agent's settings/);
+    expect(alert).not.toHaveTextContent(/could not be answered/i);
+    expect(screen.getByRole("button", { name: /^reject$/i })).toBeInTheDocument();
+  });
+
   it("an Apply held in an agent's draft says to publish it", () => {
     proposalsMock.mockReturnValue({ data: [draft] });
     applyProposalMock.mockImplementation(

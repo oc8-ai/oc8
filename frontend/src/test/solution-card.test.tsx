@@ -408,6 +408,15 @@ describe("SolutionCard", () => {
     );
   });
 
+  it.each(["system_not_shown", "login_would_go"])(
+    "sends the person to the agent's settings for a login (%s)",
+    (refusal) => {
+      m.card = { ...draft, refusal, failedPart: "mission" };
+      render(<SolutionCard proposalId="p1" />);
+      expect(screen.getByRole("alert")).toHaveTextContent(/login.*agent's settings/);
+    },
+  );
+
   it("names the flow's stages when the flow would not pass publishing", () => {
     m.card = {
       ...draft,

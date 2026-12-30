@@ -443,6 +443,16 @@ export function builderRefusalText(
         "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again.",
         "Dieser Vorschlag enthält etwas, das diese Karte dir nicht zeigen kann, und wird deshalb nicht verwendet. Bitte Oscar, ihn neu zu machen.",
       );
+    case "system_not_shown":
+      return t(
+        "This change holds something about a system that this card cannot show you, such as a login, so it is not used. Choose the login in the agent's settings.",
+        "Diese Änderung enthält etwas zu einem System, das diese Karte dir nicht zeigen kann, etwa ein Login, und wird deshalb nicht verwendet. Wähle das Login in den Einstellungen des Agenten.",
+      );
+    case "login_would_go":
+      return t(
+        "This change would take away a login that is chosen for one of the agent's systems. Change the systems in the agent's settings.",
+        "Diese Änderung würde ein Login entfernen, das für ein System des Agenten gewählt ist. Ändere die Systeme in den Einstellungen des Agenten.",
+      );
     case "model_not_allowed":
       return t(
         "The model is no longer available in the chat.",

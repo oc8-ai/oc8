@@ -11693,6 +11693,12 @@ msgstr ""
 msgid "This case has not run yet."
 msgstr ""
 
+msgid "This change holds something about a system that this card cannot show you, such as a login, so it is not used. Choose the login in the agent's settings."
+msgstr ""
+
+msgid "This change would take away a login that is chosen for one of the agent's systems. Change the systems in the agent's settings."
+msgstr ""
+
 msgid "This chat belongs to "
 msgstr ""
 
@@ -11955,6 +11961,9 @@ msgid "This person has an entry already."
 msgstr ""
 
 msgid "This person is no longer in oc8."
+msgstr ""
+
+msgid "This proposal changes something this card cannot show you, so it cannot be applied. Reject it and make the change yourself, in the agent's settings if it is about an agent."
 msgstr ""
 
 msgid "This proposal has expired."

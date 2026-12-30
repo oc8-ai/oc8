@@ -2359,6 +2359,51 @@ async def test_propose_change_rejects_an_unknown_operation_type(app_session: Any
         assert proposals == []
 
 
+def test_propose_change_offers_exactly_what_it_takes() -> None:
+    from oc8.agent.control_tools import PROPOSE_CHANGE
+    from oc8.copilot.proposals import OSCARS_KINDS
+
+    kind = PROPOSE_CHANGE.parameters["properties"]["operation_type"]
+    assert set(kind["enum"]) == OSCARS_KINDS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "payload"),
+    [
+        (
+            "agent.narrowing.set",
+            {"narrowing": {"tools": {"odoo": {"enabled": True, "connection_id": "x"}}}},
+        ),
+        ("agent.narrowing.reset", {"connectionName": "odoo"}),
+        ("agent.rename", {"name": "Anders"}),
+        ("agent.delete", {}),
+        ("agent.lifecycle.set", {"action": "pause"}),
+        ("agent.model.switch", {"modelConfigId": str(uuid.uuid4())}),
+    ],
+)
+async def test_propose_change_takes_only_the_kinds_it_offers(
+    app_session: Any, kind: str, payload: dict[str, Any]
+) -> None:
+    """The card says little of any other: nobody is to confirm it unseen."""
+    from oc8.copilot.models import CopilotProposal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        target = m.Agent(
+            tenant_id=tenant, department_id=assistant.department_id, name="Ziel", status="idle"
+        )
+        db.add(target)
+        await db.flush()
+        arguments = {"operation_type": kind, "payload": {"agentId": str(target.id), **payload}}
+        output = (await _propose(db, tenant, assistant, task, arguments)).output
+        assert output.startswith("ERROR")
+        for word in ("agent.mission.set", "agent.guardrails.set", "login", "agent's settings"):
+            assert word in output
+        assert (await db.scalars(select(CopilotProposal))).all() == []
+
+
 @pytest.mark.asyncio
 async def test_propose_change_is_refused_for_a_non_assistant_agent(app_session: Any) -> None:
     """Withholding the tool from the offer list only hides it -- the dispatch

@@ -6021,7 +6021,16 @@ async def execute_control_tool(
             )
         from oc8.auth.principal import Principal
         from oc8.copilot.capabilities import InvalidOperation
-        from oc8.copilot.proposals import create_proposal
+        from oc8.copilot.proposals import OSCARS_KINDS, create_proposal
+
+        if operation_type not in OSCARS_KINDS:
+            return ControlOutcome(
+                output=(
+                    f"ERROR: propose_change takes only {', '.join(sorted(OSCARS_KINDS))}. "
+                    "Anything else about an agent, its systems and which login it uses among "
+                    "them, the person changes in the agent's settings: tell them so"
+                )
+            )
 
         actor = Principal(
             subject=str(agent.id),

@@ -108,7 +108,9 @@ without you seeing it.
 
 **What Oscar never does:** publish a flow, start a flow run, or archive
 a flow. It also never applies a solution on its own: nothing is created until
-you choose **Create selected**.
+you choose **Create selected**. For an agent you already have, it
+never picks the login of a system, nor changes the systems of an agent for
+which a login is chosen: you do that in the agent's settings.
 
 ## Your appointments and mails
 
