@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.chat import tree
 from oc8.chat.told import HIDDEN_PLACEHOLDER, Told, told_in_run
+from oc8.ids import uuid_or_none
 
 #: How many prior turns to fold into the flattened task text. A chat is
 #: interactive, not a long autonomous investigation -- this keeps the prompt
@@ -91,7 +92,12 @@ async def _transcript_path(db: AsyncSession, context: dict[str, Any]) -> list[m.
     session = await db.get(m.ChatSession, uuid.UUID(str(session_id)))
     if session is None:
         return []
-    return await tree.path_to(db, session=session, message_id=uuid.UUID(str(until)))
+    return await tree.path_until(
+        db,
+        session=session,
+        until=uuid.UUID(str(until)),
+        own=uuid_or_none(context.get("reply_to_message_id")),
+    )
 
 
 async def flattened_task_text(db: AsyncSession, run: m.AgentRun) -> str:
