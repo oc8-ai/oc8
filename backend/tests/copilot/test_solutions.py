@@ -1304,6 +1304,29 @@ async def test_after_a_change_of_systems_an_agent_may_do_no_more_than_it_names()
     assert merged_ones > 500
 
 
+@pytest.mark.parametrize("entry", [{"enabled": True}, {"enabled": False}])
+async def test_a_kept_system_the_department_switched_off_is_no_reason_to_refuse(
+    app_session: AppSessionFactory, entry: dict[str, bool]
+) -> None:
+    """Only what the change names is checked against the department."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        rater = await _existing_agent(db, office, "Bewerter")
+        rater.narrowing = {"tools": {"crm": _ON}}
+        department = await db.get_one(m.Department, rater.department_id)
+        frame = dict(department.frame)
+        department.frame = {**frame, "tools": {**frame["tools"], "crm": {"enabled": False}}}
+        await db.flush()
+        proposal = await _propose(db, office, _systems(rater, {"tools": {"odoo": entry}}))
+        await _apply(db, office, proposal.id)
+        assert rater.narrowing["tools"]["odoo"]["enabled"] is entry["enabled"]
+        assert rater.narrowing["tools"]["crm"]["enabled"] is True
+        assert "crm" not in (rater.narrowing_overridden_keys or [])
+        with pytest.raises(SolutionInvalid):
+            await _propose(db, office, _systems(rater, {"tools": {"crm": _ON}}))
+
+
 def test_a_system_that_was_only_off_can_be_switched_on() -> None:
     from oc8.copilot.solutions import merged_systems
 

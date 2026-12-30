@@ -1179,6 +1179,13 @@ def merged_systems(
     return {**kept, "tools": entries}
 
 
+def _named_systems(operation: Operation) -> frozenset[str] | None:
+    """The systems a change names; None for one that is not about systems."""
+    if not isinstance(operation, AgentNarrowingSet):
+        return None
+    return frozenset(operation.narrowing.get("tools", {}))
+
+
 async def _change_data(
     db: AsyncSession, change: ChangePart, tenant_id: uuid.UUID
 ) -> dict[str, Any]:
@@ -1783,6 +1790,7 @@ async def apply_solution(
                     change.key,
                     tenant_id=tenant_id,
                     data=await _change_data(db, change, tenant_id),
+                    systems=_named_systems(change.operation),
                     member=member,
                     # Who may not publish leaves the change in the working
                     # copy, for somebody who may to publish.
@@ -2032,12 +2040,19 @@ async def _apply_part(
     data: dict[str, Any],
     member: m.OrgMember,
     publish: bool,
+    systems: frozenset[str] | None = None,
 ) -> uuid.UUID | None:
     """One department or change, as the person: a change to an existing agent
-    is published as theirs, or joins that agent's pending draft."""
+    is published as theirs, or joins that agent's pending draft. `systems`: those a
+    change of systems names."""
     try:
         return await apply_operation(
-            db, tenant_id=tenant_id, data=data, actor_member_id=member.id, publish=publish
+            db,
+            tenant_id=tenant_id,
+            data=data,
+            actor_member_id=member.id,
+            publish=publish,
+            systems=systems,
         )
     except (InvalidOperation, ValueError, SQLAlchemyError) as exc:
         reason = exc.reason if isinstance(exc, InvalidOperation) else None
