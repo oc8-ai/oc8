@@ -96,8 +96,15 @@ _PERSONAL_CONTENT_KEYS: frozenset[str] = frozenset(
         "body",
         "note",
         "title",
+        # What their approvals taught, and the amounts and domains it was read from.
+        "pattern",
+        "bound",
+        "domains",
     }
 )
+#: Likewise of a decision call (`decide.service`). Only there: `subject` is elsewhere the
+#: sign-in name of a member, whom administrators manage.
+_DECISION_CONTENT_KEYS: frozenset[str] = frozenset({"answers", "subject"})
 
 #: Events whose `before`/`after` hold metadata an admin already reads on the
 #: agent itself -- its name, its autonomy level, its web search switch -- not
@@ -209,8 +216,15 @@ def _of_oscars_tools(ev: m.AuditEvent) -> bool:
     )
 
 
-def _content_keys(action: str) -> frozenset[str]:
-    if action in _METADATA_CHANGE_ACTIONS:
+#: The name a member gave a project of their chats: theirs alone, as the chats are. The event
+#: names its writer, who is the only one that may change it, and no agent.
+_CHAT_PROJECT: Final = "chat.project."
+
+
+def _content_keys(ev: m.AuditEvent) -> frozenset[str]:
+    if ev.category == "decision":
+        return _PERSONAL_CONTENT_KEYS | _DECISION_CONTENT_KEYS
+    if ev.action in _METADATA_CHANGE_ACTIONS:
         return _PERSONAL_CONTENT_KEYS - {"before", "after"}
     return _PERSONAL_CONTENT_KEYS
 
@@ -328,7 +342,7 @@ async def _events_to_dtos(
         personal = any(reader.hides(d) for d in owners) or _subject_unknown(ev, reader)
         if personal:
             if isinstance(dto.resource, dict):
-                stripped = _content_keys(ev.action)
+                stripped = _content_keys(ev)
                 dto.resource = {k: v for k, v in dto.resource.items() if k not in stripped}
             # A reason is free text, and a denial or a decision can quote what
             # the agent tried: a backstop beside the content keys, kept off
@@ -363,6 +377,7 @@ async def _of_others_chats(
     and what a person did that names the chat or its run. An event of Oscar's
     that names none the reader owns is a colleague's (fail closed), and so is
     one of an agent that names neither itself nor any but a chat of Oscar's. A
+    project of somebody's chats, with whomever, is its writer's (`_CHAT_PROJECT`). A
     responsibility or a rule of theirs is the named member's, whoever closed it. Not: what
     an agent Oscar delegated to did, a change to Oscar's configuration, or an
     approval's decision, whose words are the approver's."""
@@ -396,6 +411,10 @@ async def _of_others_chats(
     out: set[uuid.UUID] = set()
     for ev in events:
         keys = named[ev.id]
+        if ev.action.startswith(_CHAT_PROJECT):
+            if ev.actor_id is None or ev.actor_id != reader.member_id:
+                out.add(ev.id)
+            continue
         if ev.action.startswith(_OF_A_MEMBER):
             if keys["member_id"] is None or keys["member_id"] != reader.member_id:
                 out.add(ev.id)
