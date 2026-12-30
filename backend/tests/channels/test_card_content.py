@@ -160,6 +160,51 @@ def test_what_stands_under_the_name_of_a_credential_is_hidden_whatever_it_is(
         assert not shown.may_approve and shown.mark == ""
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"state": "sale"},
+        {"country_code": "DE"},
+        {"postal_code": "80331"},
+        {"code": "SO-2026"},
+        {"code": 7},
+        {"key": "sort", "sort_key": "name"},
+        {"ticket": 123456},
+        {"hash": "md5", "sign": True},
+        {"ticket_id": "0b9d1c52-7f7e-4a1b-9a39-2f1f6c1d3e4a"},
+    ],
+)
+def test_an_ordinary_field_is_shown_and_costs_no_approval(arguments: dict[str, Any]) -> None:
+    for each in (arguments, {"tief": [arguments]}):
+        shown = _shown(_card(payload={"arguments": each}))
+        assert "redacted" not in repr(shown.fields) and shown.may_approve
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"code": "123456"},
+        {"code": 1234},
+        {"code": "123 456"},
+        {"code": ["123456"]},
+        {"verification_code": "1234567890"},
+        {"otp_code": "12"},
+        {"api_key": "blau"},
+        {"ssh-key": "blau"},
+        {"access_token": "blau"},
+        {"key": "Ab3dEf6hIj9kLm2n"},
+        {"state": "Ab3dEf6hIj9kLm2n"},
+        {"file_hash": "0123456789abcdef0123456789abcdef"},
+        {"url": "https://zz.example/r?state=blau"},
+        {"url": "https://zz.example/r?country_code=blau"},
+    ],
+)
+def test_what_looks_like_a_secret_in_an_ordinary_field_is_hidden(arguments: dict[str, Any]) -> None:
+    for each in (arguments, {"tief": [arguments]}):
+        shown = _shown(_card(payload={"arguments": each}))
+        assert "redacted" in repr(shown.fields) and not shown.may_approve
+
+
 def test_a_name_that_is_a_credential_itself_is_hidden_too() -> None:
     for arguments in (
         {"https://zz.example/r?token=geheim7": "a"},

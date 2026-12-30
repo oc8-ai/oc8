@@ -26,7 +26,22 @@ _NAMES: Final = frozenset(
         *("sid", "sig", "sign", "signature", "state", "ticket", "token"),
     }
 )
+#: Those of them that are ordinary fields of a record: as the name of an argument they say
+#: nothing, only what stands under them does.
+_ORDINARY: Final = frozenset({"code", "hash", "key", "sign", "state", "ticket"})
 _NAME_ENDS: Final = ("key", "token", "secret", "password", "signature", "session", "sessionid")
+_KEYS: Final = (
+    *("accesskey", "apikey", "authkey", "encryptionkey", "masterkey", "privatekey"),
+    *("secretkey", "sharedkey", "signingkey", "sshkey"),
+)
+#: Arguments a one-time code is handed over in: digits there are one.
+_ONE_TIME: Final = frozenset(
+    {
+        *("code", "accesscode", "confirmationcode", "logincode", "onetimecode"),
+        *("securitycode", "smscode", "verificationcode"),
+    }
+)
+_DIGITS: Final = re.compile(r"[0-9]{4,10}")
 _WORD: Final = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 _SPACES: Final = re.compile(r"(\s+)")
 #: What parts one parameter from the next, and the address from its first.
@@ -45,11 +60,27 @@ def _decoded(text: str) -> str:
     return text
 
 
-def _names_a_secret(name: str) -> bool:
-    plain = _decoded(name).strip()
-    whole = re.sub(r"[^a-z]", "", plain.lower())
-    words = {word.lower() for word in _WORD.findall(plain)}
-    return whole in _NAMES or whole.endswith(_NAME_ENDS) or bool(words & _NAMES)
+def _letters(name: str) -> str:
+    return re.sub(r"[^a-z]", "", _decoded(name).lower())
+
+
+def _names_a_secret(name: str, *, argument: bool = False) -> bool:
+    """`argument`: of a call, and not a parameter of an address."""
+    names = _NAMES - _ORDINARY if argument else _NAMES
+    ends = (*_KEYS, *_NAME_ENDS[1:]) if argument else _NAME_ENDS
+    whole = _letters(name)
+    words = {word.lower() for word in _WORD.findall(_decoded(name))}
+    return whole in names or whole.endswith(ends) or bool(words & names)
+
+
+def _is_a_secret(name: str, value: Any) -> bool:
+    """What stands under an argument whose name alone says nothing."""
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        return False
+    plain = str(value)
+    if _letters(name) in _ONE_TIME and _DIGITS.fullmatch(re.sub(r"[\s-]", "", plain)):
+        return True
+    return _names_a_secret(name) and _looks_random(_decoded(plain))
 
 
 def _looks_random(text: str) -> bool:
@@ -98,19 +129,23 @@ def safe_text(text: str) -> str:
 
 def safe_value(value: Any) -> Any:
     """The same for the arguments of a call: every text in them, the names too, and what
-    stands under a name that says it is a credential, whatever it looks like."""
+    stands under a name that says it is a credential, whatever it looks like. Under a name
+    that may be one or an ordinary field (`_ORDINARY`), if it looks like one."""
 
-    def each(inner: Any) -> Any:
+    def each(inner: Any, name: str = "") -> Any:
+        if _is_a_secret(name, inner):
+            return HIDDEN
         if isinstance(inner, str):
             return safe_text(inner)
         if isinstance(inner, list):
-            return [each(item) for item in inner]
+            return [each(item, name) for item in inner]
         if isinstance(inner, Mapping):
             return {safe_text(str(key)): under(str(key), item) for key, item in inner.items()}
         return inner
 
     def under(name: str, item: Any) -> Any:
         empty = item is None or item in ("", [], {})
-        return each(item) if empty or not _names_a_secret(name) else HIDDEN
+        hidden = not empty and _names_a_secret(name, argument=True)
+        return HIDDEN if hidden else each(item, name)
 
     return redact_value(each(value))
