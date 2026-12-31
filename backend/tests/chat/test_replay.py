@@ -5,6 +5,7 @@ where two neighbours share a role."""
 from __future__ import annotations
 
 import datetime as dt
+import re
 import uuid
 from typing import Any
 
@@ -525,7 +526,8 @@ async def test_replay_failure_falls_back_to_flattened_text(
         )
     assert "earlier answer" in expected
     assert pre.messages[-1].role == "user"
-    assert pre.messages[-1].content == expected
+    newest = str(run.context["task"])
+    assert str(pre.messages[-1].content).startswith(expected.removesuffix(newest))
     assert not any(msg.role == "assistant" for msg in pre.messages)
 
 
@@ -574,4 +576,4 @@ async def test_the_engine_replays_a_chat_turn(
     ]
     assert turns[2].role == "user"
     assert str(turns[2].content).startswith("# Run context")
-    assert str(turns[2].content).endswith("\n\nnew question")
+    assert re.search(r"\nnew question\n</person_message[^\n]*>$", str(turns[2].content))

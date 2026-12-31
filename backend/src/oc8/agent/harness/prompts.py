@@ -201,6 +201,7 @@ def run_context_block(
     instruction_file_count: int,
     task_attachment_count: int,
     connection_details: dict[str, str] | None = None,
+    systems_told_apart: bool = False,
 ) -> str:
     """A2 (spec §4): injected as a user message, immediately before the task
     text. Unlike the system prompt this varies every run by design -- it is
@@ -212,6 +213,9 @@ def run_context_block(
     string (e.g. MCP ``server_instructions``), that entry is rendered as
     ``name — {truncated to 300 chars}``. Callers without details behave as
     before.
+
+    ``systems_told_apart``: another block says which systems the person's own
+    logins open. "(none)" would contradict it, so the line is left out then.
     """
     details = connection_details or {}
     if connection_names:
@@ -225,6 +229,11 @@ def run_context_block(
         systems = ", ".join(parts)
     else:
         systems = "(none)"
+    reach = (
+        ""
+        if systems_told_apart and not connection_names
+        else f"- Systems you can reach: {systems}\n"
+    )
     return (
         "# Run context\n"
         f"- Now: {now.strftime('%A %Y-%m-%d %H:%M')} ({tz_label}). Treat "
@@ -232,7 +241,7 @@ def run_context_block(
         f"- Acting for: {acting_for}\n"
         f"- Origin: {origin}\n"
         f"- Department: {department}\n"
-        f"- Systems you can reach: {systems}\n"
+        f"{reach}"
         f"- Step budget: {max_steps} steps.\n"
         f"- Attached: {instruction_file_count} instruction files, "
         f"{task_attachment_count} task attachments (read on demand)"

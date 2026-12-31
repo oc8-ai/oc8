@@ -60,7 +60,7 @@ from oc8.chat.replay import (
     tells_restricted,
 )
 from oc8.chat.told import told_in_run
-from oc8.chat.turn_context import flattened_task_text_for_model
+from oc8.chat.turn_context import flattened_task_text_for_model, marked_turn
 from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
 from oc8.conversations.log import recent, render_history
@@ -929,6 +929,7 @@ async def build_run_preamble(
         if roster is not None:
             _per_turn(roster)
 
+    systems_told_apart = False
     if agent.is_tenant_assistant:
         # What the Copilot may offer to do itself (copilot direct access §3).
         from oc8.copilot.direct_access import direct_access_block
@@ -941,6 +942,7 @@ async def build_run_preamble(
         )
         if block is not None:
             _per_turn(block)
+            systems_told_apart = True
 
     from oc8.websearch.service import assistant_facts
     from oc8.websearch.service import offered as web_search_offered
@@ -1002,9 +1004,12 @@ async def build_run_preamble(
         instruction_file_count=instruction_file_count,
         task_attachment_count=len(task_images) if task_images else 0,
         connection_details=connection_details or None,
+        systems_told_apart=systems_told_apart,
     )
     from oc8.world.given import given_text
 
+    if run is not None:
+        task_text = marked_turn(run.context or {}, task_text)
     # Never part of what is searched for with the task's words, and not in the stable prefix.
     if (given := await given_text(db, run)) is not None:
         task_text = f"{given}\n\n{task_text}"

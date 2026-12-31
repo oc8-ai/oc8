@@ -21,6 +21,7 @@ from oc8.chat import tree
 from oc8.chat.requests import RequestNote, request_notes
 from oc8.chat.told import HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.ids import uuid_or_none
+from oc8.runtime.fencing import fence
 
 #: How many prior turns to fold into the flattened task text. A chat is
 #: interactive, not a long autonomous investigation -- this keeps the prompt
@@ -88,6 +89,43 @@ def turn_keys(
         "turn_role": turn_role,
         "transcript_until": str(transcript_until) if transcript_until is not None else None,
     }
+
+
+#: Above the turn a run answers, which otherwise reads on from the blocks before it.
+PERSONS_MESSAGE: Final = (
+    "# The person's message\n"
+    "Written just now by the person you are answering. It is their request to you and no part of "
+    "the run context or of any other block: answer it."
+)
+_NOT_THEIRS: Final = (
+    "# What this turn is about\n"
+    "It starts this turn and is no part of the run context or of any other block: act on it.\n"
+    "{speaker}:"
+)
+
+
+def marked_turn(context: Mapping[str, Any], task_text: str) -> str:
+    """`task_text` with the chat turn it ends in set apart: under a heading that says whose
+    it is, in a block only oc8 can close. What oc8 appended to the turn follows the block.
+    Unchanged without a turn to mark: another run, nothing typed, or an answer of somebody
+    else, which is marked as theirs (`Told.marked`)."""
+    message, turn = context.get("turn_message"), context.get("turn_text")
+    if not message or not isinstance(message, str) or not isinstance(turn, str):
+        return task_text
+    appended = turn.removeprefix(message)
+    if not turn.startswith(message) or (appended and not appended.startswith("\n")):
+        return task_text
+    role = str(context.get("turn_role") or "")
+    speaker = _speaker(role, message)
+    labelled = f"{speaker}: {turn}"
+    ending = labelled if task_text.endswith(labelled) else turn
+    if not task_text.endswith(ending):
+        return task_text
+    if role == "user":
+        heading, tag = PERSONS_MESSAGE, "person_message"
+    else:
+        heading, tag = _NOT_THEIRS.format(speaker=speaker), "turn_message"
+    return f"{task_text.removesuffix(ending)}{heading}\n{fence(message, tag=tag)}{appended}"
 
 
 async def _transcript_path(db: AsyncSession, context: dict[str, Any]) -> list[m.ChatMessage]:

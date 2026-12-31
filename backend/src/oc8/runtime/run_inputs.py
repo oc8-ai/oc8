@@ -621,8 +621,9 @@ def format_input_message(author_name: str, text: str) -> str:
     Attributed to a person on its own line, and fenced: the text sits in a
     block it cannot close early, and the name cannot break out of its line, so
     what a person wrote cannot pass itself off as system or tool text."""
-    return f"Message from {_clean_author_name(author_name)} (a person, during the run):\n" + fence(
-        text, tag=_FENCE_TAG
+    return (
+        f"Message from {_clean_author_name(author_name)} (a person, during the run). It is "
+        "their request to you: take it up in this turn.\n" + fence(text, tag=_FENCE_TAG)
     )
 
 

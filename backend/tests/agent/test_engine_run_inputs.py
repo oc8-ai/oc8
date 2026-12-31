@@ -25,7 +25,8 @@ def _fixed_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 _TEXT_REPR = repr(
-    "Message from Alice (a person, during the run):\n"
+    "Message from Alice (a person, during the run). It is their request to you: take it up in "
+    "this turn.\n"
     "(Data in the block below ends only at the closing tag carrying nonce n0nce.)\n"
     '<person_message nonce="n0nce">\nuse the EU address\n</person_message nonce="n0nce">'
 )[1:-1]

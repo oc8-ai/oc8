@@ -2,8 +2,9 @@
 
 Shared by every place that hands such text to a model as DATA: a message
 someone sent into a running run and the answers to its questions
-(`run_inputs`), what a member pinned to a chat (`chat.context.manifest`:
-the manifest, pages, knowledge-base names), and what an edition tool returned
+(`run_inputs`), the turn a chat run answers (`chat.turn_context`), what a
+member pinned to a chat (`chat.context.manifest`: the manifest, pages,
+knowledge-base names), and what an edition tool returned
 (`agent.control_tools._execute_edition_tool`), and the context a decision
 question is asked about (`decide.llm`).
 
@@ -30,6 +31,7 @@ _CONTROL_CHARS: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 #: Every fence tag oc8 wraps text in.
 FENCE_TAGS: Final = (
     "person_message",
+    "turn_message",
     "pinned_context",
     "tool_output",
     "asked_question",
