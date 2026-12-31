@@ -1841,8 +1841,15 @@ async def _finish_elicitation(
         else None
     )
     # Run as it was asked, it uses up that approval, needed or not.
-    if effect == "run" and (on_approval or held_asked) and held_sim is None:
-        if await claim_approval(db, run, decisions, held_call, ctx=ctx) is None:
+    # Likewise once the rules let it through: somebody said yes to this very call.
+    held_yes: str | None = None
+    if (
+        effect == "run"
+        and (on_approval or held_asked or decisions.available(held_call))
+        and held_sim is None
+    ):
+        held_yes = await claim_approval(db, run, decisions, held_call, ctx=ctx)
+        if held_yes is None and (on_approval or held_asked):
             # A racing request used the approval: a person is asked again.
             effect = "park"
         else:
@@ -1937,6 +1944,7 @@ async def _finish_elicitation(
             writes=held_writes and held_check.may_answer,
             reader=held_reader,
             idempotent=held_idempotent,
+            approval=held_yes,
         )
         held_hold = (
             await reserve_usage(
@@ -2020,6 +2028,7 @@ async def _finish_elicitation(
                     output=output,
                     idempotent=held_idempotent,
                     account=held_login,
+                    approval=held_yes,
                 )
             except ElicitationNeeded as exc:
                 # Asked again: suspend for the operator, as the engine does and
@@ -4870,6 +4879,8 @@ async def _dispatch_one_tool(
     # approval only until the call it approved has run once.
     approved_call = False
     is_local = tc.name in _LOCAL_TOOLS
+    #: The person's yes the call runs on, once claimed for it.
+    yes: str | None = None
 
     async def _approve() -> bool:
         """An approval for THIS call, claimed before it runs (one approval,
@@ -4883,8 +4894,9 @@ async def _dispatch_one_tool(
             )
         if decisions.get(this_call) != "approve":
             return False
-        key = await claim_approval(db, run, decisions, this_call, call_id=tc.id, ctx=ctx)
-        return key is not None
+        nonlocal yes
+        yes = await claim_approval(db, run, decisions, this_call, call_id=tc.id, ctx=ctx)
+        return yes is not None
 
     if decision.effect is Effect.REQUIRE_APPROVAL:
         if await _approve():
@@ -4973,6 +4985,10 @@ async def _dispatch_one_tool(
                 approved_call = True
             else:
                 decision = Decision(Effect.DENY, "its approval was used up; ask again")
+        elif not approved_call and decision.effect is Effect.ALLOW and not is_local:
+            # Nor when the rules let it through since: a yes to this very call is one
+            # more time, and used up by it.
+            approved_call = await _approve()
     elif decision.effect is Effect.REQUIRE_APPROVAL and guardrail_runtime.rules_decided(decision):
         # Held by the agent's rules: the gate's own refusals (a procedure,
         # read-before-write) still come first -- a person must not be asked
@@ -5678,6 +5694,7 @@ async def _dispatch_one_tool(
                     writes=writes and may_answer,
                     reader=reader,
                     idempotent=idempotent,
+                    approval=yes,
                 )
             )
             is not None
@@ -5860,6 +5877,7 @@ async def _dispatch_one_tool(
                     output=output,
                     idempotent=idempotent,
                     account=ran_on,
+                    approval=yes,
                 )
                 await touches.note_touch(
                     db,

@@ -1232,6 +1232,12 @@ async def run_agent(
             """A person's approval covers this very call (claimed or set aside)."""
             return _claimed(call_id, call) is not None or reserved.get(call_id) == call
 
+        def _yes(call_id: str, call: HeldCall) -> str | None:
+            """The approval this call runs on: claimed for it, or set aside."""
+            if reserved.get(call_id) == call and decided is not None:
+                return next(iter(decided.open_for(call)), None)
+            return _claimed(call_id, call)
+
         async def _claim_at_dispatch(
             call_id: str, call: HeldCall, ctx: dict[str, Any] | None = None
         ) -> bool:
@@ -2488,6 +2494,9 @@ async def run_agent(
                     # None left -- a racing request used it -- so a person is
                     # asked again. Claimed at dispatch, below.
                     return "park", decision.reason or gate.preview or "", decision, True
+                if verdict == "approve":
+                    # As in the step loop: let through or not, it uses its yes up.
+                    await _reserve("held", held_call)
                 return "run", "", decision, False
 
             steps = 0
@@ -2846,6 +2855,7 @@ async def run_agent(
                                     held_check, held_route[6], held_route[0]
                                 ),
                                 idempotent=held_idempotent,
+                                approval=_yes("held", held_call),
                             )
                             if effect == "run"
                             else None
@@ -2940,6 +2950,7 @@ async def run_agent(
                                     output=finished,
                                     idempotent=held_idempotent,
                                     account=_ran_on(held_route[0]),
+                                    approval=_yes("held", held_call),
                                 )
                             except ElicitationNeeded as exc:
                                 parked_ctx["pending_elicitation"] = {
@@ -4669,6 +4680,10 @@ async def run_agent(
                         elif on_the_yes and decision.effect is Effect.REQUIRE_APPROVAL:
                             # The access has ended: nobody is asked anew.
                             decision = Decision(Effect.DENY, _APPROVAL_USED)
+                        elif decision.effect is Effect.ALLOW:
+                            # Nor when the rules let it through since: a yes to this very
+                            # call is one more time, and used up by it.
+                            await _reserve(tc.id, this_call)
                         if decision.effect is Effect.REQUIRE_APPROVAL and (
                             full := await usage_full(
                                 tenant_id=tenant_id,
@@ -5520,6 +5535,7 @@ async def run_agent(
                                             writes=writes and may_answer,
                                             reader=reader,
                                             idempotent=idempotent,
+                                            approval=_yes(tc.id, this_call),
                                         )
                                     )
                                     is not None
@@ -5698,6 +5714,7 @@ async def run_agent(
                                     output=output,
                                     idempotent=idempotent,
                                     account=_ran_on(call_key),
+                                    approval=_yes(tc.id, this_call),
                                 )
                                 if _tool_call_dispatched:
                                     await touches.note_touch(

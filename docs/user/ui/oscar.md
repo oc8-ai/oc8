@@ -110,8 +110,9 @@ has to lend you the system for that.
   **Always allow** for it. The card shows the system, the login and everything that would be
   sent. You can also [decide it on your phone](#approve-on-your-phone). If a department of yours lends the system too, its limits and
   approvers count as well.
-- **He asks once.** While a card waits you can go on writing, in oc8 or on your phone, and he
-  answers. The same change gets no second card until the first one is decided.
+- **He asks once.** While a card waits you can go on writing, in oc8 or on the phone, and he
+  answers. The same change gets no second card until the first one is refused or carried out.
+  After that you can have it again: it gets a new card, and each yes is carried out once.
 - **In a follow-up he only reads.** If Oscar was changed since you planned it, he may not use
   your logins there until you plan it anew.
 - **A login of your organisation** needs a department that lends you the system, and your leave

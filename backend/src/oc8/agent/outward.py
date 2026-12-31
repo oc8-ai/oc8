@@ -241,8 +241,12 @@ def _people(target: str) -> list[str]:
     return [f"recipient#{a}" for a in target[len(RECIPIENTS) :].split(",") if a]
 
 
+#: What the `ToolInvocation.tool` of a marker begins with; the target follows.
+MARKER = "outward:"
+
+
 def _marker(target: str) -> str:
-    return f"outward:{target}"
+    return f"{MARKER}{target}"
 
 
 def _system(target: str, connection_id: uuid.UUID | None) -> uuid.UUID | None:

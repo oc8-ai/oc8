@@ -1701,9 +1701,11 @@ async def _call_tool(
             decision = guardrail_runtime.approved(decision)
         elif verdict == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
-    elif asked and decision.effect is Effect.ALLOW:
-        # Not held any more, but it runs as asked on that approval: claimed all
-        # the same, so that it does so once.
+    elif decision.effect is Effect.ALLOW and (
+        asked or (conn is not None and decisions.available(this_call))
+    ):
+        # Not held any more, but somebody said yes to this very call: it runs on that
+        # approval all the same, so that it does so once, and does so.
         approved_call = True
         held_decision = Decision(Effect.REQUIRE_APPROVAL, "the approval was used up")
     decision = told_why(decision, decisions, this_call)
@@ -1973,6 +1975,8 @@ async def _call_tool(
         if may_answer and (writes or target is not None)
         else Reader()
     )
+    #: The person's yes the call runs on.
+    approval = next(iter(decisions.open_for(this_call)), None) if approved_call else None
     if writes and may_answer and run.task_id is not None:
         replay = await replayed_result(
             db,
@@ -1982,6 +1986,7 @@ async def _call_tool(
             arguments=tc.arguments,
             reader=reader,
             connection_id=conn.id,
+            approval=approval,
         )
         if replay is not None:
             # Enriched like the first result, so a resumed harness sees the
@@ -2130,7 +2135,8 @@ async def _call_tool(
     # again. Kept when the call then fails -- the far system may have acted
     # first (`claim_approval`).
     if approved_call:
-        if await claim_approval(db, run, decisions, this_call) is None:
+        approval = await claim_approval(db, run, decisions, this_call)
+        if approval is None:
             await usage_hold.settle(succeeded=False)
             await _created_nothing()
             if rehearsal:
@@ -2250,6 +2256,7 @@ async def _call_tool(
             result=output,
             account=login_key(conn, launch.identity.login),
             connection_id=conn.id,
+            approval=approval,
         )
     await touches.note_touch(
         db,

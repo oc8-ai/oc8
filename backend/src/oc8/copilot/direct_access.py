@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Collection, Mapping
 from typing import Any, Final
 
-from sqlalchemy import String, cast, func, or_, select, text, update
+from sqlalchemy import String, and_, cast, func, literal, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -21,8 +21,15 @@ from oc8.agent.control_tools import (
     start_delegation,
 )
 from oc8.agent.harness.stages.b_direct_access import DirectAccessView, offers_direct
+from oc8.agent.outward import MARKER
 from oc8.agent.tool_routing import bare_tool
-from oc8.approvals import AgentNotOffered, AgentNotRunnable, EffectRefused, raise_approval
+from oc8.approvals import (
+    AgentNotOffered,
+    AgentNotRunnable,
+    EffectRefused,
+    department_after_person,
+    raise_approval,
+)
 from oc8.audit import append_event
 from oc8.audit.chain import lock_tenant_audit
 from oc8.authz.pdp import ToolPolicy
@@ -57,7 +64,7 @@ from oc8.copilot.agent_match import AgentMatch, matching_agents, member_may_run_
 from oc8.copilot.tools import uuid_or_none
 from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.modelrouter import ToolCall
-from oc8.runtime.approval_resume import call_signature
+from oc8.runtime.approval_resume import APPROVAL_MARKER, call_signature
 from oc8.runtime.fencing import one_line
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import record_direct_access_answer
@@ -217,9 +224,9 @@ async def _lock_offers(db: AsyncSession, *, session_id: uuid.UUID) -> None:
 
 #: What the model is told of a call that already waits for a decision.
 ALREADY_WAITS: Final = (
-    "the same action already waits for a decision on an approval card in this conversation, "
-    "and nothing of it was carried out yet. Do not ask for it again: tell the person that it "
-    "waits and is decided on that card, and answer what they wrote"
+    "the same action already has an approval card in this conversation that is undecided or "
+    "about to run; nothing of it was carried out yet. Do not ask for it again: tell the person "
+    "that this card decides it, and answer what they wrote"
 )
 
 
@@ -234,8 +241,9 @@ async def already_waits(
     login: uuid.UUID | None,
 ) -> bool:
     """Whether another run of this conversation waits for a decision on this very call for
-    this person: the same tool (its real name) with the same arguments, on the same system
-    and the same login. A second card would let one wish be carried out twice.
+    this person, or has a yes to it that it has not used yet: the same tool (its real name)
+    with the same arguments, on the same system and the same login. A second card would let
+    one wish be carried out twice.
 
     A True leaves nothing locked. After a False the conversation's cards are serialised until
     commit (`_lock_offers`): of two turns at the same moment the second waits for the first,
@@ -247,6 +255,8 @@ async def already_waits(
         return any(
             _is_call(card, tool=tool, arguments=arguments, connection=connection, mark=mark)
             for card in cards
+            # Approved by the person, a department decides next: on a card of its own.
+            if card.status == "pending" or department_after_person(card) is None
         )
 
     if await found():
@@ -256,9 +266,10 @@ async def already_waits(
 
 
 def _open_cards(direct: DirectAccessRun, run: m.AgentRun) -> Any:
-    """The undecided cards for calls of the conversation's other runs that still wait. Not
-    one whose run has ended: nothing would follow from its decision. Nor one of `run`
-    itself: it is what would wait for it."""
+    """The cards for calls of the conversation's other runs that still wait for a decision,
+    or are approved and not carried out: a second yes would carry it out twice. Not one whose
+    run has ended: nothing would follow from its decision. Nor one of `run` itself: it is
+    what would wait for it."""
     payload = m.ApprovalRequest.payload
     of_run = payload["run_id"].astext
     ended = select(cast(m.AgentRun.id, String)).where(
@@ -266,12 +277,26 @@ def _open_cards(direct: DirectAccessRun, run: m.AgentRun) -> Any:
         cast(m.AgentRun.id, String) == of_run,
         m.AgentRun.state.in_([state.value for state in TERMINAL]),
     )
+    used = select(m.ToolInvocation.id).where(
+        m.ToolInvocation.tenant_id == run.tenant_id,
+        m.ToolInvocation.task_id == m.ApprovalRequest.task_id,
+        m.ToolInvocation.tool
+        == literal(f"{MARKER}{APPROVAL_MARKER}") + cast(m.ApprovalRequest.id, String),
+    )
     return select(m.ApprovalRequest).where(
         m.ApprovalRequest.tenant_id == run.tenant_id,
         m.ApprovalRequest.agent_id == run.agent_id,
         m.ApprovalRequest.action_type == "tool_send",
-        m.ApprovalRequest.status == "pending",
-        or_(m.ApprovalRequest.expires_at.is_(None), m.ApprovalRequest.expires_at > func.now()),
+        or_(
+            and_(
+                m.ApprovalRequest.status == "pending",
+                or_(
+                    m.ApprovalRequest.expires_at.is_(None),
+                    m.ApprovalRequest.expires_at > func.now(),
+                ),
+            ),
+            and_(m.ApprovalRequest.status == "approved", ~used.exists()),
+        ),
         payload["direct_access"]["session_id"].astext == str(direct.session_id),
         payload["direct_access"]["member_id"].astext == str(direct.member_id),
         func.coalesce(of_run, "") != str(run.id),
@@ -298,13 +323,14 @@ def _is_call(
         same_system = of_card.get("tool_key") == connection.name and held_mark == mark
     if not same_system:
         return False
+    # As the person changed it before saying yes.
+    asked = payload.get("edited_arguments") or payload.get("arguments") or {}
     held = str(payload.get("tool") or "")
     if connection is not None:
         # The name says which system only while another one offers the tool too.
         held = bare_tool(held, connection.name) or held
     return (
-        call_signature(held, payload.get("arguments") or {})
-        == call_signature(tool, dict(arguments))
+        call_signature(held, asked) == call_signature(tool, dict(arguments))
         # Another login since: a yes to that card opens nothing any more.
         and held_mark in (None, mark)
     )

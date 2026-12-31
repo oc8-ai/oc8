@@ -31,9 +31,14 @@ Two deliberate limits:
   asked for again, a second one cannot be taken back. Unless it is the very
   connection, the agent is told that the system is not known (`SYSTEM_UNKNOWN`).
 
-The trade-off this accepts: two *intentionally* identical writes inside one task
-collapse into one. That is rare and usually a bug, and the announcement makes it
-visible rather than silent.
+- **A yes to a card is carried out once, however often the same was done before.** A task can
+  be a whole conversation: Monday, then Tuesday, then Monday again. A call that runs on a
+  person's approval is kept under that approval and answered only from what it did itself
+  (`approval`): a retry finds that, a repeat somebody approved anew finds nothing and runs.
+
+The trade-off this accepts: two *intentionally* identical writes inside one task that nobody
+approved collapse into one. That is usually a bug, and the announcement makes it visible
+rather than silent.
 """
 
 from __future__ import annotations
@@ -127,9 +132,19 @@ def _own_fingerprint(arguments: Mapping[str, Any], connection_id: uuid.UUID) -> 
     return f"{args_fingerprint(arguments)}:{connection_id}"
 
 
-def kept_under(arguments: Mapping[str, Any], connection_id: uuid.UUID) -> frozenset[str]:
-    """Every `ToolInvocation.args_hash` a call on the connection may have."""
-    return frozenset({args_fingerprint(arguments), _own_fingerprint(arguments, connection_id)})
+def _approved_fingerprint(
+    arguments: Mapping[str, Any], connection_id: uuid.UUID | None, approval: str
+) -> str:
+    """What the call that ran on this approval is kept under. The approval as a hash: its key
+    may hold the arguments (`approval_resume.Decisions`)."""
+    of = hashlib.sha256(approval.encode()).hexdigest()
+    return f"{args_fingerprint(arguments)}:{connection_id or ''}:{of}"
+
+
+def is_kept_under(kept: str, arguments: Mapping[str, Any], connection_id: uuid.UUID) -> bool:
+    """Whether `kept` is a `ToolInvocation.args_hash` a call on the connection may have."""
+    own = _own_fingerprint(arguments, connection_id)
+    return kept in (args_fingerprint(arguments), own) or kept.startswith(f"{own}:")
 
 
 async def replayed_result(
@@ -141,17 +156,32 @@ async def replayed_result(
     arguments: Mapping[str, Any],
     reader: Reader,
     connection_id: uuid.UUID | None = None,
+    approval: str | None = None,
 ) -> str | None:
     """The earlier result for this exact call on this connection, or None if it
-    has not run yet; `ALREADY_DONE` when `reader` may not see it."""
-    found = await _earlier(
-        db,
-        tenant_id=tenant_id,
-        task_id=task_id,
-        tool=tool,
-        arguments=arguments,
-        connection_id=connection_id,
-    )
+    has not run yet; `ALREADY_DONE` when `reader` may not see it. `approval`: the
+    person's yes it runs on (`Decisions`); then only what ran on that one counts."""
+    found: tuple[m.ToolInvocation, bool] | None
+    if approval is not None:
+        row = await db.scalar(
+            select(m.ToolInvocation).where(
+                m.ToolInvocation.tenant_id == tenant_id,
+                m.ToolInvocation.task_id == task_id,
+                m.ToolInvocation.tool == tool,
+                m.ToolInvocation.args_hash
+                == _approved_fingerprint(arguments, connection_id, approval),
+            )
+        )
+        found = (row, True) if row is not None else None
+    else:
+        found = await _earlier(
+            db,
+            tenant_id=tenant_id,
+            task_id=task_id,
+            tool=tool,
+            arguments=arguments,
+            connection_id=connection_id,
+        )
     if found is None:
         return None
     row, here = found
@@ -202,10 +232,11 @@ async def _earlier(
                 row.tenant_id == tenant_id,
                 row.task_id == task_id,
                 row.tool == tool,
-                # Whichever connection it is kept under (`_own_fingerprint`).
+                # Whichever connection or approval it is kept under.
                 or_(row.args_hash == plain, row.args_hash.startswith(f"{plain}:")),
             )
-            .order_by(row.created_at, row.id)
+            # What it did last.
+            .order_by(row.created_at.desc(), row.id)
         )
     )
     for one in stored:
@@ -234,11 +265,12 @@ async def record_invocation(
     result: str,
     account: uuid.UUID | None = None,
     connection_id: uuid.UUID | None = None,
+    approval: str | None = None,
 ) -> None:
     """Remember that this call ran, so a repeat can be answered from it.
     `account`: the login it ran on (`data_rights.decide.login_key`); without
     one, only automatic work gets the result back. `connection_id`: the system
-    it ran on.
+    it ran on. `approval`: the person's yes it used up, if any.
 
     The first connection a call runs on takes its plain fingerprint, a further
     one a fingerprint of its own. So the unique key keeps its four columns: a
@@ -257,6 +289,10 @@ async def record_invocation(
     # "first writer wins" without any exception crossing the session at all.
     call = {"tenant_id": tenant_id, "task_id": task_id, "tool": tool}
     kept = {**call, "result": result, "account_id": account, "connection_id": connection_id}
+    if approval is not None:
+        used = _approved_fingerprint(arguments, connection_id, approval)
+        await _insert(db, args_hash=used, **kept)
+        return
     if await _insert(db, args_hash=args_fingerprint(arguments), **kept) or connection_id is None:
         return
     ran = await earlier_invocation(

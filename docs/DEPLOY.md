@@ -1299,7 +1299,10 @@ connections themselves.
   - A request for approval always names the system the change goes to. For a tool that is not
     there, or whose system is blocked, no request is opened any more.
   - While a change waits for its card, Oscar answers what is written meanwhile and opens no
-    second card for the same change. Once the card is decided he may ask for it again.
+    second card for the same change. Once it was carried out or refused he may ask for it again.
+    **Each yes is carried out, once**, also when the same change was made before in the
+    conversation (Monday, Tuesday, Monday again). Until now the third one was approved and
+    not made. This holds for every agent.
   - Oscar searches the web only on a message sent in the browser with **Web** switched on,
     never by phone or in a follow-up. He now says so and plans no follow-up that would have
     to search.

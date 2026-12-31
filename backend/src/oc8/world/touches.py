@@ -68,7 +68,7 @@ from sqlalchemy.util import await_only
 from oc8 import models as m
 from oc8.agent.bulk_calls import created_in, record_identities, stands_for
 from oc8.agent.rehearsal import is_rehearsal
-from oc8.agent.tool_idempotency import ALREADY_DONE, REPLAY_NOTE, kept_under
+from oc8.agent.tool_idempotency import ALREADY_DONE, REPLAY_NOTE, is_kept_under
 from oc8.agent.tool_routing import qualified
 from oc8.agent.tool_semantics import record_ids
 from oc8.approvals.repo import (
@@ -1773,7 +1773,7 @@ async def _kept_calls(
                 if call.get("tool") == kept.tool
                 and call.get("state", "done") == "done"
                 and isinstance(call.get("arguments"), dict)
-                and kept.args_hash in kept_under(call["arguments"], conn.id)
+                and is_kept_under(kept.args_hash, call["arguments"], conn.id)
             ),
             None,
         )
