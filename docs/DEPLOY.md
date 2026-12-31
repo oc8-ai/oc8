@@ -1297,8 +1297,8 @@ connections themselves.
     request waits in oc8. For links from before the upgrade it does not know the time yet,
     and tries.
   - A model is told which words are the person's own. A file, a web page, a tool's answer or an
-    earlier message that imitates that mark, or copies it from another conversation, loses it: there it reads `[a tag, quoted]` or
-    `[a heading, quoted]`.
+    earlier message that imitates that mark, or copies it from another conversation, loses
+    it: there it reads `[a tag, quoted]` or `[a heading, quoted]`.
   - A request for approval always names the system the change goes to. For a tool that is not
     there, or whose system is blocked, no request is opened any more.
   - While a change waits for its card, Oscar answers what is written meanwhile and opens no
@@ -1307,7 +1307,8 @@ connections themselves.
     gets a card of its own. Once it was carried out or refused he may ask for it again.
     **Each yes is carried out, once**, also when the same change was made before in the
     conversation (Monday, Tuesday, Monday again). Until now the third one was approved and
-    not made. This holds for every agent.
+    not made. This holds for every agent. Where an **Always allow** rule gives the yes, the
+    same change is made once per answer, however often the model asks for it.
   - Oscar searches the web only on a message sent in the browser with **Web** switched on,
     never by phone or in a follow-up. He now says so and plans no follow-up that would have
     to search.

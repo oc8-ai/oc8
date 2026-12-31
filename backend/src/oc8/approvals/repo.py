@@ -667,6 +667,37 @@ async def rule_answers_to_same_call(
     return int(await db.scalar(stmt) or 0)
 
 
+async def others_of_a_rules_run(
+    db: AsyncSession, *, tenant_id: uuid.UUID, approval_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The other approved tool cards of the run, when a rule gave this approval; none when a
+    person did.
+
+    No actor: asked before a call runs (`agent.tool_idempotency`)."""
+    card, given = ApprovalRequest, aliased(ApprovalRequest)
+    return list(
+        await db.scalars(
+            select(card.id)
+            .join(
+                given,
+                and_(
+                    given.id == approval_id,
+                    given.tenant_id == tenant_id,
+                    given.reason.startswith(RULE_REASON),
+                    given.task_id == card.task_id,
+                    given.payload["run_id"].astext == card.payload["run_id"].astext,
+                ),
+            )
+            .where(
+                card.tenant_id == tenant_id,
+                card.id != approval_id,
+                card.action_type == "tool_send",
+                card.status == "approved",
+            )
+        )
+    )
+
+
 async def approved_awaiting_result(
     db: AsyncSession, *, tenant_id: uuid.UUID, task_id: uuid.UUID
 ) -> list[ApprovalRequest]:

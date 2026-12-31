@@ -35,6 +35,8 @@ Two deliberate limits:
   be a whole conversation: Monday, then Tuesday, then Monday again. A call that runs on a
   person's approval is kept under that approval and answered only from what it did itself
   (`approval`): a retry finds that, a repeat somebody approved anew finds nothing and runs.
+  A yes an "always allow" rule gave is nobody looking: a model that repeats itself within one
+  run finds what that run did, whoever approved it. In a later run it is a new wish.
 
 The trade-off this accepts: two *intentionally* identical writes inside one task that nobody
 approved collapse into one. That is usually a bug, and the announcement makes it visible
@@ -55,9 +57,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.approvals.repo import others_of_a_rules_run
 from oc8.connections.tool_connection import replacement_of
 from oc8.data_rights.decide import Reader
 from oc8.data_rights.systems import same_tool
+from oc8.ids import uuid_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -160,17 +164,25 @@ async def replayed_result(
 ) -> str | None:
     """The earlier result for this exact call on this connection, or None if it
     has not run yet; `ALREADY_DONE` when `reader` may not see it. `approval`: the
-    person's yes it runs on (`Decisions`); then only what ran on that one counts."""
+    person's yes it runs on (`Decisions`); then only what ran on that one counts, and for
+    one a rule gave also what the same run did on its other approvals."""
     found: tuple[m.ToolInvocation, bool] | None
     if approval is not None:
+        counted = [approval]
+        if (card := uuid_or_none(approval)) is not None:
+            others = await others_of_a_rules_run(db, tenant_id=tenant_id, approval_id=card)
+            counted += map(str, others)
+        kept = [_approved_fingerprint(arguments, connection_id, one) for one in counted]
         row = await db.scalar(
-            select(m.ToolInvocation).where(
+            select(m.ToolInvocation)
+            .where(
                 m.ToolInvocation.tenant_id == tenant_id,
                 m.ToolInvocation.task_id == task_id,
                 m.ToolInvocation.tool == tool,
-                m.ToolInvocation.args_hash
-                == _approved_fingerprint(arguments, connection_id, approval),
+                m.ToolInvocation.args_hash.in_(kept),
             )
+            .order_by(m.ToolInvocation.created_at.desc(), m.ToolInvocation.id)
+            .limit(1)
         )
         found = (row, True) if row is not None else None
     else:
