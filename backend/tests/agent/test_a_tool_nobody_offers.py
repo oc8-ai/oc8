@@ -89,13 +89,17 @@ async def test_the_gateway_opens_no_card(
 
 
 @pytest.mark.parametrize("name", NAMES)
-async def test_the_isolated_loop_opens_no_card(app_session: AppSessionFactory, name: str) -> None:
+@pytest.mark.parametrize("empty", [False, True])
+async def test_the_isolated_loop_opens_no_card(
+    app_session: AppSessionFactory, name: str, empty: bool
+) -> None:
+    """Also when the listing came back empty: then the run has no tool of a system at all."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent_id, run_id = await _mcp_backed_run(db, tenant)
         run = await db.get_one(m.AgentRun, run_id)
         listed = {"name": "create_record", "description": "", "parameters": {}}
-        await merge_context(db, run, {"tool_schemas": [listed]})
+        await merge_context(db, run, {"tool_schemas": [] if empty else [listed]})
     code, body = await _post_tool(tenant, agent_id, run_id, name, {"id": 7})
     assert code == 200, body
     assert f"unknown tool '{name}'" in str(body), body

@@ -40,6 +40,7 @@ from oc8.backup.secrets_envelope import decrypt_secrets
 from oc8.backup.serialization import deserialize_row
 from oc8.backup.tables import dependency_order, exported_tables, table_by_name
 from oc8.connections.blocked import GONE_SETTING, after_restore, before_restore
+from oc8.departments.personal import announce_departure_after_commit
 from oc8.directory.hiding import one_at_a_time, settle
 from oc8.directory.source import fetched_people, forget, note_change_over
 from oc8.secrets.service import store_secret
@@ -115,6 +116,12 @@ class RestoreResult:
     runs_ended: int
 
 
+async def _members(db: AsyncSession, tenant_id: uuid.UUID) -> set[uuid.UUID]:
+    member = m.OrgMember
+    here = (member.tenant_id == tenant_id, member.deleted_at.is_(None))
+    return set(await db.scalars(select(member.id).where(*here)))
+
+
 async def restore_from_archive(
     db: AsyncSession,
     *,
@@ -156,6 +163,7 @@ async def restore_from_archive(
     systems_before = await before_restore(db, tenant_id)
     fetched_before = await fetched_people(db, tenant_id)
     ended = await given_up(db, tenant_id, parsed.tables)
+    members_before = await _members(db, tenant_id)
     at_rest = AtRest.of(parsed.tables)
     for name in reversed(order):
         if name == ADDED_TO:
@@ -215,6 +223,9 @@ async def restore_from_archive(
             rows_written[name] = len(payload)
 
     await db.flush()
+    # As when a member is removed: what they have open gets nothing more.
+    for gone in members_before - await _members(db, tenant_id):
+        announce_departure_after_commit(db, tenant_id, gone)
     await remove_logins(db, tenant_id, ended)
     await at_rest.after(db, tenant_id)
     await settle(db, tenant_id)

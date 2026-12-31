@@ -47,7 +47,16 @@ from oc8.api.deps import (
 )
 from oc8.authz.permissions import CHANNEL, COPILOT_USE, MANAGE, VIEW, perm
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
-from oc8.channels.binding import channel_for, end_own, is_live, issue_code, own_links, revoke
+from oc8.authz.sign_in import SignInEnded
+from oc8.channels.binding import (
+    BindingError,
+    channel_for,
+    end_own,
+    is_live,
+    issue_code,
+    own_links,
+    revoke,
+)
 from oc8.channels.dispatch import (
     carries_content,
     has_to_be_linked_again,
@@ -160,15 +169,19 @@ async def create_link_code(channel: str, db: DbSession, principal: CurrentPrinci
     if channel not in channels:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such approval channel")
     member = await _caller(db, principal)
-    row = await issue_code(
-        db,
-        tenant_id=principal.tenant_id,
-        user_id=_subject_id(principal),
-        channel=channel,
-        # Who this phone speaks for. Without it the binding is one nobody stands
-        # behind, and `dispatch.decision_from` refuses it.
-        member_id=member.id,
-    )
+    try:
+        row = await issue_code(
+            db,
+            tenant_id=principal.tenant_id,
+            user_id=_subject_id(principal),
+            channel=channel,
+            # Who this phone speaks for. Without it the binding is one nobody stands
+            # behind, and `dispatch.decision_from` refuses it.
+            member_id=member.id,
+        )
+    except BindingError as exc:
+        # Removed while this request ran.
+        raise SignInEnded from exc
     await db.commit()
     assert row.code is not None and row.code_expires_at is not None
     return LinkCodeDTO(channel=channel, code=row.code, expires_at=row.code_expires_at.isoformat())

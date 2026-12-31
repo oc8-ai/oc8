@@ -4,6 +4,7 @@ other member's place."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from collections.abc import AsyncIterator
@@ -22,6 +23,7 @@ from oc8 import models as m
 from oc8.auth import Principal, get_identity_provider
 from oc8.authz.authority import resolve_authority
 from oc8.authz.scope import scope_for_principal, subject_uuid_for
+from oc8.channels.binding import BindingError, issue_code
 from oc8.config import get_settings
 from oc8.main import create_app
 from tests.backup.test_restore_service import _kek  # noqa: F401
@@ -334,3 +336,45 @@ async def test_a_token_of_oc8_that_names_no_member_is_refused(
             with client.websocket_connect(f"/api/v1/events/ws?token={_token(tenant)}"):
                 pass
         assert closed.value.code == 1008
+
+
+async def test_a_request_under_way_makes_no_code_for_a_removed_member(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    member = await _join(app_session, tenant)
+    async with app_session(tenant) as db:
+        me = await db.get_one(m.OrgMember, member)
+        await _remove(app_session, tenant, member)
+        with pytest.raises(BindingError):
+            await issue_code(
+                db,
+                tenant_id=tenant,
+                user_id=me.subject_uuid,
+                channel="telegram",
+                member_id=me.id,
+            )
+    assert (await _rows(app_session, tenant))[2] == 0
+
+
+@pytest.mark.usefixtures("_kek")
+async def test_a_restore_closes_what_a_member_it_removed_has_open(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    class _Bus:
+        async def publish_member_gone(self, of: uuid.UUID, member: uuid.UUID) -> None:
+            gone.append((of, member))
+
+    tenant = uuid.uuid4()
+    _anna, ben, archive = await _set_up(app_session, tenant)
+    newer = await _join(app_session, tenant)
+    await _remove(app_session, tenant, ben.id)
+    monkeypatch.setattr("oc8.realtime.bus.get_event_bus", lambda: _Bus())
+    assert await _restore(app_session, tenant, archive)
+    for _ in range(50):
+        if gone:
+            break
+        await asyncio.sleep(0.02)
+    assert gone == [(tenant, newer)]

@@ -766,7 +766,7 @@ async def follow_default(
     return dept
 
 
-def _announce_departure_after_commit(
+def announce_departure_after_commit(
     db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID
 ) -> None:
     """Once the offboarding commits -- not before: a lookup in between would
@@ -818,7 +818,7 @@ async def stop_departments_owned_by(
     # gone. Without the lock a hire committing after this select would leave
     # a live agent behind.
     owned = await lock_departments_owned_by(db, tenant_id=tenant_id, member_id=member_id)
-    _announce_departure_after_commit(db, tenant_id, member_id)
+    announce_departure_after_commit(db, tenant_id, member_id)
     agent_ids = list(
         (
             await db.execute(

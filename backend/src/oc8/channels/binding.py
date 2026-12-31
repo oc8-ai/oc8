@@ -122,7 +122,11 @@ async def issue_code(
     binding issued without one decides nothing and is told nothing: that is the
     state every pre-slice-1 row is in, deliberately un-grandfathered, and it is
     the safe default for any caller that has not been taught to resolve a member.
+
+    Raises `BindingError`, and writes nothing, for a member who was removed meanwhile.
     """
+    if member_id is not None and not await _still_here(db, member_id):
+        raise BindingError("you are no longer a member of this organisation")
     row = m.ApprovalChannelBinding(
         tenant_id=tenant_id,
         channel=channel,
@@ -244,18 +248,22 @@ async def _may_link(db: AsyncSession, row: m.ApprovalChannelBinding) -> bool:
     return member is not None and (await off_request_rights(db, member)).may_chat
 
 
+async def _still_here(db: AsyncSession, member_id: uuid.UUID) -> bool:
+    """Whether the member is in the organisation, and stays so until this transaction ends."""
+    here = await db.scalar(
+        select(OrgMember.id)
+        .where(OrgMember.id == member_id, OrgMember.deleted_at.is_(None))
+        .with_for_update(read=True)
+    )
+    return here is not None
+
+
 async def _still_open(db: AsyncSession, row: m.ApprovalChannelBinding) -> bool:
     """Whether the code still stands and its member is still here, both held
     until this transaction ends: removing a member ends their codes too, and
     may happen right now. The member first, as the removal takes them."""
-    if row.member_id is not None:
-        here = await db.scalar(
-            select(OrgMember.id)
-            .where(OrgMember.id == row.member_id, OrgMember.deleted_at.is_(None))
-            .with_for_update(read=True)
-        )
-        if here is None:
-            return False
+    if row.member_id is not None and not await _still_here(db, row.member_id):
+        return False
     still = await db.scalar(
         select(m.ApprovalChannelBinding.id)
         .where(

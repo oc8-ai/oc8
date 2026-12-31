@@ -4845,10 +4845,11 @@ async def _dispatch_one_tool(
     if unreachable is not None and (conn is None or decision.effect is not Effect.DENY):
         # Neither run nor held: the system it routes to is gone.
         decision = Decision(Effect.DENY, unreachable, reason_code=DATA_RIGHTS)
-    offered = {str(raw.get("name")) for raw in ctx.get("tool_schemas") or []}
+    #: None: not listed yet. Listed and empty is another thing: then the run has no tool.
+    listed = ctx.get("tool_schemas")
     if (
-        offered
-        and body.name not in offered
+        listed is not None
+        and body.name not in {str(raw.get("name")) for raw in listed}
         and routed is None
         and not is_control_call
         and tc.name not in _LOCAL_TOOLS
