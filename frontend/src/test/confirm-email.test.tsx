@@ -55,7 +55,9 @@ describe("Confirm-email route", () => {
 
     await renderAt("/confirm-email?token=Gx3kP0tq_fM2-aN8vR5yZ1cW7eH4jL9uB6dS0oQiT2k");
 
-    expect(await screen.findByText("Your email has been updated. Sign in with it from now on.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your email has been updated. Sign in with it from now on."),
+    ).toBeInTheDocument();
 
     const confirmCall = fetchMock.mock.calls.find(([u]) =>
       String(u).includes("/auth/email/confirm"),
@@ -99,7 +101,9 @@ describe("Confirm-email route", () => {
   it("takes the token out of the address bar once it has read it", async () => {
     stubFetch({ status: 200, ok: true, json: async () => ({ id: "m1" }) });
     await renderAt("/confirm-email?token=Nw3kP0tq_fM2-aN8vR5yZ1cW7eH4jL9uB6dS0oQiT2k");
-    expect(await screen.findByText("Your email has been updated. Sign in with it from now on.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your email has been updated. Sign in with it from now on."),
+    ).toBeInTheDocument();
     expect(window.location.search).toBe("");
     expect(window.location.href).not.toContain("Nw3kP0tq_fM2-aN8vR5yZ1cW7eH4jL9uB6dS0oQiT2k");
   });
@@ -108,7 +112,9 @@ describe("Confirm-email route", () => {
     stubFetch({ status: 200, ok: true, json: async () => ({ id: "m1" }) });
     const fetchMock = vi.mocked(fetch);
     await renderAt("/confirm-email?token=Tw1cE0tq_fM2-aN8vR5yZ1cW7eH4jL9uB6dS0oQiT2k");
-    expect(await screen.findByText("Your email has been updated. Sign in with it from now on.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your email has been updated. Sign in with it from now on."),
+    ).toBeInTheDocument();
     expect(
       fetchMock.mock.calls.filter(([u]) => String(u).includes("/auth/email/confirm")),
     ).toHaveLength(1);
