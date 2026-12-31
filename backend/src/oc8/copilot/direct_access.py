@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Collection, Mapping
 from typing import Any, Final
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import String, cast, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -21,6 +21,7 @@ from oc8.agent.control_tools import (
     start_delegation,
 )
 from oc8.agent.harness.stages.b_direct_access import DirectAccessView, offers_direct
+from oc8.agent.tool_routing import bare_tool
 from oc8.approvals import AgentNotOffered, AgentNotRunnable, EffectRefused, raise_approval
 from oc8.audit import append_event
 from oc8.audit.chain import lock_tenant_audit
@@ -42,6 +43,7 @@ from oc8.connections.direct_access import (
     direct_access_run,
     lends_own_logins,
     load_direct_access,
+    login_mark,
 )
 from oc8.connections.usable import (
     direct_connection,
@@ -55,10 +57,11 @@ from oc8.copilot.agent_match import AgentMatch, matching_agents, member_may_run_
 from oc8.copilot.tools import uuid_or_none
 from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.modelrouter import ToolCall
+from oc8.runtime.approval_resume import call_signature
 from oc8.runtime.fencing import one_line
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import record_direct_access_answer
-from oc8.runtime.states import RunState
+from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
 
@@ -203,11 +206,107 @@ async def _lock_offers(db: AsyncSession, *, session_id: uuid.UUID) -> None:
     Holding the session row that long, ahead of the audit lock, would invert
     the order every chat writer keeps (audit, then row -- `chat.tree`): a send
     holding the audit lock would wait on the row, and the run's end on the
-    audit lock. Nothing but offers and decisions takes this lock, and a
-    decision takes it BEFORE the audit lock, so it adds no cycle either."""
+    audit lock. Nothing but cards and decisions takes this lock, and a
+    decision takes it BEFORE the audit lock, so it adds no cycle either. A held call's card
+    is raised under it for the same reasons (`already_waits`)."""
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"direct_access:{session_id}"},
+    )
+
+
+#: What the model is told of a call that already waits for a decision.
+ALREADY_WAITS: Final = (
+    "the same action already waits for a decision on an approval card in this conversation, "
+    "and nothing of it was carried out yet. Do not ask for it again: tell the person that it "
+    "waits and is decided on that card, and answer what they wrote"
+)
+
+
+async def already_waits(
+    db: AsyncSession,
+    *,
+    direct: DirectAccessRun,
+    run: m.AgentRun,
+    tool: str,
+    arguments: Mapping[str, Any],
+    connection: m.McpConnection | None,
+    login: uuid.UUID | None,
+) -> bool:
+    """Whether another run of this conversation waits for a decision on this very call for
+    this person: the same tool (its real name) with the same arguments, on the same system
+    and the same login. A second card would let one wish be carried out twice.
+
+    A True leaves nothing locked. After a False the conversation's cards are serialised until
+    commit (`_lock_offers`): of two turns at the same moment the second waits for the first,
+    and sees its card."""
+    mark = await login_mark(db, login)
+
+    async def found() -> bool:
+        cards = await db.scalars(_open_cards(direct, run).execution_options(populate_existing=True))
+        return any(
+            _is_call(card, tool=tool, arguments=arguments, connection=connection, mark=mark)
+            for card in cards
+        )
+
+    if await found():
+        return True
+    await _lock_offers(db, session_id=direct.session_id)
+    return await found()
+
+
+def _open_cards(direct: DirectAccessRun, run: m.AgentRun) -> Any:
+    """The undecided cards for calls of the conversation's other runs that still wait. Not
+    one whose run has ended: nothing would follow from its decision. Nor one of `run`
+    itself: it is what would wait for it."""
+    payload = m.ApprovalRequest.payload
+    of_run = payload["run_id"].astext
+    ended = select(cast(m.AgentRun.id, String)).where(
+        m.AgentRun.tenant_id == run.tenant_id,
+        cast(m.AgentRun.id, String) == of_run,
+        m.AgentRun.state.in_([state.value for state in TERMINAL]),
+    )
+    return select(m.ApprovalRequest).where(
+        m.ApprovalRequest.tenant_id == run.tenant_id,
+        m.ApprovalRequest.agent_id == run.agent_id,
+        m.ApprovalRequest.action_type == "tool_send",
+        m.ApprovalRequest.status == "pending",
+        or_(m.ApprovalRequest.expires_at.is_(None), m.ApprovalRequest.expires_at > func.now()),
+        payload["direct_access"]["session_id"].astext == str(direct.session_id),
+        payload["direct_access"]["member_id"].astext == str(direct.member_id),
+        func.coalesce(of_run, "") != str(run.id),
+        ~ended.exists(),
+    )
+
+
+def _is_call(
+    card: m.ApprovalRequest,
+    *,
+    tool: str,
+    arguments: Mapping[str, Any],
+    connection: m.McpConnection | None,
+    mark: str | None,
+) -> bool:
+    payload = card.payload or {}
+    of_card = payload.get("direct_access") or {}
+    held_mark = of_card.get("login")
+    same_system = payload.get("connection_id") == (
+        str(connection.id) if connection is not None else None
+    )
+    if not same_system and connection is not None and mark is not None:
+        # Two rows of one system: another department's, or made by two turns at once.
+        same_system = of_card.get("tool_key") == connection.name and held_mark == mark
+    if not same_system:
+        return False
+    held = str(payload.get("tool") or "")
+    if connection is not None:
+        # The name says which system only while another one offers the tool too.
+        held = bare_tool(held, connection.name) or held
+    return (
+        call_signature(held, payload.get("arguments") or {})
+        == call_signature(tool, dict(arguments))
+        # Another login since: a yes to that card opens nothing any more.
+        and held_mark in (None, mark)
     )
 
 

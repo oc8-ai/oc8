@@ -240,6 +240,10 @@ async def test_own_login_writes_only_after_the_persons_yes(
         again = await _go(db, office, agent, run, resumed=True)
         assert _made(recorder) == ["update_record"]
         assert again.status == "waiting_for_approval" and len(await _cards(db)) == 2
+        # So does another turn, once that card is decided.
+        (second,) = [c for c in await _cards(db) if c.id != card.id]
+        anna = await _human(db, tenant, "anna", MEMBER_ROLE)
+        await decide_approval(db, second, decision="reject", tenant_id=tenant, actor=anna)
         other = await _turn_of(db, office, door)
         assert (await _go(db, office, agent, other)).status == "waiting_for_approval"
         assert _made(recorder) == ["update_record"] and len(await _cards(db)) == 3

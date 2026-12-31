@@ -2009,6 +2009,30 @@ async def run_agent(
                 session = session_logins.get(conn.id) if conn is not None else None
                 return session.login if session is not None else None
 
+            async def _already_waits(
+                tool: str,
+                arguments: dict[str, Any],
+                owner: m.McpConnection | None,
+                login: uuid.UUID | None,
+            ) -> str | None:
+                """Why nobody is asked: the person already has a card for this very call,
+                of another turn of the conversation. Oscar's turns only: they alone go on
+                beside one that waits, on the same task."""
+                if direct_run is None or run_row is None:
+                    return None
+                from oc8.copilot.direct_access import ALREADY_WAITS, already_waits
+
+                waits = await already_waits(
+                    db,
+                    direct=direct_run,
+                    run=run_row,
+                    tool=tool,
+                    arguments=arguments,
+                    connection=owner,
+                    login=login,
+                )
+                return ALREADY_WAITS if waits else None
+
             async def _direct_hold_terms(
                 conn_key: str | None, decision: Decision, tool_name: str
             ) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
@@ -2708,6 +2732,12 @@ async def run_agent(
                             elif effect == "park" and held_route[0] in held_view.ended:
                                 # The access has ended: nobody is asked anew.
                                 effect, why = "refuse", _APPROVAL_USED
+                        if effect == "park" and (
+                            waits := await _already_waits(
+                                held_route[6], arguments, held_owner, _session_login(held_route[0])
+                            )
+                        ):
+                            effect, why = "refuse", waits
                         # Audited like any call: the held re-run is a new one.
                         await append_event(
                             db,
@@ -4690,6 +4720,21 @@ async def run_agent(
                         )
                         if simulated is not None:
                             decision = Decision(Effect.ALLOW, "simulated in a rehearsal")
+                        if decision.effect is Effect.REQUIRE_APPROVAL and (
+                            waits := await _already_waits(
+                                auth_tc.name,
+                                tc.arguments,
+                                None
+                                if is_core_call(auth_tc.name, routed=auth_tc.name != tc.name)
+                                else owner,
+                                _session_login(
+                                    direct_read_conn.name
+                                    if direct_read_conn is not None
+                                    else call_key
+                                ),
+                            )
+                        ):
+                            decision = Decision(Effect.DENY, waits)
                         if decision.effect is Effect.REQUIRE_APPROVAL:
                             task.state = "waiting_for_approval"
                             # Not over a pause or stop somebody made during the run: the
