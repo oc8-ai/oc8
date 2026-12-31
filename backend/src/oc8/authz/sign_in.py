@@ -2,9 +2,11 @@
 
 A token names its member by the address (`Principal.subject`) and is good until it expires.
 Meanwhile the member may be removed, and the address be free, or somebody else's. A removed
-member's row stays, marked, and says when that was; a restore leaves such a row for every
-address it takes from who had it (`backup.given_up`). A sign-in no later than the newest of
-them is over: it does not open the organisation anew, nor another member's place in it.
+member's row stays, marked, and says when that was. Whoever gets another address leaves such a
+row for the former one (`workspace.members.change_sign_in_address`), and a restore for every
+address it takes from who had it (`backup.given_up`): see `ended_row`. A sign-in no later than
+the newest of them is over: it does not open the organisation anew, nor another member's place
+in it.
 
 Asked for every request with a session (`api.deps.get_db`), and again wherever a member is
 looked up or made by a token: they may be removed while their request runs.
@@ -12,8 +14,9 @@ looked up or made by a token: they may be removed while their request runs.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
-from typing import Final
+from typing import Any, Final
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -21,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.auth.principal import Principal
 from oc8.auth.remember import session_predates_revocation
+from oc8.db.base import uuid7
 from oc8.models.identity import OrgMember
 
 _FOUND: Final = "member_of_the_token"
@@ -33,6 +37,26 @@ class SignInEnded(HTTPException):
             "signed out; sign in again",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def ended_row(
+    tenant_id: uuid.UUID, subject: str, subject_uuid: uuid.UUID, at: dt.datetime
+) -> dict[str, Any]:
+    """An `org_member` row that says only that the sign-ins with this address ended `at`. It
+    is a removed member's to everybody who reads members, with nothing of a person."""
+    return {
+        **{column.name: None for column in OrgMember.__table__.columns},
+        "id": uuid7(),
+        "tenant_id": tenant_id,
+        "subject": subject,
+        "subject_uuid": subject_uuid,
+        "display_name": "",
+        "all_departments": False,
+        "onboarding_status": "completed",
+        "created_at": at,
+        "updated_at": at,
+        "deleted_at": at,
+    }
 
 
 async def live_member(

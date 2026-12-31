@@ -253,3 +253,92 @@ async def test_an_outside_directorys_token_counts_from_its_issue() -> None:
     assert with_start(who.model_copy(), token).started_at == at
     assert with_start(who.model_copy(), "opaque").started_at is None
     assert "started" not in with_start(who, token).model_dump_json()
+
+
+async def _named(
+    app_session: AppSessionFactory, tenant: uuid.UUID, address: str, name: str
+) -> uuid.UUID:
+    async with app_session(tenant) as db:
+        row = m.OrgMember(
+            tenant_id=tenant,
+            subject=address,
+            subject_uuid=subject_uuid_for(address),
+            display_name=name,
+        )
+        db.add(row)
+        await db.flush()
+        return row.id
+
+
+@pytest.mark.parametrize("taken", [False, True])
+async def test_a_former_address_opens_nothing(
+    app_session: AppSessionFactory, http: AsyncClient, taken: bool
+) -> None:
+    tenant = uuid.uuid4()
+    dora = await _join(app_session, tenant)
+    await _named(app_session, tenant, "admin@x.io", "Admin")
+    old, admin = _token(tenant), _bearer(_token(tenant, "admin@x.io"))
+    renamed = await http.put(
+        f"/members/{dora}/subject", json={"subject": "dora@new.io"}, headers=admin
+    )
+    assert renamed.status_code == 200, renamed.text
+    if taken:
+        await _named(app_session, tenant, DORA, "Ben")
+    before = await _rows(app_session, tenant)
+    for method, path in DOORS:
+        answer = await http.request(method, path, headers=_bearer(old), json={})
+        assert answer.status_code == 401, (path, answer.text)
+    assert await _rows(app_session, tenant) == before
+    # What marks the end is nobody to anyone who lists, and stands in no one's way.
+    listed = (await http.get("/members", headers=admin)).json()
+    assert {one["subject"] for one in listed["items"]} == {
+        "admin@x.io",
+        "dora@new.io",
+        *([DORA] if taken else []),
+    }
+    if not taken:
+        back = await http.put(f"/members/{dora}/subject", json={"subject": DORA}, headers=admin)
+        assert back.status_code == 200, back.text
+        assert (await http.get("/me", headers=_bearer(old))).status_code == 401
+
+
+async def test_an_administrator_who_renames_themself_leaves_no_second_member(
+    app_session: AppSessionFactory, http: AsyncClient
+) -> None:
+    tenant = uuid.uuid4()
+    dora = await _join(app_session, tenant)
+    mine = _bearer(_token(tenant))
+    answer = await http.put(f"/members/{dora}/subject", json={"subject": "d@x.io"}, headers=mine)
+    assert answer.status_code == 200, answer.text
+    async with app_session(tenant) as db:
+        live = await db.scalars(select(m.OrgMember.id).where(m.OrgMember.deleted_at.is_(None)))
+        assert live.all() == [dora]
+        event_of = select(m.AuditEvent.actor_id).where(
+            m.AuditEvent.action == "member.subject_renamed"
+        )
+        assert (await db.scalars(event_of)).all() == [dora]
+    assert (await http.get("/me", headers=mine)).status_code == 401
+
+
+@pytest.mark.usefixtures("_kek")
+async def test_a_sign_in_while_a_restore_runs_is_over_after_it(
+    app_session: AppSessionFactory, http: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oc8.backup import service
+
+    tenant = uuid.uuid4()
+    _, _, archive = await _set_up(app_session, tenant)
+    await _join(app_session, tenant)
+    during: list[str] = []
+    settle = service.settle
+
+    async def _settle(*args: Any) -> None:
+        await asyncio.sleep(1.1)
+        during.append(_token(tenant, ago=0))
+        await settle(*args)
+
+    monkeypatch.setattr(service, "settle", _settle)
+    await _restore(app_session, tenant, archive)
+    assert (await http.get("/me", headers=_bearer(during[0]))).status_code == 401
+    # What marks the end is not one who comes back with the next restore.
+    assert await _restore(app_session, tenant, archive) == []

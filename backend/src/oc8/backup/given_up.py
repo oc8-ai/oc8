@@ -14,15 +14,15 @@ from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.authz.scope import subject_uuid_for
+from oc8.authz.sign_in import ended_row
 from oc8.backup.tables import table_by_name
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
 from oc8.credentials.service import delete_unshared_secrets, owns_ref
-from oc8.db.base import uuid7
 from oc8.events.sources import LoginTarget, disable_triggers_on_login
 
 LINKS: Final = "approval_channel_binding"
@@ -140,6 +140,8 @@ class GivenUp:
     #: second factors. And for addresses a token of today must not name any more, a removed
     #: member's (`_ended_sign_ins`).
     kept: Mapping[str, Iterable[dict[str, Any]]]
+    #: Those of the latter that this restore ends, by id (`end_sign_ins`).
+    ended_now: Set[uuid.UUID]
     #: Names of secrets that only those logins and factors have.
     secrets: Set[str]
     #: Those of today's own logins that go with the restore.
@@ -272,6 +274,10 @@ async def given_up(db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows) -> Gi
         ):
             written["acts_for_creator"] = False
             narrowed += 1
+    began = dt.datetime.now(dt.UTC)
+    sign_ins = _ended_sign_ins(
+        tenant_id, members.values(), of_archive, changes["org_member"], began
+    )
     return GivenUp(
         links=out,
         codes=codes,
@@ -286,10 +292,9 @@ async def given_up(db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows) -> Gi
         kept={
             LINKS: kept,
             **factors.kept,
-            "org_member": _ended_sign_ins(
-                tenant_id, members.values(), of_archive, changes["org_member"]
-            ),
+            "org_member": sign_ins,
         },
+        ended_now=frozenset(row["id"] for row in sign_ins if row["deleted_at"] == began),
         secrets=secrets - still_named,
         orphans=orphans - still_named,
     )
@@ -375,6 +380,7 @@ def _ended_sign_ins(
     today: Iterable[_Row],
     archive: Iterable[_Row],
     changes: Mapping[str, Mapping[str, Any]],
+    restored: dt.datetime,
 ) -> list[dict[str, Any]]:
     """A removed member's row for every address that no longer names who it did: a token
     that is still good names its member by it (`authz.sign_in`)."""
@@ -396,31 +402,29 @@ def _ended_sign_ins(
             then[str(changed.get("subject", row["subject"]))] = str(row["id"])
         else:
             known.add((row["subject"], _when(row["deleted_at"])))
-    restored = dt.datetime.now(dt.UTC)
     ends = {subject: at for subject, at in removed.items() if (subject, at) not in known}
     ends |= {
         subject: restored
         for subject in now.keys() | then.keys()
         if now.get(subject) != then.get(subject)
     }
-    # Nothing of the person but the address.
-    nothing = {column.name: None for column in table_by_name("org_member").columns}
     return [
-        {
-            **nothing,
-            "id": uuid7(),
-            "tenant_id": tenant_id,
-            "subject": subject,
-            "subject_uuid": subject_uuid_for(subject),
-            "display_name": "",
-            "all_departments": False,
-            "onboarding_status": "completed",
-            "created_at": at,
-            "updated_at": at,
-            "deleted_at": at,
-        }
-        for subject, at in ends.items()
+        ended_row(tenant_id, subject, subject_uuid_for(subject), at) for subject, at in ends.items()
     ]
+
+
+async def end_sign_ins(db: AsyncSession, given: GivenUp) -> None:
+    """Dates the end of the sign-ins this restore ends to now, by the clock that dates a
+    sign-in. For its last statement: whoever signed in while it ran was still told by the
+    address who they were before."""
+    if given.ended_now:
+        now = dt.datetime.now(dt.UTC)
+        await db.execute(
+            update(m.OrgMember)
+            .where(m.OrgMember.id.in_(given.ended_now))
+            .values(deleted_at=now, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
 
 
 async def _taken_back(

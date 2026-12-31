@@ -158,10 +158,13 @@ async def trigger_names(
     members: dict[str | uuid.UUID, str] = {}
     if named:
         member_rows = await db.execute(
-            select(m.OrgMember.id, m.OrgMember.subject, m.OrgMember.display_name).where(
+            select(m.OrgMember.id, m.OrgMember.subject, m.OrgMember.display_name)
+            .where(
                 m.OrgMember.tenant_id == tenant_id,
                 or_(m.OrgMember.id.in_(ids.values()), m.OrgMember.subject.in_(subjects)),
             )
+            # Last whoever has the address now, over those who had it.
+            .order_by(m.OrgMember.deleted_at.asc().nulls_last())
         )
         for member_id, subject, name in member_rows:
             members[member_id] = members[subject] = name or subject

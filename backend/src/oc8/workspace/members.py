@@ -24,11 +24,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import literal_column, select
+from sqlalchemy import insert, literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from oc8.auth.second_factors import sign_in_address_changed
 from oc8.authz.permissions import SEAT_PERMISSIONS
+from oc8.authz.sign_in import ended_row
 from oc8.db.base import uuid7
 from oc8.departments.personal import OWNER_SEAT_ROLE, PersonalDepartmentSeatRefused
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department, Role
@@ -37,6 +38,8 @@ from oc8.models.ops import AuditEvent
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from oc8.auth.principal import Principal
 
 #: A tenant's people list is a screen, not an export. Same ceiling as the other
 #: two list doors in this slice, for the same reason.
@@ -490,6 +493,34 @@ async def upsert_member(
             await sign_in_address_changed(db, minted)
         await db.flush()
     return minted, inserted is not None
+
+
+async def change_sign_in_address(
+    db: AsyncSession,
+    member: OrgMember,
+    subject: str,
+    *,
+    email: str | None,
+    actor_id: uuid.UUID | None,
+    principal: Principal | None = None,
+) -> None:
+    """The member signs in with `subject` from now on. Every token they have names them by
+    the former address, which nobody has now, or somebody else soon: those sign-ins are over
+    (`authz.sign_in`), their own included. Whoever calls this looks up the acting member
+    before it: it may be the same person.
+
+    `subject_uuid` is a pure function of the subject, so both are rewritten together."""
+    from oc8.authz.scope import subject_uuid_for
+
+    former = ended_row(
+        member.tenant_id, member.subject, member.subject_uuid, dt.datetime.now(dt.UTC)
+    )
+    member.subject, member.subject_uuid = subject, subject_uuid_for(subject)
+    member.email = email
+    # A code by email was confirmed for the former address only. Flushes the change, which
+    # frees that address.
+    await sign_in_address_changed(db, member, actor_id=actor_id, principal=principal)
+    await db.execute(insert(OrgMember).values(former))
 
 
 async def grant_seat(

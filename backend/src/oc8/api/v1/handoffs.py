@@ -88,8 +88,10 @@ async def _creator_name(db: DbSession, created_by: uuid.UUID) -> str:
     agent = await db.get(m.Agent, created_by)
     if agent is not None:
         return agent.name
-    stmt = select(m.OrgMember).where(
-        or_(m.OrgMember.id == created_by, m.OrgMember.subject_uuid == created_by)
+    stmt = (
+        select(m.OrgMember)
+        .where(or_(m.OrgMember.id == created_by, m.OrgMember.subject_uuid == created_by))
+        .order_by(m.OrgMember.deleted_at.desc().nulls_first())
     )
     member = (await db.execute(stmt)).scalars().first()
     if member is not None:

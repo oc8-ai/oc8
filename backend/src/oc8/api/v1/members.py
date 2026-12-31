@@ -30,10 +30,10 @@ from oc8.audit import append_event
 from oc8.auth import Principal, remember
 from oc8.auth.password import PasswordHashingError, hash_password
 from oc8.auth.second_factors import audit as audit_two_factor
-from oc8.auth.second_factors import lock_member, sign_in_address_changed
+from oc8.auth.second_factors import lock_member
 from oc8.auth.second_factors import remove_all as remove_all_second_factors
 from oc8.authz.permissions import MANAGE, MEMBER, MEMBER_ROLE, VIEW, perm
-from oc8.authz.scope import scope_for_principal, subject_uuid_for
+from oc8.authz.scope import scope_for_principal
 from oc8.config import get_settings
 from oc8.connections.revoke import purge_member_connections
 from oc8.copilot.profile import delete_main_conversation, offboard_member
@@ -51,6 +51,7 @@ from oc8.workspace.inviter import InviteRefused, get_member_inviter
 from oc8.workspace.members import (
     MemberRow,
     UnknownSeatRole,
+    change_sign_in_address,
     delete_member,
     everywhere_by_linking,
     get_member,
@@ -578,20 +579,22 @@ async def rename_member_subject(
                 status.HTTP_409_CONFLICT, "Another user already signs in with that identity."
             )
         old_subject = member.subject
-        member.subject = new_subject
-        member.subject_uuid = subject_uuid_for(new_subject)
-        # Local sign-in only (refused above with an external inviter), where the
-        # subject IS the address.
-        member.email = new_subject if looks_like_email(new_subject) else None
-        # A code by email was confirmed for the old address only.
-        await sign_in_address_changed(
-            db, member, actor_id=await _acting_member_id(db, principal), principal=principal
+        acting_id = await _acting_member_id(db, principal)
+        await change_sign_in_address(
+            db,
+            member,
+            new_subject,
+            # Local sign-in only (refused above with an external inviter), where the
+            # subject IS the address.
+            email=new_subject if looks_like_email(new_subject) else None,
+            actor_id=acting_id,
+            principal=principal,
         )
         await append_event(
             db,
             tenant_id=principal.tenant_id,
             actor_type="operator",
-            actor_id=await _acting_member_id(db, principal),
+            actor_id=acting_id,
             category="member",
             action="member.subject_renamed",
             resource={

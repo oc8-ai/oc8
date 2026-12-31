@@ -1317,6 +1317,8 @@ connections themselves.
     the database, as before.
   - A removed member who is still signed in is refused at once, no longer only when their
     token ends; so is, after a restore, every sign-in whose address now means somebody else.
+    Whoever gets another sign-in address, by an administrator or by themselves, has to sign in
+    again with it on every device that is open.
     With an identity provider of your own (OIDC), remove people there as well: a token it
     issues after the removal lets them in as a new member, as before.
   - With nanoclaw, a message the agent sends while it works now stands before its closing
