@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
@@ -246,6 +246,144 @@ describe("direct access in the chat", () => {
     const { container } = render(<DirectAccessBanner sessionId="s1" />);
     expect(container).toBeEmptyDOMElement();
   });
+  describe("what a held write would send", () => {
+    const show = (toolArguments: Record<string, unknown>, more: Partial<Approval> = {}) =>
+      render(<DirectAccessCard approval={{ ...write, toolArguments, ...more }} />);
+    const before = (first: Element, second: Element) =>
+      !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+    it("shows every argument by name and value before the buttons, without a click", () => {
+      show({ model: "sale.order", ids: [42, 43], values: { note: "Paid", active: false } });
+      const sent = screen.getByRole("region", { name: "This will be sent" });
+      for (const text of [
+        "Model",
+        "sale.order",
+        "Ids",
+        "42, 43",
+        "Note",
+        "Paid",
+        "Active",
+        "false",
+      ])
+        expect(within(sent).getByText(text)).toBeInTheDocument();
+      expect(before(sent, screen.getByRole("button", { name: "Approve" }))).toBe(true);
+    });
+
+    it("names the system, the tool and the login", () => {
+      show(
+        {},
+        {
+          toolName: "update_record",
+          directAccess: { ...write.directAccess!, loginName: "Anna's Odoo" },
+        },
+      );
+      const where = screen.getByTestId("held-where");
+      expect(where).toHaveTextContent("System: Odoo");
+      expect(where).toHaveTextContent("Tool: update_record");
+      expect(where).toHaveTextContent("Login: Anna's Odoo");
+    });
+
+    it("shows nested values each under its own name", () => {
+      show({
+        lines: [
+          { product: "Desk", qty: 2 },
+          { product: "Chair", qty: 4 },
+        ],
+      });
+      const sent = screen.getByRole("region", { name: "This will be sent" });
+      for (const text of ["Desk", "2", "Chair", "4"])
+        expect(within(sent).getAllByText(text).length).toBeGreaterThan(0);
+      expect(sent).not.toHaveTextContent("{");
+    });
+
+    it("says that a field would be emptied", () => {
+      show({ values: { phone: "", tags: [], parent_id: null } });
+      expect(screen.getAllByText("(empty)")).toHaveLength(3);
+    });
+
+    it("says how long a long value is and keeps all of it", () => {
+      const text = `${"word ".repeat(400)}THE END`;
+      show({ body: text });
+      expect(screen.getByText(/THE END/)).toBeInTheDocument();
+      expect(screen.getByText(/2,007 characters.*scroll/i)).toBeInTheDocument();
+    });
+
+    it("says nothing about the length of a short value", () => {
+      show({ body: "short" });
+      expect(screen.queryByText(/characters/)).toBeNull();
+    });
+
+    it("tells two names apart that would read the same", () => {
+      show({ partner_id: 1, "partner-id": 2 });
+      expect(screen.getByText("partner_id")).toBeInTheDocument();
+      expect(screen.getByText("partner-id")).toBeInTheDocument();
+    });
+
+    it("makes no markup, no link and no turned text of a value or a name", () => {
+      const { container } = show(
+        {
+          note: "<b>x</b> [a](https://evil.test) https://evil.test",
+          "na\u202eme": "safe\u202egnp",
+        },
+        { title: "Oscar: up\u200bdate", detail: "why\u202e" },
+      );
+      expect(container.querySelector("b")).toBeNull();
+      expect(screen.queryByRole("link", { name: /evil/ })).toBeNull();
+      expect(container.textContent).not.toMatch(/[\u202e\u200b]/);
+      expect(screen.getByText("safe[U+202E]gnp")).toBeInTheDocument();
+      expect(screen.getByText("Oscar: up[U+200B]date")).toBeInTheDocument();
+    });
+
+    it("shows the edited arguments where there are any: they are what is sent", () => {
+      show({ note: "held" }, { editedArguments: { note: "edited" } });
+      expect(screen.getByText("edited")).toBeInTheDocument();
+      expect(screen.queryByText("held")).toBeNull();
+    });
+
+    it("shows a web card's whole address", () => {
+      const url = `https://example.com/${"path/".repeat(60)}end`;
+      show({ url }, { scope: "example.com" });
+      expect(screen.getByText(url)).toBeInTheDocument();
+      expect(screen.queryByTestId("held-where")).toBeNull();
+    });
+
+    it("says that a held write names no values", () => {
+      show({});
+      expect(screen.getByRole("region", { name: "This will be sent" })).toHaveTextContent(
+        "The call has no values.",
+      );
+    });
+
+    it("lists the files of an upload", () => {
+      show(
+        {},
+        {
+          heldFiles: [
+            {
+              resolved: true,
+              fileId: "f1",
+              reference: "",
+              name: "offer.pdf",
+              size: 10,
+              mimeType: "",
+              previews: [],
+              previewNote: null,
+            },
+          ],
+        },
+      );
+      expect(screen.getByText("offer.pdf")).toBeInTheDocument();
+    });
+
+    it("shows none on the offer of access and on an agent offer", () => {
+      const { unmount } = render(
+        <DirectAccessCard approval={{ ...offer, toolArguments: { purpose: "x" } }} />,
+      );
+      expect(screen.queryByRole("region", { name: "This will be sent" })).toBeNull();
+      unmount();
+    });
+  });
+
   describe("with a fitting agent", () => {
     const withAgents: Approval = {
       ...offer,

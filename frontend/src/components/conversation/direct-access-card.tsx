@@ -4,6 +4,7 @@
 import { ExternalLink, KeyRound, X } from "lucide-react";
 import { useState } from "react";
 
+import { HeldArguments } from "@/components/approvals/held-arguments";
 import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
 import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,9 @@ import {
 } from "@/lib/direct-access-api";
 import type { Approval } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
+import { oneVisibleLine, visibleText } from "@/lib/visible-text";
 
+import { HeldFilePreview } from "./held-file-preview";
 import { isPlainClick, objectHref } from "./object-links";
 import { useObjectNavigation } from "./use-object-navigation";
 
@@ -37,6 +40,56 @@ function endText(iso: string, lang: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** What a held write would do, all of it: where, by which tool and login, and
+ *  every value it sends. A web card has no login; its address or words are its
+ *  values. */
+function HeldCall({ approval, pending }: { approval: Approval; pending: boolean }) {
+  const t = useT();
+  const info = approval.directAccess;
+  const edited = approval.editedArguments ?? {};
+  // Once somebody changed them, those are what is sent.
+  const args = Object.keys(edited).length > 0 ? edited : (approval.toolArguments ?? {});
+  const where = approval.scope
+    ? []
+    : [
+        [t("System", "System"), info?.label],
+        [t("Tool", "Werkzeug"), approval.toolName],
+        [t("Login", "Login"), info?.loginName],
+      ].filter(([, name]) => !!name);
+  const heading = pending
+    ? t("This will be sent", "Das wird gesendet")
+    : t("What was asked for", "Darum ging es");
+  return (
+    <>
+      {where.length > 0 && (
+        <p data-testid="held-where" className="mt-2 text-xs [overflow-wrap:anywhere]">
+          {where.map(([name, value], i) => (
+            <span key={name}>
+              {i > 0 && " · "}
+              <span className="text-muted-foreground">{name}: </span>
+              {oneVisibleLine(value ?? "")}
+            </span>
+          ))}
+        </p>
+      )}
+      <section
+        aria-label={heading}
+        className="mt-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+      >
+        <p className="mb-1 font-medium">{heading}</p>
+        {Object.keys(args).length > 0 ? (
+          <HeldArguments args={args} />
+        ) : (
+          <p className="text-muted-foreground">
+            {t("The call has no values.", "Der Aufruf hat keine Werte.")}
+          </p>
+        )}
+      </section>
+      <HeldFilePreview approval={approval} />
+    </>
+  );
 }
 
 export function DirectAccessCard({ approval }: { approval: Approval }) {
@@ -73,7 +126,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
   const scoped = offersAlwaysAllow ? scopedAlwaysAllow(approval, t) : null;
   const title = offersAgents
     ? t(`${agents[0].name} does this — run it?`, `${agents[0].name} erledigt das – starten?`)
-    : resolveTranslation(approval.title, approval.titleTranslations, lang);
+    : oneVisibleLine(resolveTranslation(approval.title, approval.titleTranslations, lang));
   const account =
     info.account === "own"
       ? t("Using your own login", "Mit deinem eigenen Login")
@@ -177,13 +230,15 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
       </div>
       {offersAgents && info.request && (
         <p className="mt-1 text-xs italic text-muted-foreground">
-          {t("Hands over:", "Übergibt:")} “{info.request}”
+          {t("Hands over:", "Übergibt:")} “{visibleText(info.request)}”
         </p>
       )}
       {/* A web card (a host or a search) uses no account of the person's. */}
       {!approval.scope && <p className="mt-1 text-xs text-muted-foreground">{account}</p>}
       {approval.detail && !(offersAgents && approval.detail === info.request) && (
-        <p className="mt-2">{approval.detail}</p>
+        <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {visibleText(approval.detail)}
+        </p>
       )}
       {isOffer && (
         <p className="mt-2 text-xs text-muted-foreground">
@@ -198,6 +253,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
               )}
         </p>
       )}
+      {!isOffer && !offersAgents && <HeldCall approval={approval} pending={status === "pending"} />}
       {isHttpUrl(approval.recordUrl) && (
         <RecordLink href={approval.recordUrl}>
           <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
