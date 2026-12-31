@@ -108,8 +108,11 @@ has to lend you the system for that.
 - **He reads without asking.** The connected system decides what he finds, as it does for you.
 - **He changes nothing without your yes.** Every change asks you anew, and there is no
   **Always allow** for it. The card shows the system, the login and everything that would be
-  sent. You can also [decide it on your phone](#approve-on-your-phone). If a department of yours lends the system too, its limits and
-  approvers count as well.
+  sent; a long text scrolls and says how long it is. You find a waiting card in the chat, in
+  the work panel under **Waiting** and under **Approvals**, also without a department. You can
+  also [decide it on your phone](#approve-on-your-phone); an open page then shows how it was
+  decided. If a department of yours lends the system too, its limits and approvers count as
+  well.
 - **He asks once.** While a card waits you can go on writing, in oc8 or on the phone, and he
   answers. The same change gets no second card until the first one is refused or carried out.
   If he words it differently, or takes another number or address, it counts as another change:
@@ -120,7 +123,8 @@ has to lend you the system for that.
 - **A login of your organisation** needs a department that lends you the system, and your leave
   in the conversation, on the web. That goes for a server your administrators added by hand
   too: it has one login for everybody.
-- **A system your administrators have blocked** he does not use at all.
+- **A system your administrators have blocked** he does not use at all. A card from it that
+  still waits stays, says that it is blocked, and can only be rejected.
 
 ## Approve on your phone
 

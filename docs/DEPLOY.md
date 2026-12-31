@@ -1278,6 +1278,9 @@ connections themselves.
     changed since, nothing is approved and it is shown again. **Buttons sent before the
     upgrade can only reject**: whoever taps **Approve** there gets the request anew. Such
     messages can also stay open on the phone after somebody decided in oc8.
+  - On the web, too, the card of a change on somebody's own login shows every value it would
+    send. Such cards are listed under *Approvals* and in Oscar's work panel for members without
+    a department as well, and an open chat shows what was decided on the phone.
   - A request whose time is over can only be rejected, in oc8 too.
   - A permission for Oscar to use a login of the organisation ends after 24 hours in the main
     conversation. In other chats it lasts as long as the chat, as before.
