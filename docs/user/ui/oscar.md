@@ -112,6 +112,8 @@ has to lend you the system for that.
   approvers count as well.
 - **He asks once.** While a card waits you can go on writing, in oc8 or on the phone, and he
   answers. The same change gets no second card until the first one is refused or carried out.
+  If he words it differently, or takes another number or address, it counts as another change:
+  look at what a second card says before you approve it.
   After that you can have it again: it gets a new card, and each yes is carried out once.
 - **In a follow-up he only reads.** If Oscar was changed since you planned it, he may not use
   your logins there until you plan it anew.

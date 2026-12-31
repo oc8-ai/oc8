@@ -242,3 +242,34 @@ async def test_an_answered_question_asks_no_second_time(
         )
         assert (await _go(db, office, agent, asked)).status == "done"
         assert len(await _cards(db)) == 1 and _made(recorder) == []
+
+
+@pytest.mark.parametrize(
+    ("again", "waits"),
+    [
+        ({"id": "7", "values": {"comment": " <p>Monday</p>", "note": None}}, True),
+        ({"id": 7, "values": {"comment": "Monday!"}}, False),
+        ({"id": 7, "values": {"comment": "Tuesday"}}, False),
+        ({"id": 70, "values": {"comment": "Monday"}}, False),
+    ],
+)
+async def test_the_same_change_in_another_form_is_not_asked_for_again(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    again: dict[str, Any],
+    waits: bool,
+) -> None:
+    recorder = _RecordingServer(delay_s=0)
+    second = ToolCall(id="w2", name="update_record", arguments=again)
+    script = [_turn("", _change()), _turn("", second), _turn("It waits.")]
+    bridges(monkeypatch, recorder, script)
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await own_office(db, tenant)
+        agent = await _copilot(db, office)
+        await _go(db, office, agent, await _turn_of(db, office))
+        result = await _go(db, office, agent, await _turn_of(db, office, "messenger"))
+        assert result.status == ("done" if waits else "waiting_for_approval")
+        first, *more = await _cards(db)
+        assert first.payload["arguments"] == _change().arguments
+        assert [card.payload["arguments"] for card in more] == ([] if waits else [again])

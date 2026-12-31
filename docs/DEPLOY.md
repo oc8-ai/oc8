@@ -1299,7 +1299,9 @@ connections themselves.
   - A request for approval always names the system the change goes to. For a tool that is not
     there, or whose system is blocked, no request is opened any more.
   - While a change waits for its card, Oscar answers what is written meanwhile and opens no
-    second card for the same change. Once it was carried out or refused he may ask for it again.
+    second card for the same change, also if he writes it a little differently (`7` for `"7"`,
+    other spaces or formatting, an empty field more). In other words it is another change and
+    gets a card of its own. Once it was carried out or refused he may ask for it again.
     **Each yes is carried out, once**, also when the same change was made before in the
     conversation (Monday, Tuesday, Monday again). Until now the third one was approved and
     not made. This holds for every agent.

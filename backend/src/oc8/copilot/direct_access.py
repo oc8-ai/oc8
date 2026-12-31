@@ -61,10 +61,11 @@ from oc8.connections.usable import (
     tool_key_label,
 )
 from oc8.copilot.agent_match import AgentMatch, matching_agents, member_may_run_agent
+from oc8.copilot.same_change import same_change
 from oc8.copilot.tools import uuid_or_none
 from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.modelrouter import ToolCall
-from oc8.runtime.approval_resume import APPROVAL_MARKER, call_signature
+from oc8.runtime.approval_resume import APPROVAL_MARKER
 from oc8.runtime.fencing import one_line
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import record_direct_access_answer
@@ -224,9 +225,9 @@ async def _lock_offers(db: AsyncSession, *, session_id: uuid.UUID) -> None:
 
 #: What the model is told of a call that already waits for a decision.
 ALREADY_WAITS: Final = (
-    "the same action already has an approval card in this conversation that is undecided or "
-    "about to run; nothing of it was carried out yet. Do not ask for it again: tell the person "
-    "that this card decides it, and answer what they wrote"
+    "this action, in this form or another, already has an approval card here that is undecided "
+    "or about to run; nothing of it was carried out yet. Do not ask for it again: tell the "
+    "person that this card decides it, and answer what they wrote"
 )
 
 
@@ -242,8 +243,8 @@ async def already_waits(
 ) -> bool:
     """Whether another run of this conversation waits for a decision on this very call for
     this person, or has a yes to it that it has not used yet: the same tool (its real name)
-    with the same arguments, on the same system and the same login. A second card would let
-    one wish be carried out twice.
+    with the same arguments, in this form or another (`same_change`), on the same system and
+    the same login. A second card would let one wish be carried out twice.
 
     A True leaves nothing locked. After a False the conversation's cards are serialised until
     commit (`_lock_offers`): of two turns at the same moment the second waits for the first,
@@ -330,7 +331,8 @@ def _is_call(
         # The name says which system only while another one offers the tool too.
         held = bare_tool(held, connection.name) or held
     return (
-        call_signature(held, asked) == call_signature(tool, dict(arguments))
+        held == tool
+        and same_change(asked, arguments)
         # Another login since: a yes to that card opens nothing any more.
         and held_mark in (None, mark)
     )
