@@ -461,7 +461,7 @@ async def test_a_resumed_chat_leg_keeps_the_conversation(
     assert [msg.role for msg in turns] == ["user", "assistant", "user", "assistant", "user"]
     assert turns[0].content == "one"
     assert str(turns[1].content).startswith("answer one")
-    assert str(turns[2].content).endswith("\n\ntwo")
+    assert re.search(r"\ntwo\n</person_message[^\n]*>$", str(turns[2].content))
     # The digest's fence takes a fresh nonce each time it is built.
     assert _NONCE.sub("N", str(turns[3].content)) == _NONCE.sub(
         "N", build_work_digest(_CALLS, run_id=run_id, restricted=False) or ""

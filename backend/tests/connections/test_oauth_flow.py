@@ -573,7 +573,8 @@ async def test_a_member_removed_before_the_return_gets_nothing(
             assert row is not None
             row.deleted_at = datetime.now(tz=UTC)
         done = await _complete(c, tenant, "anna@acme.test", pending)
-    assert done.status_code == 404
+    # Their sign-in is over, before anything is looked up for them.
+    assert done.status_code == 401
     async with app_session(tenant) as db:
         assert (await db.execute(select(m.OAuthConnection))).scalars().all() == []
 
