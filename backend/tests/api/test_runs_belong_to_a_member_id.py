@@ -8,6 +8,7 @@ sign-in name can be given to somebody else, who must not inherit their runs
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -183,6 +184,11 @@ async def _remove(c: AsyncClient, app_session: AppSessionFactory, w: _World, sub
         gone = (await _member(db, w.tenant, subject)).id
     r = await c.delete(f"/api/v1/members/{gone}", headers=_as(w.tenant, "root"))
     assert r.status_code in (200, 204), r.text
+    async with app_session(w.tenant) as db:
+        # A sign-in counts from the second after the removal.
+        row = await db.get_one(m.OrgMember, gone)
+        assert row.deleted_at is not None
+        row.deleted_at -= dt.timedelta(seconds=2)
 
 
 def _seen_as_own(kind: str) -> set[str]:

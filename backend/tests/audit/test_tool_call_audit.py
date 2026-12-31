@@ -885,7 +885,8 @@ async def test_an_unknown_name_without_any_connection_tells_no_arguments(
     ("case", "told"),
     [
         ("refused", False),
-        # Nobody offered it, but it goes to the only connection there is.
+        # Nobody offered it, but the gateway sends it to the only connection there is. The
+        # other two refuse it, changing or not.
         ("carried out", True),
         # The connection has it, and the frame withholds it.
         ("withheld", True),
@@ -908,6 +909,8 @@ async def test_a_refused_name_of_no_tool_tells_no_arguments(
 
     from oc8.agent import mcp_pool
 
+    carried_out = case == "carried out" and runtime == "gateway"
+    told = told and (carried_out or case != "carried out")
     if runtime == "engine" and case == "not known":
         pytest.skip("a connection that cannot be listed is not opened either")
     tools = ["search_records", *([name] if case == "withheld" else [])]
@@ -966,10 +969,10 @@ async def test_a_refused_name_of_no_tool_tells_no_arguments(
         assert code == 200, body
     await mcp_pool.close_all()
     (event,) = await _tool_events(app_session, tenant, f"tool.call:{name}")
-    assert event.decision == ("allow" if case == "carried out" else "deny")
+    assert event.decision == ("allow" if carried_out else "deny")
     assert event.resource["arguments"] == (call.arguments if told else {})
     if runtime != "engine":
-        assert [sent for sent, _ in _FakeMcp.calls] == ([name] if case == "carried out" else [])
+        assert [sent for sent, _ in _FakeMcp.calls] == ([name] if carried_out else [])
     if not told:
         assert _SEARCHED not in await _audited(app_session, tenant)
 

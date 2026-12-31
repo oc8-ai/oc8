@@ -43,6 +43,9 @@ TOOLS = [
     "get_record",
     "create_record",
     "update_record",
+    "create_records",
+    "update_records",
+    "list_record_attachments",
     "list_models",
     "post_message",
     "get_current_context",
@@ -326,7 +329,8 @@ class Gate:
             first.config = {**first.config, "args": [first.name]}
             dept = await db.get_one(m.Department, self.team)
             tools = dept.frame["tools"]
-            dept.frame = {**dept.frame, "tools": {**tools, conn.name: tools[first.name]}}
+            kept = {} if instead else tools
+            dept.frame = {**dept.frame, "tools": {**kept, conn.name: tools[first.name]}}
             await db.flush()
         if instead:
             self.conn, self.also = conn, []

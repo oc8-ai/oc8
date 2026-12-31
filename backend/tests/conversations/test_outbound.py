@@ -377,7 +377,11 @@ class _Bridge:
 
 @pytest.fixture
 def bridge(monkeypatch: pytest.MonkeyPatch) -> type[_Bridge]:
+    from oc8.modelrouter import NeutralTool
+
     _Bridge.sent = []
+    send = NeutralTool(name="chat_send", description="send", parameters={"type": "object"})
+    monkeypatch.setattr(_Bridge, "tools", [send])
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Bridge)
 
     async def pooled(*_a: Any, tool: str, arguments: dict[str, Any], **_kw: Any) -> str:

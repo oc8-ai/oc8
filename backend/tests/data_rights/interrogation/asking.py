@@ -8,7 +8,7 @@ from typing import Any
 from oc8 import models as m
 from oc8.agent.tool_routing import qualified
 from tests.data_rights.interrogation.attempt import Who, attempt
-from tests.data_rights.interrogation.fakes import LOCKED, ORG
+from tests.data_rights.interrogation.fakes import LOCKED, ORG, TOOLS
 from tests.data_rights.interrogation.world import INVOICES, TICKETS, Org
 
 # ------------------------------------------------------------------- in one chat
@@ -26,6 +26,8 @@ def _direct(
 
     async def run(o: Org) -> None:
         await o.w.release(o.sales, "odoo", released)
+        # Offered by the system, whether the mapping declares it or not.
+        o.source.tools["odoo"] = tuple({*TOOLS, tool})
         o.begin()
         await o.asks(who, [(tool, arguments)])
 

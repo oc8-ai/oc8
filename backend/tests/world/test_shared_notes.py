@@ -592,8 +592,9 @@ async def test_who_was_removed_reaches_neither(chart: Chart) -> None:
     firm = await chart.ref("Solar21")
     anna, _ = await _with_a_mail(chart)
     note_id = (await _share(chart, firm)).json()["id"]
-    await chart.acme.change(m.OrgMember, anna, deleted_at=dt.datetime.now(dt.UTC))
-    # Their session may still be valid.
+    # A sign-in counts from the second after the removal: theirs passes that door here.
+    left = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=2)
+    await chart.acme.change(m.OrgMember, anna, deleted_at=left)
     assert await _mine(chart) == {"notes": [], "cursor": None}
     gone = await _asked(chart, "DELETE", f"/notes/{note_id}", ANNA)
     assert (gone.status_code, gone.json()) == (404, {"detail": {"code": "nothing_to_see"}})

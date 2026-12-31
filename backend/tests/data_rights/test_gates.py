@@ -443,15 +443,17 @@ async def test_the_same_write_approved_for_two_systems_reaches_both_once(gate: G
             gate, conn, "create_record", WRITE_INVOICE
         )
     assert gate.bridge.systems == ["odoo", "odoo_b"]
-    # A repeat of either is still answered from the first.
+    # A repeat of either is asked about anew, and each yes is one action on its own system.
+    made = ["odoo", "odoo_b"]
     for conn in (gate.conn, second):
         await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
-        if (await gate.cards())[-1].status == "pending":
-            await gate.decided_by(_BEN, "approve")
-            again = await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
-            assert "NO second action" in again.text
+        assert gate.bridge.systems == made
+        assert (await gate.cards())[-1].status == "pending"
+        await gate.decided_by(_BEN, "approve")
+        await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
+        made.append(conn.name)
+        assert gate.bridge.systems == made
         await gate.goes_on()
-    assert gate.bridge.systems == ["odoo", "odoo_b"]
 
 
 async def test_the_same_record_on_another_system_is_another_recipient(gate: Gate) -> None:

@@ -22,6 +22,7 @@ from oc8.modelrouter import (
     chunk_from_result,
 )
 from oc8.modelrouter.types import CompletionRequest
+from oc8.runtime.fencing import FENCE_INTRO
 from tests.memory.test_learned_recall import _WordEmbedRouter
 
 MARKER: Final = "GEHEIM-4711"
@@ -291,7 +292,16 @@ def sent_text(req: CompletionRequest) -> str:
 
 
 def _repeated(req: CompletionRequest) -> str:
-    told = [str(m.content) for m in req.messages if m.role == "tool"]
+    """What the tools told, in words of its own: a copy of oc8's fence ends an answer."""
+    told = [
+        "\n".join(
+            line
+            for line in str(m.content).splitlines()
+            if not line.startswith((FENCE_INTRO, "<tool_output", "</tool_output"))
+        )
+        for m in req.messages
+        if m.role == "tool"
+    ]
     lines = [
         line
         for message in req.messages
