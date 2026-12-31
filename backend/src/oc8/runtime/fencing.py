@@ -40,6 +40,8 @@ _ASCII_CLOSE: Final = re.compile(
     r"</(?=\s*(?:" + "|".join(FENCE_TAGS) + r"))", re.IGNORECASE | re.ASCII
 )
 _NONCE_GONE: Final = "[nonce removed]"
+#: How the line before a fenced block begins; the block's nonce follows.
+FENCE_INTRO: Final = "(Data in the block below ends only at the closing tag carrying nonce "
 
 
 def new_nonce() -> str:
@@ -59,7 +61,7 @@ def fence(text: str, *, tag: str) -> str:
     that names the block's nonce."""
     nonce = new_nonce()
     return (
-        f"(Data in the block below ends only at the closing tag carrying nonce {nonce}.)\n"
+        f"{FENCE_INTRO}{nonce}.)\n"
         f'<{tag} nonce="{nonce}">\n{_belt(text, nonce)}\n</{tag} nonce="{nonce}">'
     )
 

@@ -20,6 +20,7 @@ from typing import Any
 
 from oc8.modelrouter.streaming import StreamEndedEarly
 from oc8.modelrouter.types import CompletionChunk, CompletionResult, ToolCall, Usage
+from oc8.runtime.internal_text import AnswerGate, answer_only
 
 OnText = Callable[[str], Awaitable[None]]
 
@@ -102,7 +103,7 @@ class _Accumulator:
             )
         reasoning = "".join(self.reasoning_parts).strip()
         return CompletionResult(
-            text="".join(self.text_parts),
+            text=answer_only("".join(self.text_parts)),
             tool_calls=calls,
             usage=self.usage,
             stop_reason=self.stop_reason,
@@ -124,23 +125,31 @@ async def accumulate_stream(
 ) -> CompletionResult:
     """Drain `chunks`, calling `on_text` with each text fragment (and
     `on_reasoning` with each reasoning fragment) as it arrives, and return the
-    fully assembled CompletionResult once the stream ends."""
+    fully assembled CompletionResult once the stream ends. An answer ends where
+    the model begins to copy oc8's own blocks (`runtime.internal_text`), in both."""
     started = time.monotonic() if timing is not None else None
     acc = _Accumulator()
+    gate = AnswerGate()
+
+    async def _show(text: str) -> None:
+        if text and on_text is not None:
+            await on_text(text)
+
     try:
         async for chunk in chunks:
             if timing is not None and timing.ttft_ms is None and chunk.text:
                 timing.ttft_ms = int((time.monotonic() - started) * 1000)
             acc.absorb(chunk)
-            if chunk.text and on_text is not None:
-                await on_text(chunk.text)
+            await _show(gate.feed(chunk.text or ""))
             if chunk.reasoning and on_reasoning is not None:
                 await on_reasoning(chunk.reasoning)
+        await _show(gate.finish())
         return acc.result()
     except StreamEndedEarly as exc:
         # The call is abandoned, but what it sent is not nothing: tokens the
         # provider counted, and for a stall in mid-answer the text the person
         # has already read. A half-written tool call is dropped by result().
+        await _show(gate.finish())
         exc.partial = acc.result()
         raise
     finally:

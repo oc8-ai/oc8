@@ -26,12 +26,8 @@ from oc8.data_rights.touched import ASKED_BY_RUN
 from oc8.db.lists import one_of
 from oc8.ids import uuid_or_none
 from oc8.runtime.fencing import one_line
+from oc8.runtime.internal_text import REQUEST_STATE_HEADER, SUMMARISED_STATE_HEADER
 from oc8.runtime.states import TERMINAL, RunState
-
-#: Opens the note under a message that is not answered where it stands.
-REQUEST_STATE_HEADER: Final = "[State of this request]"
-#: Opens the same for the messages a summary covers.
-SUMMARISED_STATE_HEADER: Final = "[State of requests from the conversation so far]"
 
 _NOT_AGAIN: Final = "Do not do it again in this turn; answer what is written after it."
 _OPEN: Final = {

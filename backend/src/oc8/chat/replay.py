@@ -30,6 +30,7 @@ from oc8.chat.told import AS_STORED, HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.chat.turn_context import _speaker
 from oc8.ids import uuid_or_none
 from oc8.modelrouter import NeutralMessage
+from oc8.runtime.internal_text import WORK_DONE_HEADER
 
 #: What a restricted answer becomes for a model that is not local (spec
 #: §5.1a): its text and its digest may both hold restricted data.
@@ -38,8 +39,6 @@ RESTRICTED_PLACEHOLDER: Final = "[restricted answer withheld from this model]"
 RESTRICTED_ANSWER_PLACEHOLDER: Final = "[answer to a restricted question withheld from this model]"
 #: The same for a follow-up's prompt that a run which held such data planned.
 RESTRICTED_FOLLOWUP_PLACEHOLDER: Final = "[restricted follow-up withheld from this model]"
-#: Opens the digest block under an answer's text.
-WORK_DONE_HEADER: Final = "[Work done in this turn]"
 #: An answer without text: its run ended with tool calls only, or failed.
 NO_ANSWER: Final = "[no answer — run ended: {state}]"
 #: The window a replay is bounded by when the caller names none.

@@ -97,6 +97,7 @@ from oc8.runtime.cancellation import (
 )
 from oc8.runtime.chat_turn import CHAT_TURN_KEY, wake_context
 from oc8.runtime.intake import publish_run
+from oc8.runtime.internal_text import answer_only
 from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
@@ -2673,6 +2674,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     )
                 else:
                     result = outcome
+                    # An outside runtime's answer passed no gate of oc8's yet.
+                    result.output = answer_only(result.output)
                     # One check for every runtime and every destination: the
                     # saved run output, the chat message, messenger doors and a
                     # parent's wake all read `result.output` after this line
