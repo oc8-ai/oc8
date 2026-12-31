@@ -308,3 +308,29 @@ async def test_a_member_claim_that_is_no_id_is_no_token(http: AsyncClient) -> No
     for said in ("dora", "", None, 7):
         answer = await http.get("/me", headers=_bearer(_token(uuid.uuid4(), member=said)))
         assert answer.status_code == 401, said
+
+
+@pytest.mark.parametrize("env", ["production", "dev"])
+async def test_a_token_of_oc8_that_names_no_member_is_refused(
+    app_session: AppSessionFactory,
+    http: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    env: str,
+) -> None:
+    """One from before 0.92.0. A development login names nobody, and is for development."""
+    tenant = uuid.uuid4()
+    member = await _join(app_session, tenant)
+    settings = get_settings().model_copy(update={"env": env})
+    monkeypatch.setattr("oc8.auth.provider.get_settings", lambda: settings)
+    refused = 401 if env == "production" else 200
+    assert (await http.get("/me", headers=_bearer(_token(tenant)))).status_code == refused
+    named = _token(tenant, member=str(member))
+    assert (await http.get("/me", headers=_bearer(named))).status_code == 200
+    # What oc8 gives a run is no person's.
+    run = _token(tenant, "agent:x", kind="agent", scopes=["run:x"])
+    assert get_identity_provider().verify(run).kind == "agent"
+    if env == "production":
+        with TestClient(create_app()) as client, pytest.raises(WebSocketDisconnect) as closed:
+            with client.websocket_connect(f"/api/v1/events/ws?token={_token(tenant)}"):
+                pass
+        assert closed.value.code == 1008

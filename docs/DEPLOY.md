@@ -1329,8 +1329,9 @@ connections themselves.
     token ends; so is, after a restore, every sign-in whose address now means somebody else.
     When an administrator changes somebody's sign-in address, that person signs in again with
     it on every device. Whoever changes their own may have to sign in again where oc8 is open;
-    devices that keep them signed in go on. A sign-in from before the upgrade follows the new
-    rule for addresses only once it is renewed, after an hour at most.
+    devices that keep them signed in go on.
+  - **Everybody signs in once after the upgrade.** Who had oc8 remember the device does not
+    notice. This does not concern an identity provider of your own (OIDC).
     With an identity provider of your own (OIDC), remove people there as well: a token it
     issues after the removal lets them in as a new member, as before.
   - With nanoclaw, a message the agent sends while it works now stands before its closing

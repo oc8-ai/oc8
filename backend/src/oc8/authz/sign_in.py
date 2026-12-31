@@ -4,7 +4,7 @@ A token is good until it expires. Meanwhile its member may be removed, or get an
 and the address be free, or somebody else's. A token of oc8's own names the member by id
 (`Principal.member_id`): only that one, there and under that address, is whom it is for.
 
-Any other token, of an outside directory or from before 0.92.0, has the address alone
+Any other token, of an outside directory or a development login, has the address alone
 (`Principal.subject`). A removed member's row stays, marked, and says when that was: a sign-in
 no later than the newest removal of the address is over. A later one is somebody's who was
 added again, or is new here.

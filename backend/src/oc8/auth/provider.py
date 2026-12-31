@@ -138,6 +138,11 @@ class DevIdentityProvider:
                 principal.member_id = uuid.UUID(str(data[MEMBER_CLAIM]))
             except ValueError as exc:
                 raise InvalidToken("malformed claims") from exc
+        elif principal.kind == "operator" and not settings.is_dev:
+            # From before 0.92.0: it names an address, which may be somebody else's by now.
+            # Whoever has it signs in again, or their remembered device does so for them. A
+            # development login has no member to name.
+            raise InvalidToken("names no member")
         return principal
 
     def logout_url(self) -> str | None:
