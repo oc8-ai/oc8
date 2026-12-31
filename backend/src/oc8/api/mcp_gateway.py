@@ -185,7 +185,7 @@ from oc8.runtime.approval_resume import (
 from oc8.runtime.cancellation import run_stop
 from oc8.runtime.input_files import INPUT_PATH, fetch_command, fetched_input_name
 from oc8.runtime.person import as_asked
-from oc8.runtime.person_mark import only_own_marks
+from oc8.runtime.person_mark import without_marks
 from oc8.runtime.run_context import append_card, merge_context
 from oc8.skills.runtime import (
     LoadedSkill,
@@ -216,7 +216,11 @@ def _result(rpc_id: Any, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _error(rpc_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": code, "message": message}}
+    return {
+        "jsonrpc": "2.0",
+        "id": rpc_id,
+        "error": {"code": code, "message": without_marks(message)},
+    }
 
 
 def _tool_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
@@ -226,7 +230,7 @@ def _tool_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
     as a JSON-RPC error: a transport error looks like a broken server, and a harness
     responds by retrying or aborting instead of letting the model adapt.
     """
-    return {"content": [{"type": "text", "text": only_own_marks(text)}], "isError": is_error}
+    return {"content": [{"type": "text", "text": without_marks(text)}], "isError": is_error}
 
 
 async def _caller(
@@ -2445,14 +2449,13 @@ async def mcp_endpoint(
         return Response(status_code=status.HTTP_202_ACCEPTED)
 
     if method == "initialize":
-        return _result(
-            rpc_id, await _initialize_result(db, run=run, agent=agent, dept=dept, conns=conns)
-        )
+        told = await _initialize_result(db, run=run, agent=agent, dept=dept, conns=conns)
+        return _result(rpc_id, without_marks(told))
     if method == "ping":
         return _result(rpc_id, {})
     if method == "tools/list":
         tools = await _list_tools(db, run=run, agent=agent, dept=dept, conns=conns)
-        return _result(rpc_id, {"tools": tools})
+        return _result(rpc_id, without_marks({"tools": tools}))
     if method == "tools/call":
         name = str(params.get("name", ""))
         if not name:

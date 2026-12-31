@@ -21,6 +21,7 @@ from oc8.runtime.adapter import EchoRuntimeStub, Oc8AgentRuntime, runs_in_proces
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.executor import execute_run
 from oc8.runtime.isolated import DockerIsolatedRuntime
+from oc8.runtime.person_mark import marks_of, only_own_marks
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import merge_context
@@ -304,6 +305,10 @@ async def test_an_isolated_resume_leg_is_told_the_transcript_once(
     await execute_run(message, runtime=DockerIsolatedRuntime())
     if woken_by == "clarification":
         assert seen[1].startswith(expected) and "the third" in seen[1]
+        # Marked for this run, which its own calls to the model know it by.
+        with marks_of(run.id):
+            assert only_own_marks(seen[1]) == seen[1]
+        assert only_own_marks(seen[1]) != seen[1]
     else:
         assert seen[1] == expected
     assert seen[1].count("User: one") == 1

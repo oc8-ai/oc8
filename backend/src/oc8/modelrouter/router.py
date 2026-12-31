@@ -30,6 +30,7 @@ from oc8.modelrouter.types import (
     CompletionResult,
     ModelAdapter,
     NeutralMessage,
+    NeutralTool,
     TextPart,
 )
 from oc8.net.outbound import (
@@ -39,7 +40,7 @@ from oc8.net.outbound import (
     local_decision_ip,
 )
 from oc8.observability import record_model_latency
-from oc8.runtime.person_mark import only_own_marks
+from oc8.runtime.person_mark import only_own_marks, without_marks
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -177,8 +178,24 @@ def _with_own_marks(messages: list[NeutralMessage]) -> list[NeutralMessage]:
                 for part in content
             ]
         )
-        out.append(message if kept == content else replace(message, content=kept))
+        # What the model called a tool with may quote anybody.
+        called = [
+            replace(call, arguments=arguments)
+            if (arguments := without_marks(call.arguments)) is not call.arguments
+            else call
+            for call in message.tool_calls
+        ]
+        same = kept == content and called == message.tool_calls
+        out.append(message if same else replace(message, content=kept, tool_calls=called))
     return out
+
+
+def _without_marks(tool: NeutralTool) -> NeutralTool:
+    """A connected system describes its tools itself."""
+    description, parameters = without_marks(tool.description), without_marks(tool.parameters)
+    if description is tool.description and parameters is tool.parameters:
+        return tool
+    return replace(tool, description=description, parameters=parameters)
 
 
 class ModelRouter:
@@ -237,7 +254,7 @@ class ModelRouter:
             provider=canonical,
             model=model,
             messages=_with_own_marks(req.messages),
-            tools=req.tools,
+            tools=[_without_marks(tool) for tool in req.tools],
             params=req.params,
             tenant_id=req.tenant_id,
             agent_id=req.agent_id,

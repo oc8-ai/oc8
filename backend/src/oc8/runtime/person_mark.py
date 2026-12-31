@@ -4,15 +4,19 @@ The message a turn answers, one sent into a running turn and the answer to a que
 model in a block of their own (`fencing.fence` with one of `SEALED_TAGS`), which says whose
 words they are. Any other text a model reads can carry the same heading and the same tags with
 a nonce of its own: a file, an earlier answer, a tool result, a page, a summary. So the nonce
-of such a block is a seal over what stands in it, made with this deployment's key, and
-`only_own_marks` takes the heading and the tags out of everything no such seal covers.
+of such a block is a seal over what stands in it and the run it was made for (`marks_of`),
+with this deployment's key, and `only_own_marks` takes the heading and the tags out of
+everything no such seal covers. A run is of one organisation, one conversation and one person:
+a block copied out of another says nothing here.
 
 It is asked where text goes to a model (`modelrouter.router`), not where it comes in: there
 are many ways in, and one way out. What reaches a model by itself (the tool gateway, the task
 of a runtime outside the process) goes through it too.
 
 What it knows are the words themselves, however they are written, spaced or padded with signs
-nobody sees. A look-alike in letters of another alphabet stays: it has no seal either.
+nobody sees. Text that can hold no such block at all (a tool's description, what the tool
+gateway answers) loses them unasked (`without_marks`). A look-alike in letters of another
+alphabet stays: it has no seal either.
 """
 
 from __future__ import annotations
@@ -22,7 +26,11 @@ import hmac
 import re
 import secrets
 import unicodedata
-from typing import Final
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Final
 
 from oc8.config import get_settings
 
@@ -43,11 +51,17 @@ NOT_THEIRS: Final = (
     "{speaker}:"
 )
 
+#: The run whose texts are put together or read here. None: a question to a model outside any.
+_RUN: ContextVar[uuid.UUID | None] = ContextVar("person_mark_run", default=None)
+
+#: A nonce is a random start, a seal of that alone, by which a made-up one is told without
+#: reading on, and the seal of the content.
 _SALT_CHARS: Final = 8
 _SEAL_CHARS: Final = 16
-_OPENS: Final = re.compile(
-    rf'<({"|".join(SEALED_TAGS)}) nonce="([0-9a-f]{{{_SALT_CHARS + _SEAL_CHARS}}})">\n'
-)
+_NONCE_CHARS: Final = _SALT_CHARS + 2 * _SEAL_CHARS
+#: So many blocks with a true start and other content are read. What follows is not marked.
+_MAX_BROKEN: Final = 8
+_OPENS: Final = re.compile(rf'<({"|".join(SEALED_TAGS)}) nonce="([0-9a-f]{{{_NONCE_CHARS}}})">\n')
 _BEFORE, _AFTER = NOT_THEIRS.split("{speaker}")
 #: What oc8 writes right above such a block, up to the line with the nonce.
 _HEADING: Final = re.compile(
@@ -85,16 +99,32 @@ _TAG_TAKEN: Final = "[a tag, quoted"
 _TITLE_TAKEN: Final = "[a heading, quoted]"
 
 
-def _seal(tag: str, salt: str, body: str) -> str:
+def set_run(run_id: uuid.UUID | None) -> None:
+    """For the rest of this task (a request with a run's token): `marks_of` without an end."""
+    _RUN.set(run_id)
+
+
+@contextmanager
+def marks_of(run_id: uuid.UUID) -> Iterator[None]:
+    """Blocks made in here are `run_id`'s, and only its own are known."""
+    before = _RUN.set(run_id)
+    try:
+        yield
+    finally:
+        _RUN.reset(before)
+
+
+def _seal(*said: str) -> str:
     key = hashlib.sha256(b"oc8-person-mark\0" + get_settings().jwt_secret.encode()).digest()
-    said = f"{tag}\0{salt}\0{body}".encode("utf-8", "surrogatepass")
-    return hmac.new(key, said, hashlib.sha256).hexdigest()[:_SEAL_CHARS]
+    text = "\0".join((str(_RUN.get()), *said)).encode("utf-8", "surrogatepass")
+    return hmac.new(key, text, hashlib.sha256).hexdigest()[:_SEAL_CHARS]
 
 
 def sealed_nonce(tag: str, body: str) -> str:
     """The nonce of a block with `tag` that holds `body`."""
     salt = secrets.token_hex(_SALT_CHARS // 2)
-    return salt + _seal(tag, salt, body)
+    start = salt + _seal(tag, salt)
+    return start + _seal(tag, start, body)
 
 
 def _folded(text: str) -> str:
@@ -132,16 +162,19 @@ def only_own_marks(text: str) -> str:
     """`text` with the marks of a person's words only where oc8 put them. Text without any
     comes back as it is."""
     out: list[str] = []
-    end = at = 0
-    while (opens := _OPENS.search(text, at)) is not None:
+    end = at = broken = 0
+    while broken < _MAX_BROKEN and (opens := _OPENS.search(text, at)) is not None:
         at = opens.end()
         tag, nonce = opens[1], opens[2]
+        begun = nonce[:-_SEAL_CHARS]
+        salt = begun[:_SALT_CHARS]
+        if not hmac.compare_digest(begun[_SALT_CHARS:], _seal(tag, salt)):
+            continue
         closes = f'\n</{tag} nonce="{nonce}">'
         closed = text.find(closes, at)
-        if closed < 0:
-            continue
-        salt = nonce[:_SALT_CHARS]
-        if not hmac.compare_digest(nonce[_SALT_CHARS:], _seal(tag, salt, text[at:closed])):
+        seal = _seal(tag, begun, text[at:closed]) if closed >= 0 else ""
+        if not hmac.compare_digest(nonce[-_SEAL_CHARS:], seal):
+            broken += 1
             continue
         start = opens.start()
         intro = f"{FENCE_INTRO}{nonce}.)\n"
@@ -153,3 +186,16 @@ def only_own_marks(text: str) -> str:
         out += [_without_marks(text[end:start]), text[start:at]]
         end = at
     return "".join([*out, _without_marks(text[end:])])
+
+
+def without_marks[T](value: T) -> T:
+    """`value`, a text or data with texts in it, without any mark: for what never holds a
+    block of oc8's. The same object where there is none."""
+    kept: Any = value
+    if isinstance(value, str):
+        kept = _without_marks(value)
+    elif isinstance(value, dict):
+        kept = {without_marks(key): without_marks(one) for key, one in value.items()}
+    elif isinstance(value, list):
+        kept = [without_marks(one) for one in value]
+    return value if kept == value else kept

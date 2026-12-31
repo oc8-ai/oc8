@@ -109,7 +109,7 @@ from oc8.runtime.person import (
     person_behind,
     run_columns,
 )
-from oc8.runtime.person_mark import only_own_marks
+from oc8.runtime.person_mark import marks_of, only_own_marks
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
 from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
@@ -2001,7 +2001,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
     #: a redelivery would then send it a second time.
     channel_replies: list[_ChannelReply] = []
 
-    with get_tracer().start_as_current_span("run.execute") as span:
+    with get_tracer().start_as_current_span("run.execute") as span, marks_of(run_id):
         span.set_attribute("run_id", str(run_id))
         span.set_attribute("tenant_id", str(tenant_id))
         # The guard is entered first, so it exits after the session has rolled

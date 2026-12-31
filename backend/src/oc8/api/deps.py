@@ -31,7 +31,9 @@ from oc8.boards.repo import has_direct_share
 from oc8.config import get_settings
 from oc8.db.session import tenant_session
 from oc8.departments.repo import department_kind, personal_content_hidden
+from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.runtime.person_mark import set_run
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,15 @@ async def get_principal(
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    set_run(_run_of(principal))
     return with_start(principal, creds.credentials)
+
+
+def _run_of(principal: Principal) -> uuid.UUID | None:
+    """The run an agent's token is for."""
+    scopes = principal.scopes if principal.kind == "agent" else []
+    named = (scope.removeprefix("run:") for scope in scopes if scope.startswith("run:"))
+    return next(filter(None, map(uuid_or_none, named)), None)
 
 
 async def _admit(db: AsyncSession, principal: Principal) -> None:
