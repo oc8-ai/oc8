@@ -45,7 +45,10 @@ export function ConfirmEmailPage() {
       {status === "done" && (
         <div className="space-y-3">
           <p className="text-sm text-foreground">
-            {t("Your email has been updated.", "Deine E-Mail wurde aktualisiert.")}
+            {t(
+              "Your email has been updated. Sign in with it from now on.",
+              "Deine E-Mail wurde aktualisiert. Melde dich ab jetzt mit ihr an.",
+            )}
           </p>
           {/* A plain button + `useNavigate`, not `<Link>`: `<Link>` reads
               `RouterProvider`'s context directly and throws when rendered

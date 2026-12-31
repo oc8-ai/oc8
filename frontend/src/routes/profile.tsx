@@ -152,13 +152,10 @@ export function AccountPanel({ initialDisplayName }: { initialDisplayName: strin
       }>("/auth/me/email", { currentPassword: emailCurrentPassword, newEmail });
       if (r.reauthRequired) {
         // Immediate-apply branch (no mail server configured): the backend has
-        // just rewritten `org_member.subject`, the identity this session's
-        // token names. The token itself can't be revoked -- the next
-        // authenticated request under it would mint a ghost member row under
-        // the OLD subject (see `EmailChangeResponse.reauth_required`'s
-        // docstring in auth.py) -- so the caller must be signed out right
-        // now, not merely told about it. Same precedence and same steps as
-        // the sign-out button in `app-shell.tsx`.
+        // just rewritten `org_member.subject`, and this session's token still
+        // names the former one: every request with it is refused from now on
+        // (see `EmailChangeResponse.reauth_required` in auth.py). Same
+        // precedence and same steps as the sign-out button in `app-shell.tsx`.
         await signOutLocally(t);
         return;
       }
@@ -296,6 +293,12 @@ export function AccountPanel({ initialDisplayName }: { initialDisplayName: strin
                   onChange={(e) => setNewEmail(e.target.value)}
                   className="h-8 w-full rounded-md border border-border bg-background/60 px-2 text-sm"
                 />
+                <p className="text-xs text-muted-foreground">
+                  {t(
+                    "From then on you sign in with the new email. You may be signed out here first.",
+                    "Danach meldest du dich mit der neuen E-Mail an. Hier wirst du dafür vielleicht abgemeldet.",
+                  )}
+                </p>
                 <div className="flex gap-2">
                   <button
                     type="button"

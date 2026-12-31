@@ -1317,8 +1317,10 @@ connections themselves.
     the database, as before.
   - A removed member who is still signed in is refused at once, no longer only when their
     token ends; so is, after a restore, every sign-in whose address now means somebody else.
-    Whoever gets another sign-in address, by an administrator or by themselves, has to sign in
-    again with it on every device that is open.
+    When an administrator changes somebody's sign-in address, that person signs in again with
+    it on every device. Whoever changes their own may have to sign in again where oc8 is open;
+    devices that keep them signed in go on. A sign-in from before the upgrade follows the new
+    rule for addresses only once it is renewed, after an hour at most.
     With an identity provider of your own (OIDC), remove people there as well: a token it
     issues after the removal lets them in as a new member, as before.
   - With nanoclaw, a message the agent sends while it works now stands before its closing

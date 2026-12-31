@@ -10,12 +10,15 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Mapping
-from typing import Any, Protocol, cast
+from typing import Any, Final, Protocol, cast
 
 import jwt
 
 from oc8.auth.principal import Principal, PrincipalKind
 from oc8.config import get_settings
+
+#: Whom oc8 issued a token to, by id (`Principal.member_id`).
+MEMBER_CLAIM: Final = "member"
 
 
 class IdentityProvider(Protocol):
@@ -94,8 +97,12 @@ class DevIdentityProvider:
         scopes: list[str] | None = None,
         auth_time: int | None = None,
         password_fp: str | None = None,
+        member_id: uuid.UUID | None = None,
     ) -> str:
-        """`auth_time` is when this session chain started: now for a fresh
+        """`member_id` is whom an operator's token is for: it is good for that member under
+        that `subject` only (`authz.sign_in`).
+
+        `auth_time` is when this session chain started: now for a fresh
         sign-in, carried over unchanged by a renewal, which is what caps the
         chain. A remembered-device refresh (`POST /auth/session/refresh`)
         also starts a new chain, without the password being typed again --
@@ -112,6 +119,7 @@ class DevIdentityProvider:
             "iat": int(now.timestamp()),
             "auth_time": auth_time if auth_time is not None else int(now.timestamp()),
             **({"pwd": password_fp} if password_fp else {}),
+            **({MEMBER_CLAIM: str(member_id)} if member_id is not None else {}),
             "exp": int((now + dt.timedelta(seconds=settings.jwt_ttl_seconds)).timestamp()),
         }
         return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_alg)
@@ -125,6 +133,11 @@ class DevIdentityProvider:
         principal = _principal_from_claims(data)
         # A renewal carries `auth_time` over: the same sign-in goes on.
         principal.started_at = _seconds(data.get("auth_time")) or _seconds(data.get("iat"))
+        if MEMBER_CLAIM in data:
+            try:
+                principal.member_id = uuid.UUID(str(data[MEMBER_CLAIM]))
+            except ValueError as exc:
+                raise InvalidToken("malformed claims") from exc
         return principal
 
     def logout_url(self) -> str | None:
@@ -138,12 +151,16 @@ _dev_provider: IdentityProvider = DevIdentityProvider()
 def mint_password_session(
     *,
     tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
     subject: str,
     role: str,
     password_hash: str | None,
     auth_time: int | None = None,
+    scopes: list[str] | None = None,
 ) -> str:
-    """A full operator session for a password sign-in.
+    """An operator's token for a member who proved their password: a full session, or with
+    `scopes` the one step of a sign-in it is for. `member_id` and `subject` come out of one
+    read of the member: where the address changes meanwhile, the token is good for nobody.
 
     With the Community provider it names the member's password hash (see
     `password_fingerprint`), which `POST /auth/session/renew` requires; an
@@ -157,10 +174,12 @@ def mint_password_session(
             tenant_id=tenant_id,
             subject=subject,
             role=role,
+            scopes=scopes,
             auth_time=auth_time,
             password_fp=password_fingerprint(password_hash) if password_hash else None,
+            member_id=member_id,
         )
-    return provider.mint(tenant_id=tenant_id, subject=subject, role=role)
+    return provider.mint(tenant_id=tenant_id, subject=subject, role=role, scopes=scopes)
 
 
 def get_identity_provider() -> IdentityProvider:

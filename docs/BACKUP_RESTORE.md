@@ -91,8 +91,9 @@ Members who come back sign in as at the time of the backup, and so does everybod
 installation. If a member uses today the address of somebody who comes back, that person has
 it again, and the member their address from the backup, with today's password. Both have to
 sign in again: a sign-in from before the restore is refused from then on. The same holds for
-everybody else whose address means another member after the restore than before it, or none:
-members who come back, and members who are not in the backup.
+members who are not in the backup. With an identity provider of your own (OIDC) the address
+alone decides: a token it issued opens the account that has the address after the restore, and
+makes a new member where nobody has it.
 
 **Members removed since the backup are in the organisation again after a restore**, with the
 role and the departments they had. The result names them: remove again whoever should not be

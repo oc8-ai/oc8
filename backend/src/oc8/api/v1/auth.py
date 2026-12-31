@@ -38,6 +38,7 @@ from oc8.auth.provider import mint_password_session
 from oc8.auth.totp_gate import second_factor_gate
 from oc8.authz.permissions import MEMBER_ROLE
 from oc8.authz.scope import scope_for_principal
+from oc8.authz.sign_in import member_of_token
 from oc8.config import get_settings
 from oc8.constants import ACME_TENANT_ID, DEV_OPERATOR_SUBJECT
 from oc8.db.session import owner_session, tenant_session
@@ -1052,6 +1053,7 @@ async def password_setup(
     provider = get_identity_provider()
     token = mint_password_session(
         tenant_id=org.id,
+        member_id=member_id,
         subject=body.email,
         role="org_admin",  # Initial admin
         password_hash=password_hash,
@@ -1177,11 +1179,12 @@ async def password_login(
 
     if outcome.requires_totp_code:
         # Outcome 3: a challenge is required, whatever the member's role.
-        token = provider.mint(
+        token = mint_password_session(
             tenant_id=org.id,
+            member_id=member_id,
             subject=subject,
             role=token_role,
-            kind="operator",
+            password_hash=None,
             scopes=["totp:challenge"],
         )
         principal = provider.verify(token)
@@ -1196,11 +1199,12 @@ async def password_login(
     if outcome.requires_totp_enrollment:
         # Outcome 2: a mandatory member's grace expired with nothing
         # enrolled -- refuse a full session.
-        token = provider.mint(
+        token = mint_password_session(
             tenant_id=org.id,
+            member_id=member_id,
             subject=subject,
             role=token_role,
-            kind="operator",
+            password_hash=None,
             scopes=["totp:enroll"],
         )
         principal = provider.verify(token)
@@ -1217,7 +1221,11 @@ async def password_login(
     # actually running (the frontend's nag banner); an opt-in, non-mandatory
     # member has no clock at all and gets exactly the response they always got.
     token = mint_password_session(
-        tenant_id=org.id, subject=subject, role=token_role, password_hash=password_hash
+        tenant_id=org.id,
+        member_id=member_id,
+        subject=subject,
+        role=token_role,
+        password_hash=password_hash,
     )
     # Only here, at a full session: never for the challenge or enrolment
     # tokens above, which have proven the password alone.
@@ -1274,13 +1282,7 @@ async def renew_session(
     now = int(dt.datetime.now(tz=dt.UTC).timestamp())
     if now - signed_in > settings.session_max_seconds:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "session too old; sign in again")
-    member = (
-        await db.execute(
-            select(m.OrgMember).where(
-                m.OrgMember.subject == principal.subject, m.OrgMember.deleted_at.is_(None)
-            )
-        )
-    ).scalar_one_or_none()
+    member = await member_of_token(db, principal)
     # The token names the password hash it was signed in with; a member whose
     # password changed since (or who has none now) signs in again.
     if (
@@ -1304,6 +1306,7 @@ async def renew_session(
     return SessionRenewResponse(
         token=mint_password_session(
             tenant_id=principal.tenant_id,
+            member_id=member.id,
             subject=principal.subject,
             role=principal.role,
             password_hash=member.password_hash,
@@ -1401,6 +1404,7 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
             return _no_remembered_session(request)
         token = mint_password_session(
             tenant_id=org.id,
+            member_id=member.id,
             subject=member.subject,
             role=password_login_role(),
             password_hash=member.password_hash,

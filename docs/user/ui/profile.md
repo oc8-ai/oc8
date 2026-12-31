@@ -60,6 +60,9 @@ What you can do there is in [Oscar on a messenger](oscar.md#oscar-on-a-messenger
   reset, or when an admin removes you from the organisation.
 - When you set up a second factor on a device, that device stays signed in;
   your other devices that only used a password have to sign in again.
+- When you change your email, you sign in with the new one from then on. The page
+  you changed it on may sign you out; your other devices stay signed in. When an
+  administrator changes it, you sign in again on every device.
 
 ## Related
 

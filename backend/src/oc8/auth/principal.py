@@ -24,6 +24,9 @@ class Principal(BaseModel):
     #: When the sign-in behind the token was made, in whole seconds (`authz.sign_in`). None
     #: for a caller without one: a run, a key, a token that does not say.
     started_at: int | None = Field(default=None, exclude=True, repr=False)
+    #: The member oc8 issued the token to, by id. None for a token of anybody else's, and one
+    #: from before 0.92.0: then the address alone says who it is.
+    member_id: uuid.UUID | None = Field(default=None, exclude=True, repr=False)
 
     @property
     def is_agent(self) -> bool:

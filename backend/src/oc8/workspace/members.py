@@ -24,12 +24,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import insert, literal_column, select
+from sqlalchemy import literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from oc8.auth.second_factors import sign_in_address_changed
 from oc8.authz.permissions import SEAT_PERMISSIONS
-from oc8.authz.sign_in import ended_row
 from oc8.db.base import uuid7
 from oc8.departments.personal import OWNER_SEAT_ROLE, PersonalDepartmentSeatRefused
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department, Role
@@ -504,23 +503,17 @@ async def change_sign_in_address(
     actor_id: uuid.UUID | None,
     principal: Principal | None = None,
 ) -> None:
-    """The member signs in with `subject` from now on. Every token they have names them by
-    the former address, which nobody has now, or somebody else soon: those sign-ins are over
-    (`authz.sign_in`), their own included. Whoever calls this looks up the acting member
-    before it: it may be the same person.
+    """The member signs in with `subject` from now on. Every token they have names the former
+    address and is refused (`authz.sign_in`), their own included: whoever calls this looks up
+    the acting member before it, as it may be the same person.
 
     `subject_uuid` is a pure function of the subject, so both are rewritten together."""
     from oc8.authz.scope import subject_uuid_for
 
-    former = ended_row(
-        member.tenant_id, member.subject, member.subject_uuid, dt.datetime.now(dt.UTC)
-    )
     member.subject, member.subject_uuid = subject, subject_uuid_for(subject)
     member.email = email
-    # A code by email was confirmed for the former address only. Flushes the change, which
-    # frees that address.
+    # A code by email was confirmed for the former address only.
     await sign_in_address_changed(db, member, actor_id=actor_id, principal=principal)
-    await db.execute(insert(OrgMember).values(former))
 
 
 async def grant_seat(

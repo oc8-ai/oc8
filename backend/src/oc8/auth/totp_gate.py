@@ -14,7 +14,6 @@ import datetime as dt
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -63,9 +62,8 @@ class TotpGateOutcome:
 async def member_id_for_principal(db: AsyncSession, principal: Principal) -> uuid.UUID | None:
     """The caller's own member row id, or None if they have none yet.
 
-    Lives beside `totp_gate` for the same reason `totp_gate` itself does:
-    a shared query is one place to get the `deleted_at IS NULL` term right,
-    rather than a chance for a second copy to lose it.
+    By the one rule for whose a token is (`authz.sign_in`): a full session is
+    minted for whom this answers.
 
     None rather than a 404 is deliberate: a member row that does not exist
     can carry neither a `TotpCredential` nor a `totp_grace_started_at`, so
@@ -73,15 +71,10 @@ async def member_id_for_principal(db: AsyncSession, principal: Principal) -> uui
     mints the row, and nothing orders it against a brand-new operator's
     first request.
     """
-    return (
-        await db.execute(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == principal.tenant_id,
-                m.OrgMember.subject == principal.subject,
-                m.OrgMember.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
+    from oc8.authz.sign_in import member_of_token
+
+    member = await member_of_token(db, principal)
+    return member.id if member is not None else None
 
 
 async def second_factor_gate(db: AsyncSession, *, member_id: uuid.UUID) -> TotpGateOutcome:

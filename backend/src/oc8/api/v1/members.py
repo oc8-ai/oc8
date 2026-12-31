@@ -580,6 +580,10 @@ async def rename_member_subject(
             )
         old_subject = member.subject
         acting_id = await _acting_member_id(db, principal)
+        if acting_id != member.id:
+            # The devices that remember them were signed in under the former address, which
+            # may be somebody else's by now. First: its lock order (`remember.revoke_all`).
+            await remember.revoke_all(db, member.id)
         await change_sign_in_address(
             db,
             member,

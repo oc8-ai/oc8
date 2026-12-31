@@ -33,7 +33,7 @@ from oc8.backup.archive import current_alembic_revision, excluded_for_manifest
 from oc8.backup.at_rest import AtRest
 from oc8.backup.directory import ADDED_TO, as_kept, was_fetched
 from oc8.backup.errors import BackupError
-from oc8.backup.given_up import end_sign_ins, given_up, remove_logins
+from oc8.backup.given_up import given_up, remove_logins
 from oc8.backup.oscar import OSCAR_CHATS
 from oc8.backup.reader import parse_archive
 from oc8.backup.secrets_envelope import decrypt_secrets
@@ -275,8 +275,6 @@ async def restore_from_archive(
             "blocked_systems": sorted(came_back),
         },
     )
-    # Last, right before the caller commits.
-    await end_sign_ins(db, ended)
 
     # Same archive-aware list the manifest itself carries (design doc §2.2,
     # §2.3, §9's "the restore must be honest about what it did not restore"):

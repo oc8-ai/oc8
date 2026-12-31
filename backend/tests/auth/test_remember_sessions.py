@@ -25,7 +25,7 @@ import pyotp
 import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -1251,3 +1251,74 @@ async def test_a_cookie_of_another_member_marks_nothing(
     # The admin has no second factor: their device still refreshes, and it was
     # never marked as having proven one.
     assert (await _refresh(client, admin_cookie)).status_code == 200
+
+
+# --- whose token it is ----------------------------------------------------------
+
+
+async def test_every_token_of_a_sign_in_names_the_member_by_id(
+    client: AsyncClient, app_session: AppSessionFactory, org_in_db: m.Organization
+) -> None:
+    setup = await _setup_admin(client)
+    first = setup.json()["token"]
+    renewed = await client.post("/api/v1/auth/session/renew", headers=_auth(first))
+    refreshed = await _refresh(client, _remember(setup))
+    login = await _login(client, "admin@example.com")
+    secret = await _enrol_totp(client, first)
+    challenge = await _login(client, "admin@example.com")
+    verified = await client.post(
+        "/api/v1/auth/totp/verify",
+        json={"code": pyotp.TOTP(secret).now()},
+        headers=_auth(challenge.json()["token"]),
+    )
+    member = setup.json()["memberId"]
+    async with app_session(ACME_TENANT_ID) as db:
+        await db.execute(delete(m.TotpCredential))
+        await db.execute(
+            update(m.OrgMember)
+            .where(m.OrgMember.id == uuid.UUID(member))
+            .values(totp_grace_started_at=dt.datetime.now(tz=dt.UTC) - dt.timedelta(days=30))
+        )
+    enrol = await _login(client, "admin@example.com")
+    assert enrol.json()["requiresTotpEnrollment"] is True
+    for answer in (setup, renewed, refreshed, login, challenge, verified, enrol):
+        assert answer.is_success, answer.text
+        assert _claims(answer.json()["token"])["member"] == member, answer.request.url.path
+
+
+async def test_an_administrator_changing_the_address_ends_the_remembered_devices(
+    client: AsyncClient, db_session: AsyncSession, org_in_db: m.Organization
+) -> None:
+    admin = (await _setup_admin(client)).json()["token"]
+    ada = await _add_member(db_session, "ada@example.com")
+    device = await _login(client, "ada@example.com")
+    renamed = await client.put(
+        f"/api/v1/members/{ada}/subject", json={"subject": "ada@new.io"}, headers=_auth(admin)
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert (await _refresh(client, _remember(device))).status_code == 401
+    await asyncio.sleep(1.1)  # as in `test_a_new_sign_in_after_sign_out_everywhere_works`
+    again = await _login(client, "ada@new.io")
+    assert (await _refresh(client, _remember(again))).status_code == 200
+
+
+@pytest.mark.parametrize("by", ["profile", "members"])
+async def test_changing_the_own_address_keeps_the_remembered_devices(
+    client: AsyncClient, org_in_db: m.Organization, by: str
+) -> None:
+    setup = await _setup_admin(client)
+    old = _auth(setup.json()["token"])
+    member = setup.json()["memberId"]
+    if by == "profile":
+        said = {"currentPassword": PASSWORD, "newEmail": "me@new.io"}
+        changed = await client.put("/api/v1/auth/me/email", json=said, headers=old)
+    else:
+        path = f"/api/v1/members/{member}/subject"
+        changed = await client.put(path, json={"subject": "me@new.io"}, headers=old)
+    assert changed.status_code == 200, changed.text
+    assert (await client.get("/api/v1/me", headers=old)).status_code == 401
+    refreshed = await _refresh(client, _remember(setup))
+    assert refreshed.status_code == 200, refreshed.text
+    claims = _claims(refreshed.json()["token"])
+    assert (claims["sub"], claims["member"]) == ("me@new.io", member)
+    assert (await client.get("/api/v1/me", headers=_auth(refreshed.json()["token"]))).is_success

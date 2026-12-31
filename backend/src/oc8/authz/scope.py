@@ -518,6 +518,7 @@ async def _upsert_member(
     email: str | None = None,
     token_role: str | None = None,
     started_at: int | None = None,
+    member_id: uuid.UUID | None = None,
 ) -> OrgMember:
     """SELECT, then INSERT ... ON CONFLICT DO NOTHING, then SELECT again (§1).
 
@@ -547,10 +548,10 @@ async def _upsert_member(
     with no token behind it reads it for this person (ruling U4). When they
     were last here is noted, and written as the request ends (`authz.last_seen`).
 
-    Raises `sign_in.SignInEnded` for a sign-in from before a removal: nobody is minted for
-    it (`started_at`, `Principal.started_at`).
+    Raises `sign_in.SignInEnded` for a sign-in that is over: nobody is minted for it
+    (`started_at` and `member_id`, as `Principal` has them).
     """
-    existing = await live_member(db, tenant_id, subject, started_at=started_at)
+    existing = await live_member(db, tenant_id, subject, started_at=started_at, member_id=member_id)
     if existing is not None:
         if email and existing.email != email:
             existing.email = email
@@ -584,7 +585,7 @@ async def _upsert_member(
         .on_conflict_do_nothing()
     )
 
-    minted = await live_member(db, tenant_id, subject, started_at=started_at)
+    minted = await live_member(db, tenant_id, subject, started_at=started_at, member_id=member_id)
     if minted is None:
         # Unreachable under READ COMMITTED, which is what this database runs: a
         # concurrent inserter's row is visible to the re-read the moment its
@@ -722,6 +723,7 @@ async def scope_for_principal(
             principal.email,
             principal.role,
             principal.started_at,
+            principal.member_id,
         )
     else:
         member = await member_of_token(db, principal)
