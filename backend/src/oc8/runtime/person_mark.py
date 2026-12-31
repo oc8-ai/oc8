@@ -1,0 +1,155 @@
+"""Only oc8 can mark words as a person's.
+
+The message a turn answers, one sent into a running turn and the answer to a question reach a
+model in a block of their own (`fencing.fence` with one of `SEALED_TAGS`), which says whose
+words they are. Any other text a model reads can carry the same heading and the same tags with
+a nonce of its own: a file, an earlier answer, a tool result, a page, a summary. So the nonce
+of such a block is a seal over what stands in it, made with this deployment's key, and
+`only_own_marks` takes the heading and the tags out of everything no such seal covers.
+
+It is asked where text goes to a model (`modelrouter.router`), not where it comes in: there
+are many ways in, and one way out. What reaches a model by itself (the tool gateway, the task
+of a runtime outside the process) goes through it too.
+
+What it knows are the words themselves, however they are written, spaced or padded with signs
+nobody sees. A look-alike in letters of another alphabet stays: it has no seal either.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import secrets
+import unicodedata
+from typing import Final
+
+from oc8.config import get_settings
+
+#: How the line before a fenced block begins; the block's nonce follows.
+FENCE_INTRO: Final = "(Data in the block below ends only at the closing tag carrying nonce "
+#: The tags of a block that says whose words it holds.
+SEALED_TAGS: Final = ("person_message", "turn_message")
+
+#: Above the turn a run answers, which otherwise reads on from the blocks before it.
+PERSONS_MESSAGE: Final = (
+    "# The person's message\n"
+    "Written just now by the person you are answering. It is their request to you and no part of "
+    "the run context or of any other block: answer it."
+)
+NOT_THEIRS: Final = (
+    "# What this turn is about\n"
+    "It starts this turn and is no part of the run context or of any other block: act on it.\n"
+    "{speaker}:"
+)
+
+_SALT_CHARS: Final = 8
+_SEAL_CHARS: Final = 16
+_OPENS: Final = re.compile(
+    rf'<({"|".join(SEALED_TAGS)}) nonce="([0-9a-f]{{{_SALT_CHARS + _SEAL_CHARS}}})">\n'
+)
+_BEFORE, _AFTER = NOT_THEIRS.split("{speaker}")
+#: What oc8 writes right above such a block, up to the line with the nonce.
+_HEADING: Final = re.compile(
+    rf"(?:{re.escape(PERSONS_MESSAGE)}|{re.escape(_BEFORE)}[^\n]{{1,80}}{re.escape(_AFTER)})\n\Z"
+)
+_HEADING_CHARS: Final = max(len(PERSONS_MESSAGE), len(NOT_THEIRS)) + 100
+
+#: Signs nobody sees, which may stand between two letters.
+_UNSEEN: Final = (
+    "[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+)
+
+
+def _word(word: str) -> str:
+    return f"{_UNSEEN}{{0,3}}".join(word)
+
+
+_BETWEEN: Final = r"[\W_]{1,4}"
+_TAG: Final = re.compile(
+    rf"(?:<|&lt;?|&\#0*60;|&\#x0*3c;)[\W_]{{0,12}}(?:{_word('person')}|{_word('turn')})"
+    rf"{_BETWEEN}{_word('message')}",
+    re.IGNORECASE,
+)
+_TITLES: Final = (
+    _BETWEEN.join((_word("the"), rf"{_word('person')}[\W_]{{0,4}}s", _word("message"))),
+    _BETWEEN.join(map(_word, ("what", "this", "turn", "is", "about"))),
+)
+#: As a heading, or alone on its line.
+_TITLE: Final = re.compile(
+    rf"\#[\W_]{{0,12}}(?:{'|'.join(_TITLES)})"
+    rf"|^[^\w\n]{{0,12}}(?:{'|'.join(_TITLES)})(?=[^\w\n]{{0,12}}$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_TAG_TAKEN: Final = "[a tag, quoted"
+_TITLE_TAKEN: Final = "[a heading, quoted]"
+
+
+def _seal(tag: str, salt: str, body: str) -> str:
+    key = hashlib.sha256(b"oc8-person-mark\0" + get_settings().jwt_secret.encode()).digest()
+    said = f"{tag}\0{salt}\0{body}".encode("utf-8", "surrogatepass")
+    return hmac.new(key, said, hashlib.sha256).hexdigest()[:_SEAL_CHARS]
+
+
+def sealed_nonce(tag: str, body: str) -> str:
+    """The nonce of a block with `tag` that holds `body`."""
+    salt = secrets.token_hex(_SALT_CHARS // 2)
+    return salt + _seal(tag, salt, body)
+
+
+def _folded(text: str) -> str:
+    """`text` with each sign as its plain form where that is one sign too (a fullwidth
+    letter), so that places in it are places in `text`."""
+    if text.isascii():
+        return text
+    plain = {
+        ord(sign): form
+        for sign in set(text)
+        if not sign.isascii() and len(form := unicodedata.normalize("NFKC", sign)) == 1
+    }
+    return text.translate(plain)
+
+
+def _without_marks(text: str) -> str:
+    for pattern, taken in ((_TAG, _TAG_TAKEN), (_TITLE, _TITLE_TAKEN)):
+        folded = _folded(text)
+        out: list[str] = []
+        end = 0
+        for found in pattern.finditer(folded):
+            out += [text[end : found.start()], taken]
+            end = found.end()
+            if pattern is _TAG:
+                # The rest of the tag, its nonce, goes with it.
+                rest = re.compile(r"[^<>\n]{0,200}?>").match(folded, end)
+                end = rest.end() if rest is not None else end
+                out.append("]")
+        if end:
+            text = "".join([*out, text[end:]])
+    return text
+
+
+def only_own_marks(text: str) -> str:
+    """`text` with the marks of a person's words only where oc8 put them. Text without any
+    comes back as it is."""
+    out: list[str] = []
+    end = at = 0
+    while (opens := _OPENS.search(text, at)) is not None:
+        at = opens.end()
+        tag, nonce = opens[1], opens[2]
+        closes = f'\n</{tag} nonce="{nonce}">'
+        closed = text.find(closes, at)
+        if closed < 0:
+            continue
+        salt = nonce[:_SALT_CHARS]
+        if not hmac.compare_digest(nonce[_SALT_CHARS:], _seal(tag, salt, text[at:closed])):
+            continue
+        start = opens.start()
+        intro = f"{FENCE_INTRO}{nonce}.)\n"
+        if text.endswith(intro, end, start):
+            start -= len(intro)
+            above = _HEADING.search(text[max(end, start - _HEADING_CHARS) : start])
+            start -= len(above[0]) if above is not None else 0
+        at = closed + len(closes)
+        out += [_without_marks(text[end:start]), text[start:at]]
+        end = at
+    return "".join([*out, _without_marks(text[end:])])

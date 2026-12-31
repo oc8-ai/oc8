@@ -185,6 +185,7 @@ from oc8.runtime.approval_resume import (
 from oc8.runtime.cancellation import run_stop
 from oc8.runtime.input_files import INPUT_PATH, fetch_command, fetched_input_name
 from oc8.runtime.person import as_asked
+from oc8.runtime.person_mark import only_own_marks
 from oc8.runtime.run_context import append_card, merge_context
 from oc8.skills.runtime import (
     LoadedSkill,
@@ -225,7 +226,7 @@ def _tool_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
     as a JSON-RPC error: a transport error looks like a broken server, and a harness
     responds by retrying or aborting instead of letting the model adapt.
     """
-    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+    return {"content": [{"type": "text", "text": only_own_marks(text)}], "isError": is_error}
 
 
 async def _caller(

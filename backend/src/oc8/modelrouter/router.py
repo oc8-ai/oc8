@@ -29,6 +29,8 @@ from oc8.modelrouter.types import (
     CompletionRequest,
     CompletionResult,
     ModelAdapter,
+    NeutralMessage,
+    TextPart,
 )
 from oc8.net.outbound import (
     OutboundBlocked,
@@ -37,6 +39,7 @@ from oc8.net.outbound import (
     local_decision_ip,
 )
 from oc8.observability import record_model_latency
+from oc8.runtime.person_mark import only_own_marks
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -160,6 +163,24 @@ LOCAL_DECISION_NOT_APPROVED = (
 )
 
 
+def _with_own_marks(messages: list[NeutralMessage]) -> list[NeutralMessage]:
+    """The messages with the marks of a person's words only where oc8 put them
+    (`runtime.person_mark`). New ones where something changed: a run keeps its own."""
+    out: list[NeutralMessage] = []
+    for message in messages:
+        content = message.content
+        kept = (
+            only_own_marks(content)
+            if isinstance(content, str)
+            else [
+                TextPart(text=only_own_marks(part.text)) if isinstance(part, TextPart) else part
+                for part in content
+            ]
+        )
+        out.append(message if kept == content else replace(message, content=kept))
+    return out
+
+
 class ModelRouter:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -190,7 +211,8 @@ class ModelRouter:
         Shared by complete() and stream() on purpose: a streaming path that
         re-implemented these would eventually drift, and both guards are
         security-relevant -- asking for a stream must never become a way around
-        strict BYOK or the classification refusal.
+        strict BYOK or the classification refusal. The same for the marks of a
+        person's words: every text a model is sent passes here, whoever wrote it.
         """
         # Strict BYOK: refuse a cloud request with no tenant key BEFORE the
         # availability downgrade can silently route it to ollama or the platform
@@ -214,7 +236,7 @@ class ModelRouter:
         resolved = CompletionRequest(
             provider=canonical,
             model=model,
-            messages=req.messages,
+            messages=_with_own_marks(req.messages),
             tools=req.tools,
             params=req.params,
             tenant_id=req.tenant_id,

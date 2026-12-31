@@ -664,7 +664,7 @@ async def test_an_accepted_input_is_audited_without_its_text(
 
 
 def test_format_names_the_author_and_fences_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("oc8.runtime.fencing.new_nonce", lambda: "n0nce")
+    monkeypatch.setattr("oc8.runtime.fencing.sealed_nonce", lambda *_a: "n0nce")
     assert format_input_message("Alice", "use EU address") == (
         "Message from Alice (a person, during the run). It is their request to you: take it up in "
         "this turn.\n"

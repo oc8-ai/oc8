@@ -27,7 +27,7 @@ from oc8.models.knowledge import KB_KIND_CHAT
 from oc8.schemas.requests import ChatContextRefRequest, SendChatMessageRequest
 from tests.conftest import AppSessionFactory
 
-_BLOCK = re.compile(r'<(\w+) nonce="([0-9a-f]{16})">\n(.*?)\n</\1 nonce="\2">', re.DOTALL)
+_BLOCK = re.compile(r'<(\w+) nonce="([0-9a-f]{16,24})">\n(.*?)\n</\1 nonce="\2">', re.DOTALL)
 
 
 async def _chat(

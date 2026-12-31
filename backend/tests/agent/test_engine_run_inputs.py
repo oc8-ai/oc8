@@ -21,7 +21,7 @@ pytestmark = pytest.mark.asyncio
 def _fixed_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fence nonces are random per block; a fixed one makes the expected
     model-facing text comparable."""
-    monkeypatch.setattr("oc8.runtime.fencing.new_nonce", lambda: "n0nce")
+    monkeypatch.setattr("oc8.runtime.fencing.sealed_nonce", lambda *_a: "n0nce")
 
 
 _TEXT_REPR = repr(

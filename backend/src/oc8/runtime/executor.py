@@ -109,6 +109,7 @@ from oc8.runtime.person import (
     person_behind,
     run_columns,
 )
+from oc8.runtime.person_mark import only_own_marks
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
 from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
@@ -2592,7 +2593,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         # Before its first model call, and so that its answer
                         # is stored as restricted.
                         await merge_context(db, run, {"contains_restricted": True})
-                    task_text = _with_resume(flattened)
+                    task_text = _with_resume(only_own_marks(flattened))
                 # Only the in-process engine reads a conversation, so only it
                 # is told a resume after one; its signature alone takes it.
                 in_process_only: dict[str, Any] = (

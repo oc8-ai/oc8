@@ -1296,6 +1296,9 @@ connections themselves.
     approved in your Meta account and says only that something waits. Without the template the
     request waits in oc8. For links from before the upgrade it does not know the time yet,
     and tries.
+  - A model is told which words are the person's own. A file, a web page, a tool's answer or an
+    earlier message that imitates that mark loses it: there it reads `[a tag, quoted]` or
+    `[a heading, quoted]`.
   - A request for approval always names the system the change goes to. For a tool that is not
     there, or whose system is blocked, no request is opened any more.
   - While a change waits for its card, Oscar answers what is written meanwhile and opens no

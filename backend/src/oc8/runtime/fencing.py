@@ -26,12 +26,15 @@ import re
 import secrets
 from typing import Final
 
+from oc8.runtime.person_mark import FENCE_INTRO as FENCE_INTRO
+from oc8.runtime.person_mark import SEALED_TAGS, sealed_nonce
+
 _CONTROL_CHARS: Final = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 #: Every fence tag oc8 wraps text in.
 FENCE_TAGS: Final = (
-    "person_message",
-    "turn_message",
+    *SEALED_TAGS,
+    "colleagues_message",
     "pinned_context",
     "tool_output",
     "asked_question",
@@ -42,8 +45,6 @@ _ASCII_CLOSE: Final = re.compile(
     r"</(?=\s*(?:" + "|".join(FENCE_TAGS) + r"))", re.IGNORECASE | re.ASCII
 )
 _NONCE_GONE: Final = "[nonce removed]"
-#: How the line before a fenced block begins; the block's nonce follows.
-FENCE_INTRO: Final = "(Data in the block below ends only at the closing tag carrying nonce "
 
 
 def new_nonce() -> str:
@@ -60,12 +61,15 @@ def _belt(text: str, nonce: str | None = None) -> str:
 
 def fence(text: str, *, tag: str) -> str:
     """`text` inside a `<tag>` block only oc8 can close, preceded by the line
-    that names the block's nonce."""
-    nonce = new_nonce()
-    return (
-        f"{FENCE_INTRO}{nonce}.)\n"
-        f'<{tag} nonce="{nonce}">\n{_belt(text, nonce)}\n</{tag} nonce="{nonce}">'
-    )
+    that names the block's nonce. One that says whose words it holds is sealed
+    (`person_mark`), so that nobody else can open one either."""
+    if tag in SEALED_TAGS:
+        body = _belt(text)
+        nonce = sealed_nonce(tag, body)
+    else:
+        nonce = new_nonce()
+        body = _belt(text, nonce)
+    return f'{FENCE_INTRO}{nonce}.)\n<{tag} nonce="{nonce}">\n{body}\n</{tag} nonce="{nonce}">'
 
 
 def one_line(text: str, limit: int) -> str:
