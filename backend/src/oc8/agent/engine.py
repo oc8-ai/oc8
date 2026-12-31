@@ -4000,6 +4000,8 @@ async def run_agent(
                     for _pre_tc in result.tool_calls:
                         if _pre_tc.name in CONTROL_TOOL_NAMES or edition.claims(_pre_tc.name):
                             break
+                        if _pre_tc.name not in {t.name for t in tools}:
+                            break  # refused at its turn below
                         if _pre_tc.id in file_refusals:
                             break
                         pre_tier = _call_tier(
@@ -4186,12 +4188,20 @@ async def run_agent(
                             *skill_metric_keys,
                         ]
                         call_value_spec = merged
-                    #: A tool this leg was not offered, by a name somebody
-                    #: decided about for a system the run had: since renamed or
-                    #: removed. It is not the first system's.
-                    nowhere = (
-                        decided is not None
+                    #: A tool this leg was not offered: made up, or of a system that is
+                    #: blocked, or whose login is gone. It is not the first system's.
+                    unoffered = (
+                        found is None
                         and tc.name not in {t.name for t in tools}
+                        and tc.name not in CONTROL_TOOL_NAMES
+                        and tc.name not in skill_tool_names
+                        and not edition.claims(tc.name)
+                    )
+                    #: One by a name somebody decided about for a system the run had: since
+                    #: renamed or removed.
+                    nowhere = (
+                        unoffered
+                        and decided is not None
                         and decided.of_a_changed_system(
                             tc.name, {name: each.id for name, each in conns_by_key.items()}
                         )
@@ -4200,7 +4210,7 @@ async def run_agent(
                     # about the same call on another system is not about it.
                     target = _call_target(
                         server,
-                        None if nowhere else owner,
+                        None if unoffered else owner,
                         auth_tc.name,
                         core=is_core_call(auth_tc.name, routed=auth_tc.name != tc.name),
                     )
@@ -4231,6 +4241,7 @@ async def run_agent(
                     )
                     direct_call = (
                         direct_run is not None
+                        and not unoffered
                         and direct_view.reaches(call_key)
                         and not is_core_call(auth_tc.name, routed=auth_tc.name != tc.name)
                         and not skill_load
@@ -4261,7 +4272,7 @@ async def run_agent(
                     # anything is read for it, applied to the decision below.
                     data_check = (
                         await _data_check(auth_tc.name, auth_tc.arguments, call_key, asked, carried)
-                        if connection_call
+                        if connection_call and not unoffered
                         else DataCheck()
                     )
                     call_records = (
@@ -4276,7 +4287,7 @@ async def run_agent(
                             attribute_specs=call_guardrails,
                             data_check=data_check,
                         )
-                        if connection_call
+                        if connection_call and not unoffered
                         else NO_RECORD_VALUES
                     )
                     decision = _authorize(
@@ -4388,13 +4399,18 @@ async def run_agent(
                     )
                     if connection_call or direct_read_conn is not None:
                         reads_on = (
-                            direct_read_conn.name if direct_read_conn is not None else call_key
+                            direct_read_conn.name
+                            if direct_read_conn is not None
+                            else None
+                            if unoffered
+                            else call_key
                         )
                         decision = await _own_login_left(
                             decision, view=direct_view, call_key=reads_on, call=this_call
                         )
-                    if nowhere and decision.effect is not Effect.DENY:
-                        # Held, its card could never work either.
+                    if unoffered and decision.effect is not Effect.DENY:
+                        # Held, its card would name a system it does not go to, and the
+                        # yes to it could never be carried out.
                         decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).

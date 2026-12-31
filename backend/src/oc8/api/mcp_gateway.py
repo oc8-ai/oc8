@@ -1677,6 +1677,16 @@ async def _call_tool(
         await store_notes(db, run)
     elif data_check.refusal is not None:
         decision = Decision(Effect.DENY, data_check.refusal, reason_code=DATA_RIGHTS)
+    if (
+        route is None
+        and not lost
+        and not is_core_call(tc.name, routed=routed)
+        and decision.effect is Effect.REQUIRE_APPROVAL
+        and not is_rehearsal(run)
+    ):
+        # No tool of this run: held, its card would name a system it does not go to, and the
+        # yes to it could never be carried out.
+        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     approved_call = False

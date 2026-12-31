@@ -4833,6 +4833,18 @@ async def _dispatch_one_tool(
     if unreachable is not None and (conn is None or decision.effect is not Effect.DENY):
         # Neither run nor held: the system it routes to is gone.
         decision = Decision(Effect.DENY, unreachable, reason_code=DATA_RIGHTS)
+    offered = {str(raw.get("name")) for raw in ctx.get("tool_schemas") or []}
+    if (
+        offered
+        and body.name not in offered
+        and routed is None
+        and not is_control_call
+        and tc.name not in _LOCAL_TOOLS
+        and decision.effect is not Effect.DENY
+    ):
+        # No tool of this run: held, its card would name a system it does not go to, and the
+        # yes to it could never be carried out.
+        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
     #: Set when where this tool takes a file is still unknown: then it is
     #: never held, and never run on an approval (here, and at the gate below).
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)

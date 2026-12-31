@@ -1296,6 +1296,8 @@ connections themselves.
     approved in your Meta account and says only that something waits. Without the template the
     request waits in oc8. For links from before the upgrade it does not know the time yet,
     and tries.
+  - A request for approval always names the system the change goes to. For a tool that is not
+    there, or whose system is blocked, no request is opened any more.
   - While a change waits for its card, Oscar answers what is written meanwhile and opens no
     second card for the same change. Once the card is decided he may ask for it again.
   - Oscar searches the web only on a message sent in the browser with **Web** switched on,
