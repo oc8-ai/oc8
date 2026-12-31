@@ -328,6 +328,10 @@ backend image does. With either of the two isolated images, set
 `/workspace` are then that user's own. Without it they belong to root and are
 opened to every user of the run's container instead, which also works.
 
+**The nanoclaw runtime needs `OC8_SANDBOX_USER=1000:1000`.** Its image runs as uid 1000, and
+the session folders oc8 creates for it belong to root unless this is set: every run then ends
+with `EACCES: permission denied, mkdir '/workspace/agent/memory'`.
+
 `agent-isolated-office` is `agent-isolated` plus a headless LibreOffice,
 poppler, fonts and the python and node libraries the document skills use to
 create and render Word, Excel, PowerPoint and PDF files. It is far larger, and
