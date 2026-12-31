@@ -1335,8 +1335,10 @@ connections themselves.
 
   **Restricted content** reaches only local models, also later in the same chat, in a summary,
   in the name of a chat, when it is read aloud, and with nanoclaw, Codex, Claude Code and
-  OpenCode. On another model there is a placeholder in its place, and a question that needs it
-  is refused with that reason. From this follows:
+  OpenCode. On another model there is a placeholder in its place in a chat. A search of the
+  knowledge there says that there is nothing about it, and not that something is held back;
+  only of what somebody pinned to the chat themselves does it say that it needs a local model.
+  From this follows:
 
   - Without a local embedding model such a run finds knowledge and notes by words only. Its
     question is not sent to an external index.
