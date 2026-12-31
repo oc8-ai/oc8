@@ -255,7 +255,9 @@ async def test_an_answered_question_asks_no_second_time(
 @pytest.mark.parametrize(
     ("again", "waits"),
     [
-        ({"id": "7", "values": {"comment": " <p>Monday</p>", "note": None}}, True),
+        ({"id": "7", "values": {"comment": " <p>Monday</p>"}}, True),
+        # "And delete the phone number": the open card does not say so.
+        ({"id": 7, "values": {"comment": "Monday", "phone": None}}, False),
         ({"id": 7, "values": {"comment": "Monday!"}}, False),
         ({"id": 7, "values": {"comment": "Tuesday"}}, False),
         ({"id": 70, "values": {"comment": "Monday"}}, False),

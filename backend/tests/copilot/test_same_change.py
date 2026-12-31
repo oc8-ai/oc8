@@ -16,14 +16,21 @@ _ONE = {"id": 7, "values": {"comment": "Call on Monday"}, "to": ["a@x.io", "b@x.
     [
         {**_ONE, "id": "7"},
         {**_ONE, "id": 7.0},
-        {**_ONE, "note": None, "tags": [], "more": {"x": ""}},
-        {**_ONE, "to": ["a@x.io", None, "b@x.io "]},
+        {**_ONE, "to": ["a@x.io", "b@x.io "]},
         {**_ONE, "values": {"comment": "\n<p>Call  on <b>Monday</b></p><br/>"}},
         {**_ONE, "values": {"comment": "Call<br>on Monday"}},
     ],
 )
 def test_a_difference_in_form_alone(other: dict[str, Any]) -> None:
     assert same_change(_ONE, other) and same_change(other, _ONE)
+
+
+def test_the_ways_to_clear_a_field_are_one() -> None:
+    ways: list[Any] = [None, "", [], " ", "<p></p>"]
+    for one in ways:
+        for other in ways:
+            assert same_change({"id": 7, "phone": one}, {"id": 7, "phone": other})
+            assert same_change({"rows": [one, 5]}, {"rows": [other, 5]})
 
 
 @pytest.mark.parametrize(
@@ -45,6 +52,19 @@ def test_a_difference_in_form_alone(other: dict[str, Any]) -> None:
         ({"text": "<s>Pay</s>"}, {"text": "Pay"}),
         ({"text": "Set <name>"}, {"text": "Set"}),
         ({"text": '<a href="https://a.io">x</a>'}, {"text": '<a href="https://b.io">x</a>'}),
+        # To clear a field is a change of its own, wherever it stands.
+        (_ONE, {**_ONE, "note": None}),
+        (_ONE, {**_ONE, "tags": []}),
+        (_ONE, {**_ONE, "values": {"comment": "Call on Monday", "phone": None}}),
+        (_ONE, {**_ONE, "values": {"comment": "Call on Monday", "phone": ""}}),
+        (_ONE, {**_ONE, "to": ["a@x.io", None, "b@x.io"]}),
+        ({"phone": ""}, {"phone": "", "fax": ""}),
+        ({"phone": None}, {"phone": "5"}),
+        ({"phone": None}, {"phone": {}}),
+        ({"phone": None}, {"phone": False}),
+        ({"rows": ["", "5"]}, {"rows": ["5"]}),
+        ({"tags": [[6, 0, []]]}, {"tags": [[6, 0]]}),
+        ({"tags": []}, {"tags": [[]]}),
         # One empties the comment, the other the note.
         ({"id": 7, "comment": ""}, {"id": 7, "note": ""}),
     ],
