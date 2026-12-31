@@ -25,7 +25,12 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("redis_url")]
 
 
 async def _card(
-    one: ClosedWords, *, owned: bool = False, action_type: str = "tool_send", **payload: Any
+    one: ClosedWords,
+    *,
+    owned: bool = False,
+    named: dict[str, Any] | None = None,
+    action_type: str = "tool_send",
+    **payload: Any,
 ) -> uuid.UUID:
     payload = {"run_id": str(one.run_id), "tool": "odoo__write", "arguments": {}, **payload}
     if owned:
@@ -33,6 +38,7 @@ async def _card(
             "decider": "member",
             "member_id": str(one.office.admin.member_id),
             "account": "organisation",
+            **(named or {}),
         }
     async with one.app_session(one.tenant) as db:
         card = m.ApprovalRequest(
@@ -197,3 +203,72 @@ async def test_the_block_is_asked_about_once_for_all_cards(app_session: AppSessi
             return len(said)
 
     assert await queries(1) == await queries(5)
+
+
+#: What an own card says of its system and its person.
+_NAMED = {
+    "session_id": str(uuid.uuid4()),
+    "tool_key": "zz_unknown",
+    "label": WORDS,
+    "member_name": WORDS,
+    "login_name": WORDS,
+    "request": WORDS,
+    "agents": [{"id": str(uuid.uuid4()), "name": WORDS}],
+    "grant_hours": 24,
+}
+#: Of an own card nobody reads: that its person decides it, and nothing else.
+_ONLY_WHO_DECIDES = {
+    "sessionId": "",
+    "toolKey": "",
+    "label": "",
+    "memberName": "",
+    "account": None,
+    "decider": "member",
+    "grantId": None,
+    "grantActive": False,
+    "awaitingDepartment": False,
+    "grantHours": None,
+    "agents": [],
+    "loginName": "",
+    "request": "",
+    "chosenAgent": None,
+}
+_OWN = "/chat/direct-access/approvals"
+
+
+async def test_its_person_hears_that_they_decide_it_and_can_only_refuse(
+    app_session: AppSessionFactory,
+) -> None:
+    one = await closed_words(app_session)
+    card = await _card(one, owned=True, named=_NAMED, arguments={"note": WORDS})
+    await one.block()
+    async with one.client() as http:
+        for door in (_OWN, "/approvals"):
+            listed = await http.get(door)
+            [shown] = [c for c in listed.json() if c["id"] == str(card)]
+            assert shown["directAccess"] == _ONLY_WHO_DECIDES, door
+            assert shown["hiddenBecause"] == "blocked"
+            assert (shown["title"], shown["toolName"], shown["toolArguments"]) == ("", None, {})
+            assert (shown["recordUrl"], shown["scope"], shown["relatedLinks"]) == (None, None, [])
+            assert WORDS not in listed.text and "zz_unknown" not in listed.text
+        yes = await http.post(f"{_OWN}/{card}/decision", json={"decision": "approve"})
+        detail = "agent_builder:direct_access_blocked"
+        assert (yes.status_code, yes.json()["detail"]) == (409, detail)
+        no = await http.post(f"{_OWN}/{card}/decision", json={"decision": "reject"})
+        assert (no.status_code, no.json()["status"]) == (200, "rejected")
+        assert no.json()["directAccess"] == _ONLY_WHO_DECIDES
+        assert WORDS not in no.text
+
+
+async def test_nobody_else_hears_of_it_and_a_departments_card_says_no_more_than_before(
+    app_session: AppSessionFactory,
+) -> None:
+    one = await closed_words(app_session)
+    own, departments = await _card(one, owned=True), await _card(one)
+    await one.block()
+    async with one.client("lead", role="member") as http:
+        assert str(own) not in (await http.get("/approvals")).text
+        assert (await http.get(_OWN)).json() == []
+    async with one.client() as http:
+        [shown] = [c for c in (await http.get("/approvals")).json() if c["id"] == str(departments)]
+        assert shown["directAccess"] is None

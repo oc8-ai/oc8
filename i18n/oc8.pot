@@ -1517,6 +1517,9 @@ msgstr ""
 msgid "Approved by a person, but not carried out in this run."
 msgstr ""
 
+msgid "Approved by you. The department has decided, too."
+msgstr ""
+
 msgid "Approved by:"
 msgstr ""
 
@@ -6828,6 +6831,9 @@ msgid "No longer allow"
 msgstr ""
 
 msgid "No longer offered"
+msgstr ""
+
+msgid "No longer open: it expired or was called off. Nothing was done."
 msgstr ""
 
 msgid "No longer updated"

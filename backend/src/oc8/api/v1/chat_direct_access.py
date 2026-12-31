@@ -103,6 +103,9 @@ async def _as_they_stand(
     out: list[ApprovalDTO] = []
     for row in rows:
         dto = approval_to_dto(row, names)
+        if dto.content_hidden:
+            out.append(dto)
+            continue
         if dto.direct_access is not None and row.id in grants:
             dto.direct_access.grant_id = str(grants[row.id].id)
             dto.direct_access.grant_active = True
@@ -174,6 +177,7 @@ async def decide_direct_access(
     dto.resumed = result.resumed_run_id is not None
     if (
         dto.direct_access is not None
+        and not dto.content_hidden
         and result.approval.status == "approved"
         and department_after_person(result.approval) is not None
     ):

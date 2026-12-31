@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { HeldArguments } from "@/components/approvals/held-arguments";
 import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { isHttpUrl, RecordLink } from "@/components/approvals/record-link";
 import { Button } from "@/components/ui/button";
 import { scopedAlwaysAllow } from "@/lib/always-allow";
@@ -235,6 +236,35 @@ export function DirectAccessCard({
       },
     );
   };
+
+  // A system it was worded from is blocked: nobody reads it for now, and the
+  // person can only refuse it. The server refuses a yes, too.
+  if (approval.contentHidden) {
+    return (
+      <div className="rounded-lg border border-border bg-card p-4 text-sm">
+        <ContentWithheld part={approval.partWithheld} because={approval.hiddenBecause} />
+        <div className="mt-3">
+          {status === "pending" && info.decider === "member" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={decide.isPending}
+              onClick={() => answer("reject")}
+            >
+              {t("Reject", "Ablehnen")}
+            </Button>
+          ) : (
+            <Outcome status={status} />
+          )}
+        </div>
+        {problem && (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            {problem}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   if (chosen) {
     const href = objectHref("run", chosen.runId);

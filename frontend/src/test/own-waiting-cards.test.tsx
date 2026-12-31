@@ -1,7 +1,15 @@
 // A member's own cards on the web: found in every list that says what waits,
 // decided through the chat's own door, and following a decision made elsewhere.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -47,6 +55,24 @@ const own: Approval = {
     decider: "member",
     grantId: null,
     grantActive: false,
+  },
+};
+/** What the server says of an own card while its system is blocked. */
+const blocked: Approval = {
+  ...own,
+  title: "",
+  toolName: null,
+  toolArguments: {},
+  contentHidden: true,
+  partWithheld: true,
+  hiddenBecause: "blocked",
+  directAccess: {
+    ...own.directAccess!,
+    sessionId: "",
+    toolKey: "",
+    label: "",
+    memberName: "",
+    account: null,
   },
 };
 
@@ -140,6 +166,17 @@ describe("the Approvals page", () => {
     await act(async () => {});
     expect(m.get).not.toHaveBeenCalledWith(LIST);
   });
+
+  it("lets a card of a blocked system be refused, and only that", async () => {
+    cards = [blocked];
+    row = blocked;
+    page();
+    fireEvent.click(await screen.findByRole("button", { name: /administrators have blocked/ }));
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/have blocked/);
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /approve|allow/i })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open the chat" })).toBeNull();
+  });
 });
 
 describe("Oscar's panel", () => {
@@ -210,5 +247,16 @@ describe("a decision made elsewhere", () => {
     const asked = m.get.mock.calls.length;
     await act(() => vi.advanceTimersByTimeAsync(120_000));
     expect(m.get.mock.calls.length).toBe(asked);
+  });
+
+  it("shows no longer what a block has hidden since", async () => {
+    turn();
+    const card = await screen.findByRole("region", { name: "This will be sent" });
+    expect(within(card).getByText("Paid")).toBeInTheDocument();
+    cards = [blocked];
+    row = blocked;
+    act(() => applyEvent(qc, { type: "approval.updated", data: {} } as never));
+    expect(await screen.findByTestId("content-withheld")).toBeInTheDocument();
+    expect(screen.queryByText("Paid")).toBeNull();
   });
 });

@@ -14,7 +14,7 @@ from oc8 import models as m
 from oc8.agents.pause import is_paused
 from oc8.agents.versioning import version_meta, version_payload
 from oc8.approvals.content import kept_from
-from oc8.approvals.repo import RULE_LIMIT_KEY, SYSTEM_CHANGED
+from oc8.approvals.repo import RULE_LIMIT_KEY, SYSTEM_CHANGED, direct_access_owner
 from oc8.authz.permissions import PERSONAL_OWNER_PERMISSIONS
 from oc8.capas.i18n import translations_for
 from oc8.copilot.privacy import cards_of_others_chats
@@ -284,6 +284,8 @@ class ApprovalNames:
     part_withheld: frozenset[uuid.UUID] = frozenset()
     #: Those of `hidden` nobody reads while a block lasts.
     blocked: frozenset[uuid.UUID] = frozenset()
+    #: The reader's own cards of Oscar: they alone decide those.
+    own: frozenset[uuid.UUID] = frozenset()
 
 
 _NO_NAMES = ApprovalNames()
@@ -393,6 +395,7 @@ async def resolve_approval_names(
         hidden=limits.hidden,
         part_withheld=limits.part_withheld,
         blocked=limits.blocked,
+        own=limits.own,
     )
 
 
@@ -409,6 +412,11 @@ async def reader_limits(
         hidden=kept.hidden,
         part_withheld=kept.part,
         blocked=kept.blocked,
+        own=frozenset(
+            row.id
+            for row in rows
+            if reader is not None and direct_access_owner(row) == reader.member.id
+        ),
     )
 
 
@@ -515,6 +523,12 @@ def approval_to_dto(a: m.ApprovalRequest, names: ApprovalNames | None = None) ->
             content_hidden=True,
             part_withheld=a.id in resolved.part_withheld,
             hidden_because="blocked" if a.id in resolved.blocked else None,
+            # That the reader decides it, so that they can refuse it; not what it is about.
+            direct_access=(
+                DirectAccessInfoDTO(session_id="", tool_key="", label="", member_name="")
+                if a.id in resolved.own
+                else None
+            ),
         )
     # Two keys out of `payload`, and never `payload` itself: `_announce` writes
     # `channel_handles` into it (which messenger accounts were notified), and the
