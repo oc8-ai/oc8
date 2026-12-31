@@ -48,6 +48,10 @@ Whoever may talk to Oscar there also decides the cards that are theirs alone.
 What lifts a stop or brings in a new agent is decided in oc8 only, whoever asks.
 
 When you remove a member, their links, their open codes and their main conversation are deleted.
+A browser in which they are still signed in is refused from then on. If you invite them again,
+they have to sign in anew. If people sign in to oc8 through your company's own directory,
+remove them there too: whoever can still get a new sign-in from it is a member again, with the
+role the directory gives them.
 
 ## What you do here
 

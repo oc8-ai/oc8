@@ -90,8 +90,9 @@ password and second factor, recovery codes included. A session that was ended st
 Members who come back sign in as at the time of the backup, and so does everybody on a new
 installation. If a member uses today the address of somebody who comes back, that person has
 it again, and the member their address from the backup, with today's password. Both have to
-sign in again: their sessions are not renewed after the restore, and one that is open ends
-when its token does (`OC8_JWT_TTL_SECONDS`, an hour unless set).
+sign in again: a sign-in from before the restore is refused from then on. The same holds for
+everybody else whose address means another member after the restore than before it, or none:
+members who come back, and members who are not in the backup.
 
 **Members removed since the backup are in the organisation again after a restore**, with the
 role and the departments they had. The result names them: remove again whoever should not be

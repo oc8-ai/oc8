@@ -18,9 +18,11 @@ from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.authz.scope import subject_uuid_for
 from oc8.backup.tables import table_by_name
 from oc8.connections.revoke import delete_credential_with_secrets, revoke_oauth_connection
 from oc8.credentials.service import delete_unshared_secrets, owns_ref
+from oc8.db.base import uuid7
 from oc8.events.sources import LoginTarget, disable_triggers_on_login
 
 LINKS: Final = "approval_channel_binding"
@@ -135,7 +137,8 @@ class GivenUp:
     #: removed by mistake is a reason to restore. Nobody on a new installation.
     back: Mapping[str, str]
     #: Rows of today by table: links whose account the archive gives to somebody else, and
-    #: second factors.
+    #: second factors. And for addresses a token of today must not name any more, a removed
+    #: member's (`_ended_sign_ins`).
     kept: Mapping[str, Iterable[dict[str, Any]]]
     #: Names of secrets that only those logins and factors have.
     secrets: Set[str]
@@ -280,7 +283,13 @@ async def given_up(db: AsyncSession, tenant_id: uuid.UUID, archive: _Rows) -> Gi
         changes=changes,
         narrowed=narrowed,
         back=back,
-        kept={LINKS: kept, **factors.kept},
+        kept={
+            LINKS: kept,
+            **factors.kept,
+            "org_member": _ended_sign_ins(
+                tenant_id, members.values(), of_archive, changes["org_member"]
+            ),
+        },
         secrets=secrets - still_named,
         orphans=orphans - still_named,
     )
@@ -359,6 +368,59 @@ def _sign_in(
                 taken.add(then[key]["subject"])
                 clash = True
     return out
+
+
+def _ended_sign_ins(
+    tenant_id: uuid.UUID,
+    today: Iterable[_Row],
+    archive: Iterable[_Row],
+    changes: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """A removed member's row for every address that no longer names who it did: a token
+    that is still good names its member by it (`authz.sign_in`)."""
+    now: dict[str, str] = {}
+    removed: dict[str, dt.datetime] = {}
+    for row in today:
+        if row["deleted_at"] is None:
+            now[row["subject"]] = str(row["id"])
+        else:
+            last = removed.get(row["subject"])
+            removed[row["subject"]] = max(last or row["deleted_at"], row["deleted_at"])
+    if not now and not removed:
+        return []
+    then: dict[str, str] = {}
+    known: set[tuple[str, dt.datetime | None]] = set()
+    for row in archive:
+        if row["deleted_at"] is None:
+            changed = changes.get(str(row["id"]), {})
+            then[str(changed.get("subject", row["subject"]))] = str(row["id"])
+        else:
+            known.add((row["subject"], _when(row["deleted_at"])))
+    restored = dt.datetime.now(dt.UTC)
+    ends = {subject: at for subject, at in removed.items() if (subject, at) not in known}
+    ends |= {
+        subject: restored
+        for subject in now.keys() | then.keys()
+        if now.get(subject) != then.get(subject)
+    }
+    # Nothing of the person but the address.
+    nothing = {column.name: None for column in table_by_name("org_member").columns}
+    return [
+        {
+            **nothing,
+            "id": uuid7(),
+            "tenant_id": tenant_id,
+            "subject": subject,
+            "subject_uuid": subject_uuid_for(subject),
+            "display_name": "",
+            "all_departments": False,
+            "onboarding_status": "completed",
+            "created_at": at,
+            "updated_at": at,
+            "deleted_at": at,
+        }
+        for subject, at in ends.items()
+    ]
 
 
 async def _taken_back(

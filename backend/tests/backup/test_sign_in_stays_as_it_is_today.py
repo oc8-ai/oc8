@@ -4,6 +4,7 @@ answer with a second factor they no longer have."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from typing import Any
@@ -131,7 +132,8 @@ async def test_a_changed_password_and_a_renewed_factor_stay(
     assert [one.status_code == 200 for one in answers] == [False, True]
     async with app_session(tenant) as db:
         assert (await db.get_one(m.OrgMember, anna.id)).sessions_revoked_at == signed_out
-        [row] = await db.scalars(select(m.TotpCredential))
+        mine = m.TotpCredential.member_id == anna.id
+        [row] = await db.scalars(select(m.TotpCredential).where(mine))
         assert row.backup_codes[0]["hash"] == NEW_CODES
 
 
@@ -180,7 +182,8 @@ async def test_an_address_that_belongs_to_somebody_who_comes_back_is_theirs(
         mine.password_hash = "today"
     assert await _restore(app_session, tenant, archive) == [BEN]
     async with app_session(tenant) as db:
-        rows = await db.execute(select(m.OrgMember.id, m.OrgMember.subject))
+        live = m.OrgMember.deleted_at.is_(None)
+        rows = await db.execute(select(m.OrgMember.id, m.OrgMember.subject).where(live))
         assert dict(rows.tuples().all()) == {anna.id: ANNA, ben.id: BEN}
         assert (await db.get_one(m.OrgMember, anna.id)).password_hash == "today"
 
@@ -216,6 +219,8 @@ async def test_whoever_took_the_address_of_a_removed_administrator_does_not_beco
         await _totp(db, taker, NEW_CODES)
     assert await _restore(app_session, tenant, archive) == [ANNA]
 
+    # A sign-in counts from the second after the restore.
+    await asyncio.sleep(1.1)
     assert (await _login(client, ANNA, NEW)).status_code == 401
     for address, password, theirs, other in (
         (ANNA, OLD, OLD_CODES, NEW_CODES),
@@ -233,7 +238,8 @@ async def test_whoever_took_the_address_of_a_removed_administrator_does_not_beco
         ]
         assert [one.status_code == 200 for one in answers] == [False, True]
     async with app_session(tenant) as db:
-        rows = await db.execute(select(m.OrgMember.subject, m.OrgMember.role_id))
+        live = m.OrgMember.deleted_at.is_(None)
+        rows = await db.execute(select(m.OrgMember.subject, m.OrgMember.role_id).where(live))
         assert dict(rows.tuples().all()) == {ANNA: admin_role, BEN: plain_role}
 
 
@@ -257,7 +263,8 @@ async def test_no_session_opens_the_account_whose_address_it_names_by_now(
     before = dt.datetime.now(dt.UTC)
     await _restore(app_session, tenant, archive)
     async with app_session(tenant) as db:
-        rows = (await db.scalars(select(m.OrgMember))).all()
+        live = m.OrgMember.deleted_at.is_(None)
+        rows = (await db.scalars(select(m.OrgMember).where(live))).all()
         assert {row.id: row.subject for row in rows} == {
             one.id: one.subject for one in (anna, ben, carla)
         }

@@ -69,6 +69,7 @@ from oc8.authz.permissions import (
     DELEGATABLE_PERMISSIONS,
     permissions_for,
 )
+from oc8.authz.sign_in import admitted
 from oc8.models.core import Role, RolePermission
 from oc8.models.identity import OrgMember
 
@@ -298,26 +299,7 @@ async def resolve_authority(db: AsyncSession, principal: Principal) -> Authority
     if principal.kind != "operator":
         return _EMPTY
 
-    member = (
-        (
-            await db.execute(
-                select(OrgMember).where(
-                    OrgMember.tenant_id == principal.tenant_id,
-                    OrgMember.subject == principal.subject,
-                    # `deleted_at IS NULL`, matching `scope._member_by_subject`
-                    # exactly. The two must agree: `scope_for_principal(upsert=True)`
-                    # MINTS a fresh row for a subject whose row is soft-deleted, so
-                    # a resolver that read the deleted row instead would answer one
-                    # thing at `require_permission` and another at
-                    # `require_departmental`. See the design's residual list, item
-                    # 9 -- offboarding has to decide both in one place.
-                    OrgMember.deleted_at.is_(None),
-                )
-            )
-        )
-        .scalars()
-        .first()
-    )
+    member = await admitted(db, principal)
 
     granted, source, role = await _authority_of_member(db, principal, member)
 

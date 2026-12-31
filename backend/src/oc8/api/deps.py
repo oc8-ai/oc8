@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.auth import Principal, get_identity_provider
-from oc8.auth.provider import InvalidToken
+from oc8.auth.provider import InvalidToken, with_start
 from oc8.authz.authority import Authority, authority_for_principal
 from oc8.authz.flow_access import (
     FLOW_MANAGE,
@@ -26,6 +26,7 @@ from oc8.authz.flow_access import (
 from oc8.authz.last_seen import expect_visit, store_visit
 from oc8.authz.permissions import AGENT, ALL_PERMISSIONS, MANAGE, perm
 from oc8.authz.scope import DepartmentScope, HumanActor, holds_in_department, scope_for_principal
+from oc8.authz.sign_in import admit
 from oc8.boards.repo import has_direct_share
 from oc8.config import get_settings
 from oc8.db.session import tenant_session
@@ -41,19 +42,32 @@ async def get_principal(
     creds: Annotated[HTTPAuthorizationCredentials, Depends(_bearer)],
 ) -> Principal:
     try:
-        return get_identity_provider().verify(creds.credentials)
+        principal = get_identity_provider().verify(creds.credentials)
     except InvalidToken as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+    return with_start(principal, creds.credentials)
+
+
+async def _admit(db: AsyncSession, principal: Principal) -> None:
+    try:
+        await admit(db, principal)
+    except SQLAlchemyError:
+        logger.exception("could not tell whether the caller's sign-in is over")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="authorization is temporarily unavailable",
+        ) from None
 
 
 async def get_db(
     principal: Annotated[Principal, Depends(get_principal)],
 ) -> AsyncIterator[AsyncSession]:
     async with tenant_session(principal.tenant_id) as session:
+        await _admit(session, principal)
         expect_visit(session)
         try:
             yield session

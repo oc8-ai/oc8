@@ -61,6 +61,7 @@ from oc8.authz.permissions import (
     permissions_for,
     seat_permissions_for,
 )
+from oc8.authz.sign_in import live_member, member_of_token
 from oc8.db.base import uuid7
 from oc8.models.channels import ApprovalChannelBinding
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department
@@ -507,22 +508,7 @@ def subject_uuid_for(subject: str) -> uuid.UUID:
 async def _member_by_subject(
     db: AsyncSession, tenant_id: uuid.UUID, subject: str
 ) -> OrgMember | None:
-    stmt = select(OrgMember).where(
-        # RLS already scopes this, but the predicate is written out because the
-        # value is also what the uniqueness is on: reading a member by subject
-        # ALONE would, on an unbound session, be a lookup across every tenant.
-        OrgMember.tenant_id == tenant_id,
-        OrgMember.subject == subject,
-        # The same filter `authz.authority.resolve_authority` applies, and it has
-        # to stay the same one. A soft-deleted row is invisible to BOTH, so both
-        # answer "the token decides" -- and because `_upsert_member` then mints a
-        # fresh row for that subject, a resolver taught to see the deleted row
-        # and refuse would disagree with this door on the same request. That is
-        # the deferred offboarding item (design residual 9), and it is one
-        # decision about both readers rather than a fix to either.
-        OrgMember.deleted_at.is_(None),
-    )
-    return (await db.execute(stmt)).scalars().first()
+    return await live_member(db, tenant_id, subject)
 
 
 async def _upsert_member(
@@ -531,6 +517,7 @@ async def _upsert_member(
     subject: str,
     email: str | None = None,
     token_role: str | None = None,
+    started_at: int | None = None,
 ) -> OrgMember:
     """SELECT, then INSERT ... ON CONFLICT DO NOTHING, then SELECT again (§1).
 
@@ -559,8 +546,11 @@ async def _upsert_member(
     The token's `role` claim is kept the same way (`last_token_role`): a run
     with no token behind it reads it for this person (ruling U4). When they
     were last here is noted, and written as the request ends (`authz.last_seen`).
+
+    Raises `sign_in.SignInEnded` for a sign-in from before a removal: nobody is minted for
+    it (`started_at`, `Principal.started_at`).
     """
-    existing = await _member_by_subject(db, tenant_id, subject)
+    existing = await live_member(db, tenant_id, subject, started_at=started_at)
     if existing is not None:
         if email and existing.email != email:
             existing.email = email
@@ -594,7 +584,7 @@ async def _upsert_member(
         .on_conflict_do_nothing()
     )
 
-    minted = await _member_by_subject(db, tenant_id, subject)
+    minted = await live_member(db, tenant_id, subject, started_at=started_at)
     if minted is None:
         # Unreachable under READ COMMITTED, which is what this database runs: a
         # concurrent inserter's row is visible to the re-read the moment its
@@ -726,10 +716,15 @@ async def scope_for_principal(
 
     if upsert:
         member: OrgMember | None = await _upsert_member(
-            db, principal.tenant_id, principal.subject, principal.email, principal.role
+            db,
+            principal.tenant_id,
+            principal.subject,
+            principal.email,
+            principal.role,
+            principal.started_at,
         )
     else:
-        member = await _member_by_subject(db, principal.tenant_id, principal.subject)
+        member = await member_of_token(db, principal)
 
     # One rule, and the two terms are not interchangeable. The RESOLVED term is
     # the token's only here (the messenger door has no principal at all, and asks

@@ -48,6 +48,25 @@ def _email_claim(data: Mapping[str, Any]) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _seconds(claim: Any) -> int | None:
+    return int(claim) if isinstance(claim, int | float) and claim > 0 else None
+
+
+def with_start(principal: Principal, token: str) -> Principal:
+    """`principal` as its provider verified it from `token`, with the start of the sign-in.
+
+    A provider that names none is an outside directory: whoever gets a new token there is
+    still let in by it, so the token's own issue counts, not the sign-in behind it."""
+    if principal.started_at is None:
+        try:
+            # Read again, not verified again: the provider just did.
+            claims = jwt.decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError:
+            return principal
+        principal.started_at = _seconds(claims.get("iat"))
+    return principal
+
+
 def _principal_from_claims(data: Mapping[str, Any]) -> Principal:
     try:
         return Principal(
@@ -103,7 +122,10 @@ class DevIdentityProvider:
             data = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_alg])
         except jwt.PyJWTError as exc:
             raise InvalidToken(str(exc)) from exc
-        return _principal_from_claims(data)
+        principal = _principal_from_claims(data)
+        # A renewal carries `auth_time` over: the same sign-in goes on.
+        principal.started_at = _seconds(data.get("auth_time")) or _seconds(data.get("iat"))
+        return principal
 
     def logout_url(self) -> str | None:
         """Community has no external SSO session to terminate."""
