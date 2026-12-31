@@ -110,6 +110,8 @@ has to lend you the system for that.
   **Always allow** for it. The card shows the system, the login and everything that would be
   sent. You can also [decide it on your phone](#approve-on-your-phone). If a department of yours lends the system too, its limits and
   approvers count as well.
+- **He asks once.** While a card waits you can go on writing, in oc8 or on your phone, and he
+  answers. The same change gets no second card until the first one is decided.
 - **In a follow-up he only reads.** If Oscar was changed since you planned it, he may not use
   your logins there until you plan it anew.
 - **A login of your organisation** needs a department that lends you the system, and your leave
@@ -554,6 +556,9 @@ or reject it once. A page that redirects between
 `example.com` and `www.example.com` counts as the same site; one that
 redirects anywhere else is not read until Oscar asks for it.
 
+- On a messenger there is no **Web** switch, so Oscar cannot search there, and a follow-up
+  never searches. He tells you so. For a search, write to him in oc8 in the browser with **Web**
+  on.
 - A message you queue while an answer runs keeps its choice.
 - In a chat that holds restricted content, Oscar cannot search — a search
   query leaves your organisation — and says so.

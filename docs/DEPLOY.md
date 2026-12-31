@@ -1296,6 +1296,11 @@ connections themselves.
     approved in your Meta account and says only that something waits. Without the template the
     request waits in oc8. For links from before the upgrade it does not know the time yet,
     and tries.
+  - While a change waits for its card, Oscar answers what is written meanwhile and opens no
+    second card for the same change. Once the card is decided he may ask for it again.
+  - Oscar searches the web only on a message sent in the browser with **Web** switched on,
+    never by phone or in a follow-up. He now says so and plans no follow-up that would have
+    to search.
   - When Oscar asks for the web, the message shows the search words or the whole address, on a
     channel set to *confidential* or higher. One that holds a password or key is shown without
     it and is approved in oc8.
