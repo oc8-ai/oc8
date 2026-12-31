@@ -17,10 +17,9 @@ from tests.conftest import AppSessionFactory
 from tests.copilot.direct_access_helpers import chat_run, direct_office, grant
 
 from oc8 import models as m
+from oc8.agent.tool_routing import may_be_of
 from oc8.modelrouter import ToolCall
 from oc8.runtime.run_context import merge_context
-
-pytestmark = pytest.mark.asyncio
 
 NAMES = ["other.change_it", "change_it"]
 
@@ -30,6 +29,7 @@ async def _cards(db: Any) -> int:
     return await db.scalar(select(func.count()).select_from(m.ApprovalRequest).where(held)) or 0
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("parallel", [False, True])
 async def test_the_engine_opens_no_card_and_says_so(
@@ -62,6 +62,7 @@ async def test_the_engine_opens_no_card_and_says_so(
     assert f"unknown tool '{name}'" in stream.sent[1].replace("\\", "")
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", NAMES)
 async def test_the_gateway_opens_no_card(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, name: str
@@ -88,6 +89,7 @@ async def test_the_gateway_opens_no_card(
         assert "isolated_result" not in run.context
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("empty", [False, True])
 async def test_the_isolated_loop_opens_no_card(
@@ -105,3 +107,20 @@ async def test_the_isolated_loop_opens_no_card(
     assert f"unknown tool '{name}'" in str(body), body
     async with app_session(tenant) as db:
         assert await _cards(db) == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "may_be"),
+    [
+        ("change_it", True),
+        ("odoo__change_it", True),
+        ("odoo.change_it", True),
+        ("other__change_it", False),
+        ("other.change_it", False),
+    ],
+)
+def test_a_name_that_addresses_another_system_is_not_of_the_one_that_was_not_listed(
+    name: str, may_be: bool
+) -> None:
+    """The reason that one could not be listed for is no answer to such a call."""
+    assert may_be_of(name, "odoo") is may_be

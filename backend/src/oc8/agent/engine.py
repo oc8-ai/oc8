@@ -177,7 +177,7 @@ from oc8.agent.run_files import (
 )
 from oc8.agent.run_limits import stop_reason
 from oc8.agent.tool_notes import apply_tool_notes
-from oc8.agent.tool_routing import RoutedToolset, is_nobodys
+from oc8.agent.tool_routing import RoutedToolset, is_nobodys, may_be_of
 from oc8.agents.versioning import pinned_model_config_id, resolve_version
 from oc8.approvals import DERIVE, publish_created, raise_approval
 from oc8.approvals.changed_system import SYSTEM_CHANGED_TEXT, told_of_changed_system
@@ -4211,6 +4211,14 @@ async def run_agent(
                         and tc.name not in skill_tool_names
                         and not edition.claims(tc.name)
                     )
+                    #: Of the run's own system all the same, as far as is known: that one could
+                    #: not be listed. What the person has to do about it is said then.
+                    unlisted = (
+                        unoffered
+                        and call_key is not None
+                        and call_key not in withheld_tools
+                        and may_be_of(tc.name, call_key)
+                    )
                     #: One by a name somebody decided about for a system the run had: since
                     #: renamed or removed.
                     nowhere = (
@@ -4286,7 +4294,7 @@ async def run_agent(
                     # anything is read for it, applied to the decision below.
                     data_check = (
                         await _data_check(auth_tc.name, auth_tc.arguments, call_key, asked, carried)
-                        if connection_call and not unoffered
+                        if connection_call and (not unoffered or unlisted)
                         else DataCheck()
                     )
                     call_records = (
@@ -4425,7 +4433,13 @@ async def run_agent(
                     if unoffered and decision.effect is not Effect.DENY:
                         # Held, its card would name a system it does not go to, and the
                         # yes to it could never be carried out.
-                        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
+                        refused = f"unknown tool {tc.name!r}"
+                        if unlisted:
+                            try:
+                                await _require_login(data_check, auth_tc.name, call_key)
+                            except (ConnectionRequired, PermissionError) as why:
+                                refused = str(why)
+                        decision = Decision(Effect.DENY, refused)
                     # Reaching for a connection whose account is missing asks
                     # the person for it now (quiet until then, E2E N3).
                     await _ask_when_reached(db, run_row, startup_unavailable, tc)

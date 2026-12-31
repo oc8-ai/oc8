@@ -162,6 +162,14 @@ def is_nobodys(
     )
 
 
+def may_be_of(name: str, connection: str) -> bool:
+    """Whether `name` can be a tool of `connection`, which could not be listed: it addresses
+    that one, or none at all."""
+    return addresses_connection(name, connection) or not (
+        SEPARATOR in name or _LEGACY_SEPARATOR in name
+    )
+
+
 def bare_tool(name: str, connection: str) -> str | None:
     """The connection's own tool name inside a qualified `name`, if it is one."""
     for prefix in (_UNSAFE.sub("_", connection) + SEPARATOR, connection + _LEGACY_SEPARATOR):
