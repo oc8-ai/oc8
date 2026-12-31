@@ -16,6 +16,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { ConfirmApprove } from "@/components/approvals/confirm-approve";
+import { OwnApprovalCard } from "@/components/approvals/own-approval-card";
+import { isHttpUrl, RecordLink } from "@/components/approvals/record-link";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { formatReasonContext, ruleLimitText } from "@/lib/approval-reason";
 import { AgentBuilderCard } from "@/components/conversation/agent-builder-card";
@@ -25,7 +27,6 @@ import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   useAnswerClarification,
-  useApprovals,
   useClarifications,
   useDecideApproval,
   mayActOn,
@@ -42,6 +43,8 @@ import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { useApprovalWithheldText, useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { oneVisibleLine } from "@/lib/visible-text";
+import { useWaitingApprovals } from "@/lib/waiting-approvals";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
 import type { ComponentProps } from "react";
 import { useWidgetLabel } from "@/components/dashboard/widget-labels";
@@ -77,6 +80,8 @@ interface DecidedRow {
 }
 
 const TENANT_WIDE = "__tenant_wide__";
+/** In place of a department: a card of the reader's own (`useOwnWaitingCards`). */
+const OWN = "__own__";
 
 function approvalRow(a: Approval, withheld: (a: Approval) => string): Row {
   return {
@@ -189,12 +194,13 @@ export function ApprovalsWidgetBody({
   const t = useT();
   const standing = useStanding();
 
-  const approvalsQuery = useApprovals("pending");
+  const { approvals, ownIds, own, query: approvalsQuery } = useWaitingApprovals();
   const clarificationsQuery = useClarifications();
   const withheld = useWithheldText();
   const ofApproval = useApprovalWithheldText();
-  const approvals = useMemo(() => approvalsQuery.data ?? [], [approvalsQuery.data]);
   const clarifications = useMemo(() => clarificationsQuery.data ?? [], [clarificationsQuery.data]);
+
+  const ownName = t("Only yours", "Nur deine");
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null);
   const [kindFilter, setKindFilter] = useState<"all" | Kind>("all");
@@ -218,11 +224,20 @@ export function ApprovalsWidgetBody({
 
   const rows = useMemo(() => {
     const all = [
-      ...approvals.map((a) => approvalRow(a, ofApproval)),
+      ...approvals.map((a) =>
+        ownIds.has(a.id)
+          ? {
+              ...approvalRow(a, ofApproval),
+              title: a.contentHidden ? ofApproval(a) : oneVisibleLine(a.title),
+              departmentId: OWN,
+              departmentName: ownName,
+            }
+          : approvalRow(a, ofApproval),
+      ),
       ...clarifications.map((c) => clarificationRow(c, withheld)),
     ].filter((r) => !decidedIds.has(r.id));
     return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  }, [approvals, clarifications, decidedIds, withheld, ofApproval]);
+  }, [approvals, ownIds, ownName, clarifications, decidedIds, withheld, ofApproval]);
 
   // The departments worth offering as a filter are the ones with work in
   // them, not every department that exists: a filter option that always
@@ -281,7 +296,8 @@ export function ApprovalsWidgetBody({
   // right here is gone from the queue too, but that is no news to the person.
   const linkedItemGone =
     initialSelectedId !== undefined &&
-    approvalsQuery.data !== undefined &&
+    (approvalsQuery.data !== undefined || standing.unassigned) &&
+    !own.isLoading &&
     clarificationsQuery.data !== undefined &&
     !decidedIds.has(initialSelectedId) &&
     !rows.some((r) => r.id === initialSelectedId);
@@ -290,8 +306,9 @@ export function ApprovalsWidgetBody({
     standing.unrestricted && !standing.decidesEverywhere ? "role" : "seat";
 
   const loadError =
-    (standing.unassigned ? null : approvalsQuery.error) ?? clarificationsQuery.error;
-  const loading = approvalsQuery.isPending || clarificationsQuery.isPending || standing.pending;
+    (standing.unassigned ? null : approvalsQuery.error) ?? own.error ?? clarificationsQuery.error;
+  const loading =
+    own.isLoading || approvalsQuery.isPending || clarificationsQuery.isPending || standing.pending;
 
   async function onDecide(
     a: Approval,
@@ -396,8 +413,16 @@ export function ApprovalsWidgetBody({
   // "Nothing is waiting for you" and "nobody has assigned you to a
   // department" are the same blank screen otherwise, and one of them is the
   // system working while the other is a person locked out of their own job.
-  // Work of their own Oscar can still ask them alone.
-  if (standing.unassigned && clarifications.length === 0) {
+  // Work of their own Oscar can still ask them alone, and what they just
+  // decided stays in view.
+  if (
+    standing.unassigned &&
+    clarifications.length === 0 &&
+    own.cards.length === 0 &&
+    !own.isLoading &&
+    !own.error &&
+    decided.length === 0
+  ) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
         <div className="grid h-9 w-9 place-items-center rounded-full bg-[color:var(--status-warning)]/15 text-[color:var(--status-warning)]">
@@ -426,7 +451,19 @@ export function ApprovalsWidgetBody({
   }
 
   const pane =
-    currentApproval?.contentHidden && !currentApproval.partWithheld ? (
+    currentApproval && ownIds.has(currentApproval.id) ? (
+      <div key={currentApproval.id} className="min-h-0 flex-1 overflow-y-auto p-4">
+        <OwnApprovalCard
+          approval={currentApproval}
+          onDecided={(outcome) => {
+            haptic(outcome === "approved" ? "success" : "warning");
+            const { id, title } = currentApproval;
+            setDecided((prev) => [{ id, kind: "approval", title, outcome }, ...prev]);
+            setSelectedId(null);
+          }}
+        />
+      </div>
+    ) : currentApproval?.contentHidden && !currentApproval.partWithheld ? (
       <WithheldApprovalPane key={currentApproval.id} approval={currentApproval} />
     ) : currentApproval ? (
       <ApprovalPane
@@ -748,26 +785,6 @@ function QueueRow({
         className={cn("mt-1 h-4 w-4 shrink-0", active ? "text-primary" : "text-muted-foreground")}
       />
     </button>
-  );
-}
-
-export function isHttpUrl(url: string | null | undefined): url is string {
-  return !!url && (url.startsWith("http://") || url.startsWith("https://"));
-}
-
-/** A link out to a record in a connected system. Only http(s) reaches here:
- *  the server already refuses anything else, and this is the second guard
- *  against a `javascript:` URI in an `href`. */
-export function RecordLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="mr-3 mt-2 inline-flex items-center gap-1.5 text-xs text-primary underline-offset-2 hover:underline"
-    >
-      {children}
-    </a>
   );
 }
 

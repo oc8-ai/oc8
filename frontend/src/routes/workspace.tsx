@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Panel } from "@/components/app-shell";
 import { newId } from "@/lib/utils";
+import { ApprovalsWidgetBody } from "@/components/dashboard/widgets/approvals-widget";
 import { BoardNotices } from "@/components/dashboard/board-notices";
 import { DashboardGrid } from "@/components/dashboard/dashboard-grid";
 import { SavePresetDialog } from "@/components/dashboard/save-preset-dialog";
@@ -29,6 +30,7 @@ import {
 } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 import { useNotifications } from "@/lib/notifications-api";
+import { useOwnWaitingCards } from "@/lib/waiting-approvals";
 
 export const Route = createFileRoute("/workspace")({
   component: WorkspacePage,
@@ -52,6 +54,9 @@ export function WorkspacePage() {
   // department still reaches a board shared with them directly.
   const boardNotices = useNotifications({ unread: true, kind: "board.available" });
   const hasBoardNotices = (boardNotices.data ?? []).some((n) => n.subjectId);
+
+  // What waits for the person alone needs no department.
+  const own = useOwnWaitingCards();
 
   const [widgets, setWidgets] = useState<WidgetInstance[] | null>(null);
   const [templateId, setTemplateId] = useState<string | null>(null);
@@ -178,7 +183,7 @@ export function WorkspacePage() {
     "Du bist keiner Abteilung zugeordnet",
   );
 
-  if (standing.unassigned && (layoutQuery.isPending || boardNotices.isPending)) {
+  if (standing.unassigned && (layoutQuery.isPending || boardNotices.isPending || own.isLoading)) {
     return (
       <div className="flex items-center justify-center p-10 text-sm text-muted-foreground">
         {t("Loading…", "Wird geladen…")}
@@ -189,6 +194,13 @@ export function WorkspacePage() {
   // Without a department there is nothing to arrange -- unless a board was
   // shared with the member directly, or they already keep a layout.
   if (standing.unassigned && widgets === null && !layoutQuery.data && !hasBoardNotices) {
+    if (own.cards.length > 0) {
+      return (
+        <Panel className="flex h-[70dvh] flex-col p-2">
+          <ApprovalsWidgetBody inline config={{}} onConfigChange={() => {}} />
+        </Panel>
+      );
+    }
     return (
       <Panel className="p-10 text-center">
         <h2 className="font-serif text-xl">{unassignedText}</h2>
@@ -197,9 +209,10 @@ export function WorkspacePage() {
   }
 
   // Kept, as a note, for a member without a department who has boards here.
-  const unassignedNote = standing.unassigned ? (
-    <p className="text-xs text-muted-foreground">{unassignedText}</p>
-  ) : null;
+  const unassignedNote =
+    standing.unassigned && own.cards.length === 0 ? (
+      <p className="text-xs text-muted-foreground">{unassignedText}</p>
+    ) : null;
 
   if (layoutQuery.isPending) {
     return (

@@ -1,5 +1,6 @@
-import { useApprovals, useClarifications } from "@/lib/hooks";
+import { useClarifications } from "@/lib/hooks";
 import { useCopilotDelegations, useFollowups, useResponsibilities } from "@/lib/hooks-copilot";
+import { useWaitingApprovals } from "@/lib/waiting-approvals";
 
 const ACTIVE_RUN_STATES = new Set([
   "queued",
@@ -19,13 +20,13 @@ export function useCopilotWorkCount(agentId: string | null | undefined): number 
   const { data: responsibilities = [] } = useResponsibilities();
   const { data: runs = [] } = useCopilotDelegations();
   const { data: followups = [] } = useFollowups();
-  const { data: approvals = [] } = useApprovals("pending");
+  const { approvals, ownIds } = useWaitingApprovals();
   const { data: clarifications = [] } = useClarifications();
   const open = responsibilities.filter((r) => r.state !== "done" && r.state !== "cancelled");
   const active = runs.filter((r) => ACTIVE_RUN_STATES.has(r.state));
   const scheduled = followups.filter((f) => f.enabled);
   const waiting = agentId
-    ? approvals.filter((a) => a.agentId === agentId).length +
+    ? approvals.filter((a) => ownIds.has(a.id) || a.agentId === agentId).length +
       clarifications.filter((c) => c.agentId === agentId).length
     : 0;
   return open.length + active.length + scheduled.length + waiting;

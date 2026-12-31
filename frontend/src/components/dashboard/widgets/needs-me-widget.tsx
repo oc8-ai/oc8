@@ -8,16 +8,20 @@
 // that led to the request without leaving the tile.
 //
 // Deciding still happens in the approvals widget's panes; this is the queue,
-// not a second decision surface. A row links to /workspace for that.
+// not a second decision surface. A row links to /workspace for that. Only a
+// card of the person's own opens here: it is on no other queue.
 
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, HelpCircle, PauseCircle, ShieldCheck } from "lucide-react";
 
-import { useApprovals, useClarifications, useRun, useRuns } from "@/lib/hooks";
+import { OwnApprovalCard } from "@/components/approvals/own-approval-card";
+import { useClarifications, useRun, useRuns, type Approval } from "@/lib/hooks";
+import { useWaitingApprovals } from "@/lib/waiting-approvals";
 import { useApprovalWithheldText, useWithheldText } from "@/lib/content-withheld";
 import { useT } from "@/lib/i18n";
 import { RunStepTimeline } from "@/components/run-step-timeline";
 import { cn } from "@/lib/utils";
+import { oneVisibleLine } from "@/lib/visible-text";
 import type { ComponentProps } from "react";
 import { useWidgetLabel } from "@/components/dashboard/widget-labels";
 import { WidgetTitle } from "@/components/dashboard/widget-title";
@@ -34,6 +38,8 @@ interface QueueRow {
   contextLabel?: string | null;
   /** A question or approval the reader may neither see nor answer. */
   withheld?: boolean;
+  /** The reader's own card of Oscar, decided right here. */
+  own?: Approval;
   createdAt: string;
   /** Higher blocks more work. An item holding a run outranks one that holds
    *  nothing, and a run parked with no request against it at all is the one
@@ -66,7 +72,7 @@ export function NeedsMeWidgetBody({
   agentId?: string;
 }) {
   const t = useT();
-  const approvalsQuery = useApprovals("pending");
+  const { approvals, ownIds, own, query: approvalsQuery } = useWaitingApprovals();
   const clarificationsQuery = useClarifications();
   const withheld = useWithheldText();
   const ofApproval = useApprovalWithheldText();
@@ -74,7 +80,6 @@ export function NeedsMeWidgetBody({
   const [openId, setOpenId] = useState<string | null>(null);
 
   const rows = useMemo<QueueRow[]>(() => {
-    const approvals = approvalsQuery.data ?? [];
     const clarifications = clarificationsQuery.data ?? [];
     const parked = parkedQuery.data ?? [];
 
@@ -86,10 +91,15 @@ export function NeedsMeWidgetBody({
       out.push({
         kind: "approval",
         id: a.id,
-        title: a.contentHidden ? ofApproval(a) : a.title,
+        title: a.contentHidden
+          ? ofApproval(a)
+          : ownIds.has(a.id)
+            ? oneVisibleLine(a.title)
+            : a.title,
         withheld: a.contentHidden && !a.partWithheld,
         runId: a.runId ?? null,
         agentId: a.agentId,
+        own: ownIds.has(a.id) ? a : undefined,
         createdAt: a.createdAt ?? "",
         weight: a.runId ? 2 : 1,
       });
@@ -126,13 +136,14 @@ export function NeedsMeWidgetBody({
       });
     }
 
-    const scoped = agentId ? out.filter((r) => r.agentId === agentId) : out;
+    const scoped = agentId ? out.filter((r) => r.own || r.agentId === agentId) : out;
     return scoped.sort(
       (a, b) =>
         b.weight - a.weight || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
     );
   }, [
-    approvalsQuery.data,
+    approvals,
+    ownIds,
     clarificationsQuery.data,
     parkedQuery.data,
     agentId,
@@ -142,7 +153,10 @@ export function NeedsMeWidgetBody({
   ]);
 
   const loading =
-    approvalsQuery.isPending || clarificationsQuery.isPending || parkedQuery.isPending;
+    own.isLoading ||
+    approvalsQuery.isPending ||
+    clarificationsQuery.isPending ||
+    parkedQuery.isPending;
 
   if (loading && rows.length === 0) {
     return (
@@ -202,7 +216,12 @@ export function NeedsMeWidgetBody({
                   {t("No run is behind this one.", "Dahinter steht kein Lauf.")}
                 </p>
               )}
-              {!row.withheld && (
+              {row.own && (
+                <div className="px-3 pt-1">
+                  <OwnApprovalCard approval={row.own} />
+                </div>
+              )}
+              {!row.withheld && !row.own && (
                 <a
                   href="/workspace"
                   className={cn("mt-1 inline-block px-3 text-primary hover:underline")}

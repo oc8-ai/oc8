@@ -7,7 +7,7 @@
 import { Check, Pencil, Send, ShieldQuestion, X } from "lucide-react";
 import { useState } from "react";
 
-import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { isHttpUrl, RecordLink } from "@/components/approvals/record-link";
 import { ConfirmApprove } from "@/components/approvals/confirm-approve";
 import { HeldArguments } from "@/components/approvals/held-arguments";
 import { SystemChangedNotice } from "@/components/connections/system-changed-notice";

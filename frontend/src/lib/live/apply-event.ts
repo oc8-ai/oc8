@@ -10,6 +10,7 @@ export const liveQueryKeys: readonly unknown[][] = [
   ["agents"],
   ["activity"],
   ["approvals", "pending"],
+  ["direct-access"],
   ["clarifications"],
   ["handoffs"],
   ["flow-runs"],
@@ -370,10 +371,21 @@ const patchers: Record<string, Patcher> = {
     // the others stale and could duplicate a row the next page also returns.
     qc.invalidateQueries({ queryKey: ["activity"] });
   },
-  "approval.created": (qc) => qc.invalidateQueries({ queryKey: ["approvals", "pending"] }),
-  "approval.decided": (qc) => qc.invalidateQueries({ queryKey: ["approvals"] }),
+  // Each of them for a person's own cards of Oscar too (`direct-access`), which
+  // no other list holds.
+  "approval.created": (qc) => {
+    qc.invalidateQueries({ queryKey: ["approvals", "pending"] });
+    qc.invalidateQueries({ queryKey: ["direct-access"] });
+  },
+  "approval.decided": (qc) => {
+    qc.invalidateQueries({ queryKey: ["approvals"] });
+    qc.invalidateQueries({ queryKey: ["direct-access"] });
+  },
   // A pending card's content changed (its file preview arrived). Ids only.
-  "approval.updated": (qc) => qc.invalidateQueries({ queryKey: ["approvals"] }),
+  "approval.updated": (qc) => {
+    qc.invalidateQueries({ queryKey: ["approvals"] });
+    qc.invalidateQueries({ queryKey: ["direct-access"] });
+  },
   "handoff.status": (qc) => qc.invalidateQueries({ queryKey: ["handoffs"] }),
   "flow_run.status": (qc) => {
     qc.invalidateQueries({ queryKey: ["flow-runs"] });

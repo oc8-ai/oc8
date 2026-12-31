@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
   navigated: [] as string[],
   approvals: [] as unknown[],
   clarifications: [] as unknown[],
+  own: [] as unknown[],
   denied: new Set<string>(),
   directory: true,
   world: undefined as { on: boolean; own?: boolean } | undefined,
@@ -70,6 +71,10 @@ vi.mock("@/lib/hooks", () => ({
     displayName: "Test User",
     role: "org_admin",
   }),
+}));
+
+vi.mock("@/lib/direct-access-api", () => ({
+  useMyDirectAccessApprovals: () => ({ data: m.own }),
 }));
 
 vi.mock("@/lib/governance-hooks", () => ({
@@ -362,6 +367,20 @@ describe("AppShell tab bar on phones", () => {
     m.approvals = [{ id: "a1" }, { id: "a2" }];
     m.clarifications = [{ id: "c1" }];
     renderShell();
+    const tab = within(tabBar()!).getByRole("link", { name: /Approvals/ });
+    expect(within(tab).getByText("3")).toBeInTheDocument();
+  });
+
+  it("counts the person's own waiting cards too, each once", () => {
+    m.approvals = [{ id: "a1" }, { id: "own1" }];
+    m.clarifications = [];
+    m.own = [
+      { id: "own1", status: "pending" },
+      { id: "own2", status: "pending" },
+      { id: "own3", status: "approved" },
+    ];
+    renderShell();
+    m.own = [];
     const tab = within(tabBar()!).getByRole("link", { name: /Approvals/ });
     expect(within(tab).getByText("3")).toBeInTheDocument();
   });

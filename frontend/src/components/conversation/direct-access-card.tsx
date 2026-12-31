@@ -6,7 +6,7 @@ import { useState } from "react";
 
 import { HeldArguments } from "@/components/approvals/held-arguments";
 import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
-import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { isHttpUrl, RecordLink } from "@/components/approvals/record-link";
 import { Button } from "@/components/ui/button";
 import { scopedAlwaysAllow } from "@/lib/always-allow";
 import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
@@ -92,7 +92,14 @@ function HeldCall({ approval, pending }: { approval: Approval; pending: boolean 
   );
 }
 
-export function DirectAccessCard({ approval }: { approval: Approval }) {
+export function DirectAccessCard({
+  approval,
+  onDecided,
+}: {
+  approval: Approval;
+  /** The person decided it here. */
+  onDecided?: (outcome: "approved" | "rejected") => void;
+}) {
   const t = useT();
   const { lang } = useLang();
   const info = approval.directAccess;
@@ -163,6 +170,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
                 ? "awaiting"
                 : "approved",
           );
+          onDecided?.(decision === "reject" ? "rejected" : "approved");
         },
       },
     );
@@ -178,6 +186,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           const next = dto?.directAccess?.chosenAgent;
           if (next) setStarted(next);
           else setDecided("approved");
+          onDecided?.("approved");
         },
         onError: (error) =>
           setProblem(

@@ -82,7 +82,8 @@ import { mascotState, statusLabel } from "@/lib/copilot-status";
 import { useWorldState } from "@/lib/world-map-api";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/app-version";
-import { useAgents, useApprovals, useClarifications, useStanding } from "@/lib/hooks";
+import { useAgents, useClarifications, useStanding } from "@/lib/hooks";
+import { useWaitingApprovals } from "@/lib/waiting-approvals";
 import { useAssignedRoleName, useCallerCapabilities, useCan, useMay } from "@/lib/governance-hooks";
 import { syncThemeColor } from "@/lib/theme-color";
 import { useLang, useT } from "@/lib/i18n";
@@ -646,7 +647,10 @@ export function AppShell() {
     else setUserCollapsed(false);
   }, [onWorkspace, setUserCollapsed]);
 
-  const { data: approvals = [], isSuccess: approvalsLoaded } = useApprovals("pending");
+  const {
+    approvals,
+    query: { isSuccess: approvalsLoaded },
+  } = useWaitingApprovals();
   const { data: clarifications = [], isSuccess: clarificationsLoaded } = useClarifications();
   // Sidebar notification badge over every agent, not a paginated list view.
   const { data: agentsPage } = useAgents({ pageSize: 200 });

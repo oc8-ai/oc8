@@ -386,3 +386,15 @@ describe("agent.rule_suggestion", () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("the person's own cards", () => {
+  it.each(["approval.created", "approval.decided", "approval.updated"])(
+    "are fetched again on %s",
+    (type) => {
+      const qc = new QueryClient();
+      const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+      applyEvent(qc, event(type, { approval_id: "a1" }));
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["direct-access"] });
+    },
+  );
+});

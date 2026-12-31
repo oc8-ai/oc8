@@ -7670,6 +7670,9 @@ msgstr ""
 msgid "Only you see this"
 msgstr ""
 
+msgid "Only yours"
+msgstr ""
+
 msgid "Only:"
 msgstr ""
 
@@ -7734,6 +7737,9 @@ msgid "Open Schedule"
 msgstr ""
 
 msgid "Open the agent"
+msgstr ""
+
+msgid "Open the chat"
 msgstr ""
 
 msgid "Open the conversation"

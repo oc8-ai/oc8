@@ -22,10 +22,12 @@ const ROOT = ["direct-access"] as const;
 export function useMyDirectAccessApprovals({
   poll,
   sessionId,
+  enabled = true,
 }: {
-  poll: number | false;
+  poll: number | false | ((cards: Approval[] | undefined) => number | false);
   /** Narrows the list to this chat, so a chosen-agent note stays in its own. */
   sessionId?: string | null;
+  enabled?: boolean;
 }) {
   return useQuery({
     queryKey: [...ROOT, "approvals", sessionId ?? ""],
@@ -35,7 +37,8 @@ export function useMyDirectAccessApprovals({
           ? `/chat/direct-access/approvals?sessionId=${encodeURIComponent(sessionId)}`
           : "/chat/direct-access/approvals",
       ),
-    refetchInterval: poll,
+    refetchInterval: typeof poll === "function" ? (query) => poll(query.state.data) : poll,
+    enabled,
   });
 }
 
