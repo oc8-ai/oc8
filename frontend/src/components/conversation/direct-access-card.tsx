@@ -55,7 +55,7 @@ function HeldCall({ approval, pending }: { approval: Approval; pending: boolean 
     ? []
     : [
         [t("System", "System"), info?.label],
-        [t("Tool", "Werkzeug"), approval.toolName],
+        [t("Tool", "Tool"), approval.toolName],
         [t("Login", "Login"), info?.loginName],
       ].filter(([, name]) => !!name);
   const heading = pending
