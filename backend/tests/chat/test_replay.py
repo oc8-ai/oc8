@@ -293,7 +293,7 @@ async def test_the_answer_to_an_ordinary_question_is_replayed_unmarked(
         turns = await replay_messages(
             db, replay=ChatReplay(session.id, answer.id), model_locality="cloud"
         )
-    assert "Is Anna in?" in str(turns[-1].content)
+    assert "Is Anna in?" in str(turns[0].content)
 
 
 async def test_the_flattened_fallback_withholds_the_answer_to_a_restricted_question(
@@ -376,7 +376,7 @@ async def test_a_follow_up_prompt_is_judged_by_the_run_that_planned_it(
             turns = await replay_messages(
                 db, replay=ChatReplay(session.id, prompt.id), model_locality=locality
             )
-            text[locality] = str(turns[-1].content)
+            text[locality] = str(turns[0].content)
         _u, now = await _send(db, session, "and now?")
         flat, _ = await flattened_task_text_for_model(db, now, model_locality="cloud")
     assert "how Anna is" in text["local"]

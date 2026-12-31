@@ -11,12 +11,14 @@ local model only, either way.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.chat import tree
+from oc8.chat.requests import RequestNote, request_notes
 from oc8.chat.told import HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.ids import uuid_or_none
 
@@ -42,10 +44,17 @@ def _speaker(role: str, content: str = "") -> str:
     return "You (assistant)"
 
 
-def transcript_lines(history: list[m.ChatMessage], *, told: Told, model_locality: str) -> list[str]:
+def transcript_lines(
+    history: list[m.ChatMessage],
+    *,
+    told: Told,
+    model_locality: str,
+    notes: Mapping[uuid.UUID, RequestNote] | None = None,
+) -> list[str]:
     """The last `_TRANSCRIPT_TURNS` messages of `history`, plain-labelled, one
     line each. A restricted message a non-local model may not see is withheld
-    as the native replay withholds it. `told`: for whom (`chat.told`)."""
+    as the native replay withholds it. `told`: for whom (`chat.told`). `notes`: what
+    became of a request not answered where it stands (`chat.requests`)."""
     from oc8.chat.replay import withheld, withheld_text
 
     lines = []
@@ -59,6 +68,8 @@ def transcript_lines(history: list[m.ChatMessage], *, told: Told, model_locality
             lines.append(told.marked(msg, content))
         else:
             lines.append(f"{_speaker(msg.role, msg.content)}: {content}")
+        if notes and msg.id in notes:
+            lines.append(f"{_speaker('assistant')}: {notes[msg.id].text}")
     return lines
 
 
@@ -114,5 +125,8 @@ async def flattened_task_text_for_model(
     told = await told_in_run(db, run, path)
     shown = path[-_TRANSCRIPT_TURNS:]
     restricted = tells_restricted(shown, model_locality=model_locality, told=told)
-    lines = transcript_lines(path, told=told, model_locality=model_locality)
+    notes = await request_notes(
+        db, path, hidden=told.hidden, own_id=uuid_or_none(context.get("reply_to_message_id"))
+    )
+    lines = transcript_lines(path, told=told, model_locality=model_locality, notes=notes)
     return "\n".join([*lines, task]), restricted

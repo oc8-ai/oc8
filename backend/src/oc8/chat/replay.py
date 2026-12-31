@@ -6,12 +6,16 @@ answer as an assistant turn followed by what its run did (the turn's work
 digest), a follow-up or oc8 notice as a user turn under its speaker label.
 Only the path to `transcript_until` is read, so a branch the person is not on
 never reaches the prompt. Earlier images are named, never loaded.
+
+A message whose run has not answered it where it stands is followed by what
+became of it (`chat.requests`), as an assistant turn: merged with the message
+after it, it would read as something still to be done.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -21,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.caps import ModelCaps
 from oc8.chat import tree
+from oc8.chat.requests import RequestNote, request_notes
 from oc8.chat.told import AS_STORED, HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.chat.turn_context import _speaker
 from oc8.ids import uuid_or_none
@@ -230,6 +235,25 @@ async def message_turns(
     return turns
 
 
+def with_notes(
+    path: Sequence[m.ChatMessage],
+    turns: Sequence[NeutralMessage],
+    notes: Mapping[uuid.UUID, RequestNote],
+    *,
+    lasting: bool = False,
+) -> list[NeutralMessage]:
+    """`turns` (one per message on `path`), each followed by its request's note.
+    `lasting`: for a text that is kept, where the state of now must not stand."""
+    out: list[NeutralMessage] = []
+    for message, turn in zip(path, turns, strict=True):
+        out.append(turn)
+        note = notes.get(message.id)
+        if note is not None:
+            text = note.lasting if lasting else note.text
+            out.append(NeutralMessage(role="assistant", content=text))
+    return out
+
+
 def merged(turns: list[NeutralMessage]) -> list[NeutralMessage]:
     """Neighbours of the same role as one message, for providers that
     require strict alternation."""
@@ -269,11 +293,13 @@ async def replay_messages(
     if told is None:
         told = await told_in_run(db, None, path)
     turns = await message_turns(db, path, model_locality=model_locality, told=told)
+    notes = await request_notes(db, path, hidden=told.hidden, own_id=replay.own_id)
     bounded = await bounded_turns(
         db,
         session_id=replay.session_id,
         path=path,
         turns=turns,
+        notes=notes,
         window=window,
         model_locality=model_locality,
         told=told,

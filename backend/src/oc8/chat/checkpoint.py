@@ -17,6 +17,10 @@ local; otherwise it is the replay's placeholder, as it is for the run.
 A summary holds every answer before its cut. So a turn whose writer may not see
 one of them (`chat.told`) starts from no summary that covers it, and makes none:
 its own would lack the answer for everybody else.
+
+Nor does a summary say that a request waits or is at work (`chat.requests`): it is
+kept, and that is over at some point. What became of it stands beside the summary,
+read anew for each turn.
 """
 
 from __future__ import annotations
@@ -34,7 +38,8 @@ from oc8 import models as m
 from oc8.agent.harness.prompts import compaction_instruction
 from oc8.agent.harness.stages.a_compaction import prompt_token_fallback
 from oc8.chat.model_choice import session_model_config
-from oc8.chat.replay import DEFAULT_WINDOW, merged, message_turns
+from oc8.chat.replay import DEFAULT_WINDOW, merged, message_turns, with_notes, withheld
+from oc8.chat.requests import RequestNote, request_notes, still_open_block
 from oc8.chat.told import AS_STORED, Told, restricted_among, told_in_run
 from oc8.modelrouter.fallback import complete_with_fallback
 from oc8.modelrouter.router import get_model_router, locality_for_provider
@@ -284,6 +289,8 @@ async def make_checkpoint(
         or _unsaid(path, told) < start
         or (base is not None and base.restricted)
     )
+    notes = await request_notes(db, path, hidden=told.hidden)
+    covered_turns = with_notes(path[start : cut + 1], turns[start : cut + 1], notes, lasting=True)
     request_id = uuid.uuid4()
     result = await complete_with_fallback(
         db,
@@ -293,7 +300,7 @@ async def make_checkpoint(
         primary=primary,
         no_config_provider=provider,
         no_config_model=model,
-        messages=summary_prompt(turns[start : cut + 1], base=base),
+        messages=summary_prompt(covered_turns, base=base),
         tools=[],
         params=ModelParams(temperature=0.2, max_tokens=_SUMMARY_MAX_TOKENS),
         request_id=request_id,
@@ -405,8 +412,10 @@ async def bounded_turns(
     window: int,
     model_locality: str,
     told: Told = AS_STORED,
+    notes: Mapping[uuid.UUID, RequestNote] | None = None,
 ) -> list[NeutralMessage]:
-    """`turns` (one per message on `path`) as the replay sends them: from the
+    """`turns` (one per message on `path`, with its `notes` after it) as the replay
+    sends them: from the
     newest checkpoint on the path this model and, by `told`, the turn's writer
     may see, then the sync rule. A
     replay still above `SYNC_RATIO` of the window has no fresh checkpoint --
@@ -424,8 +433,24 @@ async def bounded_turns(
     )
 
     def _from(checkpoint: m.ChatCheckpoint | None) -> list[NeutralMessage]:
-        rest = turns[_start_after(path, checkpoint) :]
-        return [summary_turn(checkpoint), *rest] if checkpoint is not None else rest
+        after = _start_after(path, checkpoint)
+        rest = with_notes(path[after:], turns[after:], notes or {})
+        if checkpoint is None:
+            return rest
+        still = still_open_block(
+            path[:after],
+            notes or {},
+            unnamed={
+                message.id
+                for message in path[:after]
+                if message.id in told.by_others
+                or withheld(message, model_locality=model_locality, told=told)
+            },
+        )
+        head = [summary_turn(checkpoint)]
+        if still:
+            head.append(NeutralMessage(role="user", content=still))
+        return [*head, *rest]
 
     replayed = _from(base)
     budget = int(SYNC_RATIO * window)

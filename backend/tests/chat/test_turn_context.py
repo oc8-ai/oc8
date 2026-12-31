@@ -54,7 +54,7 @@ def _old_build_task_text(history: list[Any], new_message: str, new_role: str = "
 
 
 async def _long_chat(db: Any, session: m.ChatSession) -> None:
-    """25 messages: user turns and answers, a follow-up and an oc8 notice."""
+    """26 messages: user turns, a follow-up and an oc8 notice, all answered."""
     for i in range(11):
         _u, run = await _send(db, session, f"question {i}")
         await _reply(db, run, f"answer {i}")
@@ -66,13 +66,14 @@ async def _long_chat(db: Any, session: m.ChatSession) -> None:
         followup={"responsibility_id": str(uuid.uuid4())},
     )
     await _reply(db, run_f, "checked the invoices")
-    await _send(
+    _n, run_n = await _send(
         db,
         session,
         f"{NOTICE_PREFIX}the person clicked Create on a card",
         role="followup",
         notice={"kind": "agent_refused"},
     )
+    await _reply(db, run_n, "Noted.")
     await _commit(db, session.tenant_id)
 
 
@@ -84,7 +85,7 @@ async def test_task_text_is_byte_identical_for_an_external_runtime(
         session = await _session(db, tenant)
         await _long_chat(db, session)
         history = await tree.visible_path(db, session=session)
-        assert len(history) == 25
+        assert len(history) == 26
         _u26, run = await _send(db, session, "/plan turn twenty-six")
         old = (
             _old_build_task_text(history, "turn twenty-six")
