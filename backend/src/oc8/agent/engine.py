@@ -2565,6 +2565,7 @@ async def run_agent(
                                 question_text=fallback_terms(
                                     run_row.context if run_row is not None else None
                                 )[0],
+                                facts=preamble.web_facts,
                             ),
                             tools=[],
                             params=with_prompt_cache_key(

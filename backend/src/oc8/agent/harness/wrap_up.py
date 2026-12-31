@@ -70,6 +70,7 @@ def wrap_up_messages(
     *,
     context_window_tokens: int = 128_000,
     question_text: str | None = None,
+    facts: str | None = None,
 ) -> list[NeutralMessage]:
     """The transcript as plain text turns plus the wrap-up instruction.
 
@@ -84,7 +85,8 @@ def wrap_up_messages(
     turn's question. `question_text` is what the person wrote this turn
     (`turn_message`): the question is the latest user turn holding it --
     harness reminders and operator messages are user turns too -- else,
-    without it, the latest user turn."""
+    without it, the latest user turn. `facts` is said with the instruction: what
+    the answer must not promise (`RunPreamble.web_facts`)."""
     # One flat turn per message, so this index holds in `flat` too.
     question = _question_index(messages, question_text)
     flat: list[NeutralMessage] = []
@@ -113,7 +115,8 @@ def wrap_up_messages(
                 cache_breakpoint=message.cache_breakpoint,
             )
         )
-    flat.append(NeutralMessage(role="user", content=wrap_up_instruction()))
+    closing = " ".join(filter(None, (wrap_up_instruction(), facts)))
+    flat.append(NeutralMessage(role="user", content=closing))
     return _merge_roles(_tail_cut(flat, question, wrap_up_char_budget(context_window_tokens)))
 
 

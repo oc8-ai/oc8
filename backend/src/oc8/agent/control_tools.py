@@ -1991,7 +1991,8 @@ SCHEDULE_FOLLOWUP = NeutralTool(
         "AND ends_at (a date alone means the end of that day). All of them are read in the "
         "person's own time zone, the one the current date and time are given in; pass "
         "timezone (IANA, e.g. Europe/Berlin) only when they name another place. Minimum "
-        "spacing 15 minutes, at most one year out. Tell the person what you scheduled."
+        "spacing 15 minutes, at most one year out. A follow-up cannot search the web, so plan "
+        "none that needs it. Tell the person what you scheduled."
     ),
     parameters={
         "type": "object",

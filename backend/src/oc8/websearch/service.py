@@ -20,7 +20,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -239,6 +239,27 @@ async def offered(
     if not agent.is_tenant_assistant and (restricted or (context or {}).get("contains_restricted")):
         return False
     return await is_available(db, tenant_id=tenant_id)
+
+
+#: No follow-up carries the message's Web switch (`requested`), whatever the turn has.
+FOLLOWUPS_DO_NOT_SEARCH: Final = (
+    "A follow-up cannot search the web: never promise or schedule one in which you would have to."
+)
+
+
+async def assistant_facts(db: AsyncSession, *, tenant_id: uuid.UUID, on: bool) -> str:
+    """What the Assistant is told of the searches it cannot make, so that it promises
+    none. `on` is what `offered` said of this turn."""
+    if on:
+        return FOLLOWUPS_DO_NOT_SEARCH
+    if await is_available(db, tenant_id=tenant_id):
+        off = (
+            "WEB: you cannot search the web in this turn. If the person needs a search, tell "
+            "them to ask in oc8 in the browser with Web switched on."
+        )
+    else:
+        off = "WEB: you cannot search the web: this organisation has no web search."
+    return f"{off} {FOLLOWUPS_DO_NOT_SEARCH}"
 
 
 def cited_sources(hits: object, *texts: str) -> list[dict[str, Any]]:

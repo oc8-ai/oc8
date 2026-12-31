@@ -2632,6 +2632,7 @@ async def _step(
         ctx["has_knowledge"] = preamble.has_knowledge
         ctx["produces_board"] = preamble.produces_board
         ctx["has_web_search"] = preamble.has_web_search
+        ctx["web_facts"] = preamble.web_facts
         ctx["world_tools"] = sorted(preamble.world_tools)
         ctx["has_instruction_files"] = preamble.has_instruction_files
         # Persisted like has_knowledge: the chat's base exists from the first
@@ -3026,6 +3027,7 @@ async def _step(
                     shaped,
                     context_window_tokens=harness.caps.context_window_tokens,
                     question_text=fallback_terms(ctx)[0],
+                    facts=ctx.get("web_facts"),
                 ),
                 with_prompt_cache_key(resolved_params, str(run.id)),
                 req_id,

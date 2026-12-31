@@ -220,6 +220,9 @@ class RunPreamble:
     #: Assistant's turn asked for the web, or the agent's own switch is on,
     #: and the tenant has a provider.
     has_web_search: bool = False
+    #: The Assistant only: the searches it cannot make (`websearch.service.assistant_facts`),
+    #: said again when it closes a turn without tools.
+    web_facts: str | None = None
     #: The tools of the map that are offered (`oc8.world.tools.world_tools_for`).
     world_tools: frozenset[str] = frozenset()
     #: The label of the zone the run goes by (`triggers.zones.zone_of_run`) -- read
@@ -939,6 +942,7 @@ async def build_run_preamble(
         if block is not None:
             _per_turn(block)
 
+    from oc8.websearch.service import assistant_facts
     from oc8.websearch.service import offered as web_search_offered
     from oc8.world.tools import world_tools_for
 
@@ -956,6 +960,13 @@ async def build_run_preamble(
     elif has_web_search:
         # An agent's standing capability, so it sits in the stable prefix.
         messages.append(NeutralMessage(role="system", content=AGENT_WEB_SEARCH_NOTE))
+    web_facts = (
+        await assistant_facts(db, tenant_id=tenant_id, on=has_web_search)
+        if agent.is_tenant_assistant
+        else None
+    )
+    if web_facts is not None:
+        _per_turn(web_facts)
 
     from oc8.boards.mission import board_section
 
@@ -1049,6 +1060,7 @@ async def build_run_preamble(
         copilot_has_member=copilot_member is not None,
         produces_board=boards_text is not None,
         has_web_search=has_web_search,
+        web_facts=web_facts,
         world_tools=await world_tools_for(db, run=run, agent=agent, asker=asker),
         tz=tz.key,
     )
