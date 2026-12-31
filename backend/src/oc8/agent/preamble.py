@@ -963,7 +963,13 @@ async def build_run_preamble(
         # An agent's standing capability, so it sits in the stable prefix.
         messages.append(NeutralMessage(role="system", content=AGENT_WEB_SEARCH_NOTE))
     web_facts = (
-        await assistant_facts(db, tenant_id=tenant_id, on=has_web_search)
+        await assistant_facts(
+            db,
+            tenant_id=tenant_id,
+            on=has_web_search,
+            restricted=contains_restricted
+            or bool(run is not None and (run.context or {}).get("contains_restricted")),
+        )
         if agent.is_tenant_assistant
         else None
     )

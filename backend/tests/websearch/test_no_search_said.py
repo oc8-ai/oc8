@@ -89,6 +89,18 @@ async def test_without_any_search_nobody_is_sent_to_a_switch(
 
 
 @pytest.mark.asyncio
+async def test_in_a_restricted_chat_nobody_is_sent_to_a_switch(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_searxng: FakeSearch
+) -> None:
+    """It would be refused there with Web switched on as well."""
+    stream = await _assistant_turn(app_session, monkeypatch, {"contains_restricted": True})
+    for request in (stream.calls[0], stream.calls[-1]):
+        text = _text(request["messages"])
+        assert "cannot search the web in this conversation" in text and _FOLLOWUP in text
+        assert _SWITCH not in text and _NONE not in text
+
+
+@pytest.mark.asyncio
 async def test_a_turn_with_search_hears_only_of_the_follow_ups(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, platform_searxng: FakeSearch
 ) -> None:

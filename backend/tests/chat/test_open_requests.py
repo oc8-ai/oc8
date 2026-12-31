@@ -18,6 +18,7 @@ from oc8.chat.replay import (
     chat_replay_of,
     replay_messages,
 )
+from oc8.chat.requests import request_notes
 from oc8.chat.service import record_answer_turn, regenerate_reply
 from oc8.chat.told import HIDDEN_PLACEHOLDER, Told
 from oc8.modelrouter import NeutralMessage
@@ -73,6 +74,9 @@ async def test_an_open_request_is_followed_by_its_state(
     assert turns[0].content == ORDER
     assert str(turns[1].content).startswith(HEADER) and said in str(turns[1].content)
     assert "o not do it again" in str(turns[1].content)
+    # What has ended may be wanted anew; what is still at work is not to be made twice.
+    ended = state in ("done", "failed", "interrupted")
+    assert ("unless the person asks for it anew" in str(turns[1].content)) is ended
     assert "Monday" not in str(turns[1].content)
     # Never as one turn with what came after, further on in the conversation either.
     assert [t.role for t in later] == ["user", "assistant", "user", "assistant"]
@@ -102,6 +106,7 @@ async def test_an_answer_that_came_later_is_no_open_request(
     assert "has finished meanwhile" in str(resumed[-1].content)
     assert [t.role for t in turns] == ["user", "assistant", "user", "assistant"]
     assert "the answer stands further on" in str(turns[1].content)
+    assert "unless the person asks for it anew" in str(turns[1].content)
     assert turns[3].content == "Nine.\n\nNoted."
 
 
@@ -232,8 +237,21 @@ async def test_a_summary_keeps_no_state_and_the_replay_says_it_anew(
     assert "Monday" not in str(withheld)
 
 
-async def test_a_covered_message_is_named_without_words_it_may_not_have(
+async def test_the_message_the_turn_answers_is_no_open_request(
     app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        session = await _session(db, tenant)
+        before, _run = await _send(db, session, ORDER)
+        own, _run = await _send(db, session, "What time is it?")
+        assert set(await request_notes(db, [before, own], own_id=own.id)) == {before.id}
+        assert set(await request_notes(db, [before, own])) == {before.id, own.id}
+
+
+@pytest.mark.parametrize("why", ["by_another", "restricted"])
+async def test_a_covered_message_is_named_without_words_it_may_not_have(
+    app_session: AppSessionFactory, redis_url: str, why: str
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -242,12 +260,13 @@ async def test_a_covered_message_is_named_without_words_it_may_not_have(
         await _set(db, first, "waiting_for_approval")
         last, _run = await _send(db, session, "What time is it?")
         db.add(_checkpoint_row(session, order, "SUMMARY"))
+        order.restricted = why == "restricted"
         await db.flush()
         turns = await replay_messages(
             db,
             replay=ChatReplay(session.id, last.id),
             model_locality="cloud",
-            told=Told(by_others={order.id: "Ben"}),
+            told=Told(by_others={order.id: "Ben"} if why == "by_another" else {}),
         )
     assert "- An earlier message: Not answered yet" in str(turns[0].content)
     assert "Monday" not in str(turns)

@@ -78,7 +78,7 @@ class _Accumulator:
         if chunk.model is not None:
             self.model = chunk.model
 
-    def result(self) -> CompletionResult:
+    def result(self, *, is_answer: bool = True) -> CompletionResult:
         calls: list[ToolCall] = []
         truncated = False
         for index, call in sorted(self.calls.items()):
@@ -102,8 +102,9 @@ class _Accumulator:
                 ToolCall(id=call.id or f"call_{index}", name=call.name or "", arguments=arguments)
             )
         reasoning = "".join(self.reasoning_parts).strip()
+        text = "".join(self.text_parts)
         return CompletionResult(
-            text=answer_only("".join(self.text_parts)),
+            text=answer_only(text) if is_answer else text,
             tool_calls=calls,
             usage=self.usage,
             stop_reason=self.stop_reason,
@@ -122,11 +123,13 @@ async def accumulate_stream(
     on_text: OnText | None = None,
     timing: StreamTiming | None = None,
     on_reasoning: OnText | None = None,
+    is_answer: bool = True,
 ) -> CompletionResult:
     """Drain `chunks`, calling `on_text` with each text fragment (and
     `on_reasoning` with each reasoning fragment) as it arrives, and return the
     fully assembled CompletionResult once the stream ends. An answer ends where
-    the model begins to copy oc8's own blocks (`runtime.internal_text`), in both."""
+    the model begins to copy oc8's own blocks (`runtime.internal_text`), in both. One
+    that is no answer (`is_answer`), a summary for the model itself, stays whole."""
     started = time.monotonic() if timing is not None else None
     acc = _Accumulator()
     gate = AnswerGate()
@@ -144,13 +147,13 @@ async def accumulate_stream(
             if chunk.reasoning and on_reasoning is not None:
                 await on_reasoning(chunk.reasoning)
         await _show(gate.finish())
-        return acc.result()
+        return acc.result(is_answer=is_answer)
     except StreamEndedEarly as exc:
         # The call is abandoned, but what it sent is not nothing: tokens the
         # provider counted, and for a stall in mid-answer the text the person
         # has already read. A half-written tool call is dropped by result().
         await _show(gate.finish())
-        exc.partial = acc.result()
+        exc.partial = acc.result(is_answer=is_answer)
         raise
     finally:
         if timing is not None:

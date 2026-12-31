@@ -4,6 +4,7 @@ answers what they write meanwhile: two cards, both approved, would carry it out 
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -140,8 +141,8 @@ async def test_a_department_login_asks_once_through_both_stages(
         ).status == "waiting_for_approval"
 
 
-@pytest.mark.parametrize("what", ["conversation", "login", "ended"])
-async def test_another_conversation_login_or_an_ended_run_asks(
+@pytest.mark.parametrize("what", ["conversation", "login", "ended", "expired", "person"])
+async def test_a_card_that_is_not_for_this_or_leads_to_nothing_stops_nobody(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
     """The yes to the open card would not be one to this call, or lead to nothing."""
@@ -163,9 +164,16 @@ async def test_another_conversation_login_or_an_ended_run_asks(
         elif what == "login":
             await db.execute(delete(m.Credential).where(m.Credential.tenant_id == tenant))
             await login(db, tenant, office.member_id, url="https://other.test")
-        else:
+        elif what == "ended":
             first.state = "interrupted"
-            await db.flush()
+        else:
+            (card,) = await _cards(db)
+            if what == "expired":
+                card.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
+            else:
+                of = {**card.payload["direct_access"], "member_id": str(uuid.uuid4())}
+                card.payload = {**card.payload, "direct_access": of}
+        await db.flush()
         second = await chat_run(db, office, extra=extra)
         assert (await _go(db, office, agent, second)).status == "waiting_for_approval"
         assert len(await _cards(db)) == 2

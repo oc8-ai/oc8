@@ -3331,6 +3331,7 @@ async def run_agent(
                     tls: list[NeutralTool] = resolved_tools,
                     publish: bool = True,
                     timing: StreamTiming | None = None,
+                    is_answer: bool = True,
                 ) -> Any:
                     return await accumulate_stream(
                         stream_completion_with_fallback(
@@ -3351,6 +3352,7 @@ async def run_agent(
                         on_text=_live_token_delta if publish else None,
                         on_reasoning=_live_reasoning_delta if publish else None,
                         timing=timing,
+                        is_answer=is_answer,
                     )
 
                 async def _record(res: Any, req_id: uuid.UUID) -> None:
@@ -3386,6 +3388,7 @@ async def run_agent(
                         summary_request_id,
                         summary_messages,
                         publish=False,
+                        is_answer=False,
                     )
                     await _record(summary_result, summary_request_id)
                     tokens_since_checkpoint += (

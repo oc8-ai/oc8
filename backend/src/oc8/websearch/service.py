@@ -247,18 +247,26 @@ FOLLOWUPS_DO_NOT_SEARCH: Final = (
 )
 
 
-async def assistant_facts(db: AsyncSession, *, tenant_id: uuid.UUID, on: bool) -> str:
+async def assistant_facts(
+    db: AsyncSession, *, tenant_id: uuid.UUID, on: bool, restricted: bool = False
+) -> str:
     """What the Assistant is told of the searches it cannot make, so that it promises
-    none. `on` is what `offered` said of this turn."""
+    none. `on` is what `offered` said of this turn, `restricted` that it holds such content:
+    then each search is refused, whatever is switched on."""
     if on:
         return FOLLOWUPS_DO_NOT_SEARCH
-    if await is_available(db, tenant_id=tenant_id):
+    if not await is_available(db, tenant_id=tenant_id):
+        off = "WEB: you cannot search the web: this organisation has no web search."
+    elif restricted:
+        off = (
+            "WEB: you cannot search the web in this conversation, whatever is switched on: it "
+            "contains restricted material, and a search query leaves the organisation."
+        )
+    else:
         off = (
             "WEB: you cannot search the web in this turn. If the person needs a search, tell "
             "them to ask in oc8 in the browser with Web switched on."
         )
-    else:
-        off = "WEB: you cannot search the web: this organisation has no web search."
     return f"{off} {FOLLOWUPS_DO_NOT_SEARCH}"
 
 

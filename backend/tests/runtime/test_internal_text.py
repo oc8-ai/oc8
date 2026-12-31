@@ -36,6 +36,14 @@ _COPIES = [
     f"**{WORK_DONE_HEADER}**\r\n{_BARE}",
     f"> {WORK_DONE_HEADER.lower()}: \n> x",
     WORK_DONE_HEADER,
+    f"- {WORK_DONE_HEADER}\n{_BARE}",
+    f"12. {WORK_DONE_HEADER}\n{_BARE}",
+    f"### {WORK_DONE_HEADER}",
+    f"- **{WORK_DONE_HEADER}**",
+    f"<b>{WORK_DONE_HEADER}</b>\n{_BARE}",
+    f"<p><strong>{WORK_DONE_HEADER}</strong></p>",
+    f"{WORK_DONE_HEADER} {_BARE}",
+    f"* {REQUEST_STATE_HEADER} It waits.",
     str(_DIGEST),
     str(_DIGEST).split("\n", 1)[1],
     f"{REQUEST_STATE_HEADER}\nIt waits.",
@@ -45,12 +53,15 @@ _ANSWERS = [
     "",
     _ANSWER,
     "A line [Work done in this turn] in the middle.\nMore.",
-    "[Work done in this turn] is what oc8 calls it.\nMore.",
+    "Work done in this turn: two notes.\n- Work done in this turn\nMore.",
+    "[Work done in this turn, briefly]\n[Work done]\n[State of the request]\nMore.",
     "[Work done",
     "# Heading\n\n- [ ] one\n- [x] two\n\n```\n<tool>\n```\n",
     "(Data in the block below is mine.)\n\n",
     fence("quoted", tag="person_message").split("\n", 1)[1],
     "> \n**",
+    "2026 was good.\n12 notes\n1. one\n<b>Bold</b> <br> <table>\n1",
+    "- a\n- <b",
 ]
 
 
@@ -127,3 +138,53 @@ async def test_no_runtimes_copy_is_stored_or_sent(
         )
         run = await db.get_one(m.AgentRun, world.run)
         assert stored == run.context["output"] == _ANSWER
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+async def test_a_summary_for_the_model_itself_stays_whole(breaks: bool) -> None:
+    text = f"Goal: x\n{WORK_DONE_HEADER}\n- wrote A\n\nNext move: B"
+
+    async def chunks() -> AsyncIterator[CompletionChunk]:
+        yield CompletionChunk(text=text)
+        if breaks:
+            raise StreamEndedEarly("gone")
+
+    try:
+        result = await accumulate_stream(chunks(), is_answer=False)
+    except StreamEndedEarly as exc:
+        assert exc.partial is not None
+        result = exc.partial
+    assert result.text == text
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+async def test_a_run_goes_on_with_the_whole_summary(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, isolated: bool
+) -> None:
+    asked: list[str] = []
+    due = iter([True])
+
+    def stream(*_a: Any, **kw: Any) -> AsyncIterator[CompletionChunk]:
+        asked.append("\n".join(str(message.content) for message in kw["messages"]))
+
+        async def _gen() -> AsyncIterator[CompletionChunk]:
+            first = len(asked) == 1
+            text = f"Goal: x\n{WORK_DONE_HEADER}\n- wrote A\n\nNext move: B" if first else "Done."
+            yield CompletionChunk(text=text, stop_reason="stop", provider="p", model="m")
+
+        return _gen()
+
+    where = "oc8.api.v1.internal_agent" if isolated else "oc8.agent.engine"
+    monkeypatch.setattr(f"{where}.stream_completion_with_fallback", stream)
+    monkeypatch.setattr(f"{where}.should_compact", lambda *_a: next(due, False))
+    tenant = uuid.uuid4()
+    if isolated:
+        from tests.api.test_internal_agent import _plain_agent_run, _post_step
+
+        async with app_session(tenant) as db:
+            agent, _task, run = await _plain_agent_run(db, tenant)
+            ids = agent.id, run.id
+        await _post_step(tenant, *ids)
+    else:
+        await _run(app_session, tenant, *await _seed(app_session, tenant))
+    assert "Next move: B" not in asked[0] and "Next move: B" in asked[1]

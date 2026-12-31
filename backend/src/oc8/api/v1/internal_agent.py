@@ -2945,6 +2945,7 @@ async def _step(
         publish: bool = True,
         timing: StreamTiming | None = None,
         tls: list[NeutralTool] | None = None,
+        is_answer: bool = True,
     ) -> Any:
         return await accumulate_stream(
             stream_completion_with_fallback(
@@ -2963,6 +2964,7 @@ async def _step(
                 needs_vision=needs_vision,
             ),
             on_text=_live_token_delta if publish else None,
+            is_answer=is_answer,
             on_reasoning=_live_reasoning_delta if publish else None,
             timing=timing,
         )
@@ -3003,6 +3005,7 @@ async def _step(
             resolved_params,
             summary_request_id,
             publish=False,
+            is_answer=False,
         )
         await _record(summary_result, summary_request_id)
         rebuilt = rebuild_transcript(

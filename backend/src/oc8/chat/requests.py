@@ -30,6 +30,10 @@ from oc8.runtime.internal_text import REQUEST_STATE_HEADER, SUMMARISED_STATE_HEA
 from oc8.runtime.states import TERMINAL, RunState
 
 _NOT_AGAIN: Final = "Do not do it again in this turn; answer what is written after it."
+#: Once it has ended, the person may want the same again, and only they say so.
+_UNLESS_ANEW: Final = (
+    "Do not do it again unless the person asks for it anew; answer what is written after it."
+)
 _OPEN: Final = {
     RunState.WAITING_FOR_APPROVAL: (
         "Not answered yet: it has a run of its own, which waits for the decision on an "
@@ -82,9 +86,9 @@ def _note(state: str, *, hidden: bool, answer_id: uuid.UUID | None) -> RequestNo
     elif unfinished:
         said = f"{_OPEN[run_state]} {_NOT_AGAIN}"
     elif answer_id is not None:
-        said = f"{_ANSWERED_LATER} {_NOT_AGAIN}"
+        said = f"{_ANSWERED_LATER} {_UNLESS_ANEW}"
     elif run_state is RunState.DONE:
-        said = f"{_FINISHED} {_NOT_AGAIN}"
+        said = f"{_FINISHED} {_UNLESS_ANEW}"
     else:
         said = _BROKE_OFF.format(state=state)
     return RequestNote(
