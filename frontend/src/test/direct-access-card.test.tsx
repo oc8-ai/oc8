@@ -16,6 +16,7 @@ vi.mock("@/lib/direct-access-api", () => ({
   useDecideDirectAccess: () => ({ mutate: m.decide, isPending: false }),
   useRevokeDirectAccess: () => ({ mutate: m.revoke, isPending: false }),
   useMyDirectAccessApprovals: () => ({ data: [] }),
+  useMyDirectAccessApproval: (card: Approval) => card,
 }));
 
 import { DirectAccessBanner, DirectAccessCard } from "@/components/conversation/direct-access-card";

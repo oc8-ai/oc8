@@ -14,6 +14,7 @@ import { ApiError } from "@/lib/api";
 import {
   useDecideDirectAccess,
   useDirectAccessGrants,
+  useMyDirectAccessApproval,
   useRevokeDirectAccess,
 } from "@/lib/direct-access-api";
 import type { Approval } from "@/lib/hooks";
@@ -40,6 +41,24 @@ function endText(iso: string, lang: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** How it ended, in a word. */
+function Outcome({ status }: { status: string }) {
+  const t = useT();
+  const words: Record<string, string> = {
+    approved: t("Approved", "Zugestimmt"),
+    rejected: t("Rejected", "Abgelehnt"),
+    expired: t(
+      "No longer open: it expired or was called off. Nothing was done.",
+      "Nicht mehr offen: abgelaufen oder zurückgezogen. Es wurde nichts getan.",
+    ),
+    closed: t(
+      "Approved by you. The department has decided, too.",
+      "Von dir zugestimmt. Auch die Abteilung hat entschieden.",
+    ),
+  };
+  return <span className="text-xs text-muted-foreground">{words[status] ?? ""}</span>;
 }
 
 /** What a held write would do, all of it: where, by which tool and login, and
@@ -93,7 +112,7 @@ function HeldCall({ approval, pending }: { approval: Approval; pending: boolean 
 }
 
 export function DirectAccessCard({
-  approval,
+  approval: seen,
   onDecided,
 }: {
   approval: Approval;
@@ -102,6 +121,8 @@ export function DirectAccessCard({
 }) {
   const t = useT();
   const { lang } = useLang();
+  // As it stands now: also once it was decided on a phone or in another window.
+  const approval = useMyDirectAccessApproval(seen);
   const info = approval.directAccess;
   const decide = useDecideDirectAccess();
   const revoke = useRevokeDirectAccess(info?.sessionId ?? "");
@@ -111,6 +132,9 @@ export function DirectAccessCard({
   const [problem, setProblem] = useState<string | null>(null);
   const [alwaysAllow, setAlwaysAllow] = useState(false);
   const openObject = useObjectNavigation();
+  const [waited, setWaited] = useState(false);
+  const awaitsDepartment = approval.status === "approved" && !!info?.awaitingDepartment;
+  if (awaitsDepartment && !waited) setWaited(true);
   if (!info) return null;
   const agents = info.agents ?? [];
   const chosen = info.chosenAgent ?? started;
@@ -118,9 +142,15 @@ export function DirectAccessCard({
   const isOffer = approval.actionType === "direct_access";
   // Person first, then the department (spec §1): the person's approval of a
   // write a department's policy holds leaves it waiting for that department.
+  // Once the department has decided, too, only that is known here, not how.
   const status =
-    decided ??
-    (approval.status === "approved" && info.awaitingDepartment ? "awaiting" : approval.status);
+    approval.status === "pending"
+      ? (decided ?? "pending")
+      : awaitsDepartment
+        ? "awaiting"
+        : approval.status === "approved" && waited
+          ? "closed"
+          : approval.status;
   const grant = isOffer ? grants?.find((g) => g.approvalId === approval.id) : undefined;
   // Only the person's own pending write-tier card (the server says which):
   // never an offer, a department's card or a destructive/outward action.
@@ -340,9 +370,7 @@ export function DirectAccessCard({
           </span>
         )}
         {status === "approved" && !isOffer && <ApprovedSystemChanged approvalId={approval.id} />}
-        {status === "rejected" && (
-          <span className="text-xs text-muted-foreground">{t("Rejected", "Abgelehnt")}</span>
-        )}
+        {["rejected", "expired", "closed"].includes(status) && <Outcome status={status} />}
         {grant && (
           <Button
             size="sm"

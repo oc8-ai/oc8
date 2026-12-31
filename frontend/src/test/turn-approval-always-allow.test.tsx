@@ -9,6 +9,7 @@ vi.mock("@/lib/direct-access-api", () => ({
   useDecideDirectAccess: () => ({ mutate: m.decide, isPending: false }),
   useRevokeDirectAccess: () => ({ mutate: vi.fn(), isPending: false }),
   useMyDirectAccessApprovals: () => ({ data: [] }),
+  useMyDirectAccessApproval: (card: Approval) => card,
 }));
 // Asked by an approved card, of what became of its call.
 vi.mock("@/lib/governance-hooks", async (orig) => ({

@@ -69,6 +69,24 @@ async def my_direct_access_approvals(
     session_id: Annotated[uuid.UUID | None, Query(alias="sessionId")] = None,
 ) -> list[ApprovalDTO]:
     rows = await member_direct_access_cards(db, member_id=actor.member.id, session_id=session_id)
+    return await _as_they_stand(db, actor, rows)
+
+
+@router.get("/chat/direct-access/approvals/{approval_id}", response_model=ApprovalDTO)
+async def my_direct_access_approval(
+    approval_id: uuid.UUID, db: DbSession, actor: _ChatActor
+) -> ApprovalDTO:
+    """One of the caller's own cards, also once it left the list: decided on their phone,
+    expired or called off. An open page learns here how it ended."""
+    row = await load_direct_access_card(db, approval_id, member_id=actor.member.id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found")
+    return (await _as_they_stand(db, actor, [row]))[0]
+
+
+async def _as_they_stand(
+    db: DbSession, actor: HumanActor, rows: list[m.ApprovalRequest]
+) -> list[ApprovalDTO]:
     grants = {
         g.approval_id: g
         for g in (

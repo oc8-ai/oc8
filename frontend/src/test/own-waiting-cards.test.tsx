@@ -1,5 +1,5 @@
 // A member's own cards on the web: found in every list that says what waits,
-// and decided through the chat's own door.
+// decided through the chat's own door, and following a decision made elsewhere.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -15,6 +15,7 @@ vi.mock("@/lib/governance-hooks", async (orig) => ({
   useMay: () => () => m.may,
 }));
 
+import { TurnApprovalCards } from "@/components/conversation/turn-approval-cards";
 import { ApprovalsWidgetBody } from "@/components/dashboard/widgets/approvals-widget";
 import { NeedsMeWidgetBody } from "@/components/dashboard/widgets/needs-me-widget";
 import { ApiError } from "@/lib/api";
@@ -22,6 +23,7 @@ import { useCopilotWorkCount } from "@/lib/copilot-work-count";
 import * as hooks from "@/lib/hooks";
 import type { Approval } from "@/lib/hooks";
 import * as copilotHooks from "@/lib/hooks-copilot";
+import { applyEvent } from "@/lib/live/apply-event";
 
 const own: Approval = {
   id: "own-1",
@@ -50,6 +52,8 @@ const own: Approval = {
 
 const LIST = "/chat/direct-access/approvals";
 let cards: Approval[];
+/** What the server holds by now, also of cards that left the list. */
+let row: Approval;
 let qc: QueryClient;
 const wrapper = ({ children }: { children: ReactNode }) => (
   <QueryClientProvider client={qc}>{children}</QueryClientProvider>
@@ -59,11 +63,13 @@ const ignore = () => {};
 beforeEach(() => {
   qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   cards = [own];
+  row = own;
   m.may = true;
   m.get.mockReset();
   m.post.mockReset();
   m.get.mockImplementation((url: string) => {
     if (url === LIST || url.startsWith(`${LIST}?`)) return Promise.resolve(cards);
+    if (url === `${LIST}/${row.id}`) return Promise.resolve(row);
     if (url.endsWith("/direct-access")) return Promise.resolve([]);
     return Promise.reject(new ApiError(`no ${url}`, 404));
   });
@@ -83,6 +89,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -154,5 +161,54 @@ describe("Oscar's panel", () => {
     vi.spyOn(copilotHooks, "useFollowups").mockReturnValue({ data: [] } as never);
     const { result } = renderHook(() => useCopilotWorkCount("oscar"), { wrapper });
     await waitFor(() => expect(result.current).toBe(1));
+  });
+});
+
+describe("a decision made elsewhere", () => {
+  const turn = () =>
+    render(<TurnApprovalCards runId="r1" live={false} sessionId="s1" />, { wrapper });
+  const decidedElsewhere = (status: string) => {
+    cards = [];
+    row = { ...own, status };
+    act(() =>
+      applyEvent(qc, { type: "approval.decided", data: { approval_id: own.id, status } } as never),
+    );
+  };
+
+  it.each([
+    ["approved", "Approved"],
+    ["rejected", "Rejected"],
+    ["expired", /No longer open/],
+  ])("reaches the open chat by its event: %s", async (status, words) => {
+    turn();
+    await screen.findByRole("button", { name: "Approve" });
+    decidedElsewhere(status);
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve|reject/i })).toBeNull();
+  });
+
+  it("reaches it without an event too, and then asks no more", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    turn();
+    await screen.findByRole("button", { name: "Approve" });
+    cards = [];
+    row = { ...own, status: "rejected" };
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.getByText("Rejected")).toBeInTheDocument();
+    const asked = m.get.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(m.get.mock.calls.length).toBe(asked);
+  });
+
+  it("does not ask for ever for a card that is gone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    turn();
+    await screen.findByRole("button", { name: "Approve" });
+    cards = [];
+    row = { ...own, id: "another" };
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    const asked = m.get.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(m.get.mock.calls.length).toBe(asked);
   });
 });
