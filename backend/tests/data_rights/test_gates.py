@@ -1322,6 +1322,29 @@ async def test_an_approval_is_kept_when_there_is_no_login(engine: Gate) -> None:
     assert left.available(HeldCall(sig, str(engine.conn.id), alone=True)) == 1
 
 
+@pytest.mark.parametrize(
+    ("name", "told"),
+    [
+        ("made_up", "connection_required"),
+        ("odoo__made_up", "connection_required"),
+        # As a tool it does have: the answer does not tell which those are.
+        ("create_record", "connection_required"),
+        ("other__made_up", "unknown tool 'other__made_up'"),
+    ],
+)
+async def test_a_made_up_tool_of_a_system_without_a_login_opens_no_card(
+    engine: Gate, name: str, told: str
+) -> None:
+    """The system could not be listed, so nobody knows what it has. Every change is held here."""
+    await engine.office(frame={"approval_actions": ["modify"]})
+    async with engine.world.app_session(engine.world.tenant) as db:
+        await db.delete(await db.get_one(m.Credential, engine.org_login))
+    result = await engine.call(name, WRITE_INVOICE)
+    assert told in result.text
+    assert ("unknown tool" in result.text) == (name == "other__made_up")
+    assert (result.approvals, engine.bridge.calls) == (0, [])
+
+
 async def _answer_held(gate: Gate, **pending: Any) -> None:
     """A person answered what the bridge asked about the call."""
     held = {
