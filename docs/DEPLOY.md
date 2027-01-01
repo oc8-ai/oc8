@@ -1334,10 +1334,10 @@ connections themselves.
     When an administrator changes somebody's sign-in address, that person signs in again with
     it on every device. Whoever changes their own may have to sign in again where oc8 is open;
     devices that keep them signed in go on.
-  - **Everybody signs in once after the upgrade.** Who had oc8 remember the device does not
-    notice. This does not concern an identity provider of your own (OIDC).
     With an identity provider of your own (OIDC), remove people there as well: a token it
     issues after the removal lets them in as a new member, as before.
+  - **Everybody signs in once after the upgrade.** Who had oc8 remember the device does not
+    notice. This does not concern an identity provider of your own (OIDC).
   - With nanoclaw, a message the agent sends while it works now stands before its closing
     answer, and a turn that ends without text can take up to 10 seconds longer. Final answers
     that used to be missing arrive. A run whose model call fails ends as failed.
