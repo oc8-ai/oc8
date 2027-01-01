@@ -174,11 +174,11 @@ def without_own(world: Org) -> None:
     """Who has no login is lent the one of a colleague."""
     own_login = sight_module._own_login
 
-    async def somebodys(db: AsyncSession, system: Any, member_id: uuid.UUID) -> Any:
+    async def somebodys(db: AsyncSession, system: Any, member_id: uuid.UUID, *rest: Any) -> Any:
         login = m.Credential
         owners = select(login.owner_member_id).where(login.owner_member_id.is_not(None))
         for owner in [member_id, *await db.scalars(owners.order_by(login.name))]:
-            if owner is not None and (found := await own_login(db, system, owner)) is not None:
+            if owner is not None and (found := await own_login(db, system, owner, *rest)):
                 return found
         return None
 

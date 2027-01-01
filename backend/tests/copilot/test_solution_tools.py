@@ -103,7 +103,7 @@ def test_the_solution_tools_stay_out_of_every_other_mode(mode_key: str | None) -
     assert not names & set(TOOLS), mode_key
 
 
-@pytest.mark.parametrize("door", ["telegram", "followup", None])
+@pytest.mark.parametrize("door", ["messenger", "followup", None])
 def test_the_solution_tools_stay_off_every_other_door(door: str | None) -> None:
     names = _names(offered_tools(_copilot(), copilot_door=door, chat_mode=AGENT, **COMMON))
     assert not names & set(TOOLS), door
@@ -221,7 +221,7 @@ async def test_each_tool_is_refused_on_a_messenger_turn(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         office = await builder_office(db, tenant)
-        run, task = await copilot_run(db, office, chat_mode="agent", door="telegram")
+        run, task = await copilot_run(db, office, chat_mode="agent", door="messenger")
         args = {"spec": flow_spec(office)} if tool == "check_flow" else {}
         if tool == "propose_solution":
             args = one_agent_solution(office)

@@ -27,7 +27,7 @@ import { useDeleteChatSession, useRenameChatSession, type ChatSessionDTO } from 
 import { useT } from "@/lib/i18n";
 
 import { ChatTitleText } from "./chat-title";
-import { useNewChatLabel } from "./new-chat-label";
+import { useChatLabel, useNewChatLabel } from "./new-chat-label";
 
 // A real menu (Radix dropdown semantics): every chat is a radio item, so the
 // arrow keys move between them, Enter or Space opens one and Esc closes the
@@ -59,6 +59,7 @@ export function SessionPicker({
   // A chat without a title yet is waiting for the one named after its first
   // message, so it reads as new rather than as nameless.
   const untitled = useNewChatLabel();
+  const labelOf = useChatLabel();
   const current = sessions.find((s) => s.id === sessionId);
 
   function startRename(s: ChatSessionDTO) {
@@ -104,7 +105,7 @@ export function SessionPicker({
   }
 
   async function handleDelete(s: ChatSessionDTO) {
-    const label = s.title || untitled;
+    const label = labelOf(s);
     setDeleteError(null);
     const ok = await confirm({
       title: t("Delete chat?", "Chat löschen?"),
@@ -137,16 +138,13 @@ export function SessionPicker({
           className="inline-flex h-9 max-w-[220px] items-center gap-1 rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         >
           {/* No chat selected is a new one, and so is one still untitled. */}
-          <ChatTitleText
-            className="truncate"
-            title={current ? current.title || untitled : untitled}
-          />
+          <ChatTitleText className="truncate" title={current ? labelOf(current) : untitled} />
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-72 p-1">
           <DropdownMenuRadioGroup value={sessionId ?? ""} onValueChange={(id) => onSelect(id)}>
             {sessions.map((s) => {
-              const label = s.title || untitled;
+              const label = labelOf(s);
               return (
                 <DropdownMenuRadioItem
                   key={s.id}
@@ -165,10 +163,12 @@ export function SessionPicker({
           {current && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem className="min-h-11 gap-2" onSelect={() => startRename(current)}>
-                <Pencil className="size-3.5" aria-hidden />
-                {t("Rename this chat…", "Diesen Chat umbenennen …")}
-              </DropdownMenuItem>
+              {!current.main && (
+                <DropdownMenuItem className="min-h-11 gap-2" onSelect={() => startRename(current)}>
+                  <Pencil className="size-3.5" aria-hidden />
+                  {t("Rename this chat…", "Diesen Chat umbenennen …")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 className="min-h-11 gap-2"
                 onSelect={() => handleExport(current, "md")}
@@ -183,13 +183,15 @@ export function SessionPicker({
                 <Download className="size-3.5" aria-hidden />
                 {t("Export as JSON", "Als JSON exportieren")}
               </DropdownMenuItem>
-              <DropdownMenuItem
-                className="min-h-11 gap-2 text-destructive focus:text-destructive"
-                onSelect={() => void handleDelete(current)}
-              >
-                <Trash2 className="size-3.5" aria-hidden />
-                {t("Delete this chat…", "Diesen Chat löschen …")}
-              </DropdownMenuItem>
+              {!current.main && (
+                <DropdownMenuItem
+                  className="min-h-11 gap-2 text-destructive focus:text-destructive"
+                  onSelect={() => void handleDelete(current)}
+                >
+                  <Trash2 className="size-3.5" aria-hidden />
+                  {t("Delete this chat…", "Diesen Chat löschen …")}
+                </DropdownMenuItem>
+              )}
             </>
           )}
         </DropdownMenuContent>

@@ -17,7 +17,12 @@ from oc8.triggers.service import (
     create_trigger,
     update_trigger,
 )
-from oc8.triggers.zones import UnknownTimezone, next_fire_utc, valid_timezone
+from oc8.triggers.zones import (
+    UnknownTimezone,
+    next_fire_utc,
+    valid_timezone,
+    zone_for_member,
+)
 from tests.conftest import AppSessionFactory
 
 BERLIN = "Europe/Berlin"
@@ -267,3 +272,47 @@ async def test_a_trigger_saved_without_a_zone_keeps_firing_in_utc_when_edited(
         assert trigger.timezone is None
         assert trigger.next_run_at is not None
         assert trigger.next_run_at.astimezone(UTC).hour == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "organisation", "zone"),
+    [
+        ("Asia/Tokyo", BERLIN, "Asia/Tokyo"),
+        (None, BERLIN, BERLIN),
+        # Stored by hand, or known to another server only: never an error.
+        ("Mars/Olympus", BERLIN, BERLIN),
+        ("../etc", BERLIN, BERLIN),
+        ("", BERLIN, BERLIN),
+        ("Mars/Olympus", "Mars/Olympus", "UTC"),
+    ],
+)
+async def test_a_members_zone_is_their_own_else_the_organisations(
+    app_session: AppSessionFactory, stored: str | None, organisation: str, zone: str
+) -> None:
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(
+            m.Organization(
+                id=tenant, slug=f"t-{tenant.hex[:8]}", name="T", settings={}, timezone=organisation
+            )
+        )
+        db.add(m.CopilotProfile(tenant_id=tenant, member_id=member, timezone=stored))
+        await db.flush()
+        assert await zone_for_member(db, tenant_id=tenant, member_id=member) == ZoneInfo(zone)
+
+
+@pytest.mark.asyncio
+async def test_a_member_without_a_profile_is_in_the_organisations_zone(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(
+            m.Organization(
+                id=tenant, slug=f"t-{tenant.hex[:8]}", name="T", settings={}, timezone=BERLIN
+            )
+        )
+        await db.flush()
+        zone = await zone_for_member(db, tenant_id=tenant, member_id=uuid.uuid4())
+        assert zone == ZoneInfo(BERLIN)

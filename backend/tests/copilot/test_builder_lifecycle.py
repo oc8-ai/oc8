@@ -223,7 +223,7 @@ def _narrow_to_odoo() -> dict[str, Any]:
     return {
         "type": "agent.narrowing.set",
         "agentRef": "$new",
-        "narrowing": {"tools": {"odoo": {"read": True}}},
+        "narrowing": {"tools": {"odoo": {"enabled": True, "read": True}}},
     }
 
 

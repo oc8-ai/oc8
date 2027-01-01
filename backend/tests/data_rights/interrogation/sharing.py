@@ -1134,7 +1134,9 @@ async def _kept_for_a_colleague(o: Org) -> None:
 
 async def leaves(o: Org, who: str = "anna") -> None:
     async with o.db() as db:
-        (await db.get_one(m.OrgMember, o.people[who])).deleted_at = dt.datetime.now(dt.UTC)
+        # A sign-in counts from the second after the removal.
+        left = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=2)
+        (await db.get_one(m.OrgMember, o.people[who])).deleted_at = left
         await offboard_member(db, tenant_id=o.tenant, member_id=o.people[who])
     o.begin()
 

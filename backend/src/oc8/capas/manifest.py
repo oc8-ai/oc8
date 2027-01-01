@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from oc8.authz.pdp import UsageLimit
+from oc8.connections.names import LONGEST_NAME
 from oc8.credentials.access_list import MAX_ENTRY_LENGTH, parse_access_list
 from oc8.data_rights.areas import Area
 from oc8.net.outbound import LOGIN_IN_BASE_URL, base_url_has_login, tool_origin
@@ -60,8 +61,40 @@ CLAUDE_HOOK_PERMISSIONS = {
 DEFERRABLE_PERMISSIONS: frozenset[str] = frozenset({"knowledge:write"})
 
 
+#: The names of oc8's own rights a capa asks for in `permissions`. Some read like an
+#: assignment ("secrets:use"), so the credential check (`copilot.redaction`) knows them.
+KNOWN_PERMISSIONS: Final = frozenset(
+    {
+        "approvals:notify",
+        "channel.channel:register",
+        "connector.connector:register",
+        "events.source:register",
+        "knowledge:view",
+        "knowledge:write",
+        "mcp:connect",
+        "own:register",
+        "runtime.runtime:register",
+        "sandbox:run",
+        "secrets:use",
+        "vector_index.index:register",
+        *CLAUDE_HOOK_PERMISSIONS.values(),
+    }
+)
+
+
 class ManifestError(ValueError):
     """A manifest failed schema validation."""
+
+    def reason(self) -> str:
+        """What is wrong, for whoever sent it. Its text repeats what was sent, where an address
+        may hold a password."""
+        cause = self.__cause__
+        if not isinstance(cause, ValidationError):
+            return str(self)
+        return "; ".join(
+            ": ".join(filter(None, (".".join(map(str, one["loc"])), one["msg"])))
+            for one in cause.errors(include_url=False, include_context=False, include_input=False)
+        )
 
 
 class HookBinding(BaseModel):
@@ -2202,6 +2235,26 @@ def server_address_problem(manifest: Manifest) -> str | None:
             ) != tool_origin(conn.server_url):
                 return f"{conn.name}: the path of {tool.get('name')!r} leads to another server"
     return None
+
+
+def connection_names(manifest: Manifest) -> set[str]:
+    """How a manifest calls its connections."""
+    named = {conn.name for conn in manifest.tool_pack.connections} if manifest.tool_pack else set()
+    if manifest.setup is not None and manifest.setup.mcp is not None:
+        named.add(manifest.setup.mcp.name)
+    return named
+
+
+def check_connection_names(manifest: Manifest, *, before: Manifest | None) -> None:
+    """Install-time check of how the connections are called. A name the version `before` has
+    stays as it is: connections, frames and releases know the system by it. Raises
+    `ManifestError`."""
+    for name in connection_names(manifest) - (connection_names(before) if before else set()):
+        if not 1 <= len(name) <= LONGEST_NAME or name != name.strip():
+            raise ManifestError(
+                f"a connection's name must have 1 to {LONGEST_NAME} characters, "
+                "without a blank at either end"
+            )
 
 
 def check_manifest_limits(manifest: Manifest) -> None:

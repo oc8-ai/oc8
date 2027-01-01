@@ -1,7 +1,19 @@
 import { fill } from "@/components/connections/texts";
+import { builderRefusalText } from "@/lib/agent-builder-api";
 import { nameInUse, type NameInUse } from "@/lib/confirmed-names";
 
 type T = (en: string, de: string) => string;
+
+/** A stored reason in the reader's language where oc8 wrote it itself: what a restore ended
+ *  (`REASON` in the backend's `backup/at_rest.py`). Any other is shown as it is. */
+export function storedReason(reason: string, t: T): string {
+  return reason.startsWith("Restored from a backup:")
+    ? t(
+        reason,
+        "Aus einer Sicherung wiederhergestellt: Es kann schon ausgeführt sein. Frag es neu an, wenn du es noch brauchst.",
+      )
+    : reason;
+}
 
 /** Who still has rules for a name another system had, as far as the person may
  *  see them. */
@@ -42,6 +54,28 @@ export function nameUsersText(use: NameInUse, t: T): string {
  *  on the server and what derives from it); the others as they came. */
 export function connectFailureText(error: unknown, t: T, fallback: string): string {
   return nameRefusalText(error, t) ?? (error instanceof Error ? error.message : fallback);
+}
+
+/** The same for an error of applying one; null for any other error. */
+export function kindRefusalText(error: unknown, t: T): string | null {
+  const detail = (error as { body?: { detail?: unknown } } | null)?.body?.detail;
+  return typeof detail === "string" ? proposalRefusalText(detail.split(": ").at(-1), t) : null;
+}
+
+/** Why an older proposal of Oscar's cannot be applied (`proposals.refusal_of`); null for
+ *  any other code. */
+export function proposalRefusalText(code: string | null | undefined, t: T): string | null {
+  if (code === "secret_value")
+    return t(
+      "This proposal holds a password, a key or a token, so it cannot be applied. Reject it and have Oscar propose it again without.",
+      "Dieser Vorschlag enthält ein Passwort, einen Schlüssel oder ein Token und lässt sich deshalb nicht übernehmen. Lehne ihn ab und lass Oscar ihn ohne diese Angabe neu vorschlagen.",
+    );
+  if (code === "system_blocked") return builderRefusalText(code, null, (en, de = en) => t(en, de));
+  if (code !== "kind_not_offered") return null;
+  return t(
+    "This proposal changes something this card cannot show you, so it cannot be applied. Reject it and make the change yourself, in the agent's settings if it is about an agent.",
+    "Dieser Vorschlag ändert etwas, das diese Karte dir nicht zeigen kann, und lässt sich deshalb nicht übernehmen. Lehne ihn ab und nimm die Änderung selbst vor, bei einem Agenten in seinen Einstellungen.",
+  );
 }
 
 /** A refusal about the name a system would get; null for any other error. */

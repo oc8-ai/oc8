@@ -301,10 +301,20 @@ def run_to_dto(
         else None,
         tool_denied=ctx.get("tool_denied") if isinstance(ctx.get("tool_denied"), dict) else None,
         access_refused=ctx.get(ACCESS_REFUSED) is True,
-        tool_notices=[n for n in ctx.get("tool_notices") or [] if isinstance(n, dict)]
-        if isinstance(ctx.get("tool_notices"), list)
-        else [],
+        tool_notices=_notices_shown(ctx),
     )
+
+
+def _notices_shown(ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """`RunDTO.tool_notices`: without the system the run asks for by a prompt
+    (`connection_required`), which says the same and what to do."""
+    raw, prompt = ctx.get("tool_notices"), ctx.get("connection_required")
+    asked = prompt.get("integration") if isinstance(prompt, dict) else None
+    return [
+        n
+        for n in (raw if isinstance(raw, list) else [])
+        if isinstance(n, dict) and (asked is None or n.get("integration") != asked)
+    ]
 
 
 def thing_of(run: m.AgentRun, *, hidden: bool) -> Literal["given", "nothing", "not_read"] | None:

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Panel } from "@/components/app-shell";
+import { OscarTile } from "@/components/oscar/tile";
 import { PersonalConfirmationNotice } from "@/components/personal-confirmation-notice";
 import { useMay } from "@/lib/governance-hooks";
 import { useAgents, useMyPersonalDepartment } from "@/lib/hooks";
@@ -33,27 +34,33 @@ function MyAgents({ departmentId }: { departmentId: string }) {
   );
 }
 
-/** Profile: the member's own personal assistants, and the way to their
+/** Profile: Oscar, the member's own personal assistants, and the way to their
  *  personal department, where they hire one like any agent. */
 export function PersonalAssistantsPanel() {
   const t = useT();
   const may = useMay();
   const allowed = may("department:own");
   const mine = useMyPersonalDepartment(allowed);
+  const showsOscar = may("copilot:use");
 
-  if (!allowed || !mine.data) return null;
-  const { enabled, department } = mine.data;
-  // Nothing to show: switched off and nothing hired before.
-  if (!enabled && !department) return null;
+  const { enabled, department } = (allowed && mine.data) || { enabled: false, department: null };
+  // Switched off and nothing hired before: only Oscar is left.
+  const showsOwn = enabled || !!department;
+  if (!showsOwn && !showsOscar) return null;
 
   return (
     <Panel className="p-4">
       <h2 className="text-sm font-medium">
         {t("My personal assistants", "Meine persönlichen Assistenten")}
       </h2>
+      {showsOscar && (
+        <div className="mt-3">
+          <OscarTile />
+        </div>
+      )}
       {department && <PersonalConfirmationNotice enabled />}
       {department && <MyAgents departmentId={department.id} />}
-      {!enabled ? (
+      {!showsOwn ? null : !enabled ? (
         <p className="mt-3 text-sm text-muted-foreground">
           {t(
             "New hires are turned off by your organisation.",

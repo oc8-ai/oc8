@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -9,7 +10,7 @@ from fastapi import FastAPI
 
 from oc8.runtime_provisioner.app import create_provisioner_app
 from oc8.runtime_provisioner.policy import ProvisionerPolicy
-from oc8.sandbox.types import ExecResult, SandboxHandle, SandboxSpec
+from oc8.sandbox.types import ExecResult, SandboxError, SandboxHandle, SandboxSpec
 
 pytestmark = pytest.mark.asyncio
 
@@ -19,6 +20,8 @@ class FakeDriver:
         self.provisioned: list[SandboxSpec] = []
         self.removed: list[str] = []
         self.reap_calls = 0
+        self.cleared: list[tuple[str, str]] = []
+        self.clears = True
 
     async def provision(self, spec: SandboxSpec) -> SandboxHandle:
         self.provisioned.append(spec)
@@ -43,6 +46,11 @@ class FakeDriver:
 
     async def logs(self, handle: SandboxHandle) -> str:
         return "logs"
+
+    async def remove_leftovers(self, run_id: str, folder: str) -> None:
+        if not self.clears:
+            raise SandboxError("a container of an earlier leg still runs")
+        self.cleared.append((run_id, folder))
 
     async def reap_orphans(self) -> int:
         self.reap_calls += 1
@@ -452,3 +460,47 @@ async def test_an_exec_without_a_timeout_gets_the_default_one() -> None:
         )
     assert res.status_code == 200
     assert seen == [get_settings().sandbox_exec_default_timeout_s]
+
+
+def test_a_session_root_that_is_not_mounted_is_said_at_the_start(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def start(root: Path) -> str:
+        caplog.clear()
+        create_provisioner_app(
+            token="provisioner-token",
+            driver=FakeDriver(),
+            policy=ProvisionerPolicy(
+                allowed_images={"oc8-runtime:1"},
+                agent_network="oc8_agents",
+                session_root=str(root),
+                platform_mounts={},
+            ),
+        )
+        return caplog.text
+
+    assert start(tmp_path) == ""
+    assert "at the same path as on the host" in start(tmp_path / "missing")
+
+
+async def test_leftovers_are_removed_for_the_run_that_owns_the_folder() -> None:
+    from oc8.sandbox.provisioner_driver import ProvisionerSandboxDriver
+
+    run = "0198c0de-0000-7000-8000-000000000001"
+    folder = f"/var/lib/oc8/sessions/{run}"
+    driver = FakeDriver()
+    app = _app(driver)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        refused = await client.post("/v1/remove-leftovers", json={"run_id": run, "folder": folder})
+        assert refused.status_code == 401
+        remote = ProvisionerSandboxDriver(base_url="", token="provisioner-token", client=client)
+        await remote.remove_leftovers(run, folder)
+        for other in ("/etc", "/var/lib/oc8/sessions", folder.replace("1", "2")):
+            with pytest.raises(SandboxError):
+                await remote.remove_leftovers(run, other)
+        assert driver.cleared == [(run, folder)]
+
+        driver.clears = False
+        with pytest.raises(SandboxError):
+            await remote.remove_leftovers(run, folder)

@@ -43,9 +43,11 @@ from oc8.data_rights.touched import (
     READ_BY_KEY,
     UNASKED_KEY,
     chain_up,
+    closed_entries,
     distinct_entries,
     entries_of,
     flow_agent_runs,
+    flows_agent_runs,
     handed_to,
     holds_only,
     is_unasked,
@@ -97,32 +99,88 @@ async def hidden_runs(
     see what was read for them: a run of theirs, unless some of it was read for
     nobody's rights (a schedule's, say). In any other they need every entry, on
     their own or because they may ask this agent for all of it (`Sight`); while
-    the agent's review runs, only the ones of somebody's own login."""
-    withheld = await _withheld(db, runs, member_id=member_id)
-    asked = [run.id for run in withheld if not is_unasked(run.context)]
+    the agent's review runs, only the ones of somebody's own login. What was read
+    on such a one in a system that is blocked now is hidden in theirs too."""
+    withheld, closed = await _withheld(db, runs, member_id=member_id)
+    asked = [
+        run.id
+        for run in withheld
+        if not is_unasked(run.context) and closed.isdisjoint(entries_of(run.context))
+    ]
     whose = await whose_runs(db, asked) if member_id is not None else {}
     return frozenset(
         run.id for run in withheld if run.id not in whose or not whose[run.id].is_own(member_id)
     )
 
 
+async def blocked_among_own(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None], *, member_id: uuid.UUID | None
+) -> frozenset[uuid.UUID]:
+    """Those `hidden_among` names of the member's own runs for nothing but a block
+    (`connections.blocked`): they come back when it ends."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids or member_id is None:
+        return frozenset()
+    runs = await _marked(db, one_of(m.AgentRun.id, ids))
+    withheld, closed = await _withheld(db, runs, member_id=member_id)
+    touched = [
+        run.id
+        for run in withheld
+        if not is_unasked(run.context) and not closed.isdisjoint(entries_of(run.context))
+    ]
+    whose = await whose_runs(db, touched)
+    return frozenset(
+        run_id for run_id in touched if run_id in whose and whose[run_id].is_own(member_id)
+    )
+
+
+async def closed_runs(
+    db: AsyncSession, run_ids: Iterable[uuid.UUID | None], *, tenant_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """Those of the runs with something nobody sees while a block lasts, not even whoever it
+    was read for (`closed_entries`)."""
+    ids = {run_id for run_id in run_ids if run_id is not None}
+    if not ids:
+        return frozenset()
+    holds = {
+        run.id: entries_of(run.context) for run in await _marked(db, one_of(m.AgentRun.id, ids))
+    }
+    closed = await closed_entries(db, tenant_id, frozenset().union(*holds.values()))
+    return frozenset(run_id for run_id, entries in holds.items() if entries & closed)
+
+
+async def closed_flows(
+    db: AsyncSession, flow_runs: Collection[m.FlowRun], *, tenant_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """`closed_runs` for flow runs: by what started one and by the runs of its stages."""
+    if not flow_runs:
+        return frozenset()
+    begun = {run.id: mark_of((run.context or {}).get(FLOW_AREAS_KEY)).entries for run in flow_runs}
+    entries = await closed_entries(db, tenant_id, frozenset().union(*begun.values()))
+    stages = await flows_agent_runs(db, flow_runs)
+    runs = await closed_runs(db, set().union(*stages.values()), tenant_id=tenant_id)
+    return frozenset(id_ for id_ in begun if begun[id_] & entries or stages[id_] & runs)
+
+
 async def _withheld(
     db: AsyncSession, runs: Iterable[m.AgentRun], *, member_id: uuid.UUID | None
-) -> list[m.AgentRun]:
-    """Those with an entry the member may not see, whosever run it is."""
+) -> tuple[list[m.AgentRun], frozenset[str]]:
+    """Those with an entry the member may not see, whosever run it is; and the entries
+    nobody sees now (`closed_entries`)."""
     marked = [(run, entries_of(run.context)) for run in runs if entries_of(run.context)]
     if not marked:
-        return []
+        return [], frozenset()
     every = frozenset(entry for _, entries in marked for entry in entries)
     looked = await sight(db, member_id=member_id, entries=every)
     agents = {run.agent_id for run, _ in marked}
     reviewed = await agents_in_review(db, agents)
-    return [
+    withheld = [
         run
         for run, entries in marked
         if not (run.agent_id in reviewed and entries <= looked.seen | shared(entries))
         and not looked.shows(entries, readers_of(run.context), of=run.agent_id)
     ]
+    return withheld, looked.closed
 
 
 async def hidden_among(
@@ -352,6 +410,7 @@ async def readable_runs(
             and_(
                 stored[UNASKED_KEY].astext.is_distinct_from("true"),
                 is_conversation_of_sql(cols, member_id),
+                *([holds_only(stored, entries - looked.closed)] if looked.closed else []),
             )
         )
     return or_(*ways)
@@ -594,10 +653,11 @@ async def content_audience(db: AsyncSession, run_id: uuid.UUID) -> frozenset[uui
     for member in members:
         alike = (member.id if owners else None, teams[member.id])
         if alike not in answers:
-            answers[alike] = not await _withheld(db, [run], member_id=member.id)
+            answers[alike] = not (await _withheld(db, [run], member_id=member.id))[0]
         if answers[alike]:
             audience.add(member.id)
-    if not is_unasked(run.context):
+    closed = await closed_entries(db, run.tenant_id, entries_of(run.context))
+    if not is_unasked(run.context) and not closed:
         person = (await whose_run(db, run)).member_id
         audience |= {person} if person is not None else set()
     return frozenset(audience)

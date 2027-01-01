@@ -20,7 +20,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -30,13 +30,13 @@ from oc8.audit import append_event
 from oc8.auth import Principal, remember
 from oc8.auth.password import PasswordHashingError, hash_password
 from oc8.auth.second_factors import audit as audit_two_factor
-from oc8.auth.second_factors import lock_member, sign_in_address_changed
+from oc8.auth.second_factors import lock_member
 from oc8.auth.second_factors import remove_all as remove_all_second_factors
 from oc8.authz.permissions import MANAGE, MEMBER, MEMBER_ROLE, VIEW, perm
-from oc8.authz.scope import scope_for_principal, subject_uuid_for
+from oc8.authz.scope import scope_for_principal
 from oc8.config import get_settings
 from oc8.connections.revoke import purge_member_connections
-from oc8.copilot.profile import offboard_member
+from oc8.copilot.profile import delete_main_conversation, offboard_member
 from oc8.mail.send import SmtpConfig, deliver, resolve_smtp_config
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.schemas.dto import MemberDTO, MemberPasswordResetDTO
@@ -51,7 +51,9 @@ from oc8.workspace.inviter import InviteRefused, get_member_inviter
 from oc8.workspace.members import (
     MemberRow,
     UnknownSeatRole,
+    change_sign_in_address,
     delete_member,
+    everywhere_by_linking,
     get_member,
     grant_seat,
     list_members,
@@ -151,6 +153,7 @@ async def _member_dto(db: AsyncSession, member: m.OrgMember) -> MemberDTO:
     would come back empty and the response would say the person holds nothing.
     """
     names = await role_names_for(db, tenant_id=member.tenant_id, role_ids=[member.role_id])
+    by_linking = await everywhere_by_linking(db, tenant_id=member.tenant_id, members=[member])
     return member_to_dto(
         MemberRow(
             id=member.id,
@@ -162,6 +165,7 @@ async def _member_dto(db: AsyncSession, member: m.OrgMember) -> MemberDTO:
             role_id=member.role_id,
             role_name="" if member.role_id is None else names.get(member.role_id, ""),
             email=member.email,
+            all_departments_by_linking=member.id in by_linking,
         )
     )
 
@@ -234,8 +238,8 @@ async def create_member(
     row this request created, 200 for one it merged into -- so a client that
     branches on it is not told a lie.
 
-    `allDepartments` is tri-state and this is the ONLY writer of it in either
-    direction: omitted leaves it alone, `true` grants company-wide view and
+    `allDepartments` is tri-state and this is the ONLY route that changes it, in
+    either direction: omitted leaves it alone, `true` grants company-wide view and
     decide, `false` takes it back. It only ever widened until now, so an
     administrator revoking it was answered 200 while the flag stayed set -- and
     the flag outlives the role that earned it, so a person demoted elsewhere
@@ -255,6 +259,9 @@ async def create_member(
     same door -- and on `not get_settings().is_dev`, because in dev mode local
     passwords are meaningless (the dev-login/dev-tenants flow is how everybody
     signs in there) and `GET /auth/config` reports that same flag as `mode`.
+
+    An existing member whose name or `allDepartments` this request changes is
+    not invited again by it (`CreateMemberRequest.invite` says otherwise).
     """
     inviter = get_member_inviter()
     subject = body.subject
@@ -263,16 +270,23 @@ async def create_member(
     # A person who is already a member is updated, never invited again: the
     # member page saves a new display name through this same door with the
     # member's sign-in subject, which an inviter would take for an address.
-    already_member = (
-        await db.scalar(
-            select(m.OrgMember.id).where(
-                m.OrgMember.tenant_id == principal.tenant_id,
-                m.OrgMember.subject == body.subject,
-            )
+    known_as = await db.scalar(
+        select(func.coalesce(m.OrgMember.display_name, ""))
+        .where(
+            m.OrgMember.tenant_id == principal.tenant_id,
+            m.OrgMember.subject == body.subject,
         )
-        is not None
+        .order_by(m.OrgMember.deleted_at.is_not(None))
+        .limit(1)
     )
+    already_member = known_as is not None
     invited = inviter is not None and not already_member
+    if invited and body.invite is False:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Nobody can be added here without an invitation: this deployment's sign-in "
+            "service invites everybody who is new.",
+        )
     if inviter is not None and not already_member:
         # The deployment invites people itself (e.g. through its identity
         # service); `subject` is then the email, and the inviter answers with
@@ -317,6 +331,10 @@ async def create_member(
             reason="invited through the deployment's member inviter (POST /members)",
             principal=principal,
         )
+    # A change of an existing member is no invitation, unless the caller says so: it would
+    # mail them, and spend the link they still have.
+    changes = body.all_departments is not None or body.display_name not in ("", known_as)
+    wants_invite = body.invite if body.invite is not None else created or not changes
     invite_link: str | None = None
     invite_smtp: SmtpConfig | None = None
     invite_recipient: str | None = None
@@ -340,7 +358,12 @@ async def create_member(
             reason="password set through POST /members",
             principal=principal,
         )
-    elif inviter is None and not get_settings().is_dev and member.password_hash is None:
+    elif (
+        wants_invite
+        and inviter is None
+        and not get_settings().is_dev
+        and member.password_hash is None
+    ):
         # A re-invite (this same branch, reached again for a subject whose
         # first link leaked, went to the wrong inbox, or simply expired
         # unused) must not leave that earlier link live for the rest of its
@@ -373,11 +396,11 @@ async def create_member(
         )
     if body.all_departments is not None:
         # Audited on every request that ASSERTS it, in either direction, and not
-        # only on the one that changed the value. `all_departments` is the only
-        # unrestricted term the messenger door can read -- a Telegram message
-        # carries no token -- so asserting it is an act whatever the previous
-        # value was, and "when did this stop being true" is the question an audit
-        # asks about a revocation.
+        # only on the one that changed the value. `all_departments` lets somebody
+        # decide everywhere, from a messenger too, so asserting it is an act
+        # whatever the previous value was (`everywhere_by_linking` reads the last
+        # one), and "when did this stop being true" is the question an audit asks
+        # about a revocation.
         granted = body.all_departments
         action = "member.all_departments_granted" if granted else "member.all_departments_revoked"
         await append_event(
@@ -392,6 +415,9 @@ async def create_member(
             principal=principal,
         )
     dto = await _member_dto(db, member)
+    if body.all_departments is not None:
+        # An administrator's word now; its event is written with the commit only.
+        dto.all_departments_by_linking = False
     await db.commit()
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
 
@@ -553,20 +579,26 @@ async def rename_member_subject(
                 status.HTTP_409_CONFLICT, "Another user already signs in with that identity."
             )
         old_subject = member.subject
-        member.subject = new_subject
-        member.subject_uuid = subject_uuid_for(new_subject)
-        # Local sign-in only (refused above with an external inviter), where the
-        # subject IS the address.
-        member.email = new_subject if looks_like_email(new_subject) else None
-        # A code by email was confirmed for the old address only.
-        await sign_in_address_changed(
-            db, member, actor_id=await _acting_member_id(db, principal), principal=principal
+        acting_id = await _acting_member_id(db, principal)
+        if acting_id != member.id:
+            # The devices that remember them were signed in under the former address, which
+            # may be somebody else's by now. First: its lock order (`remember.revoke_all`).
+            await remember.revoke_all(db, member.id)
+        await change_sign_in_address(
+            db,
+            member,
+            new_subject,
+            # Local sign-in only (refused above with an external inviter), where the
+            # subject IS the address.
+            email=new_subject if looks_like_email(new_subject) else None,
+            actor_id=acting_id,
+            principal=principal,
         )
         await append_event(
             db,
             tenant_id=principal.tenant_id,
             actor_type="operator",
-            actor_id=await _acting_member_id(db, principal),
+            actor_id=acting_id,
             category="member",
             action="member.subject_renamed",
             resource={
@@ -833,6 +865,7 @@ async def delete_member_route(
     # themselves (provider revoke best-effort, tokens and secrets deleted).
     await purge_member_connections(db, tenant_id=principal.tenant_id, member_id=member.id)
     await _spend_unused_tokens(db, tenant_id=principal.tenant_id, member_id=member.id)
+    await delete_main_conversation(db, tenant_id=principal.tenant_id, member_id=member.id)
     await append_event(
         db,
         tenant_id=principal.tenant_id,

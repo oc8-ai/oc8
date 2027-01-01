@@ -4,19 +4,25 @@
 import { ExternalLink, KeyRound, X } from "lucide-react";
 import { useState } from "react";
 
+import { HeldArguments } from "@/components/approvals/held-arguments";
 import { ApprovedSystemChanged } from "@/components/connections/system-changed-notice";
-import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
+import { isHttpUrl, RecordLink } from "@/components/approvals/record-link";
 import { Button } from "@/components/ui/button";
 import { scopedAlwaysAllow } from "@/lib/always-allow";
+import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { ApiError } from "@/lib/api";
 import {
   useDecideDirectAccess,
   useDirectAccessGrants,
+  useMyDirectAccessApproval,
   useRevokeDirectAccess,
 } from "@/lib/direct-access-api";
 import type { Approval } from "@/lib/hooks";
 import { resolveTranslation, useLang, useT } from "@/lib/i18n";
+import { oneVisibleLine, visibleText } from "@/lib/visible-text";
 
+import { HeldFilePreview } from "./held-file-preview";
 import { isPlainClick, objectHref } from "./object-links";
 import { useObjectNavigation } from "./use-object-navigation";
 
@@ -29,9 +35,95 @@ function refusalCode(error: Error): string | null {
   return typeof detail?.code === "string" ? detail.code : null;
 }
 
-export function DirectAccessCard({ approval }: { approval: Approval }) {
+/** When an access ends: within a day, so the weekday tells which one. */
+function endText(iso: string, lang: string): string {
+  return new Date(iso).toLocaleString(lang === "de" ? "de-DE" : "en-GB", {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** How it ended, in a word. */
+function Outcome({ status }: { status: string }) {
+  const t = useT();
+  const words: Record<string, string> = {
+    approved: t("Approved", "Zugestimmt"),
+    rejected: t("Rejected", "Abgelehnt"),
+    expired: t(
+      "No longer open: it expired or was called off. Nothing was done.",
+      "Nicht mehr offen: abgelaufen oder zurückgezogen. Es wurde nichts getan.",
+    ),
+    closed: t(
+      "Approved by you. The department has decided, too.",
+      "Von dir zugestimmt. Auch die Abteilung hat entschieden.",
+    ),
+  };
+  return <span className="text-xs text-muted-foreground">{words[status] ?? ""}</span>;
+}
+
+/** What a held write would do, all of it: where, by which tool and login, and
+ *  every value it sends. A web card has no login; its address or words are its
+ *  values. */
+function HeldCall({ approval, pending }: { approval: Approval; pending: boolean }) {
+  const t = useT();
+  const info = approval.directAccess;
+  const edited = approval.editedArguments ?? {};
+  // Once somebody changed them, those are what is sent.
+  const args = Object.keys(edited).length > 0 ? edited : (approval.toolArguments ?? {});
+  const where = approval.scope
+    ? []
+    : [
+        [t("System", "System"), info?.label],
+        [t("Tool", "Tool"), approval.toolName],
+        [t("Login", "Login"), info?.loginName],
+      ].filter(([, name]) => !!name);
+  const heading = pending
+    ? t("This will be sent", "Das wird gesendet")
+    : t("What was asked for", "Darum ging es");
+  return (
+    <>
+      {where.length > 0 && (
+        <p data-testid="held-where" className="mt-2 text-xs [overflow-wrap:anywhere]">
+          {where.map(([name, value], i) => (
+            <span key={name}>
+              {i > 0 && " · "}
+              <span className="text-muted-foreground">{name}: </span>
+              {oneVisibleLine(value ?? "")}
+            </span>
+          ))}
+        </p>
+      )}
+      <section
+        aria-label={heading}
+        className="mt-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+      >
+        <p className="mb-1 font-medium">{heading}</p>
+        {Object.keys(args).length > 0 ? (
+          <HeldArguments args={args} />
+        ) : (
+          <p className="text-muted-foreground">
+            {t("The call has no values.", "Der Aufruf hat keine Werte.")}
+          </p>
+        )}
+      </section>
+      <HeldFilePreview approval={approval} />
+    </>
+  );
+}
+
+export function DirectAccessCard({
+  approval: seen,
+  onDecided,
+}: {
+  approval: Approval;
+  /** The person decided it here. */
+  onDecided?: (outcome: "approved" | "rejected") => void;
+}) {
   const t = useT();
   const { lang } = useLang();
+  // As it stands now: also once it was decided on a phone or in another window.
+  const approval = useMyDirectAccessApproval(seen);
   const info = approval.directAccess;
   const decide = useDecideDirectAccess();
   const revoke = useRevokeDirectAccess(info?.sessionId ?? "");
@@ -41,6 +133,9 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [alwaysAllow, setAlwaysAllow] = useState(false);
   const openObject = useObjectNavigation();
+  const [waited, setWaited] = useState(false);
+  const awaitsDepartment = approval.status === "approved" && !!info?.awaitingDepartment;
+  if (awaitsDepartment && !waited) setWaited(true);
   if (!info) return null;
   const agents = info.agents ?? [];
   const chosen = info.chosenAgent ?? started;
@@ -48,9 +143,15 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
   const isOffer = approval.actionType === "direct_access";
   // Person first, then the department (spec §1): the person's approval of a
   // write a department's policy holds leaves it waiting for that department.
+  // Once the department has decided, too, only that is known here, not how.
   const status =
-    decided ??
-    (approval.status === "approved" && info.awaitingDepartment ? "awaiting" : approval.status);
+    approval.status === "pending"
+      ? (decided ?? "pending")
+      : awaitsDepartment
+        ? "awaiting"
+        : approval.status === "approved" && waited
+          ? "closed"
+          : approval.status;
   const grant = isOffer ? grants?.find((g) => g.approvalId === approval.id) : undefined;
   // Only the person's own pending write-tier card (the server says which):
   // never an offer, a department's card or a destructive/outward action.
@@ -63,7 +164,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
   const scoped = offersAlwaysAllow ? scopedAlwaysAllow(approval, t) : null;
   const title = offersAgents
     ? t(`${agents[0].name} does this — run it?`, `${agents[0].name} erledigt das – starten?`)
-    : resolveTranslation(approval.title, approval.titleTranslations, lang);
+    : oneVisibleLine(resolveTranslation(approval.title, approval.titleTranslations, lang));
   const account =
     info.account === "own"
       ? t("Using your own login", "Mit deinem eigenen Login")
@@ -83,7 +184,14 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           : {}),
       },
       {
-        onError: (error) => setProblem(error.message),
+        onError: (error) => {
+          const code = builderRefusalCode(error);
+          setProblem(
+            code === "direct_access_revoked" || code === "direct_access_blocked"
+              ? builderRefusalText(code, null, t)
+              : error.message,
+          );
+        },
         onSuccess: (dto) => {
           setProblem(null);
           setDecided(
@@ -93,6 +201,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
                 ? "awaiting"
                 : "approved",
           );
+          onDecided?.(decision === "reject" ? "rejected" : "approved");
         },
       },
     );
@@ -108,6 +217,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           const next = dto?.directAccess?.chosenAgent;
           if (next) setStarted(next);
           else setDecided("approved");
+          onDecided?.("approved");
         },
         onError: (error) =>
           setProblem(
@@ -126,6 +236,35 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
       },
     );
   };
+
+  // A system it was worded from is blocked: nobody reads it for now, and the
+  // person can only refuse it. The server refuses a yes, too.
+  if (approval.contentHidden) {
+    return (
+      <div className="rounded-lg border border-border bg-card p-4 text-sm">
+        <ContentWithheld part={approval.partWithheld} because={approval.hiddenBecause} />
+        <div className="mt-3">
+          {status === "pending" && info.decider === "member" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={decide.isPending}
+              onClick={() => answer("reject")}
+            >
+              {t("Reject", "Ablehnen")}
+            </Button>
+          ) : (
+            <Outcome status={status} />
+          )}
+        </div>
+        {problem && (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            {problem}
+          </p>
+        )}
+      </div>
+    );
+  }
 
   if (chosen) {
     const href = objectHref("run", chosen.runId);
@@ -160,22 +299,30 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
       </div>
       {offersAgents && info.request && (
         <p className="mt-1 text-xs italic text-muted-foreground">
-          {t("Hands over:", "Übergibt:")} “{info.request}”
+          {t("Hands over:", "Übergibt:")} “{visibleText(info.request)}”
         </p>
       )}
       {/* A web card (a host or a search) uses no account of the person's. */}
       {!approval.scope && <p className="mt-1 text-xs text-muted-foreground">{account}</p>}
       {approval.detail && !(offersAgents && approval.detail === info.request) && (
-        <p className="mt-2">{approval.detail}</p>
+        <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {visibleText(approval.detail)}
+        </p>
       )}
       {isOffer && (
         <p className="mt-2 text-xs text-muted-foreground">
-          {t(
-            "Reading is allowed for the rest of this chat. Every change asks you again.",
-            "Lesen ist für den Rest dieses Chats erlaubt. Jede Änderung fragt dich erneut.",
-          )}
+          {info.grantHours
+            ? t(
+                `Reading is allowed for ${info.grantHours} hours. Every change asks you again.`,
+                `Lesen ist für ${info.grantHours} Stunden erlaubt. Jede Änderung fragt dich erneut.`,
+              )
+            : t(
+                "Reading is allowed for the rest of this chat. Every change asks you again.",
+                "Lesen ist für den Rest dieses Chats erlaubt. Jede Änderung fragt dich erneut.",
+              )}
         </p>
       )}
+      {!isOffer && !offersAgents && <HeldCall approval={approval} pending={status === "pending"} />}
       {isHttpUrl(approval.recordUrl) && (
         <RecordLink href={approval.recordUrl}>
           <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -243,12 +390,17 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
           </span>
         )}
         {status === "approved" && (
-          <span className="text-xs text-muted-foreground">{t("Approved", "Zugestimmt")}</span>
+          <span className="text-xs text-muted-foreground">
+            {grant?.expiresAt
+              ? t(
+                  `Approved until ${endText(grant.expiresAt, lang)}`,
+                  `Erlaubt bis ${endText(grant.expiresAt, lang)}`,
+                )
+              : t("Approved", "Zugestimmt")}
+          </span>
         )}
         {status === "approved" && !isOffer && <ApprovedSystemChanged approvalId={approval.id} />}
-        {status === "rejected" && (
-          <span className="text-xs text-muted-foreground">{t("Rejected", "Abgelehnt")}</span>
-        )}
+        {["rejected", "expired", "closed"].includes(status) && <Outcome status={status} />}
         {grant && (
           <Button
             size="sm"
@@ -313,6 +465,7 @@ export function DirectAccessCard({ approval }: { approval: Approval }) {
 /** "Direct access: Odoo (read) · Revoke" while a grant is active (§8). */
 export function DirectAccessBanner({ sessionId }: { sessionId: string }) {
   const t = useT();
+  const { lang } = useLang();
   const { data: grants } = useDirectAccessGrants(sessionId);
   const revoke = useRevokeDirectAccess(sessionId);
   if (!grants || grants.length === 0) return null;
@@ -324,7 +477,14 @@ export function DirectAccessBanner({ sessionId }: { sessionId: string }) {
       <KeyRound className="size-4 text-primary" aria-hidden />
       {grants.map((g) => (
         <span key={g.id} className="inline-flex items-center gap-1">
-          {t("Direct access", "Direktzugriff")}: {g.label} ({t("read", "lesen")}) ·
+          {t("Direct access", "Direktzugriff")}: {g.label} (
+          {g.expiresAt
+            ? t(
+                `read, until ${endText(g.expiresAt, lang)}`,
+                `lesen, bis ${endText(g.expiresAt, lang)}`,
+              )
+            : t("read", "lesen")}
+          ) ·
           <button
             type="button"
             onClick={() => revoke.mutate(g.id)}

@@ -10,9 +10,11 @@ model reads next.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 from oc8.agent.harness.calls import call_sig
+from oc8.audit.tool_calls import kept_arguments
 from oc8.modelrouter import ToolCall
 
 #: Consecutive-identical-call counts that trigger a repeat-call reminder (see
@@ -43,6 +45,8 @@ def track_repeat_tool_call(
     run. Returns the updated state and the reminder text, or None if no
     threshold was crossed this call.
     """
+    # Both are kept with the run. That two refused notes look the same here costs nothing.
+    tc = replace(tc, arguments=kept_arguments(tc.name, tc.arguments, core=True))
     sig = call_sig(tc)
     prior_count = state.get("count", 0) if state.get("sig") == sig else 0
     count = prior_count + 1

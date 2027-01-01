@@ -4,8 +4,11 @@ the caller; a colleague's id is 404, never 403."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
+from typing import Any
 
+import pytest
 from asgi_lifespan import LifespanManager
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
@@ -17,6 +20,7 @@ from oc8.authz.permissions import COPILOT_USE, RUN_START
 from oc8.copilot.followups import schedule_followup
 from oc8.copilot.responsibilities import open_responsibility
 from oc8.main import create_app
+from oc8.tenants.settings import change_settings
 from tests.conftest import AppSessionFactory
 from tests.copilot.helpers import once_in_an_hour
 
@@ -105,6 +109,65 @@ async def test_profile_patch_refuses_name_and_avatar(app_session: AppSessionFact
         after = await c.get("/api/v1/copilot/profile", headers=_headers(tenant))
         assert after.json()["displayName"] == "Oscar"
         assert after.json()["avatar"] == {"shape": "round", "color": "indigo"}
+
+
+async def _link(
+    app_session: AppSessionFactory, tenant: uuid.UUID, member_id: uuid.UUID, channel: str
+) -> None:
+    async with app_session(tenant) as db:
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=tenant,
+                channel=channel,
+                user_id=uuid.uuid4(),
+                member_id=member_id,
+                external_id=f"{channel}-{member_id}",
+            )
+        )
+
+
+async def test_a_member_chooses_among_their_own_channels(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A colleague's channel is refused with the words an invented one gets."""
+    monkeypatch.setattr(
+        "oc8.api.v1.copilot_member.label_of",
+        lambda channel: "Zz Messenger" if channel == "zz_unknown" else channel,
+    )
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+
+        async def patch(body: dict[str, object], who: str = "op") -> tuple[int, dict[str, object]]:
+            r = await c.patch("/api/v1/copilot/profile", json=body, headers=_headers(tenant, who))
+            return r.status_code, r.json()
+
+        for who in ("op", "op2"):
+            r = await c.get("/api/v1/copilot/profile", headers=_headers(tenant, who))
+            assert (r.json()["channel"], r.json()["timezone"]) == (None, None)
+        mine = await _member_id(app_session, tenant, "op")
+        await _link(app_session, tenant, mine, "zz_unknown")
+        await _link(app_session, tenant, await _member_id(app_session, tenant, "op2"), "zz_other")
+
+        status, profile = await patch({"channel": "zz_unknown"})
+        assert (status, profile["channel"]) == (200, "zz_unknown")
+        assert profile["channelLabel"] == "Zz Messenger"
+        refused = [await patch({"channel": name}) for name in ("zz_other", "zz_nobodys", "a\0")]
+        assert refused == [(422, {"detail": "you have no messenger linked there"})] * 3
+
+        # What is not sent stays as it is, null takes it back.
+        status, profile = await patch({"timezone": "Europe/Lisbon"})
+        assert (profile["channel"], profile["timezone"]) == ("zz_unknown", "Europe/Lisbon")
+        for zone in ("Mars/Olympus", "", "../etc/passwd", "Europe", "x" * 500):
+            assert (await patch({"timezone": zone}))[0] == 422, zone
+        status, profile = await patch({"channel": None})
+        assert (status, profile["channel"], profile["timezone"]) == (200, None, "Europe/Lisbon")
+        assert profile["channelLabel"] is None
+        status, profile = await patch({"timezone": None})
+        assert (status, profile["timezone"]) == (200, None)
+
+        r = await c.get("/api/v1/copilot/profile", headers=_headers(tenant, "op2"))
+        assert (r.json()["channel"], r.json()["timezone"]) == (None, None)
 
 
 async def test_pause_resume() -> None:
@@ -392,3 +455,88 @@ async def test_generic_agent_memory_delete_refuses_copilot_personal_notes(
             )
             assert len(events) == 1
             assert "legacy untagged" not in str(events[0].resource)
+
+
+async def test_a_note_from_a_blocked_system_is_hidden_until_it_is_open_again(
+    app_session: AppSessionFactory,
+) -> None:
+    """Every route that answers with the note keeps its text back and says why. It is the
+    person's note still: they may throw it away."""
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        await c.get("/api/v1/copilot/profile", headers=_headers(tenant))
+        me = await _member_id(app_session, tenant, "op")
+        ids: dict[str, uuid.UUID] = {}
+        async with app_session(tenant) as db:
+            assistant = await get_or_create_assistant(db, tenant_id=tenant)
+            store = m.MemoryStore(tenant_id=tenant, tier="agent", owner_id=assistant.id)
+            config = {"_plugin_name": "zz_unknown", "_connection_key": "primary"}
+            conn = m.McpConnection(
+                tenant_id=tenant, name="zz_unknown", server_url="", config=config
+            )
+            named = {"slug": f"t{tenant.hex[:10]}", "name": "T", "tier": "standard"}
+            organization = m.Organization(id=tenant, region="eu", settings={}, **named)
+            db.add_all([store, conn, organization])
+            await db.flush()
+            closed, team = f"zz_unknown/primary:member:{me}", "zz_unknown/primary:all"
+            notes: tuple[tuple[str, list[str], dict[str, Any]], ...] = (
+                ("noted", [closed], {}),
+                ("proposed", [closed], {"status": "pending", "origin": "learned"}),
+                ("proposed too", [closed], {"status": "pending", "origin": "learned"}),
+                ("archived", [closed], {"archived_at": dt.datetime.now(dt.UTC)}),
+                ("of the team", [team], {}),
+                ("plain", [], {}),
+            )
+            for name, areas, kind in notes:
+                note = m.MemoryRecord(
+                    tenant_id=tenant,
+                    store_id=store.id,
+                    content=f"It is {name}",
+                    record_metadata={"member_id": str(me), "data_areas": areas},
+                    written_by=assistant.id,
+                    **kind,
+                )
+                db.add(note)
+                await db.flush()
+                ids[name] = note.id
+
+        async def _notes() -> dict[str, tuple[str, str, str | None]]:
+            listed = await c.get("/api/v1/copilot/notes", headers=_headers(tenant))
+            assert listed.status_code == 200, listed.text
+            found = {n["id"]: (n["title"], n["content"], n["hidden"]) for n in listed.json()}
+            return {name: found[str(one)] for name, one in ids.items() if str(one) in found}
+
+        async def _blocked(*systems: str) -> None:
+            async with app_session(tenant) as db:
+                await change_settings(db, tenant, {"blocked_systems": list(systems)})
+
+        everything = {name: (f"It is {name}", f"It is {name}", None) for name in ids}
+        assert await _notes() == everything
+        await _blocked("zz_unknown")
+        blocked = ("noted", "proposed", "proposed too", "archived")
+        hidden = dict.fromkeys(blocked, ("", "", "blocked"))
+        assert await _notes() == everything | hidden
+
+        # Nobody accepts, rewords or brings back what they cannot read.
+        for name, method, way, body in (
+            ("noted", "PATCH", "", {"content": "It is 43"}),
+            ("archived", "POST", "/restore", None),
+            ("proposed", "POST", "/accept", None),
+        ):
+            url = f"/api/v1/copilot/notes/{ids[name]}{way}"
+            refused = await c.request(method, url, headers=_headers(tenant), json=body)
+            assert refused.status_code == 409, refused.text
+            assert "It is" not in refused.text and "delete" in refused.text
+            assert refused.json()["detail"]["code"] == "note_blocked"
+        url = f"/api/v1/copilot/notes/{ids.pop('proposed too')}/reject"
+        rejected = await c.post(url, headers=_headers(tenant))
+        answer = rejected.json()
+        assert (answer["title"], answer["content"], answer["hidden"]) == ("", "", "blocked")
+        gone = await c.delete(
+            f"/api/v1/copilot/notes/{ids.pop('archived')}", headers=_headers(tenant)
+        )
+        assert gone.status_code == 204, gone.text
+
+        await _blocked()
+        assert await _notes() == {name: everything[name] for name in ids}

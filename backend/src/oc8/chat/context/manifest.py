@@ -22,6 +22,7 @@ from oc8 import models as m
 from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import RESOLVERS, resolve_ref
 from oc8.chat.context.things import THING, thing_entry
+from oc8.knowledge.chunks import bases_fed_by
 from oc8.models.knowledge import KB_KIND_SHARED
 from oc8.runtime.fencing import fence as shared_fence
 from oc8.runtime.fencing import one_line
@@ -96,13 +97,16 @@ class Manifest:
 
 
 async def _bases_fed_by(db: AsyncSession, source: m.DataSource) -> list[str]:
+    """The shared bases that hold something of `source`, as its chunks say: no sync writes
+    `KnowledgeBase.source_ids`."""
+    fed = await bases_fed_by(db, tenant_id=source.tenant_id, data_source_id=source.id)
     rows = await db.execute(
         select(m.KnowledgeBase.id).where(
             m.KnowledgeBase.tenant_id == source.tenant_id,
             m.KnowledgeBase.deleted_at.is_(None),
             # Releasing a source never releases a chat's own base (spec §5.4).
             m.KnowledgeBase.kind == KB_KIND_SHARED,
-            m.KnowledgeBase.source_ids.contains([str(source.id)]),
+            m.KnowledgeBase.id.in_(fed),
         )
     )
     return [str(kb_id) for kb_id in rows.scalars()]

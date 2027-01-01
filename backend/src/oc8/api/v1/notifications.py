@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Final, get_args
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
@@ -24,8 +24,11 @@ from oc8.authz.permissions import AGENT, VIEW, perm
 from oc8.authz.scope import DepartmentScope, HumanActor, scope_for_principal
 from oc8.boards.repo import board_notice_visible
 from oc8.config import get_settings
-from oc8.notifications.events import WITHHELD, withheld_title
-from oc8.notifications.service import NotificationKind
+from oc8.connections.blocked import blocked_systems
+from oc8.data_rights import results
+from oc8.db.lists import one_of
+from oc8.notifications.events import BLOCKED, MAYBE_BLOCKED, WITHHELD, withheld_title
+from oc8.notifications.service import AGENT_MESSAGE, NotificationKind
 from oc8.schemas.dto import (
     LocalizedTextDTO,
     NotificationDTO,
@@ -154,8 +157,55 @@ _CURSOR_SEP = "_"
 _CURSOR_TS = "%Y%m%dT%H%M%S.%fZ"
 
 
-def _dto(n: m.MemberNotification, *, hidden: Mapping[uuid.UUID, str]) -> NotificationDTO:
-    """`hidden`: the approvals whose words are not the member's, by status."""
+async def _closed(
+    db: DbSession, page: Sequence[m.MemberNotification], *, tenant_id: uuid.UUID
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """The notices with words of a run or flow that nobody reads while an administrator
+    blocks a system (`data_rights.results`), each with the agent of its run. An agent's
+    message whose run nobody can tell is one of them while anything is blocked."""
+
+    def about(kind: str) -> set[uuid.UUID]:
+        return {n.subject_id for n in page if n.kind == kind and n.subject_id is not None}
+
+    asked = m.Clarification
+    asked_by = {
+        row.id: row.run_id
+        for row in await db.execute(
+            select(asked.id, asked.run_id).where(one_of(asked.id, about("clarification.created")))
+        )
+    }
+    said_by = {n.id: n.run_id or asked_by.get(n.subject_id) for n in page}
+    closed = await results.closed_runs(db, said_by.values(), tenant_id=tenant_id)
+    flows = list(
+        await db.scalars(select(m.FlowRun).where(one_of(m.FlowRun.id, about("flow.finished"))))
+    )
+    closed_flows = await results.closed_flows(db, flows, tenant_id=tenant_id)
+    unplaced = {n.id for n in page if n.kind == AGENT_MESSAGE and n.run_id is None}
+    if unplaced and not await blocked_systems(db, tenant_id):
+        unplaced = set()
+    run = m.AgentRun
+    agents = {
+        row.id: row.agent_id
+        for row in await db.execute(select(run.id, run.agent_id).where(one_of(run.id, closed)))
+    }
+    return {
+        n.id: agents.get(said_by[n.id])
+        for n in page
+        if said_by[n.id] in closed
+        or n.id in unplaced
+        or (n.kind == "flow.finished" and n.subject_id in closed_flows)
+    }
+
+
+def _dto(
+    n: m.MemberNotification,
+    *,
+    hidden: Mapping[uuid.UUID, str],
+    closed: Mapping[uuid.UUID, uuid.UUID | None],
+) -> NotificationDTO:
+    """`hidden`: the approvals whose words are not the member's, by status. `closed`: the
+    notices nobody reads now (`_closed`)."""
+    link = n.link
     title = LocalizedTextDTO(en=n.title.get("en", ""), de=n.title.get("de", ""))
     body = LocalizedTextDTO(en=n.body.get("en", ""), de=n.body.get("de", ""))
     if n.kind in _OF_APPROVALS and n.subject_id is not None and n.subject_id in hidden:
@@ -163,13 +213,22 @@ def _dto(n: m.MemberNotification, *, hidden: Mapping[uuid.UUID, str]) -> Notific
         title = LocalizedTextDTO(en=en, de=de)
         if n.kind == "approval.created":  # the other's body is who decided it
             body = LocalizedTextDTO(en=WITHHELD[0], de=WITHHELD[1])
+    if n.id in closed:
+        unplaced = n.kind == AGENT_MESSAGE and n.run_id is None
+        en, de = MAYBE_BLOCKED if unplaced else BLOCKED
+        body = LocalizedTextDTO(en=en, de=de)
+        if n.kind == AGENT_MESSAGE:
+            # The model chose the title and the link as well.
+            title = LocalizedTextDTO(en="An agent wrote to you", de="Ein Agent hat dir geschrieben")
+            agent_id = closed[n.id]
+            link = f"/agents/{agent_id}?tab=live" if agent_id is not None else "/agents"
     return NotificationDTO(
         id=n.id,
         kind=n.kind,
         subject_id=n.subject_id,
         title=title,
         body=body,
-        link=n.link,
+        link=link,
         created_at=n.created_at,
         read=n.read_at is not None,
     )
@@ -248,8 +307,9 @@ async def list_notifications(
     told_of = {r.subject_id for r in page if r.kind in _OF_APPROVALS and r.subject_id}
     actor = HumanActor(principal=principal, member=member, scope=scope)
     hidden = await hidden_of_told(db, told_of, tenant_id=member.tenant_id, reader=actor)
+    closed = await _closed(db, page, tenant_id=member.tenant_id)
     return NotificationPageDTO(
-        items=[_dto(r, hidden=hidden) for r in page],
+        items=[_dto(r, hidden=hidden, closed=closed) for r in page],
         total_count=total,
         next_cursor=_cursor(page[-1]) if has_more and page else None,
     )

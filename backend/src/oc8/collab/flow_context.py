@@ -16,7 +16,8 @@ FLOW_STAGE_KEY = "flow_stage"
 #: Reserved flow-run context key holding the starter's token role, captured
 #: by the start route from the starter's own live token. Agent stages pass it
 #: to the reach check: a member without an assigned role holds only what
-#: their token's role grants, and storage cannot answer that.
+#: their token's role grants, and storage cannot answer that. Read by
+#: `runtime.person.starter_role` alone, which tells when it ends.
 STARTER_TOKEN_ROLE_KEY = "__starter_token_role"
 #: Reserved flow-run context keys of a run a trigger started
 #: (`oc8.collab.flow_triggers`): how many finished-runs chained up to it (0

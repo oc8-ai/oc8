@@ -49,6 +49,7 @@ from oc8.chat.modes import (
     mode_from_context,
     mode_refusal,
 )
+from oc8.connections.causal import rights_door
 from oc8.connections.usable import department_systems, system_tool_scopes
 from oc8.copilot.builder import create_builder_proposal
 from oc8.copilot.builder_ops import (
@@ -59,7 +60,6 @@ from oc8.copilot.builder_ops import (
     proposal_operations,
 )
 from oc8.copilot.capabilities import new_department_frame
-from oc8.copilot.door import door_of
 from oc8.copilot.guardrail_rules import (
     OWN_ACTION_OP,
     RECORD_FIELDS_OP,
@@ -67,10 +67,12 @@ from oc8.copilot.guardrail_rules import (
     own_action_text,
     record_fields_text,
 )
+from oc8.copilot.proposed import mark_of_boards, take_over_wording
 from oc8.copilot.template_match import candidate_dict, matching_templates
 from oc8.copilot.tools import uuid_or_none
 from oc8.departments.repo import visible_departments
 from oc8.edition.tools import tenant_has_capability
+from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.modelrouter import ToolCall
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -93,6 +95,14 @@ _REFUSALS: dict[str, str] = {
     "type_not_allowed": "only agent settings may follow agent.create",
     "department_unknown": "pick a department from builder_options",
     "secret_value": "remove the credential value; secrets are set up elsewhere",
+    "not_shown": (
+        "the step carries something its card cannot show the person; nothing was saved. A "
+        'system takes only "enabled", "read" and "modify", each true: what the agent may do '
+        "there is said as rules, and a login the person chooses in the agent's settings. A "
+        "schedule takes no event fields and an event no schedule. A rule names an action "
+        "or a kind of action, never both; one given as text takes no except_tools, and a "
+        "condition only the path or the key its source uses. Propose it again without the rest"
+    ),
     "name_taken": "an agent with this name exists; pick another name",
     "model_not_allowed": "pick a model from builder_options",
     "skill_not_allowed": "pick a skill from builder_options",
@@ -654,6 +664,7 @@ async def builder_options_text(
     query: str = "",
     budget: int = OPTIONS_BUDGET,
     brief: bool = False,
+    run: m.AgentRun | None = None,
 ) -> str:
     """What the member may choose, fenced: department, system, model and skill
     names are tenant data, never instructions (Ruling 38). Systems are the
@@ -670,7 +681,13 @@ async def builder_options_text(
     query = one_line(query, 80) if query else ""
     if section == DASHBOARDS:
         return await _dashboards_text(
-            db, tenant_id=tenant_id, actor=actor, authority=authority, query=query, budget=budget
+            db,
+            tenant_id=tenant_id,
+            actor=actor,
+            authority=authority,
+            query=query,
+            budget=budget,
+            run=run,
         )
     options = await gather_options(
         db, tenant_id=tenant_id, actor=actor, authority=authority, with_tools=True
@@ -693,6 +710,7 @@ async def _dashboards_text(
     authority: Authority,
     query: str,
     budget: int,
+    run: m.AgentRun | None,
 ) -> str:
     """The agents the member may give a dashboard and the dashboards they may
     change -- exactly where they may edit the producing agent (§6.6) -- and
@@ -707,15 +725,19 @@ async def _dashboards_text(
         if may_create_agent(authority, actor.scope, a.department_id)
         and matches_query(query, a.name)
     ]
-    boards = await visible_boards(
-        db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
-    )
+    boards = [
+        board
+        for board in await visible_boards(
+            db, scope=actor.scope, tenant_wide=tenant_wide, tenant_id=tenant_id
+        )
+        if may_create_agent(authority, actor.scope, board.department_id)
+        and matches_query(query, board.title, names.get(board.agent_id))
+    ]
+    await take_over_wording(db, run, await mark_of_boards(db, tenant_id, boards))
     board_lines = [
         f"- {b.id} | {one_line(b.title, 80)} | {one_line(names.get(b.agent_id, '-'), 80)} "
         f"| {b.spec_version}"
         for b in boards
-        if may_create_agent(authority, actor.scope, b.department_id)
-        and matches_query(query, b.title, names.get(b.agent_id))
     ]
     artifact = await tenant_has_capability(tenant_id, ENTERPRISE_CANVAS)
     agents_header = "Agents you may give a dashboard (agentId | name):"
@@ -882,6 +904,7 @@ async def _find_templates(
         copilot=copilot,
         # The need's English key terms (optional): only a string counts.
         keywords=keywords.strip()[:500] if isinstance(keywords, str) else "",
+        restricted=await holds_restricted(db, run),
     )
     if not matches:
         if context.get("template_suggestion"):
@@ -932,7 +955,7 @@ async def execute_builder_tool(
         )
     run = await db.get(m.AgentRun, run_id) if run_id else None
     context: dict[str, Any] = (run.context or {}) if run is not None else {}
-    if run is None or door_of(context) != "web":
+    if run is None or await rights_door(db, run) != "web":
         return ControlOutcome(
             output="ERROR: agents are set up in the web chat; tell the person to open Oscar there"
         )
@@ -994,6 +1017,7 @@ async def execute_builder_tool(
                 token_role=token_role,
                 section=str(section),
                 query=query.strip() if isinstance(query, str) else "",
+                run=run,
             )
         )
 
@@ -1034,6 +1058,7 @@ async def execute_builder_tool(
                 section=str(section),
                 query=query.strip() if isinstance(query, str) else "",
                 flow_id=flow_id,
+                run=run,
             )
         )
     if tc.name == CHECK_FLOW.name:

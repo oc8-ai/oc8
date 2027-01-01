@@ -15,6 +15,7 @@ from oc8.api.v1._serializers import question_dtos
 from oc8.authz.scope import HumanActor
 from oc8.chat.context.base import Viewer, viewer_for_member
 from oc8.chat.context.things import Things
+from oc8.chat.main import MainSessionKept, refuse_if_main
 from oc8.chat.projects import pinned_refs_for_viewer
 from oc8.chat.service import active_runs_for_session, get_session, parked_session_question
 from oc8.data_rights.results import asked_of_another, may_see_content
@@ -59,6 +60,7 @@ def session_dto(
         effort=as_level(session.effort),
         current_leaf_id=str(session.current_leaf_id) if session.current_leaf_id else None,
         temporary=bool(session.temporary),
+        main=bool(session.main),
     )
 
 
@@ -166,3 +168,11 @@ def refuse_if_temporary(session: m.ChatSession, what: str) -> None:
     project."""
     if session.temporary:
         raise HTTPException(status.HTTP_409_CONFLICT, f"a temporary chat cannot {what}")
+
+
+def refuse_for_main(session: m.ChatSession, what: str) -> None:
+    """409 for what the main conversation cannot do (`oc8.chat.main`)."""
+    try:
+        refuse_if_main(session, what)
+    except MainSessionKept as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

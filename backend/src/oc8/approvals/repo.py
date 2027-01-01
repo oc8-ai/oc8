@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import (
@@ -49,6 +49,7 @@ from sqlalchemy.orm import aliased
 
 from oc8.db.lists import one_of
 from oc8.departments.repo import is_private_to, private_department_ids
+from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department
 from oc8.models.identity import OrgMember
 from oc8.models.ops import ApprovalRequest
@@ -109,14 +110,18 @@ def direct_access_owner(approval: ApprovalRequest) -> uuid.UUID | None:
         return None
 
 
+def goes_to_its_persons_phone(approval: ApprovalRequest) -> bool:
+    """A member-owned card that may reach that member's own messenger. Not an offer to use an
+    organisation's login in a conversation: what it opens never counts for words from a
+    messenger, so a yes from there would open nothing."""
+    return is_member_owned(approval) and approval.action_type != DIRECT_ACCESS_ACTION
+
+
 def is_member_web_card(approval: ApprovalRequest) -> bool:
     """A member-owned card that asks for a web host or a web search on the
     person's own chat turn (`connections.direct_access.web_hold`, which sets
-    `direct_access.web_scope`). The one member-owned card that may reach the
-    person's own messenger: it names the agent, the host and the URL, never
-    the chat's text. Every other member-owned card (a direct-access offer,
-    the person's stage of a direct write) carries the person's private
-    purpose and stays off the messenger."""
+    `direct_access.web_scope`). On the person's own messenger it shows the
+    whole address or the search words (`channels.content.card_content`)."""
     info = (approval.payload or {}).get("direct_access")
     if (
         approval.action_type != "tool_send"
@@ -516,7 +521,7 @@ async def member_direct_access_cards(
     list to one conversation. Never another member's, from any seat, and
     never the department's own card."""
     from oc8.models.chat import ChatSession
-    from oc8.models.direct_access import DirectAccessGrant
+    from oc8.models.direct_access import DirectAccessGrant, grant_counts
 
     card_session = ApprovalRequest.payload["direct_access"]["session_id"].astext
     own_live_chat = (
@@ -530,7 +535,7 @@ async def member_direct_access_cards(
 
     live_grants = select(DirectAccessGrant.approval_id).where(
         DirectAccessGrant.member_id == member_id,
-        DirectAccessGrant.revoked_at.is_(None),
+        grant_counts(),
     )
     decided_by_member = (
         func.coalesce(ApprovalRequest.payload["direct_access"]["decider"].astext, "") == "member"
@@ -627,7 +632,7 @@ async def pending_member_cards_of_run(
 #: (`approvals.allow_rules`).
 RULE_REASON: Final = "always-allow rule "
 #: The payload key of a card a rule left to the person because the call
-#: repeats, and what the card then says (`api/v1/_serializers`).
+#: repeats, and what it then says on a messenger; a page has words of its own.
 RULE_LIMIT_KEY: Final = "rule_limit_reached"
 RULE_LIMIT_TEXT: Final = "Answered by your rule three times already, the call repeats."
 
@@ -660,6 +665,37 @@ async def rule_answers_to_same_call(
         )
     )
     return int(await db.scalar(stmt) or 0)
+
+
+async def others_of_a_rules_run(
+    db: AsyncSession, *, tenant_id: uuid.UUID, approval_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The other approved tool cards of the run, when a rule gave this approval; none when a
+    person did.
+
+    No actor: asked before a call runs (`agent.tool_idempotency`)."""
+    card, given = ApprovalRequest, aliased(ApprovalRequest)
+    return list(
+        await db.scalars(
+            select(card.id)
+            .join(
+                given,
+                and_(
+                    given.id == approval_id,
+                    given.tenant_id == tenant_id,
+                    given.reason.startswith(RULE_REASON),
+                    given.task_id == card.task_id,
+                    given.payload["run_id"].astext == card.payload["run_id"].astext,
+                ),
+            )
+            .where(
+                card.tenant_id == tenant_id,
+                card.id != approval_id,
+                card.action_type == "tool_send",
+                card.status == "approved",
+            )
+        )
+    )
 
 
 async def approved_awaiting_result(
@@ -781,6 +817,21 @@ async def merge_pending_payload(
 SYSTEM_CHANGED: Final = "system_changed"
 #: Payload key: the name the held call's system had when the card was raised.
 HELD_ON_NAME: Final = "connection_name"
+#: Payload key of a card that names no run for a decision to go on with: the one whose words
+#: it says. Who may read them, and how sensitive they are, goes by what that has read.
+SAID_BY_RUN: Final = "said_by_run"
+
+
+#: Cards about a proposal its person was shown in full and sent off themselves
+#: (`copilot.builder.request_builder_approval`): who decides it reads it, whatever the run
+#: that worded it had read. Its `SAID_BY_RUN` counts for the class on a channel, for what a
+#: model is told and for the backup.
+SENT_BY_ITS_PERSON: Final = frozenset({"copilot.agent_builder"})
+
+
+def run_behind(payload: Mapping[str, Any]) -> uuid.UUID | None:
+    """The run a card's words are from, as the card names it."""
+    return uuid_or_none(payload.get("run_id")) or uuid_or_none(payload.get(SAID_BY_RUN))
 
 
 async def note_system_changed(

@@ -77,12 +77,13 @@ import { MyWorkSheet } from "@/components/my-work-sheet";
 import { CopilotDock } from "@/components/copilot-dock";
 import { CopilotAvatar, OSCAR_NAME } from "@/components/copilot-persona";
 import { TonePill } from "@/components/run-state-badge";
-import { useCopilotProfile } from "@/lib/hooks-copilot";
+import { useCopilotProfile, useReportTimezone } from "@/lib/hooks-copilot";
 import { mascotState, statusLabel } from "@/lib/copilot-status";
 import { useWorldState } from "@/lib/world-map-api";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/app-version";
-import { useAgents, useApprovals, useClarifications, useStanding } from "@/lib/hooks";
+import { useAgents, useClarifications, useStanding } from "@/lib/hooks";
+import { useWaitingApprovals } from "@/lib/waiting-approvals";
 import { useAssignedRoleName, useCallerCapabilities, useCan, useMay } from "@/lib/governance-hooks";
 import { syncThemeColor } from "@/lib/theme-color";
 import { useLang, useT } from "@/lib/i18n";
@@ -646,7 +647,10 @@ export function AppShell() {
     else setUserCollapsed(false);
   }, [onWorkspace, setUserCollapsed]);
 
-  const { data: approvals = [], isSuccess: approvalsLoaded } = useApprovals("pending");
+  const {
+    approvals,
+    query: { isSuccess: approvalsLoaded },
+  } = useWaitingApprovals();
   const { data: clarifications = [], isSuccess: clarificationsLoaded } = useClarifications();
   // Sidebar notification badge over every agent, not a paginated list view.
   const { data: agentsPage } = useAgents({ pageSize: 200 });
@@ -657,6 +661,7 @@ export function AppShell() {
   const workCount = approvals.length + clarifications.length;
   const workCountReady = approvalsLoaded && clarificationsLoaded;
   const { data: copilotProfile } = useCopilotProfile(can("copilot:use"));
+  useReportTimezone(copilotProfile);
   const copilotAdornment = (
     <span className="inline-flex items-center gap-1" data-testid="nav-copilot-adornment">
       {copilotProfile?.status === "working" && (

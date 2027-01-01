@@ -33,16 +33,17 @@ from oc8.approvals.repo import (
     card_department,
     department_after_person,
     direct_access_owner,
+    goes_to_its_persons_phone,
     is_member_owned,
-    is_member_web_card,
     is_personal_card,
     personal_owner_of,
     private_card,
 )
 from oc8.audit import append_event
 from oc8.authz.authority import granted_for_member
+from oc8.authz.last_seen import moves_a_run
 from oc8.authz.permissions import AGENT, APPROVAL_DECIDE_ANY, BUDGET, MANAGE, perm
-from oc8.authz.scope import AgentActor, DecisionActor, HumanActor
+from oc8.authz.scope import AgentActor, ChannelActor, DecisionActor, HumanActor
 from oc8.db.session import tenant_session
 from oc8.ids import uuid_or_none
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
@@ -113,6 +114,29 @@ class OnlyReject(UnknownOption):
         super().__init__(
             "A part of this choice is meant for another person alone and is not shown to "
             "you, so you can only reject it."
+        )
+
+
+class NotAsShown(ApprovalError):
+    """A yes from a messenger to something other than what the card says now."""
+
+    def __init__(self, *, had_mark: bool) -> None:
+        super().__init__(
+            "This request has changed since that message, so nothing was approved. "
+            "This is how it stands now:"
+            if had_mark
+            else "That message cannot be used to approve any more, so nothing was approved. "
+            "This is how the request stands now:"
+        )
+
+
+class NoSuchAnswer(UnknownOption):
+    """A yes from a messenger that names none of the answers of the card, or two."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "That names none of the answers to this request, so nothing was approved. "
+            "You can answer it in oc8:"
         )
 
 
@@ -531,14 +555,12 @@ async def raise_approval(
             source=f"oc8/approval/{approval.id}",
         )
     # The messenger: for a personal card only while its owner is present, and
-    # then to the owner's phone alone; for a member-owned card only when it is
-    # their web card (agent, host, URL -- no chat text), to their own phone
-    # alone (`channels.dispatch._audience`); never for any other member-owned
-    # card.
+    # then to the owner's phone alone; for a member-owned card to their own phone
+    # alone (`channels.dispatch._audience`), if a yes from there opens anything.
     if personal:
         if announce_to_member is not None:
             await _announce(db, approval)
-    elif announce_to_member is None or is_member_web_card(approval):
+    elif announce_to_member is None or goes_to_its_persons_phone(approval):
         await _announce(db, approval)
     return approval
 
@@ -747,14 +769,13 @@ async def _announce(db: AsyncSession, approval: m.ApprovalRequest) -> None:
         from oc8.channels.registry import channels_for_tenant
 
         channels = await channels_for_tenant(db, tenant_id=approval.tenant_id)
-        if not channels:
-            return
-        handles = await announce(db, approval, channels=channels)
-        if handles:
-            # Kept on the approval so `close_out` can withdraw the exact messages
-            # it sent, rather than guessing which chat holds which.
-            approval.payload = {**(approval.payload or {}), "channel_handles": handles}
-            await db.flush()
+        handles = await announce(db, approval, channels=channels) if channels else {}
+        # Kept on the approval so `close_out` can withdraw the exact messages it
+        # sent, rather than guessing which chat holds which. Kept when nobody was
+        # told, too, or there was no channel yet: without a record it tells everybody
+        # who may have been.
+        approval.payload = {**(approval.payload or {}), "channel_handles": handles}
+        await db.flush()
     except Exception:
         logger.warning("could not announce approval %s on any channel", approval.id, exc_info=True)
 
@@ -907,7 +928,7 @@ async def _abandon_unresumable(db: AsyncSession, *, approval: m.ApprovalRequest)
 
 
 #: Payload keys a department stage never inherits from the person's card.
-_PER_CARD_KEYS: Final = frozenset({"channel_handles", RULE_LIMIT_KEY})
+_PER_CARD_KEYS: Final = frozenset({"channel_handles", "shown_again", RULE_LIMIT_KEY})
 
 
 async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest) -> None:
@@ -918,6 +939,8 @@ async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest)
     read-before-write proof the person's card carried, and the person's card
     it follows (`member_approval_id`) -- which is what tells the person's
     listing that their card now waits for the department."""
+    from oc8.channels.replies import classification_of_card
+
     department_id = department_after_person(approval)
     if department_id is None:
         # Never tenant-wide: a stage with no department would be a card only
@@ -945,6 +968,8 @@ async def _raise_department_stage(db: AsyncSession, approval: m.ApprovalRequest)
         "decider": "department",
         "member_approval_id": str(approval.id),
     }
+    # No less sensitive than the card before it.
+    payload["classification"] = await classification_of_card(db, approval)
     reason = dict(approval.reason_context or {})
     code = reason.pop("code", None)
     stage = await raise_approval(
@@ -1040,12 +1065,18 @@ async def decide_approval(
     option: str | None = None,
     agent_id: uuid.UUID | None = None,
     arguments: dict[str, Any] | None = None,
+    option_index: int | None = None,
+    mark: str = "",
 ) -> DecisionResult:
     """Record a human's answer and set whatever it unblocks in motion.
 
     `arguments`: a held call's arguments as the person edited them before
     approving it -- only the text of a message (`checked_edit`), only on a
     held call that resumes its run directly.
+
+    `mark` and `option_index`: from a messenger, what its button said it stood for
+    (`channels.content.content_mark`) and the place of the answer. A yes from there counts
+    for exactly what was shown, or not at all.
 
     `actor` is a required keyword with NO default, and that is the whole of why
     the department term holds. Until this slice the nearest parameter was
@@ -1064,6 +1095,10 @@ async def decide_approval(
     23:40, the trail should say so rather than leave it looking like somebody was
     at a desk.
     """
+    moves_a_run(db)
+    from_messenger = isinstance(actor, ChannelActor) or (
+        isinstance(actor, AgentActor) and actor.from_messenger
+    )
     # FIRST, and before the row's own state is looked at (`AlreadyDecided` names
     # the status and the time): may this actor decide this row at all?
     refusal = await decision_refusal(db, approval, actor=actor)
@@ -1078,10 +1113,24 @@ async def decide_approval(
     # The payload too: a preview written onto the card meanwhile
     # (`oc8.previews.card`) must survive an edit written back below.
     await db.refresh(
-        approval, attribute_names=["status", "decided_at", "payload"], with_for_update=True
+        approval,
+        attribute_names=[
+            *("status", "decided_at", "payload", "expires_at"),
+            # With the payload, what a yes from a messenger is compared with.
+            *("title", "detail", "amount_text", "record_url"),
+        ],
+        with_for_update=True,
     )
     if approval.status != "pending":
         raise AlreadyDecided(approval.status, approval.decided_at)
+    due = approval.expires_at
+    if decision == "approve" and due is not None and due <= dt.datetime.now(tz=dt.UTC):
+        # Whatever door it comes through. "No" stays possible: it clears the card away.
+        raise EffectRefused("expired")
+    if isinstance(actor, ChannelActor) and decision == "approve":
+        from oc8.channels.content import answer_shown
+
+        option = answer_shown(approval, mark=mark, option=option, option_index=option_index)
 
     # Imported here, not at module scope: `oc8.agent` imports this module for
     # `raise_approval`, so a top-level import would be a cycle that only shows
@@ -1096,13 +1145,44 @@ async def decide_approval(
         if decision == "approve" and labels:
             from oc8.approvals.content import kept_from
 
-            if (await kept_from(db, [approval], reader=actor)).part:
+            kept = await kept_from(db, [approval], reader=actor)
+            if kept.part - kept.blocked:
                 raise OnlyReject
         if option is not None and option not in labels:
             raise UnknownOption(f"unknown option {option!r} for this decision")
     # Choosing an agent is an answer to a direct-access offer only.
     if agent_id is not None and approval.action_type != "direct_access":
         raise UnknownOption("only a direct-access offer starts a chosen agent")
+    direct = (approval.payload or {}).get("direct_access")
+    if decision == "approve" and approval.action_type == "tool_send" and isinstance(direct, dict):
+        from oc8.connections.blocked import load_blocks
+        from oc8.connections.direct_access import was_taken_back
+
+        held_on = str(direct.get("tool_key") or "")
+        blocks = await load_blocks(db, approval.tenant_id)
+        conn_id = uuid_or_none(approval.payload.get("connection_id"))
+        conn = await db.get(m.McpConnection, conn_id) if conn_id is not None else None
+        # Another one of the name may be open: then the connection it is to run on says it.
+        if blocks.of_keys([held_on]) or (conn is not None and blocks.of(conn)):
+            raise EffectRefused("direct_access_blocked")
+        session_id = uuid_or_none(direct.get("session_id"))
+        # A call on the person's own login stands on no access they allowed.
+        if (
+            direct.get("account") != "own"
+            and session_id is not None
+            and await was_taken_back(
+                db, session_id=session_id, tool_key=str(direct.get("tool_key") or "")
+            )
+        ):
+            # The run would refuse the call: said now, instead of "approved". One that ended
+            # by itself is no reason (`connections.direct_access.on_a_yes`). "No" stays possible.
+            raise EffectRefused("direct_access_revoked")
+    if decision == "approve":
+        from oc8.approvals.content import closed_cards
+
+        # Nobody reads it now, so nobody can say yes to what it says. "No" stays possible.
+        if await closed_cards(db, [approval]):
+            raise EffectRefused("system_blocked")
     edited: dict[str, Any] | None = None
     if arguments is not None:
         from oc8.runtime.approval_resume import InvalidEdit as BadEdit
@@ -1191,7 +1271,12 @@ async def decide_approval(
         # decision becomes a NEW run that carries it out. A rejection travels
         # too -- somebody still has to tell the customer no.
         await carry_out_decision(
-            db, approval=approval, decision=decision, reason=reason or "", option=option
+            db,
+            approval=approval,
+            decision=decision,
+            reason=reason or "",
+            option=option,
+            from_messenger=from_messenger,
         )
         # enqueue_run COMMITS, and the RLS GUC is transaction-local: everything
         # below (the audit append, the DTO) would otherwise run unbound and fail
@@ -1213,7 +1298,11 @@ async def decide_approval(
 
         resumes_run = True
         resumed_run = await resolve_tool_approval(
-            db, approval=approval, decision=decision, edited_arguments=edited
+            db,
+            approval=approval,
+            decision=decision,
+            edited_arguments=edited,
+            from_messenger=from_messenger,
         )
         if resumed_run is None:
             # Nothing to resume -- the run is gone, already moved on, or was never

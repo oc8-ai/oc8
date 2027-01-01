@@ -27,7 +27,7 @@ describe("ToolNotices", () => {
     ]);
     const line = screen.getByRole("status");
     expect(line).toHaveTextContent(
-      "ERP war in diesem Lauf nicht verfügbar: Der Zugang ist unvollständig (url fehlt). Bitte eine Admin-Person, ihn unter Einstellungen → Verbindungen zu vervollständigen.",
+      "ERP war in diesem Lauf nicht verfügbar: Der Login ist unvollständig (url fehlt). Bitte eine Admin-Person, ihn unter Einstellungen → Verbindungen zu vervollständigen.",
     );
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -53,7 +53,23 @@ describe("ToolNotices", () => {
       },
     ]);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "ERP war in diesem Lauf nicht verfügbar: Der gewählte Zugang braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
+      "ERP war in diesem Lauf nicht verfügbar: Der gewählte Login braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde.",
+    );
+  });
+
+  it("names a login that is gone or a person's own", () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    renderNotices([
+      {
+        tool: "billing",
+        integration: "billing",
+        label: "billing",
+        reason: "login_unusable",
+        missing: [],
+      },
+    ]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "billing war in diesem Lauf nicht verfügbar: Der gewählte Login ist gelöscht oder gehört einer Person. Bitte eine Admin-Person, einen anderen zu wählen.",
     );
   });
 

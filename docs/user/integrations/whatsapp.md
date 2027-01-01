@@ -139,6 +139,8 @@ the triggers (message types, text, ignored senders) so they do not overlap.
 `whatsapp_approvals` now verifies Meta's signature and answers Meta's
 webhook check. If you already use it, open its setup and enter the Meta
 **App secret** (it was never stored before, so signed deliveries were
-refused) and a **verify token**, then set the callback of that Meta app to
+refused) and a **verify token**, choose the **Highest allowed
+confidentiality** (until you do, it is *public* and only a hint arrives; see
+[what may be shown](../governance-and-approvals.md#approval-channels)), then set the callback of that Meta app to
 `https://<oc8 host>/api/v1/channels/whatsapp/webhook/<organisation id>`. The
 approvals channel ignores deliveries addressed to any other phone number.

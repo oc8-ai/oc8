@@ -57,3 +57,8 @@ class RunInput(Base, PkMixin, TenantMixin, TimestampMixin):
     web: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    #: Written from a messenger. The run then no longer uses the role its web turn was sent
+    #: with (`runtime.person.claimed_role`).
+    from_messenger: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )

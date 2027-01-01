@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import type { ConnectionRequiredInfo } from "@/lib/connections";
 import { useMayManageDataRights } from "@/lib/data-rights-api";
 import { useT } from "@/lib/i18n";
-import { providerName, SCHEDULE_CHANGED } from "./texts";
+import { blockedText, providerName, SCHEDULE_CHANGED } from "./texts";
 
 /** A tool call needed an account that is not there: say which, and link to
  *  where it gets fixed. Shown in the run detail and the Copilot's run
@@ -101,6 +101,10 @@ export function ConnectionRequiredNotice({
         target = null;
       }
       break;
+    case "blocked":
+      text = blockedText(value.label, t, value.blockedAs);
+      target = null;
+      break;
     case "not_configured":
       text = t(
         `No access to ${value.label} is set up yet.`,
@@ -108,10 +112,18 @@ export function ConnectionRequiredNotice({
       );
       linkLabel = t("Set up now →", "Jetzt einrichten →");
       break;
+    case "login_unusable":
+      text = t(
+        `The login chosen for ${value.label} is gone or a person's own, so it is not used. Choose another one for this agent.`,
+        `Der gewählte Login für ${value.label} ist gelöscht oder gehört einer Person und wird deshalb nicht genutzt. Wähle für diesen Agenten einen anderen.`,
+      );
+      target = agentId ? "agent" : null;
+      linkLabel = t("Check access →", "Zugang prüfen →");
+      break;
     case "update_required":
       text = t(
         `The chosen ${value.label} login needs the new version of this capa. Ask an admin to update it under Capas, or to change the connection's start command if it was set by hand, then try again.`,
-        `Der gewählte Zugang zu ${value.label} braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde, und versuch es dann noch einmal.`,
+        `Der gewählte Login zu ${value.label} braucht die neue Version dieser Capa. Bitte eine Admin-Person, sie unter Capas zu aktualisieren, oder den Startbefehl der Verbindung zu ändern, falls er von Hand gesetzt wurde, und versuch es dann noch einmal.`,
       );
       target = null;
       break;

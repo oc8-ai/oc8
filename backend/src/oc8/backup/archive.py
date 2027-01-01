@@ -27,8 +27,11 @@ from oc8.backup.oscar import OSCAR_CHATS, left_out, not_oscars, without_oscars_i
 from oc8.backup.secrets_envelope import encrypt_secrets
 from oc8.backup.serialization import serialize_row
 from oc8.backup.tables import EXCLUDED_TABLES, dependency_order, exported_tables, table_by_name
+from oc8.connections.blocked import blocks_for_backup
 
 FORMAT_VERSION = 1
+#: "excluded" says so of `organization.settings`, all but the blocked systems.
+ORGANIZATION_SETTINGS = "organization_settings"
 
 
 def excluded_for_manifest(*, secrets_included: bool, oscar_chats_included: bool) -> list[str]:
@@ -39,6 +42,9 @@ def excluded_for_manifest(*, secrets_included: bool, oscar_chats_included: bool)
     object-store content, not a table name) and "oscar_chats": the members'
     conversations with Oscar, rows of tables that are otherwise exported
     (`oc8.backup.oscar`). Only an archive from before that rule includes them.
+    "organization_settings" is what the row of the organization holds: the
+    manifest carries the blocked systems of it and nothing else, and a new
+    installation has its defaults for the rest.
 
     `secret`/`tenant_dek` are dropped from the list when `secrets_included` is
     true. Those two tables are always excluded from the table dump -- secrets
@@ -51,7 +57,8 @@ def excluded_for_manifest(*, secrets_included: bool, oscar_chats_included: bool)
     the two.
     """
     tables = EXCLUDED_TABLES - {"secret", "tenant_dek"} if secrets_included else EXCLUDED_TABLES
-    return [*sorted(tables), "blobs", *([] if oscar_chats_included else [OSCAR_CHATS])]
+    oscar = [] if oscar_chats_included else [OSCAR_CHATS]
+    return [*sorted(tables), "blobs", ORGANIZATION_SETTINGS, *oscar]
 
 
 def _not_of_a_temporary_chat(name: str, tenant_id: uuid.UUID) -> list[ColumnElement[bool]]:
@@ -194,6 +201,7 @@ async def export_archive(
         "excluded": excluded_for_manifest(
             secrets_included=bool(passphrase), oscar_chats_included=False
         ),
+        **blocks_for_backup(organization.settings),
     }
 
     secrets_bytes: bytes | None = None

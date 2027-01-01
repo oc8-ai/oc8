@@ -81,6 +81,7 @@ from oc8.schemas.dto import (
 )
 from oc8.schemas.paging import Page
 from oc8.schemas.requests import DevicePollRequest, ModelConfigWrite, ModelDiscoverRequest
+from oc8.tenants.settings import change_settings, locked_organization
 
 router = APIRouter()
 
@@ -546,19 +547,19 @@ async def _apply_decision_flag(
     model (`Organization.settings["decision_model_id"]`), false clears the
     setting when it points here. Writes one admin audit event whenever the
     flag or the locality changes."""
-    org = await db.get(m.Organization, tenant_id)
+    # Locked before it is compared: another model may be picked at this moment.
+    org = await locked_organization(db, tenant_id)
     if org is None:
         if requested:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "organisation not found")
         return
-    settings = dict(org.settings or {})
+    picked = (org.settings or {}).get(DECISION_MODEL_KEY) == str(cfg.id)
     if requested:
-        settings[DECISION_MODEL_KEY] = str(cfg.id)
-    elif requested is False and settings.get(DECISION_MODEL_KEY) == str(cfg.id):
-        settings.pop(DECISION_MODEL_KEY)
-    # jsonb: replaced whole, or SQLAlchemy never notices the mutation.
-    org.settings = settings
-    picked = settings.get(DECISION_MODEL_KEY) == str(cfg.id)
+        await change_settings(db, tenant_id, {DECISION_MODEL_KEY: str(cfg.id)})
+        picked = True
+    elif requested is False and picked:
+        await change_settings(db, tenant_id, {}, without=[DECISION_MODEL_KEY])
+        picked = False
     if picked == was_picked and cfg.locality == old_locality:
         return
     await append_event(

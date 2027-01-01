@@ -25,6 +25,7 @@ from oc8.approvals.allow_rules import (
 from oc8.approvals.repo import RULE_LIMIT_KEY
 from oc8.auth.principal import Principal
 from oc8.authz.scope import HumanActor, scope_for_principal
+from oc8.channels.content import content_mark
 from oc8.modelrouter import ToolCall
 from oc8.runtime.executor import _auto_decide_by_rules
 from tests.agent.test_engine_direct_access import _copilot, _held, _patch, _run
@@ -594,3 +595,23 @@ async def test_the_departments_card_does_not_say_that_a_rule_stopped(
         ]
         assert len(stages) == 4
         assert not any(RULE_LIMIT_KEY in stage.payload for stage in stages)
+
+
+async def test_a_message_sent_before_a_rule_stopped_still_counts(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """A messenger is told when the card is raised, before the rule leaves it to the person:
+    what its button stands for has not changed by that."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        await _rule(db, office)
+        run = await _parked(db, office)
+        for _ in range(3):
+            assert await _answered(db, office, run)
+        card = await _card(db, office, run)
+        sent = content_mark(card)
+        assert await auto_decide_by_rules(db, run=run) == []
+        card = await _fresh(db, card)
+        assert card.payload[RULE_LIMIT_KEY] is True
+        assert content_mark(card) == sent

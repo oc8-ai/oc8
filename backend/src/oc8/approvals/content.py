@@ -3,7 +3,9 @@
 A card quotes the work that raised it, so its words are for whoever may read
 that work (`data_rights.results`), and for whoever may decide it while it
 waits: nobody decides blind. The one exception is what is somebody's own, their
-appointments and mails (`in_part_for_one_alone`): that is told to nobody else. Everybody else
+appointments and mails (`in_part_for_one_alone`): that is told to nobody else, unless they
+sent it off themselves (`approvals.repo.SENT_BY_ITS_PERSON`). While a system a card was
+worded from is blocked, it is told to nobody (`closed_cards`). Everybody else
 who sees the card learns its kind, agent, department, state and times, and who
 decided it. This only withholds; whether somebody sees a card at all is `approvals.repo`'s to say.
 
@@ -20,9 +22,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
-from oc8.approvals.repo import cards_told_of, direct_access_owner, is_member_owned
+from oc8.approvals.repo import (
+    SENT_BY_ITS_PERSON,
+    cards_told_of,
+    direct_access_owner,
+    is_member_owned,
+    run_behind,
+)
 from oc8.authz.scope import DecisionActor
-from oc8.data_rights.results import flows_hidden, for_one_alone, hidden_among
+from oc8.data_rights.results import (
+    closed_flows,
+    closed_runs,
+    flows_hidden,
+    for_one_alone,
+    hidden_among,
+)
 from oc8.data_rights.touched import (
     FLOW_AREAS_KEY,
     KNOWLEDGE_MARKS,
@@ -73,7 +87,7 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
         payload = card.payload or {}
         if (flow_run_id := uuid_or_none(payload.get("flow_run_id"))) is not None:
             work.flows[card.id] = flow_run_id
-        elif (run_id := uuid_or_none(payload.get("run_id"))) is not None:
+        elif (run_id := run_behind(payload)) is not None:
             work.runs[card.id] = {run_id}
         elif card.task_id is not None:
             of_task.setdefault(card.task_id, []).append(card.id)
@@ -95,6 +109,19 @@ async def _work_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> 
             for card_id in of_task[task_id]:
                 work.runs.setdefault(card_id, set()).add(run_id)
     return work
+
+
+async def work_of(
+    db: AsyncSession, card: m.ApprovalRequest
+) -> tuple[list[m.AgentRun], list[m.FlowRun], bool]:
+    """The run or the flow run `card` names, and whether it is not to be found any more. Not
+    the runs of its task: which of them raised it, nobody can tell."""
+    work = await _work_behind(db, [card])
+    if run_behind(card.payload or {}) is None:
+        return [], list(work.flow_runs.values()), bool(work.lost)
+    named = work.runs.get(card.id, set())
+    runs = await db.scalars(select(m.AgentRun).where(one_of(m.AgentRun.id, named)))
+    return list(runs), list(work.flow_runs.values()), bool(work.lost)
 
 
 async def mark_behind(db: AsyncSession, cards: Sequence[m.ApprovalRequest]) -> Mark:
@@ -134,12 +161,18 @@ async def yes_if_unknown(
         return True
 
 
+def _not_sent(cards: Sequence[m.ApprovalRequest]) -> list[m.ApprovalRequest]:
+    """Those of `cards` whose words nobody sent off as their own."""
+    return [card for card in cards if card.action_type not in SENT_BY_ITS_PERSON]
+
+
 async def withheld_from(
     db: AsyncSession, cards: Sequence[m.ApprovalRequest], *, member_id: uuid.UUID | None
 ) -> frozenset[uuid.UUID]:
     """Those of `cards` raised by work whose content the member may not see,
     whether or not they may decide them: what a card says goes to a model, or
-    is about something already decided."""
+    is about something already decided. One its person sent off too: a model is
+    told no more of it than of any other."""
     work = await _work_behind(db, cards)
     runs = await hidden_among(db, set().union(*work.runs.values()), member_id=member_id)
     flows = await flows_hidden(db, list(work.flow_runs.values()), member_id=member_id)
@@ -156,7 +189,7 @@ async def in_part_for_one_alone(
     """Those of `cards` whose work was told of a member's own appointments or mails. Who
     is not that member never reads them, not to decide them either. In at most three
     queries more than `_work_behind`, for all the cards."""
-    work = await _work_behind(db, cards)
+    work = await _work_behind(db, _not_sent(cards))
     of_flows = await flows_agent_runs(db, list(work.flow_runs.values()))
     runs = set().union(*work.runs.values(), *of_flows.values())
     alone = (await for_one_alone(db, runs)).keys()
@@ -172,14 +205,33 @@ async def in_part_for_one_alone(
     )
 
 
+async def closed_cards(
+    db: AsyncSession, cards: Sequence[m.ApprovalRequest]
+) -> frozenset[uuid.UUID]:
+    """Those of `cards` with words from a system an administrator has blocked since
+    (`results.closed_runs`): nobody reads them, not to decide them either, and they can only
+    be rejected until the block ends."""
+    if not cards:
+        return frozenset()
+    work, tenant_id = await _work_behind(db, cards), cards[0].tenant_id
+    runs = await closed_runs(db, set().union(*work.runs.values()), tenant_id=tenant_id)
+    flows = await closed_flows(db, list(work.flow_runs.values()), tenant_id=tenant_id)
+    return frozenset(
+        {card_id for card_id, of_card in work.runs.items() if of_card & runs}
+        | {card_id for card_id, flow in work.flows.items() if flow in flows}
+    )
+
+
 @dataclass(frozen=True)
 class Kept:
     """Of some cards, what is not told to a reader."""
 
     hidden: frozenset[uuid.UUID]
     #: Those of `hidden` they are to decide all the same: a part is for another person
-    #: alone. They have to be told that something is missing.
+    #: alone, or `blocked`. They have to be told that something is missing.
     part: frozenset[uuid.UUID] = frozenset()
+    #: Those of `hidden` nobody reads for now (`closed_cards`).
+    blocked: frozenset[uuid.UUID] = frozenset()
 
 
 async def hidden_cards(
@@ -206,12 +258,14 @@ async def kept_from(
     own = await in_part_for_one_alone(
         db, [c for c in cards if c.id in withheld and c.status == "pending"]
     )
+    blocked = await closed_cards(db, [c for c in cards if c.id in withheld])
     hidden: set[uuid.UUID] = set()
     undecided: set[uuid.UUID] = set()
     for card in cards:
         if card.id not in withheld:
             continue
-        if card.status == "pending":
+        # What was sent off to whoever decides stays theirs to read after that.
+        if card.status == "pending" or card.action_type in SENT_BY_ITS_PERSON:
             alike = (
                 card.department_id,
                 card.action_type,
@@ -221,12 +275,12 @@ async def kept_from(
             )
             if alike not in decides:
                 decides[alike] = await may_decide_approval(db, card, actor=reader)
-            if decides[alike] and card.id not in own:
+            if decides[alike] and card.id not in own | blocked:
                 continue
-            if decides[alike]:
+            if decides[alike] and card.status == "pending":
                 undecided.add(card.id)
         hidden.add(card.id)
-    return Kept(frozenset(hidden), frozenset(undecided))
+    return Kept(frozenset(hidden), frozenset(undecided), blocked)
 
 
 async def hidden_of_told(

@@ -17,6 +17,10 @@ local; otherwise it is the replay's placeholder, as it is for the run.
 A summary holds every answer before its cut. So a turn whose writer may not see
 one of them (`chat.told`) starts from no summary that covers it, and makes none:
 its own would lack the answer for everybody else.
+
+Nor does a summary say that a request waits or is at work (`chat.requests`): it is
+kept, and that is over at some point. What became of it stands beside the summary,
+read anew for each turn.
 """
 
 from __future__ import annotations
@@ -34,8 +38,9 @@ from oc8 import models as m
 from oc8.agent.harness.prompts import compaction_instruction
 from oc8.agent.harness.stages.a_compaction import prompt_token_fallback
 from oc8.chat.model_choice import session_model_config
-from oc8.chat.replay import DEFAULT_WINDOW, merged, message_turns
-from oc8.chat.told import AS_STORED, Told, told_in_run
+from oc8.chat.replay import DEFAULT_WINDOW, merged, message_turns, with_notes, withheld
+from oc8.chat.requests import RequestNote, request_notes, still_open_block
+from oc8.chat.told import AS_STORED, Told, restricted_among, told_in_run
 from oc8.modelrouter.fallback import complete_with_fallback
 from oc8.modelrouter.router import get_model_router, locality_for_provider
 from oc8.modelrouter.types import ModelParams, NeutralMessage, TextPart
@@ -114,6 +119,16 @@ async def newest_checkpoint_on_path(
     position = {message_id: index for index, message_id in enumerate(path_ids)}
     rows = list((await db.execute(query)).scalars())
     return max(rows, key=lambda row: (row.created_at, position[row.upto_message_id]), default=None)
+
+
+def _unsaid(path: list[m.ChatMessage], told: Told) -> int:
+    """The index of the first message that is restricted by its run alone, or the length of
+    `path`. A checkpoint that goes further may be from before that was seen: it can hold
+    the message without being restricted."""
+    return next(
+        (i for i, msg in enumerate(path) if msg.id in told.restricted and not msg.restricted),
+        len(path),
+    )
 
 
 def _start_after(path: list[m.ChatMessage], checkpoint: m.ChatCheckpoint | None) -> int:
@@ -241,7 +256,7 @@ async def make_checkpoint(
     if told.hidden:
         return None
     withheld_turns = await message_turns(db, path, model_locality="cloud", told=told)
-    has_restricted = any(message.restricted for message in path)
+    has_restricted = bool(told.restricted)
     primary, provider, model = await _session_model(
         db,
         session=session,
@@ -259,7 +274,9 @@ async def make_checkpoint(
     base = await newest_checkpoint_on_path(
         db,
         session_id=session.id,
-        path_ids=[message.id for message in path],
+        path_ids=[
+            message.id for message in (path if locality == "local" else path[: _unsaid(path, told)])
+        ],
         restricted_ok=locality == "local",
     )
     start = _start_after(path, base)
@@ -267,9 +284,13 @@ async def make_checkpoint(
     if cut is None:
         return None
     restricted = locality == "local" and (
-        any(message.restricted for message in path[start : cut + 1])
+        # What `base` holds of one it does not say itself (`_unsaid`) counts too.
+        any(message.id in told.restricted for message in path[start : cut + 1])
+        or _unsaid(path, told) < start
         or (base is not None and base.restricted)
     )
+    notes = await request_notes(db, path, hidden=told.hidden)
+    covered_turns = with_notes(path[start : cut + 1], turns[start : cut + 1], notes, lasting=True)
     request_id = uuid.uuid4()
     result = await complete_with_fallback(
         db,
@@ -279,7 +300,7 @@ async def make_checkpoint(
         primary=primary,
         no_config_provider=provider,
         no_config_model=model,
-        messages=summary_prompt(turns[start : cut + 1], base=base),
+        messages=summary_prompt(covered_turns, base=base),
         tools=[],
         params=ModelParams(temperature=0.2, max_tokens=_SUMMARY_MAX_TOKENS),
         request_id=request_id,
@@ -317,7 +338,38 @@ async def make_checkpoint(
     )
     db.add(checkpoint)
     await db.flush()
+    # Meanwhile a run may have ended restricted and its answers been marked. The row just
+    # written holds the chat's (its foreign key): such an end is either seen here, or waits
+    # and finds this checkpoint (`restrict_checkpoints_over`).
+    covered = path[: cut + 1]
+    if not checkpoint.restricted and await restricted_among(db, covered) - told.restricted:
+        checkpoint.restricted = True
+        await db.flush()
     return checkpoint
+
+
+async def restrict_checkpoints_over(
+    db: AsyncSession, *, session: m.ChatSession, message_ids: set[uuid.UUID]
+) -> None:
+    """Restrict every checkpoint that covers one of the messages, which were only now
+    marked: made while they were harmless, it holds them."""
+    from oc8.chat import tree
+
+    open_ones = list(
+        await db.scalars(
+            select(m.ChatCheckpoint).where(
+                m.ChatCheckpoint.session_id == session.id, m.ChatCheckpoint.restricted.is_(False)
+            )
+        )
+    )
+    if not open_ones:
+        return
+    ends = {checkpoint.upto_message_id for checkpoint in open_ones}
+    covering = await tree.paths_with(db, session=session, ends=ends, message_ids=message_ids)
+    for checkpoint in open_ones:
+        if checkpoint.upto_message_id in covering:
+            checkpoint.restricted = True
+    await db.flush()
 
 
 def _text_of(turn: NeutralMessage) -> str:
@@ -360,8 +412,10 @@ async def bounded_turns(
     window: int,
     model_locality: str,
     told: Told = AS_STORED,
+    notes: Mapping[uuid.UUID, RequestNote] | None = None,
 ) -> list[NeutralMessage]:
-    """`turns` (one per message on `path`) as the replay sends them: from the
+    """`turns` (one per message on `path`, with its `notes` after it) as the replay
+    sends them: from the
     newest checkpoint on the path this model and, by `told`, the turn's writer
     may see, then the sync rule. A
     replay still above `SYNC_RATIO` of the window has no fresh checkpoint --
@@ -369,6 +423,8 @@ async def bounded_turns(
     makes one now; when that fails or is not enough, the newest turns that
     fit are kept."""
     all_told = next((i for i, msg in enumerate(path) if msg.id in told.hidden), len(path))
+    if model_locality != "local":
+        all_told = min(all_told, _unsaid(path, told))
     base = await newest_checkpoint_on_path(
         db,
         session_id=session_id,
@@ -377,8 +433,24 @@ async def bounded_turns(
     )
 
     def _from(checkpoint: m.ChatCheckpoint | None) -> list[NeutralMessage]:
-        rest = turns[_start_after(path, checkpoint) :]
-        return [summary_turn(checkpoint), *rest] if checkpoint is not None else rest
+        after = _start_after(path, checkpoint)
+        rest = with_notes(path[after:], turns[after:], notes or {})
+        if checkpoint is None:
+            return rest
+        still = still_open_block(
+            path[:after],
+            notes or {},
+            unnamed={
+                message.id
+                for message in path[:after]
+                if message.id in told.by_others
+                or withheld(message, model_locality=model_locality, told=told)
+            },
+        )
+        head = [summary_turn(checkpoint)]
+        if still:
+            head.append(NeutralMessage(role="user", content=still))
+        return [*head, *rest]
 
     replayed = _from(base)
     budget = int(SYNC_RATIO * window)

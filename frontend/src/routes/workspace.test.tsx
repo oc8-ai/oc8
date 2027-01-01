@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as boardsApi from "@/lib/boards-api";
 import * as hooks from "@/lib/hooks";
+import * as directAccess from "@/lib/direct-access-api";
 import * as notificationsApi from "@/lib/notifications-api";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -307,6 +308,21 @@ describe("WorkspacePage board notices", () => {
       screen.getByRole("heading", { name: /you are not assigned to a department/i }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/choose a starting layout/i)).not.toBeInTheDocument();
+  });
+
+  it("shows them what waits for them alone instead", async () => {
+    mockPage({ unassigned: true, notices: [] });
+    vi.spyOn(directAccess, "useMyDirectAccessApprovals").mockReturnValue({
+      data: [{ id: "own1", title: "Change Odoo", status: "pending" }],
+      isLoading: false,
+      error: null,
+    } as never);
+
+    const { WorkspacePage } = await import("./workspace");
+    render(<WorkspacePage />, { wrapper });
+
+    expect(screen.queryByText(/you are not assigned to a department/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Change Odoo/ })).toBeInTheDocument();
   });
 
   it("shows the notices above the template picker and adds a board as the first layout", async () => {

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from typing import Annotated, Any
 
@@ -50,6 +50,7 @@ from oc8.learning.proposals import (
     restore_record,
 )
 from oc8.learning.reconcile import person_edited
+from oc8.memory.router import MemoryWriteError, local_model_only
 from oc8.schemas.dto import MemoryListDTO, MemoryRecordDTO
 from oc8.schemas.requests import MemoryRecordUpdateRequest
 
@@ -61,12 +62,12 @@ Writer = Annotated[HumanActor, Depends(require_agent_write())]
 @contextmanager
 def domain_errors() -> Iterator[None]:
     """`learning.proposals`' refusals as HTTP: a record in no state for it is
-    409, a lesson worded too long 422."""
+    409, a lesson worded too long or a credential in a note of Oscar's 422."""
     try:
         yield
     except ProposalConflict as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except LessonTooLong as exc:
+    except (LessonTooLong, MemoryWriteError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
 
 
@@ -74,7 +75,10 @@ def _iso(value: dt.datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def memory_record_dto(record: m.MemoryRecord) -> MemoryRecordDTO:
+def memory_record_dto(
+    record: m.MemoryRecord, *, not_given: Collection[uuid.UUID]
+) -> MemoryRecordDTO:
+    """`not_given`: `memory.router.local_model_only`."""
     meta = record.record_metadata or {}
     edited_at = meta.get(EDITED_AT_KEY)
     return MemoryRecordDTO(
@@ -92,7 +96,13 @@ def memory_record_dto(record: m.MemoryRecord) -> MemoryRecordDTO:
         use_count=record.use_count or 0,
         edited=person_edited(record),
         edited_at=edited_at if isinstance(edited_at, str) else None,
+        local_model_only=record.id in not_given,
     )
+
+
+async def _dto(db: AsyncSession, agent: m.Agent, record: m.MemoryRecord) -> MemoryRecordDTO:
+    """To be asked for before the commit: it unbinds the organisation."""
+    return memory_record_dto(record, not_given=await local_model_only(db, agent, [record]))
 
 
 def _agent_not_found() -> HTTPException:
@@ -212,8 +222,9 @@ async def list_agent_memory(
     )
     if agent.is_tenant_assistant:
         stmt = stmt.where(m.MemoryRecord.record_metadata["member_id"].astext.is_(None))
-    rows = (await db.execute(stmt)).scalars()
-    return MemoryListDTO(records=[memory_record_dto(r) for r in rows])
+    rows = list(await db.scalars(stmt))
+    not_given = await local_model_only(db, agent, rows)
+    return MemoryListDTO(records=[memory_record_dto(r, not_given=not_given) for r in rows])
 
 
 @router.patch("/agents/{agent_id}/memory/{record_id}", response_model=MemoryRecordDTO)
@@ -232,8 +243,9 @@ async def update_agent_memory(
             db, agent=agent, record=record, content=body.content, member_id=actor.member.id
         )
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.updated")
+    dto = await _dto(db, agent, record)
     await db.commit()
-    return memory_record_dto(record)
+    return dto
 
 
 @router.post("/agents/{agent_id}/memory/{record_id}/restore", response_model=MemoryRecordDTO)
@@ -252,8 +264,9 @@ async def restore_agent_memory(
         action="agent.memory.restored",
         archived_successor_ids=[str(r.id) for r in archived],
     )
+    dto = await _dto(db, agent, record)
     await db.commit()
-    return memory_record_dto(record)
+    return dto
 
 
 @router.post("/agents/{agent_id}/memory/{record_id}/accept", response_model=MemoryRecordDTO)
@@ -265,8 +278,9 @@ async def accept_agent_memory(
     with domain_errors():
         await accept_proposal(db, record, member_id=actor.member.id)
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.accepted")
+    dto = await _dto(db, agent, record)
     await db.commit()
-    return memory_record_dto(record)
+    return dto
 
 
 @router.post("/agents/{agent_id}/memory/{record_id}/reject", response_model=MemoryRecordDTO)
@@ -278,8 +292,9 @@ async def reject_agent_memory(
     with domain_errors():
         await reject_proposal(db, record)
     await _audit(db, actor=actor, agent=agent, record=record, action="agent.memory.rejected")
+    dto = await _dto(db, agent, record)
     await db.commit()
-    return memory_record_dto(record)
+    return dto
 
 
 @router.delete(

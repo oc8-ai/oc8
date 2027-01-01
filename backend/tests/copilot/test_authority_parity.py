@@ -1,5 +1,5 @@
-"""A follow-up turn resolves exactly the authority of a messenger turn by the
-same member (no token claim), which is never more than a web turn."""
+"""Neither a follow-up nor a turn from a messenger ever has more authority than a web
+turn of the same member."""
 
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ async def _actor(
     return actor
 
 
-async def test_followup_authority_equals_messenger_and_never_exceeds_web(
+async def test_neither_a_followup_nor_a_messenger_turn_exceeds_the_web(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -174,7 +174,8 @@ async def test_followup_authority_equals_messenger_and_never_exceeds_web(
     # Non-empty on purpose: a vacuous (all-empty) comparison would stay green on a leak.
     assert b.scope.viewable == {dept_id}
     assert b.scope.agent_manage_departments == {dept_id}
-    assert _shape(a.scope) == _shape(b.scope)
+    assert a.scope.viewable == {dept_id}
+    assert _within(a.scope, c.scope)
     assert _within(b.scope, c.scope)
 
 

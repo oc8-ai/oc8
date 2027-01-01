@@ -44,10 +44,15 @@ from oc8.modelrouter import (
 )
 from oc8.modelrouter.fallback import limit_reason, stream_completion_with_fallback
 from oc8.modelrouter.http_errors import describe_upstream_error, explain_upstream_error
-from oc8.modelrouter.router import ClassificationViolation, TenantKeyRequired
+from oc8.modelrouter.router import (
+    LOCAL_MODEL_NEEDED,
+    ClassificationViolation,
+    TenantKeyRequired,
+)
 from oc8.modelrouter.sampling import resolve_params
 from oc8.modelrouter.speech import NotAChatModel, not_a_chat_model
 from oc8.modelrouter.types import CompletionChunk, CompletionResult, Usage
+from oc8.runtime.run_context import LOCAL_MODEL_NEEDED_KEY, merge_context
 
 logger = logging.getLogger(__name__)
 
@@ -349,12 +354,28 @@ async def _prepare(
     return common, request_id, provider, model, model_config
 
 
-async def _complete_or_raise(db: DbSession, common: dict[str, Any]) -> CompletionResult:
+async def _note_refusal(caller: GatewayCaller, exc: Exception) -> str | None:
+    """The sentence for a refusal of restricted content, else None. Noted on the run
+    too, on a session of its own: a harness makes its own words of an error, and the
+    person in the chat is to read this one."""
+    if not isinstance(exc, ClassificationViolation):
+        return None
+    async with tenant_session(caller.tenant_id) as db:
+        run = await db.get(m.AgentRun, caller.run_id)
+        if run is not None:
+            await merge_context(db, run, {LOCAL_MODEL_NEEDED_KEY: True})
+    return LOCAL_MODEL_NEEDED
+
+
+async def _complete_or_raise(
+    db: DbSession, caller: GatewayCaller, common: dict[str, Any]
+) -> CompletionResult:
     """Run the completion, translating our failures into provider-shaped ones."""
     try:
         return await complete_with_fallback(db, get_model_router(), **common)
     except ClassificationViolation as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+        logger.warning("llm gateway model turn refused: %s", exc)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, await _note_refusal(caller, exc)) from exc
     except TenantKeyRequired as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except NotAChatModel as exc:
@@ -404,7 +425,7 @@ async def chat_completions(
     )
 
     if not wants_stream:
-        result = await _complete_or_raise(db, common)
+        result = await _complete_or_raise(db, caller, common)
         await _bill(
             db,
             caller,
@@ -510,6 +531,7 @@ async def _sse(
             exc
         )
         logger.warning("llm gateway stream failed: %s", detail)
+        detail = await _note_refusal(caller, exc) or detail
         yield f"data: {json.dumps({'error': {'message': detail, 'type': 'upstream_error'}})}\n\n"
         yield "data: [DONE]\n\n"
     finally:
@@ -648,7 +670,7 @@ async def messages(
     )
 
     if not body.get("stream"):
-        result = await _complete_or_raise(db, common)
+        result = await _complete_or_raise(db, caller, common)
         await _bill(
             db,
             caller,
@@ -806,6 +828,7 @@ async def _messages_sse(
         # plus the log, since an in-band error frame is easy for a harness to drop.
         detail = describe_upstream_error(exc)
         logger.warning("llm gateway stream failed: %s", detail)
+        detail = await _note_refusal(caller, exc) or detail
         yield event("error", {"error": {"type": "upstream_error", "message": detail}})
         async for frame in _close_message(
             open_kind, open_index, stop_reason, reported, text_len, event
@@ -1045,7 +1068,7 @@ async def responses(
     )
 
     if not body.get("stream"):
-        result = await _complete_or_raise(db, common)
+        result = await _complete_or_raise(db, caller, common)
         await _bill(
             db,
             caller,
@@ -1293,6 +1316,7 @@ async def _responses_sse(
         # response.completed, not a separate event type.
         detail = describe_upstream_error(exc)
         logger.warning("llm gateway responses stream failed: %s", detail)
+        detail = await _note_refusal(caller, exc) or detail
         usage = reported or Usage(tokens_in=0, tokens_out=estimate_tokens("x" * text_len))
         failed = _responses_object(
             response_id=rid,

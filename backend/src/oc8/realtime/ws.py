@@ -9,13 +9,13 @@ import logging
 import uuid
 
 from fastapi import APIRouter, WebSocket, status
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from oc8.agents.repo import reads_every_run
-from oc8.auth.provider import InvalidToken, get_identity_provider
+from oc8.auth.provider import InvalidToken, get_identity_provider, with_start
 from oc8.authz.authority import resolve_authority
 from oc8.authz.permissions import RUN, VIEW, perm
+from oc8.authz.sign_in import SignInEnded
 from oc8.chat.watch import may_watch_run
 from oc8.db.session import tenant_session
 from oc8.models import OrgMember
@@ -57,7 +57,7 @@ async def events_ws(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
     try:
-        principal = get_identity_provider().verify(token)
+        principal = with_start(get_identity_provider().verify(token), token)
     except InvalidToken:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
@@ -98,16 +98,10 @@ async def events_ws(websocket: WebSocket) -> None:
     try:
         async with tenant_session(principal.tenant_id) as db:
             authority = await resolve_authority(db, principal)
-            member = (
-                await db.execute(
-                    select(OrgMember).where(
-                        OrgMember.tenant_id == principal.tenant_id,
-                        OrgMember.subject == principal.subject,
-                        OrgMember.deleted_at.is_(None),
-                    )
-                )
-            ).scalar_one_or_none()
-            member_id = member.id if member is not None else None
+            member_id = authority.member.id if authority.member is not None else None
+    except SignInEnded:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
     except SQLAlchemyError:
         logger.exception("could not resolve the caller's authority for the realtime feed")
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR)

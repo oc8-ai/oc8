@@ -99,10 +99,10 @@ def system_of(conn: m.McpConnection) -> tuple[str, str]:
     """Which system a connection is of: the capa and its connection key, one
     for all departments' rows, or a server added by hand, each its own."""
     config = conn.config if isinstance(conn.config, dict) else {}
-    return _system(conn.id, config.get("_plugin_name"), config.get("_connection_key"))
+    return system_place(conn.id, config.get("_plugin_name"), config.get("_connection_key"))
 
 
-def _system(conn_id: uuid.UUID, capa: Any, key: Any) -> tuple[str, str]:
+def system_place(conn_id: uuid.UUID, capa: Any, key: Any) -> tuple[str, str]:
     return (str(capa), str(key or "default")) if capa else ("", str(conn_id))
 
 
@@ -144,7 +144,7 @@ async def _systems_named(
     ).tuples()
     found: dict[str, set[tuple[str, str]]] = {}
     for name, *system in rows:
-        found.setdefault(name, set()).add(_system(*system))
+        found.setdefault(name, set()).add(system_place(*system))
     return found
 
 

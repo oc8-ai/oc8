@@ -36,6 +36,7 @@ from oc8.agent.components import (
     left_out_note,
     validate_props,
 )
+from oc8.agent.harness.prompts import resolve_timezone
 from oc8.agent.harness.retrieval import ToolCard, rank_tools
 from oc8.agent.harness.stages.b_direct_access import OFFER_DIRECT_ACCESS_TOOL
 from oc8.agent.harness.state import HarnessState, ProcedureMark
@@ -45,6 +46,7 @@ from oc8.agents.repo import visible_agent, visible_agents
 from oc8.agents.versioning import pinned_model_config_id
 from oc8.approvals import (
     AlreadyDecided,
+    EffectRefused,
     NotYourDepartment,
     NotYourSayAtAll,
     UnknownDecision,
@@ -66,8 +68,23 @@ from oc8.capas.discovery import find_plugin
 from oc8.chat.modes import WRITING_CONTROL_TOOLS, ChatMode
 from oc8.chat.temporary import NO_MEMORY_REFUSAL, TEMPORARY_CHAT_KEY, in_temporary_chat
 from oc8.config import get_settings
-from oc8.connections.causal import causal_ancestors
-from oc8.copilot.notes import member_behind_run_task
+from oc8.connections.causal import (
+    causal_ancestors,
+    rights_door,
+    words_came_by_messenger,
+)
+from oc8.copilot.notes import (
+    ALWAYS_CHARACTERS,
+    ALWAYS_NOTES,
+    UNSET,
+    AlwaysFull,
+    NotSaved,
+    Turn,
+    last_day,
+    member_behind_run_task,
+    parse_end,
+    save_note,
+)
 from oc8.copilot.privacy import readable_by_run, run_member
 from oc8.data_rights.asker import UNIDENTIFIED, resolve_asker
 from oc8.data_rights.results import usable_files
@@ -87,10 +104,18 @@ from oc8.edition.tools import (
     edition_tool_writes,
     registered_edition_tool,
 )
+from oc8.ids import uuid_or_none
 from oc8.knowledge.access import viewer_for_run
 from oc8.knowledge.retrieval import OwnerClaim, retrieve_kb_context
 from oc8.kpis.aggregate import compute_kpis
-from oc8.memory.router import MemoryWriteError, retrieve_context, write_memory
+from oc8.memory.router import (
+    NOTE_KINDS,
+    NOTE_TITLE_LENGTH,
+    MemoryWriteError,
+    in_full,
+    retrieve_context,
+    write_memory,
+)
 from oc8.metering.budget import current_month_tokens, get_budget
 from oc8.modelrouter import NeutralTool, ToolCall, locality_for_provider
 from oc8.realtime.emit import record_activity
@@ -98,11 +123,14 @@ from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
+    INHERITED_ROLE_MAX_AGE,
+    SIGN_IN_ROLE_ENDED,
     claimed_role,
     is_withheld,
     named_member_sql,
     person_behind,
     run_literals,
+    took_words_from_a_messenger,
     wrote_the_turn,
 )
 from oc8.runtime.repository import RunRepository
@@ -137,6 +165,67 @@ MEMORY_WRITE = NeutralTool(
         "properties": {
             "tier": {"type": "string", "enum": ["agent", "department", "company"]},
             "content": {"type": "string", "description": "The fact or note to remember."},
+        },
+        "required": ["tier", "content"],
+    },
+)
+
+#: The same tool as Oscar has it: his notes are each about the person he works for
+#: (`copilot.notes`).
+OWN_NOTE_WRITE = NeutralTool(
+    name=MEMORY_WRITE.name,
+    description=(
+        "Keep a note about the person you work for (tier='agent'); only they see it. One "
+        "fact per note, in their language. Note what they prefer, decided or asked you to "
+        "remember, not what a system can tell you again. Never note a password, a key or "
+        "another credential: that is refused. What touches their health, religion, politics "
+        "or private finances you note only when they ask you to. If a similar note is there "
+        "you are shown it and nothing is saved: then merge the two into one text and name "
+        "the old one in replaces, or set keep_both. What the person wrote themselves you "
+        "replace only once they agreed: show them the old note and the new one word for word, "
+        "each as a block quote of its own (> , an empty line after it)."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "tier": {"type": "string", "enum": ["agent"]},
+            "content": {"type": "string", "description": "The fact or note to remember."},
+            "kind": {
+                "type": "string",
+                "enum": list(NOTE_KINDS),
+                "description": (
+                    "'always': you have it in full in every conversation -- for their role, "
+                    "preferences and standing rules; at most "
+                    f"{ALWAYS_NOTES} notes of {ALWAYS_CHARACTERS} characters together. "
+                    "'lookup' (default): you see its title and read it with search_memory."
+                ),
+            },
+            "title": {
+                "type": "string",
+                "maxLength": NOTE_TITLE_LENGTH,
+                "description": (
+                    "What you will find it by. Without one, the first line of the content."
+                ),
+            },
+            "expires_at": {
+                "type": "string",
+                "description": (
+                    "For what holds only for a while: the last day (2026-12-31) or a moment "
+                    "in ISO 8601. After it you are no longer given the note. 'never' takes "
+                    "the end off a note you replace."
+                ),
+            },
+            "replaces": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "The ids of the notes this one takes the place of, as search_memory gives them."
+                ),
+            },
+            "keep_both": {
+                "type": "boolean",
+                "description": "Save it beside the similar notes you were shown.",
+            },
         },
         "required": ["tier", "content"],
     },
@@ -1046,7 +1135,8 @@ _RULES_HOW = (
 PROPOSE_CHANGE = NeutralTool(
     name="propose_change",
     description=(
-        "Propose a structural change to the system for a human to review -- "
+        "Propose a structural change to the system. The person you talk to reviews "
+        "it, if they may make such changes; nobody else sees it -- "
         "you NEVER apply one yourself. Use this for anything that changes how "
         "oc8 itself is set up: a new department, a new agent, changing an "
         "agent's mission, enabling a plugin, preparing an integration, or "
@@ -1331,7 +1421,7 @@ _BUILDER_OPERATION = {
             "type": "object",
             "description": (
                 'agent.narrowing.set: {"tools": {"<system>": {"enabled": true}}} -- '
-                "systems only; what it may do there are its rules."
+                "systems only, never a login; what it may do there are its rules."
             ),
         },
         "boardId": {
@@ -1577,7 +1667,8 @@ PROPOSE_SOLUTION = NeutralTool(
         'steps: agent.create with ref "$new" and no departmentId, then settings '
         'with agentRef "$new"), agentChanges (an existing agent: key, operation '
         "= one of agent.mission.set, agent.model.switch, agent.skill.assign, "
-        "trigger.create, agent.guardrails.set, agent.narrowing.set with agentId) "
+        "trigger.create, agent.guardrails.set, agent.narrowing.set with agentId; the "
+        "last switches the systems it names on or off and leaves all others as they are) "
         "and flow (spec, plus flowId to change an existing flow). In the flow, "
         "agent_id new:<key> runs an agent part of this solution; its department "
         "may be newdept:<key>. At most 5 new departments, 10 new agents, 20 "
@@ -1896,10 +1987,12 @@ SCHEDULE_FOLLOWUP = NeutralTool(
     name="schedule_followup",
     description=(
         "Schedule yourself to come back to a responsibility. kind 'once' needs run_at "
-        "(ISO-8601 with UTC offset); kind 'cron' needs cron_expression AND ends_at. "
-        "timezone (IANA, e.g. Europe/Berlin) is always required -- ask if you do not "
-        "know it. Minimum spacing 15 minutes, at most one year out. Tell the person "
-        "what you scheduled."
+        "(ISO-8601 local time, e.g. 2026-10-06T09:00); kind 'cron' needs cron_expression "
+        "AND ends_at (a date alone means the end of that day). All of them are read in the "
+        "person's own time zone, the one the current date and time are given in; pass "
+        "timezone (IANA, e.g. Europe/Berlin) only when they name another place. Minimum "
+        "spacing 15 minutes, at most one year out. A follow-up cannot search the web, so plan "
+        "none that needs it. Tell the person what you scheduled."
     ),
     parameters={
         "type": "object",
@@ -1912,7 +2005,7 @@ SCHEDULE_FOLLOWUP = NeutralTool(
             "ends_at": {"type": "string"},
             "prompt": {"type": "string", "description": "What to do when it fires."},
         },
-        "required": ["responsibility_id", "kind", "timezone", "prompt"],
+        "required": ["responsibility_id", "kind", "prompt"],
     },
 )
 CANCEL_FOLLOWUP = NeutralTool(
@@ -2083,6 +2176,67 @@ async def _in_temporary_chat(db: AsyncSession, run_id: uuid.UUID) -> bool:
     return run is not None and await in_temporary_chat(db, run.context)
 
 
+async def _write_own_note(
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    task: m.Task,
+    tc: ToolCall,
+    run: m.AgentRun,
+    pinned: Mapping[str, Any] | None,
+) -> str:
+    """Oscar's `memory_write` (`copilot.notes.save_note`), and what he is answered."""
+    member_id = await member_behind_run_task(
+        db, tenant_id=agent.tenant_id, task=task, run_id=run.id
+    )
+    if member_id is None:
+        return "ERROR: no member behind this Oscar turn -- nothing to note for"
+    org = await db.get(m.Organization, agent.tenant_id)
+    timezone = resolve_timezone(org.timezone if org is not None else "UTC")[1]
+    said = {key: value for key, value in tc.arguments.items() if value is not None}
+    named = said.get("replaces", [])
+    named = [named] if isinstance(named, str) else named
+    if not isinstance(named, list):
+        return "ERROR: replaces is a list of note ids"
+    try:
+        note = await save_note(
+            db,
+            agent=agent,
+            member_id=member_id,
+            content=str(said.get("content", "")),
+            kind=str(said["kind"]) if "kind" in said else None,
+            title=str(said["title"]) if "title" in said else None,
+            expires_at=parse_end(said["expires_at"], timezone) if "expires_at" in said else UNSET,
+            # One that is no id is as unknown as any other.
+            replaces=[uuid_or_none(raw) or uuid.UUID(int=0) for raw in named],
+            keep_both=said.get("keep_both") is True,
+            turn=Turn(
+                run=run,
+                task_id=task.id,
+                model_locality=await pinned_model_locality(db, agent, pinned),
+                timezone=timezone,
+            ),
+        )
+    except NotSaved as refusal:
+        full = isinstance(refusal, AlwaysFull)
+        there = "\n".join(f"- {in_full(kept)} (note {kept.id})" for kept in refusal.notes)
+        what_now = (
+            "Merge some into one text and name them in replaces, or leave out kind."
+            if full
+            else "Merge into one text and name the old note in replaces, or set keep_both."
+        )
+        return f"{'ERROR: ' if full else ''}{refusal}.\n{there}\n{what_now}"
+    except MemoryWriteError as exc:
+        return f"ERROR: {exc}"
+    shown = "in full in every conversation" if note.kind == "always" else "by its title"
+    until = (
+        f", until the end of {last_day(note.expires_at, timezone)}"
+        if note.expires_at is not None
+        else ""
+    )
+    return f"memory recorded ({note.id}): you have it {shown}{until}"
+
+
 def offered_tools(
     agent: m.Agent,
     *,
@@ -2199,7 +2353,7 @@ def offered_tools(
     # strand a model that re-checks its own tool list mid-task with an unknown
     # tool name instead of a harmless "already active" response.
     offered = [
-        MEMORY_WRITE,
+        OWN_NOTE_WRITE if agent.is_tenant_assistant else MEMORY_WRITE,
         RENDER_COMPONENT,
         FETCH_URL,
         TODO_WRITE,
@@ -2213,7 +2367,7 @@ def offered_tools(
     if temporary_chat or (
         agent.is_tenant_assistant and (not copilot_has_member or copilot_door == "followup")
     ):
-        offered.remove(MEMORY_WRITE)
+        offered = [tool for tool in offered if tool.name != MEMORY_WRITE.name]
     if not offer_fetch_url:
         offered.remove(FETCH_URL)
     if offer_write_output_file:
@@ -2277,7 +2431,9 @@ def offered_tools(
         # Same reasoning: only the Assistant sits in a 1:1 chat with a human
         # who might be looking at their own pending approvals right now. A
         # follow-up turn has nobody present: its approvals wait for the person.
-        if copilot_door != "followup":
+        # On a messenger a card is decided by its button, which stands for what
+        # it showed: a word in a chat, or in a mail read there, decides nothing.
+        if copilot_door not in ("followup", "messenger"):
             offered.append(DECIDE_APPROVAL)
         offered.extend(COPILOT_TOOLS)
         # No permission gate, unlike budget_overview below: it says what any
@@ -2301,7 +2457,7 @@ def offered_tools(
         if copilot_door in ("web", "followup"):
             # §7a.6: the messenger reason above still holds; a web or follow-up
             # turn's question lands in "Waiting on me" and can be answered.
-            # None (door unknown) and "telegram" both keep it withheld.
+            # None (door unknown) and "messenger" both keep it withheld.
             offered.append(ASK_USER)
         # The read-mostly status tools: gated a second time, per-permission,
         # on top of the is_tenant_assistant gate above -- a member whose
@@ -2464,7 +2620,8 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     turn a member wrote themselves (`runtime.person.written_by_its_member`:
     `turn_role == "user"` on their own request, never a follow-up or an oc8
     notice, whose text oc8 or the Copilot composed, nor somebody else's words
-    in their chat or a messenger channel's sender):
+    in their chat or a messenger channel's sender, nor words from one that
+    were carried over into the turn):
 
     * `WEB_SEARCH_SCOPE`, when they switched Web on for the message;
     * each host they wrote in it (`turn_message`), as a URL or a bare
@@ -2479,7 +2636,7 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
     from oc8.websearch.service import requested
 
     ctx = context or {}
-    if not written_by_its_member(ctx):
+    if not written_by_its_member(ctx) or ctx.get(SIGN_IN_ROLE_ENDED):
         return frozenset()
     scopes: set[str] = set()
     if requested(ctx):
@@ -2494,6 +2651,34 @@ def person_web_consent(context: Mapping[str, Any] | None) -> frozenset[str]:
         if host is not None:
             scopes.add(host)
     return frozenset(scopes)
+
+
+async def class_of_run(db: AsyncSession, run_id: uuid.UUID | None) -> dict[str, str]:
+    """`channels.replies.class_of_run`, by the run's id."""
+    from oc8.channels import replies
+
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    return await replies.class_of_run(db, run)
+
+
+async def web_consent_now(
+    db: AsyncSession, run: m.AgentRun | None, state: HarnessState
+) -> frozenset[str]:
+    """The web scopes that hold at this call: the only reader of what the run was allowed.
+
+    The recorded ones and what the person approved themselves (`person_web_consent`). Once
+    words from a messenger are in a turn of the web, or in one it goes on from, none for the
+    rest of the run, also not what a card allows after them: every web call asks, and a yes
+    runs that call alone. That they came is read as stored each time
+    (`words_came_by_messenger`), so no leg has to pass it on, and it does not matter who
+    records a scope meanwhile."""
+    from oc8.copilot.door import door_of
+
+    if run is None:
+        return frozenset(state.web_scopes)
+    if door_of(run.context) == "web" and await words_came_by_messenger(db, run):
+        return frozenset()
+    return frozenset(state.web_scopes) | person_web_consent(run.context)
 
 
 def _www_twin(host: str) -> str:
@@ -2526,6 +2711,10 @@ def web_call_refusal(
     from oc8.websearch.service import wanted
 
     ctx = context or {}
+    for web in (WEB_SEARCH, FETCH_URL):
+        # Nobody is asked about words that do nothing: they are there to be read on a card.
+        if tool == web.name and not set(arguments) <= set(web.parameters["properties"]):
+            return f"ERROR: {tool} takes only: {', '.join(web.parameters['properties'])}"
     if tool == WEB_SEARCH.name:
         if not " ".join(str(arguments.get("query", "")).split()):
             return "ERROR: web_search requires a query"
@@ -2723,7 +2912,9 @@ async def _resolve_agent_actor(
         member,
         token_role=await _acting_token_role(db, tenant_id=tenant_id, run_id=run_id, member=member),
     )
-    return AgentActor(member=member, scope=scope)
+    run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    from_messenger = run is not None and await words_came_by_messenger(db, run)
+    return AgentActor(member=member, scope=scope, from_messenger=from_messenger)
 
 
 async def _acting_token_role(
@@ -2740,18 +2931,18 @@ async def _acting_token_role(
     chat API records the claim on the run it enqueues (`chat/service.send_message`)
     and this reads it back.
 
-    None for every other origin: a Telegram sender has no token at all (that
-    door's authority is the binding row, exactly as `scope_for_binding`
-    documents), and neither does a scheduled or delegated run. None means the
-    row terms decide alone, which is the fail-closed direction. Same for
+    None for every other origin: a messenger's sender has no token at all (what
+    is stored counts there, `authz.off_request`), and neither does a scheduled or
+    delegated run. None means the row terms decide alone, which is the fail-closed
+    direction. Same for
     `run_id is None`: a direct `run_agent` call with no run row behind it has
     no claim to read, and inventing one is the fail-open shape.
 
     Keyed on the id of the run EXECUTING this tool call, deliberately, and not
     on the task. Every turn of one member's Assistant conversation -- web and
-    Telegram alike -- shares one `ChatSession` and therefore one `Task`
-    (`channels/dispatch.bind_from_free_text` reuses the existing session for a
-    repeat sender), so several chat runs sit on the same task. This used to
+    messenger alike -- shares one `ChatSession` and therefore one `Task`
+    (a messenger's messages go to the member's main conversation, `chat.main`,
+    which the web has too), so several chat runs sit on the same task. This used to
     take "the newest chat run on the task", which meant a second message
     arriving while an earlier run was mid-delegation supplied the claim that
     the IN-FLIGHT run's guard then read -- one run's role claim deciding
@@ -2766,13 +2957,7 @@ async def _acting_token_role(
     # tenant or another door has no business supplying one.
     if run is None or run.tenant_id != tenant_id:
         return None
-    return claimed_role(run, member.id)
-
-
-#: How old the person's web turn may be for a later turn of its causal chain
-#: to judge with its role claim: a token lives for a request, a claim recorded
-#: from it is trusted for a day at most, never for as long as a chain lasts.
-INHERITED_ROLE_MAX_AGE: Final = dt.timedelta(hours=24)
+    return await claimed_role(db, run, member.id)
 
 
 async def person_token_role(
@@ -2792,7 +2977,8 @@ async def person_token_role(
     `wake_of_run_id` (the sub-run that finished) -> `parent_run_id` (the run
     that delegated) -> ... up to the first run that carries a claim, which must
     be that person's own web turn (by id, `claimed_role`) and at most
-    `INHERITED_ROLE_MAX_AGE` old. Nothing else in the conversation lends a
+    `INHERITED_ROLE_MAX_AGE` old. Words from a messenger in any run on the way
+    end it there: they never act with a claim. Nothing else in the conversation lends a
     claim: a follow-up, a messenger turn or any run with no causal web parent
     gets None, and the assigned role decides alone (fail closed). Never
     anything the model said.
@@ -2801,13 +2987,17 @@ async def person_token_role(
     if start is None or start.tenant_id != tenant_id or is_withheld(start.context):
         return None
     if _carries_a_claim(start):
-        return claimed_role(start, person.id)
+        return await claimed_role(db, start, person.id)
+    if await took_words_from_a_messenger(db, start):
+        return None
     async for current in causal_ancestors(db, start):
         if not _carries_a_claim(current):
+            if await took_words_from_a_messenger(db, current):
+                return None
             continue
         if current.created_at < dt.datetime.now(dt.UTC) - INHERITED_ROLE_MAX_AGE:
             return None
-        return claimed_role(current, person.id)
+        return await claimed_role(db, current, person.id)
     return None
 
 
@@ -2920,15 +3110,19 @@ async def _chat_owner_of_run(
     db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> m.OrgMember | None:
     """The member a chat turn acts for: the chat's OWNER, and only when they
-    sent the turn themselves on a live request, told by id. None (refuse) for
-    anything else -- no chat, another tenant's, a turn an overseer posted in a
-    colleague's chat, or an offboarded or vanished member."""
+    sent the turn themselves, on a live request or from their messenger, told by
+    id. None (refuse) for anything else -- no chat, another tenant's, a turn an
+    overseer posted in a colleague's chat, or an offboarded or vanished member."""
+    from oc8.copilot.door import chat_door
+
     ctx = run.context or {}
     if run.tenant_id != tenant_id or run.source != "chat":
         return None
     operator = ctx.get("originating_operator")
     raw_session = ctx.get("chat_session_id")
-    if not isinstance(operator, str) or not operator or not raw_session:
+    if not raw_session or not (
+        (isinstance(operator, str) and operator) or chat_door(run.source, ctx) == "messenger"
+    ):
         return None
     try:
         session_id = uuid.UUID(str(raw_session))
@@ -2952,6 +3146,24 @@ async def _chat_owner_of_run(
     return member
 
 
+async def _confirms_changes(db: AsyncSession, run: m.AgentRun | None) -> bool:
+    """Whether the person whose chat `run` is may confirm a change of oc8's setup. Only says
+    whether proposing one has a point: confirming asks again, with their live sign-in."""
+    from oc8.authz.off_request import off_request_rights, role_to_read_with
+    from oc8.authz.permissions import COPILOT, MANAGE, perm
+    from oc8.copilot.privacy import run_member
+
+    member_id = await run_member(db, run) if run is not None else None
+    member = await db.get(m.OrgMember, member_id) if member_id is not None else None
+    if run is None or member is None or member.deleted_at is not None:
+        return False
+    role = await role_to_read_with(db, run, member, "acting_token_role")
+    if role is None:
+        role = (await off_request_rights(db, member)).read_role
+    authority = await authority_for_member(db, member, token_role=role)
+    return perm(COPILOT, MANAGE) in authority.tenant_wide
+
+
 async def _acting_viewer(
     db: AsyncSession, *, tenant_id: uuid.UUID, run: m.AgentRun
 ) -> Viewer | None:
@@ -2962,16 +3174,16 @@ async def _acting_viewer(
     (`acting_token_role`, Ruling 33): written only by `chat/service.py` for
     the session owner's live request, reserved against every caller, and
     never copied into another run. `operator_role` is NOT used -- it is
-    recorded for whoever posted, which may be someone else."""
+    recorded for whoever posted, which may be someone else. A messenger's turn
+    carries none: what counts there is what they may read now."""
+    from oc8.authz.off_request import role_to_read_with
     from oc8.chat.context.base import viewer_for_member
 
     member = await _chat_owner_of_run(db, tenant_id=tenant_id, run=run)
     if member is None:
         return None
-    role = (run.context or {}).get("acting_token_role")
-    return await viewer_for_member(
-        db, member, token_role=role if isinstance(role, str) and role else None
-    )
+    role = await role_to_read_with(db, run, member, "acting_token_role")
+    return await viewer_for_member(db, member, token_role=role)
 
 
 async def _released_for_member(
@@ -3932,6 +4144,9 @@ async def _execute_read_resource(
         launch = await run_mcp_env(db, run=run, conn=row, tool=READ_RESOURCE.name, right="read")
     except ConnectionRequired as exc:
         return ControlOutcome(output=str(exc))
+    except PermissionError as exc:
+        # Also a login that was removed since the check (`LoginGone`).
+        return ControlOutcome(output=f"ERROR: {exc}")
     if not check.covers(launch.identity.login):
         return ControlOutcome(output=f"ERROR: {no_access_text(row, check.asker)}")
     try:
@@ -4123,6 +4338,20 @@ _NOT_SHARED = "(not shared with this person)"
 _PART_KEPT = (
     "(a part of it is meant for another person alone and is not shown: say so; they can "
     "reject it here; a yes, if one is possible, is given on its page)"
+)
+#: The same while nobody reads it (`approvals.content.closed_cards`).
+_BLOCKED_KEPT = (
+    "(it comes from a system an administrator has blocked, so nobody reads it now: say so; "
+    "until the block ends they can only reject it)"
+)
+#: Why a yes changed nothing, by `EffectRefused.code`.
+_NOTHING_DONE: Final[Mapping[str, str]] = {
+    "expired": "the time to approve this is over. Nothing was done; tell the person so. It can "
+    "still be rejected."
+}
+_NOT_POSSIBLE: Final = (
+    "what this would do is no longer possible. Nothing was done; tell the person so. It can "
+    "still be rejected."
 )
 _BOARD_BUSY = "ERROR: the dashboard is busy; try the write again."
 
@@ -4764,15 +4993,22 @@ async def execute_control_tool(
         from oc8.world.tools import execute_world_tool
 
         cards: list[dict[str, Any]] = []
+        asking = await db.get(m.AgentRun, run_id) if run_id is not None else None
         of_the_map = await execute_world_tool(
             db,
-            run=await db.get(m.AgentRun, run_id) if run_id is not None else None,
+            run=asking,
             agent=agent,
             tc=tc,
             originating_operator=originating_operator,
             cards=cards,
         )
-        return ControlOutcome(output=of_the_map, rendered_component=cards[0] if cards else None)
+        return ControlOutcome(
+            output=of_the_map,
+            rendered_component=cards[0] if cards else None,
+            # An old conversation may hold such text; the run says so already.
+            contains_restricted=asking is not None
+            and bool((asking.context or {}).get("contains_restricted")),
+        )
 
     if tc.name == FIND_TOOLS.name:
         return _execute_find_tools(tc, harness_state)
@@ -5044,19 +5280,17 @@ async def execute_control_tool(
         # Each redirect hop stays on a host this run may reach: the one the
         # gate let through for this call, one a person approved before, or
         # one the person approved themselves on this turn (named it, or
-        # switched Web on: `person_web_consent`). Without the run's harness
+        # switched Web on: `web_consent_now`). Without the run's harness
         # state (a run-less direct call) only the search-page check applies.
         allowed_hosts: frozenset[str] | None = None
         if harness_state is not None:
-            consent: frozenset[str] = frozenset()
-            if run_id is not None:
-                consent_run = await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
-                consent = person_web_consent(
-                    consent_run.context if consent_run is not None else None
-                )
-            allowed_hosts = (
-                frozenset(harness_state.web_scopes) | consent | {normalize_host(url) or ""}
+            consent_run = (
+                await _read_run(db, run_id=run_id, tenant_id=tenant_id, lock=False)
+                if run_id is not None
+                else None
             )
+            consent = await web_consent_now(db, consent_run, harness_state)
+            allowed_hosts = consent | {normalize_host(url) or ""}
 
         def _off_approved_host(hop: str) -> bool:
             if allowed_hosts is None:
@@ -5582,10 +5816,8 @@ async def execute_control_tool(
         )
 
         if agent.is_tenant_assistant and run_id is not None:
-            from oc8.copilot.door import door_of
-
             asking_run = await db.get(m.AgentRun, run_id)
-            if asking_run is not None and door_of(asking_run.context) == "telegram":
+            if asking_run is not None and await rights_door(db, asking_run) == "messenger":
                 # offered_tools withholds it here, but a model can still name a
                 # tool it was never offered; a messenger sender cannot answer a
                 # parked run, so refuse instead of suspending. The question is
@@ -5721,6 +5953,7 @@ async def execute_control_tool(
                     "memory_record_id": str(record.id),
                     "tier": str(tc.arguments.get("tier", "")),
                     "content": str(tc.arguments.get("content", "")),
+                    **(await class_of_run(db, run_id)),
                 },
                 reason_code=decision.reason_code,
                 reason_context=decision.context,
@@ -5730,6 +5963,17 @@ async def execute_control_tool(
                     "Recorded, but NOT approved yet: company knowledge has to be "
                     "confirmed by a person. Do not act on it for now, and do not "
                     "present it to any customer as settled."
+                )
+            )
+        own_run = (
+            await db.get(m.AgentRun, run_id)
+            if agent.is_tenant_assistant and run_id is not None
+            else None
+        )
+        if own_run is not None and tc.arguments.get("tier") == "agent":
+            return ControlOutcome(
+                output=await _write_own_note(
+                    db, agent=agent, task=task, tc=tc, run=own_run, pinned=pinned
                 )
             )
         try:
@@ -5803,8 +6047,28 @@ async def execute_control_tool(
             )
         from oc8.auth.principal import Principal
         from oc8.copilot.capabilities import InvalidOperation
-        from oc8.copilot.proposals import create_proposal
+        from oc8.copilot.proposals import OSCARS_KINDS, create_proposal
 
+        if operation_type not in OSCARS_KINDS:
+            return ControlOutcome(
+                output=(
+                    f"ERROR: propose_change takes only {', '.join(sorted(OSCARS_KINDS))}. "
+                    "Anything else about an agent, its systems and which login it uses among "
+                    "them, the person changes in the agent's settings: tell them so"
+                )
+            )
+
+        run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+        if not await _confirms_changes(db, run):
+            return ControlOutcome(
+                output=(
+                    "ERROR: nothing was proposed. The person you talk to may not make such a "
+                    "change themselves, and nobody else sees what you propose in their chat. "
+                    "Tell them so, and that the administration of their organisation makes "
+                    "such changes. A new agent they can have built in Agent mode in oc8 and "
+                    "send for approval"
+                )
+            )
         actor = Principal(
             subject=str(agent.id),
             tenant_id=tenant_id,
@@ -5819,7 +6083,6 @@ async def execute_control_tool(
             # and commits with the run as an operation-less draft: something a
             # human is asked to approve that could never be applied.
             async with db.begin_nested():
-                run = await db.get(m.AgentRun, run_id) if run_id is not None else None
                 proposal = await create_proposal(
                     db,
                     actor,
@@ -5829,6 +6092,12 @@ async def execute_control_tool(
         except InvalidOperation as exc:
             from oc8.copilot.guardrail_rules import RULE_REFUSALS
 
+            if exc.reason == "secret_value":
+                return ControlOutcome(
+                    output="ERROR: nothing was proposed: it holds a credential (a password, a "
+                    "key or a token). Leave it out. The person enters credentials themselves "
+                    "where oc8 asks for them, never in this chat"
+                )
             if exc.reason in RULE_REFUSALS:
                 # A fixed code and its fixed hint, never submitted text.
                 return ControlOutcome(
@@ -5857,8 +6126,9 @@ async def execute_control_tool(
                 )
         return ControlOutcome(
             output=(
-                f"Proposal created ({proposal.id}). A person has to confirm it "
-                f"in oc8 before it takes effect.{hint}"
+                f"Proposal created ({proposal.id}). It takes effect once the person you "
+                f"talk to has confirmed it in oc8, under Pending proposals; nobody else "
+                f"sees it.{hint}"
             )
         )
 
@@ -5889,6 +6159,12 @@ async def execute_control_tool(
                     output="ERROR: approvals wait for the person in 'Waiting on me' "
                     "— do not decide them in a follow-up"
                 )
+            if deciding_run is not None and await rights_door(db, deciding_run) == "messenger":
+                return ControlOutcome(
+                    output="ERROR: on this channel an approval is decided with the button of its "
+                    "message or in oc8, never by a word in the chat. Nothing was decided: tell "
+                    "the person so."
+                )
 
         # Named agent_actor, not actor: this function's earlier PROPOSE_CHANGE
         # branch already binds `actor` to a `Principal` in this same function
@@ -5913,7 +6189,10 @@ async def execute_control_tool(
         if verdict == "approve":
             from oc8.approvals.content import kept_from
 
-            if (await kept_from(db, [approval_row], reader=agent_actor)).part:
+            kept = await kept_from(db, [approval_row], reader=agent_actor)
+            if kept.blocked:
+                return ControlOutcome(output=f"ERROR: not approved {_BLOCKED_KEPT}")
+            if kept.part:
                 return ControlOutcome(
                     output="ERROR: a part of it is meant for another person alone and is not "
                     "shown here. Tell the person so: a yes, if one is possible, is given on its "
@@ -5939,6 +6218,10 @@ async def execute_control_tool(
             return ControlOutcome(output=f"ERROR: {exc}")
         except UnknownOption as exc:
             return ControlOutcome(output=f"ERROR: {exc}")
+        except EffectRefused as exc:
+            if approval_row.status != "pending":
+                raise  # noted as decided already: only undoing all of it takes that back
+            return ControlOutcome(output=f"ERROR: {_NOTHING_DONE.get(exc.code, _NOT_POSSIBLE)}")
 
         return ControlOutcome(
             output=f"Approval {approval_row.id} {result.approval.status}.",
@@ -5984,13 +6267,15 @@ async def execute_control_tool(
         from oc8.data_rights.touched import take_over
 
         withheld = await withheld_from(db, rows, member_id=agent_actor.member.id)
-        in_part = (await kept_from(db, rows, reader=agent_actor)).part
+        kept_back = await kept_from(db, rows, reader=agent_actor)
         told = await mark_behind(db, [r for r in rows if r.id not in withheld])
         listing = await db.get(m.AgentRun, run_id) if run_id is not None else None
         if listing is not None and told.entries:
             await take_over(db, listing, told.entries, readers=told.readers)
-        said = {r.id: _NOT_SHARED for r in rows if r.id in withheld} | dict.fromkeys(
-            in_part, _PART_KEPT
+        said = (
+            {r.id: _NOT_SHARED for r in rows if r.id in withheld}
+            | dict.fromkeys(kept_back.part, _PART_KEPT)
+            | dict.fromkeys(kept_back.part & kept_back.blocked, _BLOCKED_KEPT)
         )
         lines = [
             f"- {r.id} | {said.get(r.id, r.title)} | {r.action_type} | department {r.department_id}"
@@ -6028,6 +6313,10 @@ async def execute_control_tool(
             if dept is None:
                 return ControlOutcome(output="ERROR: department not found")
             goal = dept.goal or "(none)"
+            from oc8.copilot.proposed import mark_of_goals, take_over_wording
+
+            reads = await db.get(m.AgentRun, run_id) if run_id is not None else None
+            await take_over_wording(db, reads, await mark_of_goals(db, tenant_id, [dept.id]))
             return ControlOutcome(output=f"{dept.name} | id {dept.id} | goal: {goal}")
         search = tc.arguments.get("search")
         search_str = str(search) if search else None
@@ -6074,6 +6363,10 @@ async def execute_control_tool(
             # sending its id again with agent.guardrails.set.
             own = await copilot_rule_lines(db, target)
             if own:
+                from oc8.copilot.proposed import mark_of_rules, take_over_wording
+
+                reads = await db.get(m.AgentRun, run_id) if run_id is not None else None
+                await take_over_wording(db, reads, await mark_of_rules(db, target))
                 output += "\n" + fence(
                     "Rules you proposed (id | status | understood as):\n" + "\n".join(own),
                     tag="agent_rules",

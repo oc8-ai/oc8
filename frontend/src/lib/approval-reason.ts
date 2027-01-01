@@ -104,6 +104,20 @@ export function formatReasonContext(
   return effects ? `${reason} ${effects}` : reason;
 }
 
+/** What a card says that the reader's own "Always allow" rule left to them, because the
+ *  run makes the same call again and again; `null` for any other card. */
+export function ruleLimitText(
+  approval: Pick<Approval, "ruleLimitReached">,
+  t: Translate,
+): string | null {
+  return approval.ruleLimitReached
+    ? t(
+        "Answered by your rule three times already, the call repeats.",
+        "Deine Regel hat denselben Aufruf schon dreimal beantwortet, er wiederholt sich.",
+      )
+    : null;
+}
+
 function formatReason(reasonContext: Approval["reasonContext"], t: Translate): string | null {
   if (!reasonContext || typeof reasonContext.code !== "string") return null;
   switch (reasonContext.code) {
@@ -174,6 +188,12 @@ function formatReason(reasonContext: Approval["reasonContext"], t: Translate): s
       return t(
         "The agent's guardrails never allow this action.",
         "Die Guardrails des Agenten erlauben diese Aktion nie.",
+      );
+    // `b_direct_access.MESSENGER_WORDS`.
+    case "messenger_words":
+      return t(
+        "Something written in a messenger went into this answer, so each use of this access needs an approval.",
+        "In diese Antwort ist etwas eingeflossen, das in einem Messenger geschrieben wurde. Deshalb braucht jede Nutzung dieses Zugriffs eine Freigabe.",
       );
     default:
       return null;

@@ -65,6 +65,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.approvals.repo import SAID_BY_RUN
 from oc8.backup.tables import table_by_name
 from oc8.collab.flow_context import FLOW_ROOT_KEY
 from oc8.copilot.privacy import oscar_agent_ids
@@ -330,13 +331,20 @@ def _none_of(name: str, tenant_id: uuid.UUID, ref: ColumnElement[Any]) -> Column
     return ~others.correlate_except(table).exists()
 
 
+def _run_of_card(card: FromClause) -> ColumnElement[str]:
+    """The run a decision goes on with, or the one whose words the card says."""
+    return func.coalesce(
+        card.c.payload["run_id"].astext, card.c.payload[SAID_BY_RUN].astext, type_=String
+    )
+
+
 def _oscars_card(card: FromClause, tenant_id: uuid.UUID) -> ColumnElement[bool]:
     """A card names its run, and a direct-access one its chat, in the payload."""
     task = table_by_name("task")
     his_tasks = select(task.c.id).where(
         task.c.tenant_id == tenant_id, task.c.assigned_agent_id.in_(oscar_agent_ids())
     )
-    run = card.c.payload["run_id"].astext
+    run = _run_of_card(card)
     chat = card.c.payload["direct_access"]["session_id"].astext
     return and_(
         or_(
@@ -386,7 +394,7 @@ def _quoting(tenant_id: uuid.UUID) -> CTE:
     listed = case((func.jsonb_typeof(entries) == "array", entries), else_=cast([], JSONB))
     pin = func.jsonb_array_elements(listed).table_valued(sql_column("value", JSONB)).alias("pin")
     kind, target = pin.c.value["kind"].astext, pin.c.value["id"].astext
-    card_run = card.c.payload["run_id"].astext
+    card_run = _run_of_card(card)
     named = (
         select(
             run.c.id,
@@ -477,7 +485,7 @@ def _summary_of_a_quoting_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElem
 
 
 def _raised_in_a_chat(table: Table, tenant_id: uuid.UUID) -> ColumnElement[bool]:
-    run = table.c.payload["run_id"].astext
+    run = _run_of_card(table)
     return or_(
         _oscars_card(table, tenant_id),
         run.in_(_ids_as_text("agent_run", tenant_id)),
@@ -643,7 +651,7 @@ RULES: Final[Mapping[str, Rule]] = {
         extra=_watch,
         within=("written_by_run_id",),
     ),
-    "copilot_proposal": Rule(extra=_all_rows, within=("session_id",)),
+    "copilot_proposal": Rule(extra=_all_rows, within=("session_id", "run_id")),
     "copilot_operation": Rule(omit={"proposal_id": "copilot_proposal"}, extra=_all_rows),
     # A test case made from a chat message quotes it.
     "agent_test_case": Rule(omit={"agent_id": OSCAR, "source_message_id": "chat_message"}),
@@ -687,7 +695,7 @@ KEPT: Final[Mapping[str, str]] = {
     "agent_version": _AGENT_SETTING,
     "guardrail_modify_legacy": _AGENT_SETTING,
     "memory_store": "names whose store it is; the notes are memory_record",
-    "copilot_profile": "Oscar's look and whether he is paused, per member",
+    "copilot_profile": "Oscar's look, whether he is paused, the chosen messenger, the time zone",
     "copilot_member_skill": "an instruction a member wrote in their settings, not in a chat",
     "copilot_member_skill_choice": "which skills a member chose",
     "chat_project": "a member's named folder and its instructions, written by hand; see `PINS`",
@@ -819,10 +827,20 @@ def _pin(ref: Any) -> tuple[str, str] | None:
     return str(ref["kind"]), str(ref.get("id"))
 
 
+#: Columns no archive says anything in. After a restore nobody was here lately, so a role
+#: known only from sign-in counts again from its holder's next visit (`authz.off_request`).
+#: Nor when a link was last used: until it is again, the one linked last counts.
+EMPTIED: Final[Mapping[str, tuple[str, ...]]] = {
+    "org_member": ("last_seen_at",),
+    "approval_channel_binding": ("last_used_at",),
+}
+
+
 def without_oscars_ids(table: Table, row: Mapping[str, Any], out: LeftOut) -> dict[str, Any]:
-    """`row`, which stays in, naming nothing that stayed out."""
+    """`row`, which stays in, naming nothing that stayed out, without what is `EMPTIED`."""
     rule = RULES.get(table.name)
     clean = dict(row)
+    clean.update(dict.fromkeys(EMPTIED.get(table.name, ())))
     for column in rule.clear if rule else ():
         if str(clean[column]) in out.ids:
             clean[column] = None

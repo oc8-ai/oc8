@@ -368,8 +368,8 @@ budgets.
 - **Names on suggestions** stay after a person is removed from the tenant,
   as in the audit trail.
 - **A person whose role was lowered** in the sign-in provider may still get
-  the Telegram hint (and lesson notices) until they next sign in. Accepting
-  always checks their current rights.
+  the Telegram hint for up to 30 days after they last opened oc8, and lesson
+  notices until they next sign in. Accepting always checks their current rights.
 
 ## Roles and permissions
 
@@ -405,6 +405,17 @@ linked a group earlier, nothing is sent there any more. Your profile then says
 that you have to link again: request a new code under **Approval channels** and
 send it to the bot in a direct chat.
 
+**Everybody links their own account.** Whoever may talk to Oscar requests a code in their
+profile. Only the newest code counts, and only as long as they may still talk to Oscar.
+Everybody sees in their profile what they have linked and can end it, also when they may no
+longer talk to Oscar. Only administrators see the links of the whole organisation.
+
+**Notices and approvals arrive on one messenger**, also if you have linked several: the one
+you choose in your profile, otherwise the one you last wrote from. If it cannot be reached,
+no other is tried; everything is in oc8 as well. Oscar answers where you wrote to him. An
+approval that was already sent is closed where it was sent, even if you choose another
+messenger in between.
+
 **Who gets what is sent there:**
 
 - Oscar's answers, questions and notices go to the account you have linked **at that
@@ -415,19 +426,71 @@ send it to the bot in a direct chat.
   you, without saying who it was. If you still use that account, tell your
   administrator.
 - When a member is removed, their links and unused codes end.
+- **Linking gives no rights.** Cards of departments reach, and are decided by, whoever
+  has the right in oc8 at that moment: a role an administrator has given them, a seat in
+  the department, or **All departments** on their page. A role that comes only from the
+  sign-in decides no department card on a messenger, and what you write there does not go
+  into an answer you asked for in oc8 with such a role: you are told that it is running, or
+  a new answer starts.
+- **In oc8, too, a role from the sign-in does not last.** An answer that waits goes on with
+  it for a day, or as long as you open oc8 every day, and not once you have signed in with
+  another role. Oscar then does what you may do without it. Approve in oc8 and it goes on as
+  before.
 - Linking, ending and taking over a link are in the [audit log](ui/audit.md#messenger-links).
 
 **What may be shown there** is set by *Highest allowed confidentiality* in the capa's
-setup. Oscar's own words count as sensitive as what he read for them:
+setup, on Telegram, WhatsApp and Teams alike. Whoever sets up a channel has to answer it.
+A channel set up before keeps its answer, and its setup asks for it again only when you
+save it anew. Oscar's own words count as sensitive as what he read for them:
 
 | What Oscar read | Shown on a channel set to |
 |-----------------|---------------------------|
 | Nothing of the kinds below | internal or higher |
 | Data that needs a release, or that was read with your own login; confidential knowledge | confidential or higher |
-| Restricted or local-only content | never, except on an approval card |
+| Restricted or local-only content | never |
 
-Approval cards follow the channel's setting alone: on a channel set to restricted they
-show everything.
+Approval cards count the same way, by what the agent had read when it asked. **Your own**
+cards, for something Oscar wants to do with your login or on the web, need "confidential" at
+least and go to your own phone alone. If a department has to agree afterwards, its approvers
+get a card of their own, at the same level or higher, that says whose login it is. If it
+cannot be told what an agent had read, its card counts as restricted. Above the channel's
+setting you get a hint with a link, without buttons.
+
+**You approve on the phone exactly what the message shows.** It names the system, the tool,
+the files and every value in full, a web address and search words too. If something of it
+cannot be shown there, because it is too long, may contain a password or an access code, or
+because oc8 cannot tell which system or file is meant, you can only reject there and approve
+in oc8. The same goes for a call with a name in it that is not what it looks like, for
+example with a letter of another script. Two names that look alike are shown in quotes and
+with a number. Some calls with unusual names in them, for example with an emoji, a line break
+or letters of two scripts, can therefore only be approved in oc8.
+
+A secret in a field with a harmless name is shown, so what really protects is how sensitive
+the things are that a channel may show. If the request has changed since the message, or the
+message is from before 0.92.0, an old button approves nothing: you get the request again as
+it is now, the same one at most once a minute.
+
+A request whose time is over can only be rejected, on the phone and in oc8. Writing "yes,
+approve it" to Oscar decides nothing there either; use the button. A request to use a login
+of the organisation in a chat is only sent to you in oc8.
+
+**Some requests are decided in oc8 only:** to let a run go on that was stopped because it
+changed too many records, to lift a budget stop, to take on an agent, and a new agent or
+dashboard somebody planned with Oscar. For these you get the title and a link, without buttons.
+
+On a messenger that lets a bot only answer, such as WhatsApp, a request reaches you within 24
+hours after you last wrote there. Later you are told only that something waits in oc8, if your
+administrator has set up a message template for it; other notices wait in oc8.
+
+What the request would do stands first, then the possible answers, and what
+somebody wrote about it last, under **Text of the request:**. Where a request offers several
+answers, the message lists them with a number and in full. The buttons begin with ✅ and the
+same number, for example **✅ 2 · Refund half**: each of them approves the request. Only
+**✖️ Reject** rejects it. If a request is too long for the messenger, or an answer does not fit on
+a button or reads like **Reject** or like another answer, the message says so, and you find
+it in oc8. A character that is invisible or turns the reading direction is shown as a code
+like `[U+202E]`, a long gap as `[300 line breaks]`. Rejecting is always possible there,
+except on a hint and for what is decided in oc8 only.
 
 Messages from your agents and the reason why a flow failed count the same way. That a
 dashboard is new or was shared with you is told without its title.
@@ -440,11 +503,14 @@ responsibility or a follow-up counts like the turn in which he wrote it down; fo
 before 0.91.1, all that he had read for you until its last change counts, and an older
 one may count as confidential whatever it says. If that is in your way, close it on
 Oscar's page first (**Activity**, **Done** or **Cancel**), then ask him in a new chat to open it again. If
-something is too sensitive for the channel, the answers after it arrive as a hint as
-well. If you start a new chat in oc8, the messenger goes on in that one.
+something in a chat is too sensitive for the channel, the answers after it arrive as a hint as
+well. What you write on a messenger always goes to your [main
+conversation](ui/oscar.md#your-main-conversation), and a new chat in oc8 does not change that.
+So ask what is sensitive in a chat of its own in oc8, if you want to go on reading Oscar's
+answers on a channel set to "internal".
 
-A linked member can also write or send a voice message to the Assistant
-there; see [Voice messages on Telegram and WhatsApp](ui/oscar.md#voice-messages-on-telegram-and-whatsapp).
+A linked member can also write to Oscar there, and send voice messages on Telegram and
+WhatsApp; see [Oscar on a messenger](ui/oscar.md#oscar-on-a-messenger).
 
 ## Audit trail
 

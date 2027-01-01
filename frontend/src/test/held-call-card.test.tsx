@@ -182,6 +182,16 @@ describe("HeldCallCard", () => {
     expect(screen.getByRole("status")).toHaveTextContent("nichts wurde gesendet");
   });
 
+  it("says that a yes is refused while its system is blocked", async () => {
+    const { ApiError } = await import("@/lib/api");
+    const refused = new ApiError("agent_builder:system_blocked", 409);
+    state.mutate.mockImplementation((_body, opts) => opts.onError(refused));
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Senden" }));
+    expect(screen.getByText(/das die Administration gesperrt hat/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Senden" })).toBeEnabled();
+  });
+
   it("sends the message as the person edited it", async () => {
     state.mutate.mockImplementation((_body, opts) => opts.onSuccess({}));
     renderCard();
@@ -266,6 +276,17 @@ describe("HeldCallCard", () => {
   it("words a rule that is not checked yet", () => {
     renderCard({ ...base, reasonContext: { code: "guardrail_strict" } });
     expect(screen.getByText(/noch nicht geprüft/)).toBeInTheDocument();
+  });
+
+  it("says that the person's rule stopped, after the reason and in their language", () => {
+    renderCard({
+      ...base,
+      reasonContext: { code: "guardrail_strict" },
+      ruleLimitReached: true,
+    });
+    expect(screen.getByText(/ist noch nicht geprüft/)).toHaveTextContent(
+      /Freigabe nötig\. Deine Regel hat denselben Aufruf schon dreimal beantwortet, er wiederholt sich\./,
+    );
   });
 
   it("keeps the server's detail for a reason it has no words for", () => {

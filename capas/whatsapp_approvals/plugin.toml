@@ -29,7 +29,8 @@
 
 [plugin]
 name = "whatsapp_approvals"
-version = "1.4.0"
+label = "WhatsApp"
+version = "1.5.0"
 type = "approval_channel"
 trust = "first_party"
 summary = "Receive approvals on WhatsApp and chat with Oscar by text and voice"

@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from oc8.auth.second_factors import sign_in_address_changed
@@ -33,9 +33,12 @@ from oc8.db.base import uuid7
 from oc8.departments.personal import OWNER_SEAT_ROLE, PersonalDepartmentSeatRefused
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL, Department, Role
 from oc8.models.identity import OrgMember, OrgMemberDepartment
+from oc8.models.ops import AuditEvent
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sqlalchemy.ext.asyncio import AsyncSession
+
+    from oc8.auth.principal import Principal
 
 #: A tenant's people list is a screen, not an export. Same ceiling as the other
 #: two list doors in this slice, for the same reason.
@@ -100,6 +103,8 @@ class MemberRow:
     #: The sign-in address as the identity provider last reported it, or `None`
     #: when it never has. Display data; `subject` is the identity.
     email: str | None = None
+    #: `all_departments` came from linking a messenger (`everywhere_by_linking`).
+    all_departments_by_linking: bool = False
 
 
 _EMAIL_SHAPE = re.compile(r"[^@\s]+@[^@\s]+")
@@ -270,6 +275,7 @@ async def list_members(
 
     by_member = await seats_for_many(db, [p.id for p in people])
     names = await role_names_for(db, tenant_id=tenant_id, role_ids=[p.role_id for p in people])
+    by_linking = await everywhere_by_linking(db, tenant_id=tenant_id, members=people)
     rows = [
         MemberRow(
             id=p.id,
@@ -281,10 +287,39 @@ async def list_members(
             role_id=p.role_id,
             role_name="" if p.role_id is None else names.get(p.role_id, ""),
             email=p.email,
+            all_departments_by_linking=p.id in by_linking,
         )
         for p in people
     ]
     return rows, total
+
+
+async def everywhere_by_linking(
+    db: AsyncSession, *, tenant_id: uuid.UUID, members: Sequence[OrgMember]
+) -> frozenset[uuid.UUID]:
+    """Those of `members` who decide everywhere because they once linked a messenger, before
+    0.92.0, and not because an administrator said so: that grant outlives the role it was
+    made for. Told by the last audit event about it, which names the channel then; an
+    administrator who has confirmed or renewed the grant since wrote a later one."""
+    holders = {str(member.id): member.id for member in members if member.all_departments}
+    if not holders:
+        return frozenset()
+    of_member = AuditEvent.resource["member_id"].astext
+    # Literals, as the predicate of migration 0204's partial index has them.
+    granted, revoked = "member.all_departments_granted", "member.all_departments_revoked"
+    rows = await db.execute(
+        select(of_member, AuditEvent.action, AuditEvent.resource["channel"].astext)
+        .distinct(of_member)
+        .where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.action.in_([literal_column(f"'{granted}'"), literal_column(f"'{revoked}'")]),
+            of_member.in_(holders),
+        )
+        .order_by(of_member, AuditEvent.seq.desc())
+    )
+    return frozenset(
+        holders[member_id] for member_id, action, channel in rows if action == granted and channel
+    )
 
 
 async def role_names_for(
@@ -457,6 +492,28 @@ async def upsert_member(
             await sign_in_address_changed(db, minted)
         await db.flush()
     return minted, inserted is not None
+
+
+async def change_sign_in_address(
+    db: AsyncSession,
+    member: OrgMember,
+    subject: str,
+    *,
+    email: str | None,
+    actor_id: uuid.UUID | None,
+    principal: Principal | None = None,
+) -> None:
+    """The member signs in with `subject` from now on. Every token they have names the former
+    address and is refused (`authz.sign_in`), their own included: whoever calls this looks up
+    the acting member before it, as it may be the same person.
+
+    `subject_uuid` is a pure function of the subject, so both are rewritten together."""
+    from oc8.authz.scope import subject_uuid_for
+
+    member.subject, member.subject_uuid = subject, subject_uuid_for(subject)
+    member.email = email
+    # A code by email was confirmed for the former address only.
+    await sign_in_address_changed(db, member, actor_id=actor_id, principal=principal)
 
 
 async def grant_seat(

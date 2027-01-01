@@ -144,7 +144,9 @@ async def held_file_terms(
         seen.add(row.id)
         entry: dict[str, Any] = {
             "file_id": str(row.id),
-            "name": plain(row.filename, _NAME_CHARS),
+            "name": (name := plain(row.filename, _NAME_CHARS)),
+            # As it is, where that differs: a messenger shows the whole of it.
+            **({"filename": row.filename} if name != row.filename else {}),
             "size": row.size_bytes,
             "mime_type": row.content_type,
             "resolved": True,
@@ -219,29 +221,28 @@ def listed_file_ids(payload: Mapping[str, Any]) -> set[str]:
     return out
 
 
-def file_lines(payload: Mapping[str, Any]) -> list[str]:
-    """The card's files as text, for a messenger: name and size of each (or
-    the reference that did not resolve), then where they go. Empty when the
-    card carries no file."""
-    entries = payload.get("files")
-    if not isinstance(entries, list) or not entries:
-        return []
-    lines: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, Mapping):
-            continue
+def held_files(payload: Mapping[str, Any]) -> tuple[list[tuple[str, str]], bool]:
+    """The card's files for a messenger, each with a label: its name in full and its size (or
+    the reference that did not resolve). And whether that is all there is to know of them:
+    where they go is in the call's arguments, which a messenger shows in full."""
+    entries = payload.get("files") or []
+    listed = [e for e in entries if isinstance(e, Mapping)] if isinstance(entries, list) else []
+    lines: list[tuple[str, str]] = []
+    whole = len(listed) == len(entries)
+    for number, entry in enumerate(listed, 1):
+        label = "File" if len(listed) == 1 else f"File {number}"
         if not entry.get("resolved"):
-            lines.append(f"File not resolved: {plain(str(entry.get('reference') or ''), 120)}")
+            whole = False
+            lines.append((label, f"not resolved: {entry.get('reference') or ''}"))
             continue
-        line = f"File: {plain(str(entry.get('name') or ''), 120)}"
+        name = str(entry.get("filename") or entry.get("name") or "")
+        # A card from before the whole name was kept may have a cut one.
+        whole = whole and bool(name) and ("filename" in entry or len(name) < _NAME_CHARS)
         size = entry.get("size")
         if isinstance(size, int) and not isinstance(size, bool):
-            line += f" ({_size(size)})"
-        lines.append(line)
-    target = payload.get("file_target")
-    if lines and isinstance(target, str) and target:
-        lines.append(f"Target: {plain(target, _TARGET_CHARS)}")
-    return lines
+            name = f"{name} ({_size(size)})"
+        lines.append((label, name))
+    return lines, whole
 
 
 def _size(n: int) -> str:

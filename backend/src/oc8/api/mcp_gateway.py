@@ -49,6 +49,7 @@ from oc8.agent.control_tools import (
     DELEGATE_TASK,
     MEMORY_WRITE,
     NOTIFY_OWNER,
+    OWN_NOTE_WRITE,
     READ_CHAT_FILE,
     READ_CONTEXT,
     RENDER_COMPONENT,
@@ -114,11 +115,13 @@ from oc8.authz.pdp import (
     required_right,
 )
 from oc8.capas.discovery import resolve_tool_pack_connection
+from oc8.channels.replies import class_of_run
 from oc8.chat.files_kb import chat_has_files
 from oc8.chat.modes import mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.causal import rights_chat_door
 from oc8.connections.runtime_env import (
     McpLaunchEnv,
     integration_connections,
@@ -135,7 +138,6 @@ from oc8.connections.tool_connection import (
 )
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.connections.usable import department_connections
-from oc8.copilot.door import chat_door
 from oc8.data_rights.asker import record_text_author
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
@@ -183,6 +185,7 @@ from oc8.runtime.approval_resume import (
 from oc8.runtime.cancellation import run_stop
 from oc8.runtime.input_files import INPUT_PATH, fetch_command, fetched_input_name
 from oc8.runtime.person import as_asked
+from oc8.runtime.person_mark import without_marks
 from oc8.runtime.run_context import append_card, merge_context
 from oc8.skills.runtime import (
     LoadedSkill,
@@ -213,7 +216,11 @@ def _result(rpc_id: Any, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _error(rpc_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": code, "message": message}}
+    return {
+        "jsonrpc": "2.0",
+        "id": rpc_id,
+        "error": {"code": code, "message": without_marks(message)},
+    }
 
 
 def _tool_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
@@ -223,7 +230,7 @@ def _tool_result(text: str, *, is_error: bool = False) -> dict[str, Any]:
     as a JSON-RPC error: a transport error looks like a broken server, and a harness
     responds by retrying or aborting instead of letting the model adapt.
     """
-    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+    return {"content": [{"type": "text", "text": without_marks(text)}], "isError": is_error}
 
 
 async def _caller(
@@ -610,14 +617,14 @@ async def _initialize_result(
 
 
 async def _edition_offer(
-    run: m.AgentRun, routes: Mapping[str, Route], skills: Sequence[LoadedSkill]
+    db: DbSession, run: m.AgentRun, routes: Mapping[str, Route], skills: Sequence[LoadedSkill]
 ) -> EditionOffer:
     """The run's edition offer. The agent's own names are taken: every MCP
     route, advertised and real, and every skill tool."""
     taken = set(routes) | {r.tool for r in routes.values()} | {s.tool_name for s in skills}
     return await edition_offer(
         run.tenant_id,
-        door=chat_door(run.source, run.context),
+        door=await rights_chat_door(db, run),
         taken=taken,
         chat_mode=mode_from_context(run.context),
     )
@@ -771,18 +778,19 @@ async def _list_tools(
     # it is advertised like any other core tool. Withholding any of these would
     # mean the only agents able to hand a decision to a human are the ones NOT
     # running in a container -- that is, not the ones doing the work.
+    note_tool = OWN_NOTE_WRITE if agent.is_tenant_assistant else MEMORY_WRITE
     core = [
         REQUEST_DECISION,
         SEARCH_KNOWLEDGE,
         SEARCH_MEMORY,
-        MEMORY_WRITE,
+        note_tool,
         RENDER_COMPONENT,
         SUGGEST_REPLIES,
     ]
     # A temporary chat keeps no notes (offered_tools' temporary_chat); the
     # dispatch refuses the call as well.
     if await in_temporary_chat(db, run.context):
-        core.remove(MEMORY_WRITE)
+        core.remove(note_tool)
     # A read of what the member pinned to this chat turn -- only when the
     # turn's manifest lists something readable (offered_tools' has_context).
     if has_readable_context(run.context):
@@ -829,7 +837,7 @@ async def _list_tools(
     # -- never one that would shadow the agent's own tools. _call_tool
     # recomputes the same offer and refuses whatever is not on it.
     assigned = await load_assigned_skills(db, agent=agent, tenant_id=run.tenant_id, pinned=pinned)
-    edition = await _edition_offer(run, routes, assigned)
+    edition = await _edition_offer(db, run, routes, assigned)
     for edition_tool in edition.neutral_tools():
         out.append(
             {
@@ -898,18 +906,27 @@ async def _stop_for_blast_radius(
         action_type="blast_radius",
         title=f"{agent.name} changed {touched} records in one run",
         detail=blast_alarm(agent.name, touched, limit, entity, ref),
-        payload={"entity": entity, "record": ref, "touched": touched, "limit": limit},
-    )
-    await merge_context(
-        db,
-        run,
-        {
-            "isolated_result": {
-                "status": "waiting_for_approval",
-                "output": blast_alarm(agent.name, touched, limit, entity, ref),
-            }
+        payload={
+            **{"entity": entity, "record": ref, "touched": touched, "limit": limit},
+            **(await class_of_run(db, run)),
         },
     )
+    await db.refresh(run, ["context"], with_for_update=True)
+    marker = (run.context or {}).get("isolated_result") or {}
+    # A call that already waits for a person keeps its marker: their decision wakes the
+    # run, and none does for this stop.
+    if marker.get("status") != "waiting_for_approval":
+        await merge_context(
+            db,
+            run,
+            {
+                "isolated_result": {
+                    "status": "waiting_for_approval",
+                    "stopped_for": "blast_radius",
+                    "output": blast_alarm(agent.name, touched, limit, entity, ref),
+                }
+            },
+        )
     await db.commit()
     await _rebind_tenant(db, run.tenant_id)
     await publish_created(db, ar)
@@ -1211,7 +1228,7 @@ async def _call_tool(
     skill_tool_names = frozenset(s.tool_name for s in assigned)
     active_ids = {str(s) for s in run.context.get("active_skill_ids", [])}
     active = [s for s in assigned if str(s.skill_version_id) in active_ids]
-    edition = await _edition_offer(run, routes, assigned)
+    edition = await _edition_offer(db, run, routes, assigned)
 
     core_call = not routed and (name in CONTROL_TOOL_NAMES or name in skill_tool_names)
     if core_call:
@@ -1665,6 +1682,16 @@ async def _call_tool(
         await store_notes(db, run)
     elif data_check.refusal is not None:
         decision = Decision(Effect.DENY, data_check.refusal, reason_code=DATA_RIGHTS)
+    if (
+        route is None
+        and not lost
+        and not is_core_call(tc.name, routed=routed)
+        and decision.effect is Effect.REQUIRE_APPROVAL
+        and not is_rehearsal(run)
+    ):
+        # No tool of this run: held, its card would name a system it does not go to, and the
+        # yes to it could never be carried out.
+        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     approved_call = False
@@ -1679,9 +1706,11 @@ async def _call_tool(
             decision = guardrail_runtime.approved(decision)
         elif verdict == "reject":
             decision = Decision(Effect.DENY, rejection_text(decisions.entry(this_call)))
-    elif asked and decision.effect is Effect.ALLOW:
-        # Not held any more, but it runs as asked on that approval: claimed all
-        # the same, so that it does so once.
+    elif decision.effect is Effect.ALLOW and (
+        asked or (conn is not None and decisions.available(this_call))
+    ):
+        # Not held any more, but somebody said yes to this very call: it runs on that
+        # approval all the same, so that it does so once, and does so.
         approved_call = True
         held_decision = Decision(Effect.REQUIRE_APPROVAL, "the approval was used up")
     decision = told_why(decision, decisions, this_call)
@@ -1951,6 +1980,8 @@ async def _call_tool(
         if may_answer and (writes or target is not None)
         else Reader()
     )
+    #: The person's yes the call runs on.
+    approval = next(iter(decisions.open_for(this_call)), None) if approved_call else None
     if writes and may_answer and run.task_id is not None:
         replay = await replayed_result(
             db,
@@ -1960,6 +1991,7 @@ async def _call_tool(
             arguments=tc.arguments,
             reader=reader,
             connection_id=conn.id,
+            approval=approval,
         )
         if replay is not None:
             # Enriched like the first result, so a resumed harness sees the
@@ -2108,7 +2140,8 @@ async def _call_tool(
     # again. Kept when the call then fails -- the far system may have acted
     # first (`claim_approval`).
     if approved_call:
-        if await claim_approval(db, run, decisions, this_call) is None:
+        approval = await claim_approval(db, run, decisions, this_call)
+        if approval is None:
             await usage_hold.settle(succeeded=False)
             await _created_nothing()
             if rehearsal:
@@ -2228,6 +2261,7 @@ async def _call_tool(
             result=output,
             account=login_key(conn, launch.identity.login),
             connection_id=conn.id,
+            approval=approval,
         )
     await touches.note_touch(
         db,
@@ -2415,14 +2449,13 @@ async def mcp_endpoint(
         return Response(status_code=status.HTTP_202_ACCEPTED)
 
     if method == "initialize":
-        return _result(
-            rpc_id, await _initialize_result(db, run=run, agent=agent, dept=dept, conns=conns)
-        )
+        told = await _initialize_result(db, run=run, agent=agent, dept=dept, conns=conns)
+        return _result(rpc_id, without_marks(told))
     if method == "ping":
         return _result(rpc_id, {})
     if method == "tools/list":
         tools = await _list_tools(db, run=run, agent=agent, dept=dept, conns=conns)
-        return _result(rpc_id, {"tools": tools})
+        return _result(rpc_id, without_marks({"tools": tools}))
     if method == "tools/call":
         name = str(params.get("name", ""))
         if not name:

@@ -11,6 +11,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from oc8.agent import mcp_pool
 from oc8.agent.engine import RunResult
 from oc8.auth import Principal
 from oc8.capas.service import instantiate_department
+from oc8.connections.blocked import set_blocked_systems
 from oc8.connections.pins import ForeignConnection, foreign_connections, log_foreign_connections
 from oc8.connections.tool_connection import FOLDED_KEY, RETIRED_KEY
 from oc8.copilot.capabilities import InvalidOperation, apply_operation
@@ -504,7 +506,12 @@ async def test_a_template_brings_no_login(app_session: AppSessionFactory) -> Non
 
 
 async def _run(
-    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, w: World, mode: str
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    w: World,
+    mode: str,
+    *,
+    context: dict[str, Any] | None = None,
 ) -> tuple[list[str], str]:
     """One run of the agent that calls `list_things`: the secrets the servers
     were started with, and all the run and the call answered."""
@@ -516,7 +523,7 @@ async def _run(
             agent_id=w.agent,
             state="queued",
             source="cron",
-            context={**NOBODY_ASKED, "task": "x"},
+            context={**NOBODY_ASKED, "task": "x", **(context or {})},
         )
         db.add(run)
         await db.flush()
@@ -587,11 +594,10 @@ async def test_a_login_that_is_gone_or_a_persons_own_is_not_used(
         assert used == [], said
 
 
-@pytest.mark.parametrize("mode", MODES)
-async def test_a_shipped_tools_login_row_is_held_to_the_same(
-    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
-    """The Odoo tool pack's login rows, whose login the resolver chooses."""
+async def _shipped(
+    app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> tuple[World, dict[str, uuid.UUID]]:
+    """The Odoo tool pack with three login rows, by the login they name."""
     w = await _world(app_session)
     async with api() as c:
         await install(c, _admin(w), "odoo_mcp")
@@ -611,6 +617,15 @@ async def test_a_shipped_tools_login_row_is_held_to_the_same(
         await db.flush()
         ids = {name: row.id for name, row in rows.items()}
     monkeypatch.setitem(SCOPES, "read", ["list_things", "search_records"])
+    return w, ids
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_shipped_tools_login_row_is_held_to_the_same(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """The Odoo tool pack's login rows, whose login the resolver chooses."""
+    w, ids = await _shipped(app_session, monkeypatch)
     for name, expected in (("annas_login", []), ("login_gone", []), ("login_of_b", ["login_of_b"])):
         await _store(app_session, w, {"tools": {"odoo": {**OPEN, "connection_id": str(ids[name])}}})
         used, said = await _run(app_session, monkeypatch, w, mode)
@@ -620,7 +635,111 @@ async def test_a_shipped_tools_login_row_is_held_to_the_same(
             r = await c.get(f"/api/v1/agents/{w.agent}/tool-access/odoo/effective", headers=_ben(w))
         assert r.status_code == 200, r.text
         assert r.json()["credentialName"] == (name if expected else None)
-        assert expected or r.json()["reason"] == "not_configured"
+        assert expected or r.json()["reason"] == "login_unusable"
+
+
+async def _block(app_session: AppSessionFactory, w: World, *names: str) -> None:
+    async with app_session(w.tenant) as db:
+        if await db.get(m.Organization, w.tenant) is None:
+            db.add(m.Organization(id=w.tenant, name="Acme", slug=f"acme-{w.tenant.hex[:8]}"))
+            await db.flush()
+        await set_blocked_systems(db, tenant_id=w.tenant, tool_keys=list(names))
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_block_is_told_after_a_login_that_is_gone_and_before_a_persons_own(
+    app_session: AppSessionFactory, redis_url: str, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Of the three reasons a login is not used one is told, the same one everywhere. The
+    organisation's login goes on: a block is about people's own."""
+    w, ids = await _shipped(app_session, monkeypatch)
+    await _block(app_session, w, "odoo")
+    told = {
+        "login_gone": ("is gone or a person's own", "login_unusable"),
+        "annas_login": ("does not allow people's own", "blocked"),
+        "login_of_b": (None, "incomplete"),
+    }
+    for name, (words, reason) in told.items():
+        expected = [] if words else [name]
+        await _store(app_session, w, {"tools": {"odoo": {**OPEN, "connection_id": str(ids[name])}}})
+        used, said = await _run(app_session, monkeypatch, w, mode)
+        assert used == expected, said
+        for other in ("is gone or a person's own", "does not allow people's own"):
+            assert other == words or other not in said, (name, said)
+        if mode == "engine":  # it has no other system, so it asks for this one
+            assert words is None or f'"reason": "{reason}"' in said, (name, said)
+        elif reason == "blocked":  # a login that is gone: the data check says no before
+            assert words in said, said
+        async with api() as c:
+            r = await c.get(f"/api/v1/agents/{w.agent}/tool-access/odoo/effective", headers=_ben(w))
+        assert r.status_code == 200, r.text
+        assert r.json()["reason"] == reason, (name, r.text)
+        assert r.json()["credentialName"] == (name if expected else None)
+
+
+async def test_a_block_changes_nothing_about_what_may_be_chosen_or_is_listed(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    w = await _world(app_session)
+    await _store(app_session, w, _pin(w.rows["login_gone"]))
+    async with app_session(w.tenant) as db:
+        (await db.get_one(m.Department, w.b)).frame = _pin(
+            w.rows["server_of_a"], key="default_connection_id"
+        )
+    async with app_session(w.tenant) as db:
+        before = await foreign_connections(db, w.tenant)
+    assert [f.keeps_working for f in before] == [True, False]
+    await _block(app_session, w, "billing", "crm")
+    async with app_session(w.tenant) as db:
+        assert await foreign_connections(db, w.tenant) == before
+    async with api() as c:
+        for name in ("login_of_a", "annas_login", "other_system"):
+            r = await _put(c, w, _pin(w.rows[name]), _ben(w))
+            assert (r.status_code, r.json()) == (422, REFUSED), name
+        for name in OWN:
+            r = await _put(c, w, _pin(w.rows[name]), _ben(w))
+            assert r.status_code == 200, (name, r.text)
+
+
+async def test_a_change_of_a_blocked_system_is_checked_for_that_system_alone(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """A solution names the systems it changes: what the agent has stored of the others stays
+    and is not asked about, and a block takes nothing of the organisation's away."""
+    w = await _world(app_session)
+    await _block(app_session, w, "billing", "crm")
+    await _store(app_session, w, _pin(w.rows["annas_login"]))
+
+    def change(**named: str) -> dict[str, Any]:
+        tools = {
+            system: {"enabled": True, "connection_id": str(w.rows[name])}
+            for system, name in named.items()
+        }
+        return {
+            "type": "agent.narrowing.set",
+            "agentId": str(w.agent),
+            "narrowing": {"tools": tools},
+        }
+
+    kept = change(billing="annas_login", crm="other_system")
+    async with app_session(w.tenant) as db:
+        await apply_operation(db, tenant_id=w.tenant, data=kept, systems=frozenset({"crm"}))
+        stored = (await db.get_one(m.Agent, w.agent)).narrowing["tools"]
+        assert {key: one["connection_id"] for key, one in stored.items()} == {
+            "billing": str(w.rows["annas_login"]),
+            "crm": str(w.rows["other_system"]),
+        }
+    named = frozenset({"billing"})
+    async with app_session(w.tenant) as db:
+        for name in ("login_gone", "server_of_a"):
+            with pytest.raises(InvalidOperation) as refused:
+                await apply_operation(
+                    db, tenant_id=w.tenant, data=change(billing=name), systems=named
+                )
+            assert refused.value.reason == "system_login_needed"
+        await apply_operation(
+            db, tenant_id=w.tenant, data=change(billing="login_of_b"), systems=named
+        )
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -735,6 +854,40 @@ async def test_what_was_stored_before_is_listed(
     ids += [str(row) for row in w.rows.values()]
     said = " ".join(lines) + json.dumps([f.as_dict() for f in found])
     assert not any(each in said for each in ids)
+
+
+async def test_a_choice_whose_login_was_deleted_is_listed(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    """Of the agent's own choices only a fixed one that names nothing: "the person's
+    own" never named a login."""
+    w = await _world(app_session)
+    async with app_session(w.tenant) as db:
+        agents = {a.name: a.id for a in await db.scalars(select(m.Agent))}
+        gone = await oauth_row(app_session, w.tenant, owner=None)
+        kept = await db.scalar(select(m.Credential.id).where(m.Credential.name == "login_of_b"))
+        for name, system, fields in (
+            ("Nora", "odoo", {"mode": "fixed", "credential_id": kept}),
+            ("Nora", "microsoft365", {"mode": "user"}),
+            ("Max", "odoo", {"mode": "fixed"}),
+            ("Max", "microsoft365", {"mode": "fixed", "oauth_connection_id": gone}),
+        ):
+            db.add(
+                m.AgentToolAccess(
+                    tenant_id=w.tenant, agent_id=agents[name], tool_key=system, **fields
+                )
+            )
+    async with app_session(w.tenant) as db:
+        await db.delete(await db.get_one(m.OAuthConnection, gone))
+    async with app_session(w.tenant) as db:
+        found = await foreign_connections(db, w.tenant)
+        assert [(f.department, f.agent, f.system, f.keeps_working) for f in found] == [
+            ("Support", "Max", "microsoft365", False),
+            ("Support", "Max", "odoo", False),
+        ]
+        (await db.get_one(m.Agent, agents["Max"])).deleted_at = datetime.now(UTC)
+        await db.flush()
+        assert await foreign_connections(db, w.tenant) == []
 
 
 async def test_the_command_prints_the_list(

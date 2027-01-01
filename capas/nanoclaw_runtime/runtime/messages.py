@@ -43,17 +43,17 @@ def to_agent_message(row: OutRow) -> AgentMessage | None:
         return None
     try:
         content = json.loads(row.content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if not isinstance(content, dict):
         return None
     if str(content.get("operation") or "") in _SILENT_OPERATIONS:
         return None
-    text = _text_of(content)
+    text = text_of(content)
     return AgentMessage(text=text) if text else None
 
 
-def _text_of(content: dict[str, Any]) -> str:
+def text_of(content: dict[str, Any]) -> str:
     """The operator-facing text of a row, whatever shape it arrived in."""
     # Check for plain text or question
     value = ""

@@ -360,6 +360,7 @@ async def test_the_started_flow_holds_what_the_run_read(app_session: AppSessionF
         "data_areas_read_by": [f"{uuid.UUID(int=0)} {entry}" for entry in mark["data_areas"]],
         "agents": [str(agent.id)],
         "says_private_words": True,
+        "says_knowledge": True,
     }
 
 

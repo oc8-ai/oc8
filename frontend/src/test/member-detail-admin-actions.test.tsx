@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mintResetMutate = vi.fn();
+const updateMutate = vi.fn();
 const deleteMutate = vi.fn();
 const resetTwoFactorMutate = vi.fn();
 const navigate = vi.fn();
@@ -37,7 +38,7 @@ vi.mock("@/lib/roles-hooks", async (importOriginal) => {
   return {
     ...actual,
     useRoles: () => ({ data: [] }),
-    useCreateMember: () => ({ mutate: vi.fn(), isPending: false }),
+    useCreateMember: () => ({ mutate: updateMutate, isPending: false }),
     useRenameMemberSubject: () => ({ mutate: vi.fn(), isPending: false }),
     useSetMemberPassword: () => ({ mutate: vi.fn(), isPending: false }),
     useAssignRole: () => ({ mutate: vi.fn(), isPending: false }),
@@ -90,6 +91,20 @@ function lastMintOnSuccess(): (result: ResetResult) => void {
   ];
   return call[1].onSuccess;
 }
+
+it("saves another name without inviting the person again", () => {
+  renderForm();
+  fireEvent.change(screen.getByDisplayValue("Jane Doe"), { target: { value: "Jane Roe" } });
+  const save = screen
+    .getAllByRole("button", { name: "Save" })
+    .find((one) => !(one as HTMLButtonElement).disabled) as HTMLElement;
+  fireEvent.click(save);
+  expect(updateMutate.mock.calls[0][0]).toEqual({
+    subject: "jane@example.com",
+    displayName: "Jane Roe",
+    invite: false,
+  });
+});
 
 describe("Member detail: password-reset link", () => {
   beforeEach(() => {

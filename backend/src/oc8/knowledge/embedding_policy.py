@@ -12,6 +12,7 @@ provider with it.
 
 from __future__ import annotations
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -25,6 +26,22 @@ LOCAL_AGENT_REASON = (
     "the agent runs on a local model, so what it reads and writes may hold restricted "
     "material that chat keeps off cloud models"
 )
+
+RESTRICTED_RUN_REASON = (
+    "the run holds restricted content, and what it searches with may be drawn from it"
+)
+
+
+async def holds_restricted(db: AsyncSession, run: m.AgentRun | None) -> bool:
+    """Whether `run` holds restricted content. Whatever such a run gives to an embedding
+    model needs a local one, whichever model it talks to. Asked of the database too: another
+    session may have marked it meanwhile."""
+    if run is None:
+        return False
+    if (run.context or {}).get("contains_restricted"):
+        return True
+    flag = m.AgentRun.context["contains_restricted"].astext
+    return await db.scalar(select(flag).where(m.AgentRun.id == run.id)) == "true"
 
 
 async def live_model_locality(db: AsyncSession, agent: m.Agent) -> str:

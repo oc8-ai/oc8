@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -57,15 +59,32 @@ def ref_of(arguments: Mapping[str, Any], name: str) -> uuid.UUID:
 
 
 async def zone_of(db: AsyncSession, run: m.AgentRun) -> dt.tzinfo:
-    """Where the organisation is."""
-    from oc8.agent.harness.prompts import resolve_timezone
+    """Where the person is whom Oscar answers, else the organisation."""
+    from oc8.triggers.zones import zone_of_run
 
-    org = await db.get(m.Organization, run.tenant_id)
-    return resolve_timezone(org.timezone if org else "UTC")[1]
+    return await zone_of_run(db, tenant_id=run.tenant_id, run=run)
+
+
+#: The zone the times of an answer are told in. None: UTC.
+_TOLD_IN: ContextVar[dt.tzinfo | None] = ContextVar("world_times_told_in", default=None)
+
+
+@contextmanager
+def told_in(zone: dt.tzinfo | None) -> Iterator[None]:
+    token = _TOLD_IN.set(zone)
+    try:
+        yield
+    finally:
+        _TOLD_IN.reset(token)
+
+
+def told_time(at: dt.datetime) -> str:
+    told = at.astimezone(_TOLD_IN.get() or dt.UTC).isoformat(timespec="minutes")
+    return told.replace("+00:00", "Z")
 
 
 def time_of(raw: Any, name: str, zone: dt.tzinfo, *, ends: bool = False) -> dt.datetime | None:
-    """A day begins where the organisation is. `ends`: of a day its end is meant."""
+    """A day begins where `zone` is. `ends`: of a day its end is meant."""
     if not (said := words_of(raw)):
         return None
     try:
@@ -79,4 +98,14 @@ def time_of(raw: Any, name: str, zone: dt.tzinfo, *, ends: bool = False) -> dt.d
         raise Refused(f"`{name}` has to be a date or time such as 2026-12-01") from None
 
 
-__all__ = ["MOST_CHARS", "Refused", "Told", "ref_of", "time_of", "words_of", "zone_of"]
+__all__ = [
+    "MOST_CHARS",
+    "Refused",
+    "Told",
+    "ref_of",
+    "time_of",
+    "told_in",
+    "told_time",
+    "words_of",
+    "zone_of",
+]

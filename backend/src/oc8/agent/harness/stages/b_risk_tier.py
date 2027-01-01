@@ -82,6 +82,7 @@ _CONTROL_READ: frozenset[str] = frozenset(
         "guardrail_setup",
         # Read what the asker may see; a query of `world_ask` is judged as the call it is.
         "colleague_find",
+        "own_chats",
         "own_find",
         "world_ask",
         "world_connect",

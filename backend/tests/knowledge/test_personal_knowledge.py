@@ -639,11 +639,10 @@ async def test_the_runs_claim_counts_only_when_it_is_the_owners(
     app_session: AppSessionFactory,
 ) -> None:
     """The owner's own chat turn lends its claim; a turn carrying somebody
-    else's claim lends nothing, and the owner's stored role (`member`, no
-    knowledge:view) decides."""
+    else's claim lends nothing, and no stored role of the owner's does."""
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        w = await _world(db, tenant, assigned=False, last_token_role="member")
+        w = await _world(db, tenant, assigned=False)
 
         own = await _chat_run(db, w, subject=w.owner.subject, role="operator")
         assert _KB_TEXT in await _search(db, w, run_id=own)
@@ -846,7 +845,7 @@ async def test_a_wake_up_borrows_with_the_owners_inherited_claim(
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        w = await _world(db, tenant, assigned=False, last_token_role="member")
+        w = await _world(db, tenant, assigned=False)
         wake = await _wake_up(db, w, subject=w.owner.subject, role="operator")
 
         assert _KB_TEXT in await _search(db, w, run_id=wake)

@@ -21,11 +21,12 @@ pytestmark = pytest.mark.asyncio
 def _fixed_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fence nonces are random per block; a fixed one makes the expected
     model-facing text comparable."""
-    monkeypatch.setattr("oc8.runtime.fencing.new_nonce", lambda: "n0nce")
+    monkeypatch.setattr("oc8.runtime.fencing.sealed_nonce", lambda *_a: "n0nce")
 
 
 _TEXT_REPR = repr(
-    "Message from Alice (a person, during the run):\n"
+    "Message from Alice (a person, during the run). It is their request to you: take it up in "
+    "this turn.\n"
     "(Data in the block below ends only at the closing tag carrying nonce n0nce.)\n"
     '<person_message nonce="n0nce">\nuse the EU address\n</person_message nonce="n0nce">'
 )[1:-1]

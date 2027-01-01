@@ -51,6 +51,16 @@ class ChatSession(Base, PkMixin, TenantMixin, TimestampMixin):
             unique=True,
             postgresql_where=text("kind = 'live'"),
         ),
+        CheckConstraint(
+            "NOT main OR (kind = 'chat' AND NOT temporary)", name="ck_chat_session_main"
+        ),
+        Index(
+            "uq_chat_session_main",
+            "tenant_id",
+            "member_id",
+            unique=True,
+            postgresql_where=text("main"),
+        ),
         Index(
             "ix_chat_session_temporary",
             "tenant_id",
@@ -109,6 +119,11 @@ class ChatSession(Base, PkMixin, TenantMixin, TimestampMixin):
     #: person leaves it or by the worker's purge (`oc8.chat.temporary`).
     #: Runs, approvals, audit events and usage records of it stay.
     temporary: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    #: The member's one lasting conversation with Oscar (`oc8.chat.main`);
+    #: `uq_chat_session_main` keeps that to one row.
+    main: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
 

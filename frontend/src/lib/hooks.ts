@@ -60,6 +60,7 @@ import type {
 import type { RuleSuggestion } from "@/lib/guardrails-api";
 import { CREATE_TRIGGER } from "@/lib/schedule-work";
 import type { Skill } from "@/lib/skills";
+import type { ChangeLineDTO } from "@/lib/change-lines";
 import type { QuestionAnswers, QuestionDTO } from "@/lib/conversation-api";
 import { useLang } from "@/lib/i18n";
 import {
@@ -122,6 +123,8 @@ export interface DirectAccessInfo {
   agents?: { id: string; name: string; department: string; score: number }[];
   /** The name of the login the direct path would use. */
   loginName?: string;
+  /** After how many hours a yes to this offer ends by itself; null: with its chat. */
+  grantHours?: number | null;
   /** The person's own message that an agent would be handed. */
   request?: string;
   /** Set once the person chose an agent: the run it started. */
@@ -187,6 +190,8 @@ export interface Approval {
   // via `authorize_tool_call` (e.g. agent decision requests) -- `detail`
   // remains the only "why" for those.
   reasonContext?: Record<string, unknown> | null;
+  // The person's "Always allow" rule left this card to them: the call repeats.
+  ruleLimitReached?: boolean;
   recordUrl?: string | null;
   // Other records the held call names (a customer, a product), and once it
   // ran, the record it created. Both already pass the server's safe-URL check.
@@ -205,8 +210,11 @@ export interface Approval {
   // rest are empty. Who asks, where and since when stay.
   contentHidden?: boolean;
   // `contentHidden`, and the reader decides it all the same: a part of it is
-  // meant for another person alone.
+  // meant for another person alone, or `hiddenBecause` says why.
   partWithheld?: boolean;
+  // "blocked": an administrator blocks a system it was worded from. Nobody reads
+  // it for now, and who decides it can only reject it.
+  hiddenBecause?: "blocked" | null;
   // "Immer erlauben" adds a visible rule to the agent (the caller may edit
   // it, and a plain hold raised the card); false: a personal approval only.
   alwaysAllowAsRule?: boolean;
@@ -1089,6 +1097,9 @@ export interface CopilotSettingsDTO {
    *  Copilot: those released one by one, or all. Omitted on a write, it
    *  stays as it is. */
   personalSkillChoice?: "released" | "all";
+  /** The systems (tool keys) nobody may use through a login of their own.
+   *  Omitted on a write, they stay as they are. */
+  blockedSystems?: string[];
 }
 
 export function useCopilotSettings() {
@@ -1105,6 +1116,41 @@ export function useUpdateCopilotSettings() {
       api.put<CopilotSettingsDTO>("/settings/copilot", body),
     // Exactly this key: the skill lists under it are not this setting's.
     onSuccess: () => qc.invalidateQueries({ queryKey: ["settings", "copilot"], exact: true }),
+  });
+}
+
+/** A system the administrators may block for people's own logins and for Oscar. */
+export interface BlockableSystem {
+  toolKey: string;
+  label: string;
+  blocked: boolean;
+  /** Closed by these entries of the list though it is not in the list itself. */
+  blockedBy?: string[];
+}
+
+const BLOCKABLE_SYSTEMS = ["settings", "copilot", "systems"] as const;
+
+export function useBlockableSystems() {
+  return useQuery({
+    queryKey: BLOCKABLE_SYSTEMS,
+    queryFn: () => api.get<BlockableSystem[]>("/settings/copilot/systems"),
+  });
+}
+
+/** Block one system or open it. One at a time: a whole list sent back would open what
+ *  somebody else has blocked meanwhile. */
+export function useBlockSystem() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (one: { toolKey: string; blocked: boolean }) =>
+      api.put<BlockableSystem[]>("/settings/copilot/systems", one),
+    onSuccess: (systems) => {
+      qc.setQueryData(BLOCKABLE_SYSTEMS, systems);
+      qc.invalidateQueries({ queryKey: ["settings", "copilot"], exact: true });
+      qc.invalidateQueries({ queryKey: ["connections"] });
+    },
+    // Refused, the list was out of date: somebody else changed it, or the system is gone.
+    onError: () => qc.invalidateQueries({ queryKey: BLOCKABLE_SYSTEMS }),
   });
 }
 
@@ -2321,6 +2367,8 @@ export interface MemoryRecord {
   useCount?: number;
   edited?: boolean;
   editedAt?: string | null;
+  /** It may hold restricted content: only a run on a local model is given it. */
+  localModelOnly?: boolean;
 }
 
 export interface MemoryList {
@@ -4479,6 +4527,22 @@ export function useTestCredential() {
 
 export interface AvailableChannelDTO {
   id: string;
+  /** What its capa calls it. */
+  label: string;
+  /** False: only a hint arrives there that something waits. */
+  carriesContent: boolean;
+}
+
+/** An account the caller has linked themselves. */
+export interface OwnChannelLinkDTO {
+  id: string;
+  channel: string;
+  label: string;
+  /** Not known to be a direct chat: nothing is sent there any more. */
+  needsRelink: boolean;
+  /** Their notices and approvals go here. */
+  receives: boolean;
+  createdAt: string;
 }
 
 export interface ChannelLinkCodeDTO {
@@ -4490,6 +4554,7 @@ export interface ChannelLinkCodeDTO {
 export interface ChannelBindingDTO {
   id: string;
   channel: string;
+  label: string;
   userId: string;
   bound: boolean;
   /** Not known to be a direct chat: nothing is sent there any more. */
@@ -4497,16 +4562,36 @@ export interface ChannelBindingDTO {
   createdAt: string;
 }
 
-export function useAvailableChannels() {
+export function useAvailableChannels(enabled = true) {
   return useQuery({
     queryKey: ["channels", "available"],
+    enabled,
     queryFn: () => api.get<AvailableChannelDTO[]>("/channels"),
   });
 }
 
-export function useChannelBindings() {
+export function useOwnChannelLinks(enabled = true) {
+  return useQuery({
+    queryKey: ["channels", "mine"],
+    enabled,
+    queryFn: () => api.get<OwnChannelLinkDTO[]>("/channels/mine"),
+  });
+}
+
+export function useEndOwnChannelLink() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (linkId: string) => api.delete<void>(`/channels/mine/${linkId}`),
+    // After a failure too: the link may have ended elsewhere meanwhile.
+    onSettled: () => qc.invalidateQueries({ queryKey: ["channels"] }),
+  });
+}
+
+/** Everybody's links in the organisation (`channel:view`). */
+export function useChannelBindings(enabled = true) {
   return useQuery({
     queryKey: ["channels", "bindings"],
+    enabled,
     queryFn: () => api.get<ChannelBindingDTO[]>("/channels/bindings"),
   });
 }
@@ -4522,7 +4607,7 @@ export function useRevokeChannelBinding() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (bindingId: string) => api.delete<void>(`/channels/bindings/${bindingId}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["channels", "bindings"] }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["channels"] }),
   });
 }
 
@@ -4649,6 +4734,8 @@ export interface CopilotOperationRef {
   // a flat {agentId|pluginId|integrationId|configurationRef: string} record,
   // never an array.
   references: Record<string, string>;
+  /** Every field it changes, for who may confirm it (`ChangeDTO`). */
+  lines?: ChangeLineDTO[] | null;
   /** The rules it sets, with ⏳ / ✅ / ⚠️ and "Verstanden als …". */
   rules?: BuilderRuleDTO[];
   /** The rules it removes ("Wird entfernt"), as they read today. */
@@ -4662,9 +4749,13 @@ export interface CopilotProposal {
   status: string;
   revision: number;
   operations: CopilotOperationRef[];
+  /** Why it cannot be applied by anybody (`proposals.refusal_of`); it can be rejected. */
+  refusal?: string | null;
   /** Applied, but held in these agents' pending drafts: runs keep the
    *  published version until somebody publishes the draft. */
   awaitingPublish?: { agentId: string; name: string }[];
+  /** Set, with nothing of its content beside it, while its system is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 // The tenant's single standing Assistant agent (GET /assistant,

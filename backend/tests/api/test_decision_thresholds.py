@@ -173,7 +173,7 @@ async def test_a_stored_invalid_value_reads_as_the_default(app_session: AppSessi
 
 async def test_the_put_locks_the_organization_row(app_session: AppSessionFactory) -> None:
     """Thresholds are written into `Organization.settings` whole: the row is
-    read FOR UPDATE, so a concurrent settings change (the decision model, the
+    locked as it is read, so a concurrent settings change (the decision model, the
     speech models) is never overwritten with what was read before it."""
     from sqlalchemy import event
     from sqlalchemy.engine import Engine
@@ -197,4 +197,6 @@ async def test_the_put_locks_the_organization_row(app_session: AppSessionFactory
     finally:
         event.remove(Engine, "before_cursor_execute", before)
     assert put.status_code == 200
-    assert any("from organization" in s.lower() and "for update" in s.lower() for s in statements)
+    assert any(
+        "from organization" in s.lower() and "for no key update" in s.lower() for s in statements
+    )

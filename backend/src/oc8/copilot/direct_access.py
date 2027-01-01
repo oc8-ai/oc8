@@ -3,12 +3,13 @@ what the Copilot is told it may offer, and the approval's effect."""
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
-from sqlalchemy import select, text
+from sqlalchemy import String, and_, cast, func, literal, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
@@ -20,30 +21,55 @@ from oc8.agent.control_tools import (
     start_delegation,
 )
 from oc8.agent.harness.stages.b_direct_access import DirectAccessView, offers_direct
-from oc8.approvals import AgentNotOffered, AgentNotRunnable, EffectRefused, raise_approval
+from oc8.agent.outward import MARKER
+from oc8.agent.tool_routing import bare_tool
+from oc8.approvals import (
+    AgentNotOffered,
+    AgentNotRunnable,
+    EffectRefused,
+    department_after_person,
+    raise_approval,
+)
 from oc8.audit import append_event
 from oc8.audit.chain import lock_tenant_audit
+from oc8.authz.pdp import ToolPolicy
+from oc8.chat.main import MAIN_DECLINE_TTL, MAIN_GRANT_TTL
 from oc8.connections.access import (
+    FOLLOWUP_UNCONFIRMED,
     ConnectionRequired,
     ToolAccess,
     account_of,
     resolve_direct_access,
+    under,
 )
-from oc8.connections.direct_access import DirectAccessRun, active_grant, direct_access_run
+from oc8.connections.blocked import load_blocks
+from oc8.connections.causal import rights_door
+from oc8.connections.direct_access import (
+    DirectAccessRun,
+    active_grant,
+    direct_access_run,
+    lends_own_logins,
+    load_direct_access,
+    login_mark,
+)
 from oc8.connections.usable import (
     direct_connection,
     member_departments_for,
     member_may_use,
     member_usable_tool_keys,
+    own_login_keys,
     tool_key_label,
 )
 from oc8.copilot.agent_match import AgentMatch, matching_agents, member_may_run_agent
+from oc8.copilot.same_change import same_change
 from oc8.copilot.tools import uuid_or_none
+from oc8.knowledge.embedding_policy import holds_restricted
 from oc8.modelrouter import ToolCall
+from oc8.runtime.approval_resume import APPROVAL_MARKER
 from oc8.runtime.fencing import one_line
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import record_direct_access_answer
-from oc8.runtime.states import RunState
+from oc8.runtime.states import TERMINAL, RunState
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +116,12 @@ async def _waiting_offer(
     return row
 
 
-async def _declined_keys(db: AsyncSession, *, session_id: uuid.UUID) -> set[str]:
+async def _declined_keys(
+    db: AsyncSession, *, session_id: uuid.UUID, since: dt.datetime | None = None
+) -> set[str]:
     """Keys whose LATEST decided offer was rejected: one allowed afterwards
-    (and maybe revoked since) is not declined."""
+    (and maybe revoked since) is not declined. `since`: a "no" from before
+    counts no more."""
     rows = (
         await db.execute(
             select(m.ApprovalRequest)
@@ -106,6 +135,8 @@ async def _declined_keys(db: AsyncSession, *, session_id: uuid.UUID) -> set[str]
     ).scalars()
     latest: dict[str, str] = {}
     for r in rows:
+        if since is not None and (r.decided_at or r.created_at) < since:
+            continue
         latest[str(r.payload.get("direct_access", {}).get("tool_key") or "")] = r.status
     return {key for key, status in latest.items() if status == "rejected"}
 
@@ -118,12 +149,22 @@ async def copilot_may_read(
     narrowing: Mapping[str, Any] | None,
     scopes: Mapping[str, Any] | None = None,
 ) -> bool:
-    """The person may read through the key AND the Copilot's own pinned
-    narrowing, a ceiling (R14), leaves it a read."""
-    if not await member_may_use(db, member_id=direct.member_id, tool_key=tool_key, right="read"):
+    """The person may read through the key, on their own login or on what a department lends,
+    AND the Copilot's own pinned narrowing, a ceiling (R14), leaves it a read. Nothing of a
+    blocked system."""
+    member = await db.get(m.OrgMember, direct.member_id)
+    if member is None or (await load_blocks(db, member.tenant_id)).of_keys([tool_key]):
         return False
-    departments = await member_departments_for(db, member_id=direct.member_id, tool_key=tool_key)
-    view = DirectAccessView(member_id=direct.member_id, granted={tool_key: tuple(departments)})
+    if tool_key in await own_login_keys(db, member_id=direct.member_id):
+        own = {tool_key: ToolPolicy(enabled=True, read=True)}
+        view = DirectAccessView(direct.member_id, own=own)
+    elif await member_may_use(db, member_id=direct.member_id, tool_key=tool_key, right="read"):
+        departments = await member_departments_for(
+            db, member_id=direct.member_id, tool_key=tool_key
+        )
+        view = DirectAccessView(direct.member_id, granted={tool_key: tuple(departments)})
+    else:
+        return False
     return offers_direct(
         view,
         connection_key=tool_key,
@@ -154,6 +195,12 @@ async def _own_request(db: AsyncSession, *, direct: DirectAccessRun, run: m.Agen
     return message.content.strip()
 
 
+async def _grant_hours(db: AsyncSession, *, session_id: uuid.UUID) -> int | None:
+    """After how many hours a yes in this conversation ends; None: with it."""
+    main = await db.scalar(select(m.ChatSession.main).where(m.ChatSession.id == session_id))
+    return int(MAIN_GRANT_TTL.total_seconds() // 3600) if main else None
+
+
 def _request_text(purpose: str, request: str) -> str:
     return "\n".join(part for part in (purpose, request) if part)[:_REQUEST_LIMIT]
 
@@ -167,11 +214,127 @@ async def _lock_offers(db: AsyncSession, *, session_id: uuid.UUID) -> None:
     Holding the session row that long, ahead of the audit lock, would invert
     the order every chat writer keeps (audit, then row -- `chat.tree`): a send
     holding the audit lock would wait on the row, and the run's end on the
-    audit lock. Nothing but offers and decisions takes this lock, and a
-    decision takes it BEFORE the audit lock, so it adds no cycle either."""
+    audit lock. Nothing but cards and decisions takes this lock, and a
+    decision takes it BEFORE the audit lock, so it adds no cycle either. A held call's card
+    is raised under it for the same reasons (`already_waits`)."""
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": f"direct_access:{session_id}"},
+    )
+
+
+#: What the model is told of a call that already waits for a decision.
+ALREADY_WAITS: Final = (
+    "this action, in this form or another, already has an approval card here that is undecided "
+    "or about to run; nothing of it was carried out yet. Do not ask for it again: tell the "
+    "person that this card decides it, and answer what they wrote"
+)
+
+
+async def already_waits(
+    db: AsyncSession,
+    *,
+    direct: DirectAccessRun,
+    run: m.AgentRun,
+    tool: str,
+    arguments: Mapping[str, Any],
+    connection: m.McpConnection | None,
+    login: uuid.UUID | None,
+) -> bool:
+    """Whether another run of this conversation waits for a decision on this very call for
+    this person, or has a yes to it that it has not used yet: the same tool (its real name)
+    with the same arguments, in this form or another (`same_change`), on the same system and
+    the same login. A second card would let one wish be carried out twice.
+
+    A True leaves nothing locked. After a False the conversation's cards are serialised until
+    commit (`_lock_offers`): of two turns at the same moment the second waits for the first,
+    and sees its card."""
+    mark = await login_mark(db, login)
+
+    async def found() -> bool:
+        cards = await db.scalars(_open_cards(direct, run).execution_options(populate_existing=True))
+        return any(
+            _is_call(card, tool=tool, arguments=arguments, connection=connection, mark=mark)
+            for card in cards
+            # Approved by the person, a department decides next: on a card of its own.
+            if card.status == "pending" or department_after_person(card) is None
+        )
+
+    if await found():
+        return True
+    await _lock_offers(db, session_id=direct.session_id)
+    return await found()
+
+
+def _open_cards(direct: DirectAccessRun, run: m.AgentRun) -> Any:
+    """The cards for calls of the conversation's other runs that still wait for a decision,
+    or are approved and not carried out: a second yes would carry it out twice. Not one whose
+    run has ended: nothing would follow from its decision. Nor one of `run` itself: it is
+    what would wait for it."""
+    payload = m.ApprovalRequest.payload
+    of_run = payload["run_id"].astext
+    ended = select(cast(m.AgentRun.id, String)).where(
+        m.AgentRun.tenant_id == run.tenant_id,
+        cast(m.AgentRun.id, String) == of_run,
+        m.AgentRun.state.in_([state.value for state in TERMINAL]),
+    )
+    used = select(m.ToolInvocation.id).where(
+        m.ToolInvocation.tenant_id == run.tenant_id,
+        m.ToolInvocation.task_id == m.ApprovalRequest.task_id,
+        m.ToolInvocation.tool
+        == literal(f"{MARKER}{APPROVAL_MARKER}") + cast(m.ApprovalRequest.id, String),
+    )
+    return select(m.ApprovalRequest).where(
+        m.ApprovalRequest.tenant_id == run.tenant_id,
+        m.ApprovalRequest.agent_id == run.agent_id,
+        m.ApprovalRequest.action_type == "tool_send",
+        or_(
+            and_(
+                m.ApprovalRequest.status == "pending",
+                or_(
+                    m.ApprovalRequest.expires_at.is_(None),
+                    m.ApprovalRequest.expires_at > func.now(),
+                ),
+            ),
+            and_(m.ApprovalRequest.status == "approved", ~used.exists()),
+        ),
+        payload["direct_access"]["session_id"].astext == str(direct.session_id),
+        payload["direct_access"]["member_id"].astext == str(direct.member_id),
+        func.coalesce(of_run, "") != str(run.id),
+        ~ended.exists(),
+    )
+
+
+def _is_call(
+    card: m.ApprovalRequest,
+    *,
+    tool: str,
+    arguments: Mapping[str, Any],
+    connection: m.McpConnection | None,
+    mark: str | None,
+) -> bool:
+    payload = card.payload or {}
+    of_card = payload.get("direct_access") or {}
+    held_mark = of_card.get("login")
+    same_system = payload.get("connection_id") == (
+        str(connection.id) if connection is not None else None
+    )
+    if not same_system and connection is not None and mark is not None:
+        # Two rows of one system: another department's, or made by two turns at once.
+        same_system = of_card.get("tool_key") == connection.name and held_mark == mark
+    if not same_system:
+        return False
+    # As the person changed it before saying yes.
+    asked = payload.get("edited_arguments") or payload.get("arguments") or {}
+    held = str(payload.get("tool") or "")
+    if connection is not None:
+        # The name says which system only while another one offers the tool too.
+        held = bare_tool(held, connection.name) or held
+    return (
+        held == tool
+        and same_change(asked, arguments)
+        # Another login since: a yes to that card opens nothing any more.
+        and held_mark in (None, mark)
     )
 
 
@@ -182,7 +345,7 @@ async def _fitting_agents(
     member: m.OrgMember,
     tool_key: str,
     request: str,
-    run_id: uuid.UUID,
+    run: m.AgentRun,
 ) -> list[AgentMatch]:
     """The agents to offer instead (Copilot: existing agent first). Never
     fails the offer: anything going wrong here costs the matches only, in a
@@ -196,8 +359,9 @@ async def _fitting_agents(
                 request=request,
                 copilot=copilot,
                 token_role=await person_token_role(
-                    db, tenant_id=copilot.tenant_id, run_id=run_id, person=member
+                    db, tenant_id=copilot.tenant_id, run_id=run.id, person=member
                 ),
+                restricted=await holds_restricted(db, run),
             )
     except Exception:
         logger.warning("no agent match for a direct-access offer", exc_info=True)
@@ -231,7 +395,7 @@ async def execute_direct_access_tool(
         return ControlOutcome(output="ERROR: only Oscar offers direct access")
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
     direct = direct_access_run(run, agent)
-    if run is None or direct is None:
+    if run is None or direct is None or await rights_door(db, run) != "web":
         return ControlOutcome(
             output="ERROR: direct access is offered only in the web chat, to the person "
             "whose conversation it is"
@@ -243,6 +407,17 @@ async def execute_direct_access_tool(
     purpose = one_line(str(args.get("purpose") or ""), 300)
     if not key or not purpose:
         return ControlOutcome(output="ERROR: connection and purpose are required")
+    blocks = await load_blocks(db, tenant_id)
+    if names := blocks.of_keys([key]).get(key):
+        return ControlOutcome(
+            output=f"ERROR: an administrator does not allow {key} here{under(names - {key})}; "
+            "do not offer it"
+        )
+    if key in await own_login_keys(db, member_id=direct.member_id, blocks=blocks):
+        return ControlOutcome(
+            output=f"The person has their own login to {key}, so nothing has to be allowed: "
+            "use its tools. Every change still asks them."
+        )
     context = run.context if isinstance(run.context, dict) else {}
     if _declined_in_this_run(context, key):
         return ControlOutcome(
@@ -284,6 +459,12 @@ async def execute_direct_access_tool(
     )
     if conn is None:
         return ControlOutcome(output=f"ERROR: {key} is not connected")
+    # Another one of the name is open, or the key had been refused.
+    if names := blocks.of(conn):
+        return ControlOutcome(
+            output=f"ERROR: an administrator does not allow {key} here{under(names - {key})}; "
+            "do not offer it"
+        )
     if not await copilot_may_read(
         db,
         direct=direct,
@@ -296,7 +477,9 @@ async def execute_direct_access_tool(
             "offer only a connection from your direct-access list"
         )
     try:
-        access = await resolve_direct_access(db, member_id=direct.member_id, conn=conn)
+        access = await resolve_direct_access(
+            db, member_id=direct.member_id, conn=conn, blocks=blocks
+        )
     except (ConnectionRequired, PermissionError) as exc:
         # ConnectionRequired's text tells the person to connect under /connections.
         return ControlOutcome(output=f"ERROR: {exc}")
@@ -314,7 +497,7 @@ async def execute_direct_access_tool(
             member=member,
             tool_key=key,
             request=_request_text(purpose, request),
-            run_id=run.id,
+            run=run,
         )
         if request and member is not None
         else []
@@ -324,6 +507,7 @@ async def execute_direct_access_tool(
     # which grants direct access and starts no agent. Only the chat card, which
     # can start one, asks "run it?" -- built from `direct_access.agents`.
     title = f"Oscar on behalf of {name}: read {label}"
+    hours = await _grant_hours(db, session_id=direct.session_id)
     title_de = f"Oscar im Auftrag von {name}: {label} lesen"
     approval = await raise_approval(
         db,
@@ -355,6 +539,7 @@ async def execute_direct_access_tool(
                 # what the card shows it will be handed.
                 "request": request,
                 "login_name": await _login_name(db, access, key),
+                **({"grant_hours": hours} if hours is not None else {}),
                 "agents": [
                     {
                         "id": str(match.agent_id),
@@ -405,26 +590,77 @@ async def direct_access_block(
     agent: m.Agent,
     narrowing: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """The system note listing what the Copilot may offer (§3 step 1), or None."""
+    """The system note of what the Copilot reaches on the person's own logins, and, in the
+    web chat, may offer (§3 step 1), or None."""
     direct = direct_access_run(run, agent)
     if direct is None:
         return None
     if narrowing is None:
         narrowing = agent.narrowing
+    if direct.door == "followup" and not await lends_own_logins(db, run):
+        if not await own_login_keys(db, member_id=direct.member_id):
+            return None
+        return FOLLOWUP_UNCONFIRMED
+    view = await load_direct_access(db, run=run, agent=agent)
+    own = [
+        key
+        for key in view.own
+        if offers_direct(view, connection_key=key, tool=None, scopes=None, narrowing=narrowing)
+    ]
+    own_block = await _own_logins_block(db, own, may_change=direct.may_change)
+    if view.door != "web":
+        return own_block
+    offers = await _offers_block(db, direct, narrowing, besides=view.own.keys())
+    return "\n\n".join(part for part in (own_block, offers) if part) or None
+
+
+async def _own_logins_block(db: AsyncSession, keys: list[str], *, may_change: bool) -> str | None:
+    if not keys:
+        return None
+    changes = (
+        "Every change asks them first, each time."
+        if may_change
+        else "Nobody is here to be asked, so change nothing."
+    )
+    return "\n".join(
+        [
+            "The person's own logins: you may read there with the connection's tools, and "
+            f"nothing has to be allowed first. {changes}",
+            "Connections (key | name):",
+            *[f"- {key} | {one_line(await tool_key_label(db, key), 80)}" for key in keys],
+        ]
+    )
+
+
+async def _offers_block(
+    db: AsyncSession,
+    direct: DirectAccessRun,
+    narrowing: Mapping[str, Any] | None,
+    *,
+    besides: Collection[str],
+) -> str | None:
     keys = [
         key
         for key in await member_usable_tool_keys(db, member_id=direct.member_id)
-        if await copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing)
+        if key not in besides
+        and await copilot_may_read(db, direct=direct, tool_key=key, narrowing=narrowing)
     ]
     if not keys:
         return None
-    declined = await _declined_keys(db, session_id=direct.session_id)
+    hours = await _grant_hours(db, session_id=direct.session_id)
+    declined = await _declined_keys(
+        db,
+        session_id=direct.session_id,
+        # The main conversation (it alone has hours) is never over.
+        since=None if hours is None else dt.datetime.now(dt.UTC) - MAIN_DECLINE_TTL,
+    )
+    lasts = "the rest of this conversation" if hours is None else f"the next {hours} hours"
     lines = [
         "Direct access: when no agent in the roster fits the person's request, you "
         "may offer to do it yourself through one of these connections with "
         "offer_direct_access(connection, purpose). Never call a connection's tool "
-        "before the person allowed it. Reading is then allowed for the rest of this "
-        "conversation; every change asks them again.",
+        f"before the person allowed it. Reading is then allowed for {lasts}; "
+        "every change asks them again.",
         "Connections (key | name | status):",
     ]
     for key in keys:
@@ -526,6 +762,8 @@ async def resolve_direct_access_approval(
     is woken and told. Raises EffectRefused (the caller rolls back) when the
     grant can no longer be given or the agent no longer be started.
 
+    In the main conversation the grant ends by itself (`MAIN_GRANT_TTL`).
+
     One grant at most: `decide_approval` holds the approval row locked and
     refuses a second decision, the conversation's offers are serialised here
     as the offer serialises them (`_lock_offers`), and the partial unique
@@ -573,9 +811,34 @@ async def resolve_direct_access_approval(
                 token_role=token_role,
             )
         else:
+            blocks = await load_blocks(db, approval.tenant_id)
+            if blocks.of_keys([key]):
+                raise EffectRefused("direct_access_blocked")
             if not await member_may_use(db, member_id=member_id, tool_key=key, right="read"):
                 raise EffectRefused("direct_access_not_allowed")
+            taken = await direct_connection(
+                db,
+                tenant_id=approval.tenant_id,
+                tool_key=key,
+                departments=await member_departments_for(db, member_id=member_id, tool_key=key),
+                right="read",
+                store=False,
+            )
+            if taken is not None and blocks.of(taken):
+                raise EffectRefused("direct_access_blocked")
             if await active_grant(db, session_id=session.id, tool_key=key) is None:
+                # One that ended by itself still holds the unique index; so does one
+                # without an end that does not count (`grant_counts`).
+                await db.execute(
+                    update(m.DirectAccessGrant)
+                    .where(
+                        m.DirectAccessGrant.chat_session_id == session.id,
+                        m.DirectAccessGrant.tool_key == key,
+                        m.DirectAccessGrant.revoked_at.is_(None),
+                    )
+                    .values(revoked_at=func.coalesce(m.DirectAccessGrant.expires_at, func.now()))
+                    .execution_options(synchronize_session=False)
+                )
                 db.add(
                     m.DirectAccessGrant(
                         tenant_id=approval.tenant_id,
@@ -583,6 +846,9 @@ async def resolve_direct_access_approval(
                         member_id=member_id,
                         tool_key=key,
                         approval_id=approval.id,
+                        expires_at=(
+                            func.clock_timestamp() + MAIN_GRANT_TTL if session.main else None
+                        ),
                     )
                 )
                 await db.flush()

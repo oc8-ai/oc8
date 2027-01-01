@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 
+import { MessengerChoice } from "@/components/oscar/channel-choice";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
 import {
@@ -79,6 +80,7 @@ export function NotificationSettings() {
 
   return (
     <div className="space-y-2">
+      <MessengerChoice />
       {NOTIFICATION_KINDS.map((kind) => {
         const s = current(kind);
         return (

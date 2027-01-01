@@ -41,6 +41,9 @@ class BackupPreviewDTO(BaseModel):
     table_counts: dict[str, dict[str, int]]
     has_secrets: bool
     problems: list[str]
+    links_left_out: int
+    logins_left_out: int
+    permissions_left_out: int
 
 
 class BackupRestoreResultDTO(BaseModel):
@@ -48,6 +51,12 @@ class BackupRestoreResultDTO(BaseModel):
     secrets_restored: int
     excluded: list[str]
     directory_left_out: int
+    links_left_out: int
+    logins_left_out: int
+    permissions_left_out: int
+    members_back: list[str]
+    requests_expired: int
+    runs_ended: int
 
 
 @router.post(
@@ -85,6 +94,9 @@ async def preview_backup(
         table_counts=preview.table_counts,
         has_secrets=preview.has_secrets,
         problems=preview.problems,
+        links_left_out=preview.links_left_out,
+        logins_left_out=preview.logins_left_out,
+        permissions_left_out=preview.permissions_left_out,
     )
 
 
@@ -128,4 +140,10 @@ async def restore_backup(
         secrets_restored=result.secrets_restored,
         excluded=result.excluded,
         directory_left_out=result.directory_left_out,
+        links_left_out=result.links_left_out,
+        logins_left_out=result.logins_left_out,
+        permissions_left_out=result.permissions_left_out,
+        members_back=result.members_back,
+        requests_expired=result.requests_expired,
+        runs_ended=result.runs_ended,
     )

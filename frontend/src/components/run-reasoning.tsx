@@ -11,6 +11,7 @@ import { formatMs } from "@/lib/format";
 import type { LiveReasoning } from "@/lib/hooks";
 import { useLang, useT } from "@/lib/i18n";
 import { formatTokens, modelSteps, runPreparation, type ModelStep } from "@/lib/run-model-steps";
+import { storedReason } from "@/lib/failure-text";
 import { cn } from "@/lib/utils";
 
 export function ReasoningBlock({
@@ -204,7 +205,9 @@ export function RunFailureReason({
           {t("This run failed.", "Dieser Lauf ist fehlgeschlagen.")}
         </div>
         {reason ? (
-          <p className="whitespace-pre-wrap break-words text-destructive/90">{reason}</p>
+          <p className="whitespace-pre-wrap break-words text-destructive/90">
+            {storedReason(reason, t)}
+          </p>
         ) : (
           <p className="text-destructive/80">
             {t("No reason was recorded.", "Es wurde kein Grund festgehalten.")}

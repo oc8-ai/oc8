@@ -1322,10 +1322,11 @@ async def test_the_menu_costs_little(chart: Chart) -> None:
     few = await cost()
     for n in range(5):
         await chart.ref(f"F{n}")
-    assert await cost() == few <= 26
+    # Three of them ask which systems are blocked, each by the key of the organisation.
+    assert await cost() == few <= 29
     async with chart.acme.app_session(chart.acme.tenant) as db:
         await db.execute(delete(m.WorldSource))
-    assert await cost() <= 10
+    assert await cost() <= 11
 
 
 # --------------------------------------------------------------- who else may see it

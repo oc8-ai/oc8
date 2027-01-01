@@ -9,7 +9,8 @@ import pytest
 
 from oc8 import models as m
 from oc8.auth import Principal
-from oc8.copilot.proposals import ProposalRejected, apply_proposal, create_proposal
+from oc8.copilot.capabilities import InvalidOperation, apply_operation
+from oc8.copilot.proposals import apply_proposal, create_proposal
 
 pytestmark = pytest.mark.asyncio
 
@@ -109,16 +110,14 @@ async def test_configure_rejects_a_password_kind_field_outright(app_session, acm
     actor = _actor(acme_tenant)
     async with app_session(acme_tenant) as db:
         capa = await _installed_capa(db, acme_tenant, manifest=_SECRET_MANIFEST)
-        proposal = await create_proposal(
-            db,
-            actor,
-            [
-                {
-                    "type": "capa.configure",
-                    "capaId": str(capa.id),
-                    "values": {"api_key": "sk-should-be-rejected"},
-                }
-            ],
-        )
-        with pytest.raises(ProposalRejected):
-            await apply_proposal(db, proposal.id, actor)
+        change = {"type": "capa.configure", "capaId": str(capa.id)}
+        with pytest.raises(InvalidOperation) as refused:
+            await create_proposal(
+                db, actor, [{**change, "values": {"api_key": "sk-should-be-rejected"}}]
+            )
+        assert refused.value.reason == "secret_value"
+        # Applying one refuses it by its field as well.
+        with pytest.raises(InvalidOperation):
+            await apply_operation(
+                db, tenant_id=acme_tenant, data={**change, "values": {"api_key": "x"}}
+            )

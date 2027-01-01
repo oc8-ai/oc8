@@ -29,6 +29,7 @@ async def replay_for(
     reader: Reader,
     connection_id: uuid.UUID | None,
     idempotent: bool = False,
+    approval: str | None = None,
 ) -> str | None:
     if not writes or idempotent or task_id is None:
         return None
@@ -40,6 +41,7 @@ async def replay_for(
         arguments=tc.arguments,
         reader=reader,
         connection_id=connection_id,
+        approval=approval,
     )
 
 
@@ -54,6 +56,7 @@ async def record_for(
     connection_id: uuid.UUID | None,
     idempotent: bool = False,
     account: uuid.UUID | None = None,
+    approval: str | None = None,
 ) -> None:
     if not writes or idempotent or task_id is None or output.startswith("ERROR:"):
         return
@@ -66,4 +69,5 @@ async def record_for(
         result=output,
         account=account,
         connection_id=connection_id,
+        approval=approval,
     )

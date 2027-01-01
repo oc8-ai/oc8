@@ -233,3 +233,17 @@ async def test_renaming_an_existing_member_does_not_invite_them_again(
             await db.execute(select(m.OrgMember).where(m.OrgMember.subject == "kc-sam"))
         ).scalar_one()
     assert member.display_name == "Sam Lee"
+
+
+async def test_a_new_person_cannot_be_added_uninvited_with_an_inviter(
+    inviter, app_session: AppSessionFactory
+) -> None:
+    """The invitation is what gives them a way in here, so it is not left out in silence."""
+    tenant = uuid.uuid4()
+    response = await _post(tenant, {"subject": "kim@acme.test", "invite": False})
+    assert response.status_code == 422
+    assert "invit" in response.json()["detail"]
+    assert inviter.invites == []
+    async with app_session(tenant) as db:
+        added = await db.scalar(select(m.OrgMember.id).where(m.OrgMember.subject.like("%kim%")))
+    assert added is None

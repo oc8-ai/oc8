@@ -36,7 +36,6 @@ from oc8.agent.control_tools import (
 from oc8.agent.harness.caps import ModelCaps
 from oc8.agent.harness.prompts import (
     render_system_prompt,
-    resolve_timezone,
     run_context_block,
 )
 from oc8.agent.provenance import RULE as PROVENANCE_RULE
@@ -58,10 +57,10 @@ from oc8.chat.replay import (
     new_turn_text,
     replay_messages,
     replay_path,
-    withheld,
+    tells_restricted,
 )
 from oc8.chat.told import told_in_run
-from oc8.chat.turn_context import flattened_task_text_for_model
+from oc8.chat.turn_context import flattened_task_text_for_model, marked_turn
 from oc8.connections.tool_connection import tool_connections
 from oc8.connections.usable import needs_department
 from oc8.conversations.log import recent, render_history
@@ -76,6 +75,7 @@ from oc8.memory.router import (
     embed_query,
     learned_lessons_for,
     learned_section,
+    own_notes,
     retrieve_context,
 )
 from oc8.metering.usage import usage_member_id
@@ -84,6 +84,7 @@ from oc8.modelrouter.types import ImagePart, TextPart
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 from oc8.runtime.fencing import profile_line
 from oc8.skills.runtime import LoadedSkill, catalog_block, load_assigned_skills
+from oc8.triggers.zones import zone_of_run
 
 logger = logging.getLogger(__name__)
 
@@ -219,10 +220,13 @@ class RunPreamble:
     #: Assistant's turn asked for the web, or the agent's own switch is on,
     #: and the tenant has a provider.
     has_web_search: bool = False
+    #: The Assistant only: the searches it cannot make (`websearch.service.assistant_facts`),
+    #: said again when it closes a turn without tools.
+    web_facts: str | None = None
     #: The tools of the map that are offered (`oc8.world.tools.world_tools_for`).
     world_tools: frozenset[str] = frozenset()
-    #: The tenant's resolved timezone label (resolve_timezone's first return
-    #: value) -- read back by engine.py/internal_agent.py after this call so
+    #: The label of the zone the run goes by (`triggers.zones.zone_of_run`) -- read
+    #: back by engine.py/internal_agent.py after this call so
     #: C3's step stamp (format_step_stamp) uses the SAME resolved zone as A2's
     #: "Now" line, rather than re-resolving it a second time.
     tz: str = "UTC"
@@ -548,7 +552,7 @@ async def run_context(
     run_id: uuid.UUID | None,
     now: dt.datetime | None = None,
 ) -> str:
-    """`cli_run_context_block` for a run, in the organisation's timezone, with
+    """`cli_run_context_block` for a run, in the zone of `zone_of_run`, with
     the person resolved through the same fail-closed seam as
     `build_run_preamble` (`_resolve_agent_actor`, then `_member_to_name`):
     nobody for a scheduled or delegated run, nobody when someone other than
@@ -557,17 +561,16 @@ async def run_context(
     (`world.given`), as `build_run_preamble` has them."""
     from oc8.world.given import given_text
 
-    org = await db.get(m.Organization, tenant_id)
-    tz_label, tz = resolve_timezone(org.timezone if org is not None else "UTC")
     actor = (
         await _resolve_agent_actor(db, tenant_id=tenant_id, task=task, run_id=run_id)
         if task is not None
         else None
     )
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    tz = await zone_of_run(db, tenant_id=tenant_id, run=run)
     block = cli_run_context_block(
         now=(now or dt.datetime.now(dt.UTC)).astimezone(tz),
-        tz_label=tz_label,
+        tz_label=tz.key,
         member=await _member_to_name(db, actor=actor, run=run),
     )
     given = await given_text(db, run)
@@ -663,9 +666,6 @@ async def build_run_preamble(
     org = await db.get(m.Organization, tenant_id)
     tenant_name = org.name if org is not None else "the organization"
 
-    tz_label, tz = resolve_timezone(org.timezone if org is not None else "UTC")
-    now = dt.datetime.now(tz)
-
     # _resolve_agent_actor requires a real Task (it dereferences task.id); a
     # delegated/scheduled run passes task=None, in which case there is no
     # chat-driven human behind this run at all, the same fail-closed shape as
@@ -676,6 +676,8 @@ async def build_run_preamble(
         else None
     )
     run = await db.get(m.AgentRun, run_id) if run_id is not None else None
+    tz = await zone_of_run(db, tenant_id=tenant_id, run=run)
+    now = dt.datetime.now(tz)
     acting_for = await _acting_for(db, actor=actor, run=run, task=task)
     origin = await _origin_label(db, run=run)
     history = await _conversation_history(db, tenant_id=tenant_id, run=run)
@@ -726,12 +728,7 @@ async def build_run_preamble(
             query_text = task_text if answer is None else f"{task_text}\n{answer}"
             # A restricted answer replayed in full (a local model) puts
             # restricted data into this run, as a restricted KB hit does.
-            replay_restricted = any(
-                msg.restricted
-                and msg.id not in told.hidden
-                and not withheld(msg, model_locality=model_locality)
-                for msg in path
-            )
+            replay_restricted = tells_restricted(path, model_locality=model_locality, told=told)
     department = await db.get(m.Department, agent.department_id)
     department_name = department.name if department is not None else "unassigned"
 
@@ -801,7 +798,13 @@ async def build_run_preamble(
     prepare_ms: dict[str, int] = {}
     started = time.monotonic()
     query_embedding = await embed_query(
-        db, agent=agent, tenant_id=tenant_id, text=query_text, model_locality=model_locality
+        db,
+        agent=agent,
+        tenant_id=tenant_id,
+        text=query_text,
+        model_locality=model_locality,
+        run=run,
+        restricted=replay_restricted,
     )
     # Guaranteed recall: the lessons most relevant to this task get their own
     # section, however many other notes are newer, and are not repeated below.
@@ -811,6 +814,7 @@ async def build_run_preamble(
         (pinned["narrowing"] or {}) if pinned is not None else (agent.narrowing or {})
     )
     asker = await resolve_asker(db, run) if run is not None else UNIDENTIFIED
+    held_before = dict(run.context or {}) if run is not None else {}
     lessons = (
         await learned_lessons_for(
             db,
@@ -828,6 +832,22 @@ async def build_run_preamble(
     )
     if lessons:
         _per_turn(learned_section(lessons))
+    shown_ids = [r.id for r in lessons]
+    if copilot_member is not None and authorize_memory_read(frame, memory_narrowing, "agent"):
+        notes_text, whole_ids = await own_notes(
+            db,
+            agent=agent,
+            member_id=copilot_member,
+            model_locality=model_locality,
+            exclude_ids=shown_ids,
+            query_embedding=query_embedding,
+            asker=asker,
+            run=run,
+            held=held_before,
+        )
+        if notes_text:
+            _per_turn(notes_text)
+        shown_ids += whole_ids
     memory_ctx = await retrieve_context(
         db,
         agent=agent,
@@ -838,9 +858,10 @@ async def build_run_preamble(
         narrowing=(pinned["narrowing"] or {}) if pinned is not None else None,
         member_id=copilot_member,
         query_embedding=query_embedding,
-        exclude_ids=[r.id for r in lessons],
+        exclude_ids=shown_ids,
         asker=asker,
         run=run,
+        own_notes_shown=True,
     )
     if memory_ctx:
         _per_turn(memory_ctx)
@@ -863,6 +884,7 @@ async def build_run_preamble(
         # Only the person this answer goes back to; anyone else is nobody.
         viewer=await viewer_for_run(db, run),
         run=run,
+        restricted=replay_restricted,
     )
     if kb_ctx:
         _per_turn(kb_ctx)
@@ -907,6 +929,7 @@ async def build_run_preamble(
         if roster is not None:
             _per_turn(roster)
 
+    systems_told_apart = False
     if agent.is_tenant_assistant:
         # What the Copilot may offer to do itself (copilot direct access §3).
         from oc8.copilot.direct_access import direct_access_block
@@ -919,7 +942,9 @@ async def build_run_preamble(
         )
         if block is not None:
             _per_turn(block)
+            systems_told_apart = True
 
+    from oc8.websearch.service import assistant_facts
     from oc8.websearch.service import offered as web_search_offered
     from oc8.world.tools import world_tools_for
 
@@ -937,6 +962,19 @@ async def build_run_preamble(
     elif has_web_search:
         # An agent's standing capability, so it sits in the stable prefix.
         messages.append(NeutralMessage(role="system", content=AGENT_WEB_SEARCH_NOTE))
+    web_facts = (
+        await assistant_facts(
+            db,
+            tenant_id=tenant_id,
+            on=has_web_search,
+            restricted=contains_restricted
+            or bool(run is not None and (run.context or {}).get("contains_restricted")),
+        )
+        if agent.is_tenant_assistant
+        else None
+    )
+    if web_facts is not None:
+        _per_turn(web_facts)
 
     from oc8.boards.mission import board_section
 
@@ -963,7 +1001,7 @@ async def build_run_preamble(
 
     run_context = run_context_block(
         now=now,
-        tz_label=tz_label,
+        tz_label=tz.key,
         acting_for=acting_for,
         origin=origin,
         department=department_name,
@@ -972,9 +1010,12 @@ async def build_run_preamble(
         instruction_file_count=instruction_file_count,
         task_attachment_count=len(task_images) if task_images else 0,
         connection_details=connection_details or None,
+        systems_told_apart=systems_told_apart,
     )
     from oc8.world.given import given_text
 
+    if run is not None:
+        task_text = marked_turn(run.context or {}, task_text)
     # Never part of what is searched for with the task's words, and not in the stable prefix.
     if (given := await given_text(db, run)) is not None:
         task_text = f"{given}\n\n{task_text}"
@@ -1030,6 +1071,7 @@ async def build_run_preamble(
         copilot_has_member=copilot_member is not None,
         produces_board=boards_text is not None,
         has_web_search=has_web_search,
+        web_facts=web_facts,
         world_tools=await world_tools_for(db, run=run, agent=agent, asker=asker),
-        tz=tz_label,
+        tz=tz.key,
     )

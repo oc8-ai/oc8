@@ -166,3 +166,8 @@ def test_an_unparseable_row_does_not_kill_the_run() -> None:
 
 def test_an_empty_text_is_dropped() -> None:
     assert to_agent_message(_row("chat", {"text": "   "})) is None
+
+
+def test_a_row_nested_beyond_reading_is_dropped() -> None:
+    deep = '{"text": ' + "[" * 200_000 + "]" * 200_000 + "}"
+    assert to_agent_message(OutRow(seq=1, kind="chat", content=deep, timestamp="t")) is None

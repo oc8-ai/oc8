@@ -28,13 +28,14 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
 from oc8.approvals import expire_approval
 from oc8.audit import append_event
 from oc8.auth.principal import Principal
+from oc8.authz.off_request import off_request_rights
 from oc8.chat import tree
 from oc8.chat.audience import session_audience_or_nobody
 from oc8.chat.audio_files import transcripts_pending, wait_for_transcripts
@@ -49,6 +50,7 @@ from oc8.chat.context.manifest import (
 from oc8.chat.context.registry import RESOLVERS
 from oc8.chat.digest import build_work_digest
 from oc8.chat.files_kb import attachment_chars, attachment_turn_text, drop_chat_kb
+from oc8.chat.main import refuse_if_main
 from oc8.chat.modes import (
     ACT,
     ASSISTANT_ONLY_REFUSAL,
@@ -70,7 +72,7 @@ from oc8.chat.questions import (
 )
 from oc8.chat.temporary import TEMPORARY_CHAT_KEY
 from oc8.chat.titles import schedule_auto_title
-from oc8.chat.told import told_to
+from oc8.chat.told import restricted_among, told_to
 from oc8.chat.turn_context import turn_keys
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, SOMEONE_ELSES_WORDS
 from oc8.copilot.agent_match import agent_fit_text, matching_agents
@@ -84,7 +86,7 @@ from oc8.realtime.emit import publish_chat_message_created, publish_chat_session
 from oc8.runtime.clarification import resolve_clarification
 from oc8.runtime.fencing import fence, one_line
 from oc8.runtime.intake import enqueue_run
-from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, claimed_role
+from oc8.runtime.person import FOR_MEMBER, FOR_PERSON, SIGN_IN_ROLE_ENDED, claimed_role
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.storage.attachments import (
     attachment_text,
@@ -142,8 +144,9 @@ async def list_sessions(
     pinned_first: bool = False,
 ) -> list[m.ChatSession]:
     """The member's chats, most recently active first. `pinned_first` lifts
-    pinned chats to the top -- the member's own list only; a caller asking
-    "which chat is current" (a messenger's next message) wants recency alone.
+    the main conversation, then pinned chats to the top -- the member's own
+    list only; a caller asking "which chat is current" (a messenger's next
+    message) wants recency alone.
 
     Ordinary chats only: a Live session (`kind='live'`) is the Live tab's,
     reached through its own route, never a chat in the list nor the one a
@@ -159,7 +162,7 @@ async def list_sessions(
         stmt = stmt.where(m.ChatSession.agent_id == agent_id)
     recency = (m.ChatSession.last_message_at.desc().nulls_last(), m.ChatSession.id.desc())
     stmt = (
-        stmt.order_by(m.ChatSession.pinned.desc(), *recency)
+        stmt.order_by(m.ChatSession.main.desc(), m.ChatSession.pinned.desc(), *recency)
         if pinned_first
         else stmt.order_by(*recency)
     )
@@ -168,7 +171,9 @@ async def list_sessions(
 
 async def rename_session(db: AsyncSession, *, session: m.ChatSession, title: str) -> None:
     """The member names the chat. Marked as theirs, so a generated title
-    (`chat.titles`) never replaces it -- not even one still being generated."""
+    (`chat.titles`) never replaces it -- not even one still being generated.
+    The main conversation keeps its fixed name (`MainSessionKept`)."""
+    refuse_if_main(session, "be renamed")
     session.title = title
     session.title_source = "user"
     await db.flush()
@@ -183,6 +188,7 @@ async def delete_session(
     session: m.ChatSession,
     actor_id: uuid.UUID | None = None,
     principal: Principal | None = None,
+    offboarding: bool = False,
 ) -> None:
     """`ChatMessage` carries no DB-level foreign key to `ChatSession` (this
     codebase's tables generally don't use them) -- its transcript has to be
@@ -209,7 +215,12 @@ async def delete_session(
     stops at its next step and its reply finds no chat to land in, and its
     queued messages end as cancelled. `actor_id`/`principal` name who left it
     (None: the purge).
+
+    The main conversation is refused (`MainSessionKept`), whoever asks, unless
+    its member leaves the organisation (`offboarding`).
     """
+    if not offboarding:
+        refuse_if_main(session, "be deleted")
     from oc8.chat.temporary import cancel_queued_inputs, stop_chat_runs
 
     # A deleted conversation can no longer receive the responsibilities opened
@@ -442,13 +453,14 @@ async def _turn_manifest(
     message_refs: Sequence[Mapping[str, Any]],
 ) -> Manifest | None:
     """The turn's pinned context, resolved with the acting member's rights --
-    or None when the turn has no member of its own behind it (a channel
-    sender, a follow-up) or the member is not the chat's owner (an overseer
-    replying in a colleague's chat must not release the owner's pins, nor
-    read them back under their own rights).
+    or None when the turn has no member of its own behind it (a follow-up) or
+    the member is not the chat's owner (an overseer replying in a colleague's
+    chat must not release the owner's pins, nor read them back under their own
+    rights).
 
     `token_role` MUST be the role on THIS member's live request token
-    (`viewer_for_member`)."""
+    (`viewer_for_member`), or for a messenger what `off_request_rights` lets
+    them read with now."""
     if acting_member is None or acting_member.id != session.member_id:
         return None
     viewer = await viewer_for_member(db, acting_member, token_role=token_role)
@@ -571,7 +583,7 @@ def _build_turn_context(
     elif role == "followup":
         context["door"] = "followup"
     elif chat_channel is not None and chat_channel_external_id is not None:
-        context["door"] = "telegram"
+        context["door"] = "messenger"
     else:
         context["door"] = "web"
     if session.model_override_id is not None:
@@ -619,7 +631,9 @@ def _build_turn_context(
     return context
 
 
-def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str) -> str | None:
+async def _title_seed(
+    db: AsyncSession, session: m.ChatSession, history: list[m.ChatMessage], body: str
+) -> str | None:
     """The text a chat with no name yet is named after: its first user message
     with any words in it (this one, in a new chat), or None when the chat is
     named already -- by the member or by an earlier title -- or is not an
@@ -633,7 +647,10 @@ def _title_seed(session: m.ChatSession, history: list[m.ChatMessage], body: str)
         or session.title_source is not None
     ):
         return None
-    for text_ in [msg.content for msg in history if msg.role == "user"] + [body]:
+    # Whatever model names chats is not asked about an answer to a restricted question.
+    restricted = await restricted_among(db, history)
+    said = [msg.content for msg in history if msg.role == "user" and msg.id not in restricted]
+    for text_ in [*said, body]:
         if text_ and text_.strip():
             return text_
     return None
@@ -672,6 +689,7 @@ async def fitting_agents_for_turn(
     token_role: str | None,
     chat_channel: str | None = None,
     for_person: str | None = None,
+    restricted: bool = False,
 ) -> str:
     """The "agents that fit" block for one Copilot user turn, or "" -- for
     another agent's chat, no person, no match, or any failure: matching never
@@ -708,6 +726,7 @@ async def fitting_agents_for_turn(
                 request=text[:_FIT_REQUEST_LIMIT],
                 copilot=copilot,
                 token_role=token_role,
+                restricted=restricted,
             )
         return agent_fit_text(matches)
     except Exception:
@@ -723,15 +742,19 @@ async def _automatic_mode(
     chat_channel: str | None,
     acting: tuple[str | None, bool],
 ) -> ChatMode | None:
-    """ACT while this Copilot web chat holds a direct-access grant (§6).
+    """ACT while this Copilot web chat holds a direct-access grant (§6), of a system no
+    administrator blocked. The person's own logins do not switch it on.
     Only ever applied when no mode was chosen: a chosen one narrows."""
+    from oc8.connections.blocked import blocked_keys
     from oc8.connections.direct_access import active_grants
 
     if acting[0] is None:  # nobody to act for (someone else's words): no ACT
         return None
     if role != "user" or chat_channel is not None or not await _is_assistant(db, session):
         return None
-    return ACT if await active_grants(db, session_id=session.id) else None
+    allowed = {row.tool_key for row in await active_grants(db, session_id=session.id)}
+    blocked = await blocked_keys(db, session.tenant_id, allowed)
+    return ACT if allowed - blocked.keys() else None
 
 
 async def _acting_person(
@@ -793,11 +816,16 @@ async def send_message(
     followup: Mapping[str, str] | None = None,
     author_member_id: uuid.UUID | None = None,
     acting_member: m.OrgMember | None = None,
+    messenger_member: m.OrgMember | None = None,
     notice: Mapping[str, object] | None = None,
     edit_of: m.ChatMessage | None = None,
     web_search: bool = False,
+    restricted: bool = False,
 ) -> tuple[m.ChatMessage, m.AgentRun | None]:
     """Record the user's turn and enqueue the run that answers it.
+
+    `restricted`: the message holds restricted words (a follow-up a restricted run
+    planned), so it and its run count as restricted from the start.
 
     `web_search` is the person's "Web" switch for this turn: the run may then
     search the web (`oc8.websearch`), if the tenant has a provider.
@@ -814,11 +842,16 @@ async def send_message(
     Teams, ...): that door carries no token, and its authority is the
     binding row.
 
-    `for_person` is whose turn it is when nobody acts for it: the messenger
-    door passes the chat owner's subject (Ruling 58), so the owner -- and only
-    the owner -- may steer and stop the run. It grants nothing: the secret
-    gate, the audit trail and every policy decision still see no operator.
-    Ignored when `originating_operator` is set.
+    `for_person` is whose turn it is when nobody acts for it (Ruling 58), so
+    that person -- and nobody else -- may steer and stop the run. It grants
+    nothing: the secret gate, the audit trail and every policy decision still
+    see no operator. Ignored when `originating_operator` is set.
+
+    `messenger_member` is the member who wrote this turn on a messenger
+    (`chat_channel`), authorized there. The turn is theirs by id and by
+    `for_person`, and gets its context manifest with what they may read now
+    (`authz.off_request`). Nobody acts for it: no operator, no account and no
+    role is stored on the run, whose later steps ask again.
 
     `attachment_ids` are `FileAttachment` rows uploaded via
     `POST /chat/sessions/{id}/attachments` while still owned by this
@@ -847,7 +880,7 @@ async def send_message(
     `operator_role` then MUST be the role on that member's live token. With
     both, the turn gets its context manifest (`chat.context.manifest`): every
     kind of `context_refs` plus the chat's and its project's pins, resolved
-    under the member's rights. Without it (a channel sender, a follow-up)
+    under the member's rights. Without it and `messenger_member` (a follow-up)
     only knowledge-base refs count, as before.
 
     A leading slash command is parsed out of `message` here (`chat.modes`) and
@@ -868,6 +901,11 @@ async def send_message(
     afterwards (e.g. `api/v1/chat.py`'s `_message_dto`, querying its
     attachments) does not have to know the trap exists.
     """
+    if messenger_member is not None:
+        if chat_channel is None or acting_member is not None or originating_operator is not None:
+            raise ValueError("a messenger's turn comes by a channel, and nobody acts for it")
+        for_person, operator_role = messenger_member.subject, None
+        sender_id = author_member_id = messenger_member.id
     if acting_member is not None:
         sender_id = acting_member.id
     if (
@@ -923,18 +961,22 @@ async def send_message(
         mode, body = None, message
     else:
         mode, body = parse_command(message)
-        if mode is not None and mode.assistant_only and not await _is_assistant(db, session):
-            # Agent mode is the Copilot's alone (its tools exist nowhere else).
-            # A sender at the web composer is told; any other door (a carried-
-            # over run input) gets what it wrote sent as plain text, the way an
-            # unknown command is a message.
+        if (
+            mode is not None
+            and mode.assistant_only
+            and (chat_channel is not None or not await _is_assistant(db, session))
+        ):
+            # Agent mode is the Copilot's alone (its tools exist nowhere else),
+            # and on the web alone: its cards are there, and a message on a
+            # phone may be somebody else's, forwarded. A sender at the web
+            # composer is told; any other door gets what it wrote sent as plain
+            # text, the way an unknown command is a message.
             if acting_member is not None:
                 raise ModeNotAvailable(ASSISTANT_ONLY_REFUSAL)
             mode, body = None, message
         # A sticky mode lives only on the web door (Ruling A7): the chip and
         # its ✕ exist nowhere else, so a messenger turn neither inherits it
-        # (its sender could never leave it) nor sets it (`/agent` there is
-        # one turn).
+        # (its sender could never leave it) nor sets it.
         if chat_channel is None:
             if mode is not None and mode.sticky:
                 # `/agent ...` switches the chat, not just this turn.
@@ -947,11 +989,15 @@ async def send_message(
                 if mode is not None and mode.assistant_only:
                     if not await _is_assistant(db, session):
                         mode = None
+    reader, read_role = acting_member, operator_role
+    if messenger_member is not None:
+        reader = messenger_member
+        read_role = (await off_request_rights(db, messenger_member)).read_role
     manifest = await _turn_manifest(
         db,
         session=session,
-        acting_member=acting_member if role == "user" else None,
-        token_role=operator_role,
+        acting_member=reader if role == "user" else None,
+        token_role=read_role,
         message_refs=context_refs or [],
     )
     restricted_ids: set[str] = set()
@@ -962,8 +1008,8 @@ async def send_message(
             db,
             tenant_id=tenant_id,
             refs=context_refs,
-            acting_member=acting_member if role == "user" else None,
-            token_role=operator_role,
+            acting_member=reader if role == "user" else None,
+            token_role=read_role,
         )
     user_message = m.ChatMessage(
         tenant_id=tenant_id,
@@ -973,6 +1019,7 @@ async def send_message(
         mode=mode.key if mode is not None else None,
         context_refs=resolved_refs,
         author_member_id=author_member_id if role == "user" else None,
+        restricted=restricted,
     )
     # Flushed now for its id (the attachments below point at it); placed in
     # the tree only shortly before the commit -- see `chat.tree`'s locks.
@@ -1145,6 +1192,9 @@ async def send_message(
         followup=followup,
         notice=notice,
     )
+    if restricted:
+        # Told as the turn itself, which no replay withholds from a model elsewhere.
+        context["contains_restricted"] = True
     task_text = str(context["task"])
     if web_search:
         # Set here, never through `extra_context`: only the person's own switch
@@ -1183,7 +1233,7 @@ async def send_message(
 
     # Read before `enqueue_run` commits: what the chat should be named after,
     # if it has no name yet -- its first message with any words in it.
-    title_seed = _title_seed(session, history, body) if role == "user" else None
+    title_seed = await _title_seed(db, session, history, body) if role == "user" else None
     # And the run whose answer this message may correct: a person's own
     # message (not an edit, not an oc8 notice) right after an answer, that
     # reads like a correction. Checked in the background once committed.
@@ -1364,8 +1414,9 @@ async def regenerate_reply(
     as they stand now, under the member's rights as they stand now. A pin
     removed, or a right lost, since the first answer does not come back.
 
-    Serves the web door only: a messenger turn is never regenerated, so the
-    fit block here is the web owner's (`acting_member`) alone.
+    Serves the web door only, so the fit block here is the web owner's
+    (`acting_member`) alone. The turn itself may have been written in a messenger:
+    asked again here, its words still open nothing that is the web's alone.
 
     COMMITS `db` (via `enqueue_run`) and re-binds the RLS tenant afterwards,
     like `send_message`. Takes the session lock itself, just before the
@@ -1435,6 +1486,7 @@ async def regenerate_reply(
         acting_member=acting_member,
         text=user_message.content,
         token_role=operator_role,
+        restricted=bool(await restricted_among(db, [user_message, last])),
     )
     attachments = list(
         (
@@ -1487,8 +1539,13 @@ async def regenerate_reply(
     if first_variant_parent is not None:
         # Set here, not through `extra_context`: its allow-list stays closed.
         context["regenerate_of"] = str(first_variant_parent)
+    if last.id in told.restricted:
+        # Told as the turn itself, which no replay withholds from a model elsewhere.
+        context["contains_restricted"] = True
     if web_search:
         context[WEB_SEARCH_CONTEXT_KEY] = True
+    if await _was_written_in_a_messenger(db, session, user_message):
+        context[SIGN_IN_ROLE_ENDED] = True
     _apply_acting_person(context, acting)
     # Lock late: after the fit block and the manifest (embeddings, network),
     # shortly before the commit -- audit lock, then the row (`chat.tree`).
@@ -1505,6 +1562,28 @@ async def regenerate_reply(
         text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
     )
     return run
+
+
+async def _was_written_in_a_messenger(
+    db: AsyncSession, session: m.ChatSession, message: m.ChatMessage
+) -> bool:
+    """Whether a run that answered `message` had it from one, or was marked as having words
+    from one."""
+    context = m.AgentRun.context
+    found = await db.scalar(
+        select(m.AgentRun.id)
+        .where(
+            m.AgentRun.tenant_id == session.tenant_id,
+            context["chat_session_id"].astext == str(session.id),
+            context["reply_to_message_id"].astext == str(message.id),
+            or_(
+                func.coalesce(context["chat_channel"].astext, "") != "",
+                context[SIGN_IN_ROLE_ENDED].astext == "true",
+            ),
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 #: At most this many templates on one suggestion card; the first is the primary.
@@ -1565,6 +1644,23 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
     # Audit lock, then the session row, before anything below touches the
     # row (`chat.tree` on lock order).
     await tree.lock_session(db, session=session)
+    if (run.context or {}).get("contains_restricted"):
+        # Also what it was answered before it read any of that: by the message itself a
+        # chat's summaries can tell which of them hold it (`chat.checkpoint._unsaid`).
+        marked = await db.scalars(
+            update(m.ChatMessage)
+            .where(
+                m.ChatMessage.session_id == session.id,
+                m.ChatMessage.parts.contains([{"type": "answers", ASKED_BY_RUN: str(run.id)}]),
+                m.ChatMessage.restricted.is_(False),
+            )
+            .values(restricted=True)
+            .returning(m.ChatMessage.id)
+        )
+        if marked_ids := set(marked):
+            from oc8.chat.checkpoint import restrict_checkpoints_over
+
+            await restrict_checkpoints_over(db, session=session, message_ids=marked_ids)
     # Redundant since `send_message` opens the task up front, and kept: a run
     # that reached here without one (a session row written before that change,
     # or a caller that enqueued a chat run some other way) still gets its
@@ -1717,7 +1813,7 @@ async def record_assistant_reply(db: AsyncSession, *, run: m.AgentRun, output: s
         run_id=run.id,
         acting_member_id=session.member_id,
         # Theirs alone: nobody else's claim is lent (`person.claimed_role`).
-        acting_role=claimed_role(run, session.member_id),
+        acting_role=await claimed_role(db, run, session.member_id),
     )
     await _checkpoint_when_long(db, session=session, run=run, reply=reply)
 
@@ -1853,6 +1949,8 @@ async def record_answer_turn(
         session_id=session.id,
         role="user",
         content=render_answers_text(questions_from_json(questions_json), answer_map),
+        # It quotes the question.
+        restricted=bool((run.context or {}).get("contains_restricted")),
         author_member_id=author_member_id,
         parts=[
             {

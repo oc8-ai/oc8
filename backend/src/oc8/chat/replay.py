@@ -6,12 +6,16 @@ answer as an assistant turn followed by what its run did (the turn's work
 digest), a follow-up or oc8 notice as a user turn under its speaker label.
 Only the path to `transcript_until` is read, so a branch the person is not on
 never reaches the prompt. Earlier images are named, never loaded.
+
+A message whose run has not answered it where it stands is followed by what
+became of it (`chat.requests`), as an assistant turn: merged with the message
+after it, it would read as something still to be done.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -21,15 +25,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.caps import ModelCaps
 from oc8.chat import tree
+from oc8.chat.requests import RequestNote, request_notes
 from oc8.chat.told import AS_STORED, HIDDEN_PLACEHOLDER, Told, told_in_run
 from oc8.chat.turn_context import _speaker
+from oc8.ids import uuid_or_none
 from oc8.modelrouter import NeutralMessage
+from oc8.runtime.internal_text import WORK_DONE_HEADER
 
 #: What a restricted answer becomes for a model that is not local (spec
 #: §5.1a): its text and its digest may both hold restricted data.
 RESTRICTED_PLACEHOLDER: Final = "[restricted answer withheld from this model]"
-#: Opens the digest block under an answer's text.
-WORK_DONE_HEADER: Final = "[Work done in this turn]"
+#: The same for a person's answer to a question that holds such data.
+RESTRICTED_ANSWER_PLACEHOLDER: Final = "[answer to a restricted question withheld from this model]"
+#: The same for a follow-up's prompt that a run which held such data planned.
+RESTRICTED_FOLLOWUP_PLACEHOLDER: Final = "[restricted follow-up withheld from this model]"
 #: An answer without text: its run ended with tool calls only, or failed.
 NO_ANSWER: Final = "[no answer — run ended: {state}]"
 #: The window a replay is bounded by when the caller names none.
@@ -42,6 +51,8 @@ class ChatReplay:
 
     session_id: uuid.UUID
     until_id: uuid.UUID | None
+    #: The turn's own message, for when `until_id` is gone (`tree.path_until`).
+    own_id: uuid.UUID | None = None
 
 
 def chat_replay_of(run_context: Mapping[str, Any]) -> ChatReplay | None:
@@ -55,6 +66,7 @@ def chat_replay_of(run_context: Mapping[str, Any]) -> ChatReplay | None:
     return ChatReplay(
         session_id=uuid.UUID(str(session_id)),
         until_id=uuid.UUID(str(until)) if until is not None else None,
+        own_id=uuid_or_none(run_context.get("reply_to_message_id")),
     )
 
 
@@ -86,9 +98,29 @@ def new_turn_text(run_context: Mapping[str, Any], task_text: str) -> str:
     return task_text
 
 
-def withheld(message: m.ChatMessage, *, model_locality: str) -> bool:
+def withheld(message: m.ChatMessage, *, model_locality: str, told: Told) -> bool:
     """Whether `message` may not reach a model of `model_locality`."""
-    return message.restricted and model_locality != "local"
+    return (message.restricted or message.id in told.restricted) and model_locality != "local"
+
+
+def withheld_text(message: m.ChatMessage) -> str:
+    """What a model that may not see `message` is told in its place."""
+    if message.role == "user":
+        return RESTRICTED_ANSWER_PLACEHOLDER
+    if message.role == "followup":
+        return RESTRICTED_FOLLOWUP_PLACEHOLDER
+    return RESTRICTED_PLACEHOLDER
+
+
+def tells_restricted(messages: Iterable[m.ChatMessage], *, model_locality: str, told: Told) -> bool:
+    """Whether a model of `model_locality` is told restricted content of `messages`, which
+    makes its run restricted, as a restricted hit in a knowledge base does."""
+    return any(
+        message.id in told.restricted
+        and message.id not in told.hidden
+        and not withheld(message, model_locality=model_locality, told=told)
+        for message in messages
+    )
 
 
 async def replay_path(db: AsyncSession, *, replay: ChatReplay) -> list[m.ChatMessage]:
@@ -98,7 +130,7 @@ async def replay_path(db: AsyncSession, *, replay: ChatReplay) -> list[m.ChatMes
     session = await db.get(m.ChatSession, replay.session_id)
     if session is None:
         return []
-    return await tree.path_to(db, session=session, message_id=replay.until_id)
+    return await tree.path_until(db, session=session, until=replay.until_id, own=replay.own_id)
 
 
 def last_answer(
@@ -110,7 +142,7 @@ def last_answer(
     for message in reversed(path):
         if message.role == "assistant":
             if (
-                withheld(message, model_locality=model_locality)
+                withheld(message, model_locality=model_locality, told=told)
                 or message.id in told.hidden
                 or not message.content
             ):
@@ -156,8 +188,8 @@ async def _run_states(db: AsyncSession, path: list[m.ChatMessage]) -> dict[uuid.
 def _assistant_text(
     message: m.ChatMessage, *, model_locality: str, states: Mapping[uuid.UUID, str], told: Told
 ) -> str:
-    if withheld(message, model_locality=model_locality):
-        return RESTRICTED_PLACEHOLDER
+    if withheld(message, model_locality=model_locality, told=told):
+        return withheld_text(message)
     text = told.answer(message)
     if not text:
         state = states.get(message.run_id, "unknown") if message.run_id else "unknown"
@@ -188,12 +220,37 @@ async def message_turns(
             turns.append(NeutralMessage(role="assistant", content=content))
         elif message.role == "user":
             files = notes.get(message.id)
-            content = "\n".join([message.content, *files]) if files else message.content
+            if withheld(message, model_locality=model_locality, told=told):
+                content = withheld_text(message)
+            else:
+                content = "\n".join([message.content, *files]) if files else message.content
             turns.append(NeutralMessage(role="user", content=told.marked(message, content)))
         else:
-            content = f"{_speaker(message.role, message.content)}: {message.content}"
+            text = message.content
+            if withheld(message, model_locality=model_locality, told=told):
+                text = withheld_text(message)
+            content = f"{_speaker(message.role, message.content)}: {text}"
             turns.append(NeutralMessage(role="user", content=content))
     return turns
+
+
+def with_notes(
+    path: Sequence[m.ChatMessage],
+    turns: Sequence[NeutralMessage],
+    notes: Mapping[uuid.UUID, RequestNote],
+    *,
+    lasting: bool = False,
+) -> list[NeutralMessage]:
+    """`turns` (one per message on `path`), each followed by its request's note.
+    `lasting`: for a text that is kept, where the state of now must not stand."""
+    out: list[NeutralMessage] = []
+    for message, turn in zip(path, turns, strict=True):
+        out.append(turn)
+        note = notes.get(message.id)
+        if note is not None:
+            text = note.lasting if lasting else note.text
+            out.append(NeutralMessage(role="assistant", content=text))
+    return out
 
 
 def merged(turns: list[NeutralMessage]) -> list[NeutralMessage]:
@@ -235,11 +292,13 @@ async def replay_messages(
     if told is None:
         told = await told_in_run(db, None, path)
     turns = await message_turns(db, path, model_locality=model_locality, told=told)
+    notes = await request_notes(db, path, hidden=told.hidden, own_id=replay.own_id)
     bounded = await bounded_turns(
         db,
         session_id=replay.session_id,
         path=path,
         turns=turns,
+        notes=notes,
         window=window,
         model_locality=model_locality,
         told=told,

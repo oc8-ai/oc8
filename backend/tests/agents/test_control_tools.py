@@ -187,6 +187,7 @@ def test_without_an_active_skill_all_connection_tools_are_offered() -> None:
 def test_control_tool_names_matches_the_schemas() -> None:
     assert CONTROL_TOOL_NAMES == {
         "colleague_find",
+        "own_chats",
         "own_find",
         "world_ask",
         "world_connect",
@@ -961,6 +962,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
     from oc8.authz.permissions import OPERATOR, ORG_ADMIN
 
     tenant = uuid.uuid4()
+    now = dt.datetime.now(dt.UTC)
     async with app_session(tenant) as db:
         lead, task, stranger = await _lead_and_stranger(db, tenant, is_tenant_assistant=True)
         member = await _human_behind(db, tenant, task)
@@ -971,7 +973,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
             source="chat",
             state="running",
             context={"operator_role": OPERATOR, "for_member": str(member.id)},
-            created_at=dt.datetime(2026, 1, 1, 10, 0, tzinfo=dt.UTC),
+            created_at=now - dt.timedelta(minutes=5),
         )
         newer = m.AgentRun(
             tenant_id=tenant,
@@ -980,7 +982,7 @@ async def test_the_claim_read_is_the_running_runs_own_not_the_newest_on_the_task
             source="chat",
             state="queued",
             context={"operator_role": ORG_ADMIN, "for_member": str(member.id)},
-            created_at=dt.datetime(2026, 1, 1, 10, 5, tzinfo=dt.UTC),
+            created_at=now,
         )
         db.add_all([in_flight, newer])
         await db.flush()
@@ -1179,7 +1181,7 @@ async def test_a_telegram_turn_cannot_delegate_to_an_agent_the_person_may_not_ru
             tenant,
             lead,
             task,
-            {"door": "telegram", "chat_channel": "telegram", "chat_channel_external_id": "42"},
+            {"door": "messenger", "chat_channel": "telegram", "chat_channel_external_id": "42"},
         )
         outcome = await _try_delegate(db, tenant, lead, task, stranger, run_id=run.id)
         assert outcome.pending_run is None
@@ -1314,7 +1316,7 @@ async def test_a_wake_up_records_the_sub_run_that_woke_it(app_session: Any) -> N
     "door",
     [
         {"door": "followup", "followup": {"id": "f1"}},
-        {"door": "telegram", "chat_channel": "telegram", "chat_channel_external_id": "42"},
+        {"door": "messenger", "chat_channel": "telegram", "chat_channel_external_id": "42"},
     ],
     ids=["followup", "telegram"],
 )
@@ -1656,6 +1658,8 @@ def test_each_control_tool_declares_its_required_arguments(name: str) -> None:
         "builder_options",
         # Exactly one of agentId/boardId, enforced by the handler like ask_user.
         "propose_board",
+        # The agent's fields or `operations`, enforced by the handler as well.
+        "propose_agent",
         # Every section optional, like builder_options.
         "solution_options",
     }
@@ -2272,14 +2276,44 @@ async def _assistant_and_task(db: Any, tenant: uuid.UUID) -> tuple[m.Agent, m.Ta
     return assistant, task
 
 
+async def _administrators_turn(
+    db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task
+) -> m.AgentRun:
+    session = await db.scalar(select(m.ChatSession).where(m.ChatSession.task_id == task.id))
+    if session is None:
+        await _human_behind(db, tenant, task)
+        session = await db.scalar(select(m.ChatSession).where(m.ChatSession.task_id == task.id))
+    member = await db.get(m.OrgMember, session.member_id)
+    run = m.AgentRun(
+        tenant_id=tenant,
+        agent_id=agent.id,
+        task_id=task.id,
+        source="chat",
+        state="running",
+        context={
+            "chat_session_id": str(session.id),
+            "door": "web",
+            "originating_operator": member.subject,
+            "for_member": str(member.id),
+            "acting_token_role": "org_admin",
+        },
+    )
+    db.add(run)
+    await db.flush()
+    return run
+
+
 async def _propose(
     db: Any, tenant: uuid.UUID, agent: m.Agent, task: m.Task, arguments: dict[str, Any]
 ) -> ControlOutcome:
+    """In a chat turn of an administrator's."""
+    run = await _administrators_turn(db, tenant, agent, task)
     outcome = await execute_control_tool(
         db,
         tenant_id=tenant,
         agent=agent,
         task=task,
+        run_id=run.id,
         tc=ToolCall(id="c1", name="propose_change", arguments=arguments),
         decision=Decision(Effect.ALLOW),
         assigned_skills=[],
@@ -2357,6 +2391,51 @@ async def test_propose_change_rejects_an_unknown_operation_type(app_session: Any
         assert proposals == []
 
 
+def test_propose_change_offers_exactly_what_it_takes() -> None:
+    from oc8.agent.control_tools import PROPOSE_CHANGE
+    from oc8.copilot.proposals import OSCARS_KINDS
+
+    kind = PROPOSE_CHANGE.parameters["properties"]["operation_type"]
+    assert set(kind["enum"]) == OSCARS_KINDS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "payload"),
+    [
+        (
+            "agent.narrowing.set",
+            {"narrowing": {"tools": {"odoo": {"enabled": True, "connection_id": "x"}}}},
+        ),
+        ("agent.narrowing.reset", {"connectionName": "odoo"}),
+        ("agent.rename", {"name": "Anders"}),
+        ("agent.delete", {}),
+        ("agent.lifecycle.set", {"action": "pause"}),
+        ("agent.model.switch", {"modelConfigId": str(uuid.uuid4())}),
+    ],
+)
+async def test_propose_change_takes_only_the_kinds_it_offers(
+    app_session: Any, kind: str, payload: dict[str, Any]
+) -> None:
+    """The card says little of any other: nobody is to confirm it unseen."""
+    from oc8.copilot.models import CopilotProposal
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        target = m.Agent(
+            tenant_id=tenant, department_id=assistant.department_id, name="Ziel", status="idle"
+        )
+        db.add(target)
+        await db.flush()
+        arguments = {"operation_type": kind, "payload": {"agentId": str(target.id), **payload}}
+        output = (await _propose(db, tenant, assistant, task, arguments)).output
+        assert output.startswith("ERROR")
+        for word in ("agent.mission.set", "agent.guardrails.set", "login", "agent's settings"):
+            assert word in output
+        assert (await db.scalars(select(CopilotProposal))).all() == []
+
+
 @pytest.mark.asyncio
 async def test_propose_change_is_refused_for_a_non_assistant_agent(app_session: Any) -> None:
     """Withholding the tool from the offer list only hides it -- the dispatch
@@ -2375,7 +2454,7 @@ async def test_propose_change_is_refused_for_a_non_assistant_agent(app_session: 
             },
         )
         assert outcome.output.startswith("ERROR")
-        assert "Assistant" in outcome.output
+        assert "only Oscar can" in outcome.output
 
 
 @pytest.mark.asyncio
@@ -2433,7 +2512,7 @@ async def test_a_rejected_proposal_leaves_no_orphan_draft_behind(app_session: An
                 task,
                 {"operation_type": "department.create", "payload": {"name": "Support EU"}},
             )
-        ).output.startswith("Vorschlag")
+        ).output.startswith("Proposal created")
 
 
 # ------------------------------------------ the Assistant's decide_approval seam
@@ -2590,6 +2669,26 @@ async def test_decide_approval_fails_closed_with_no_chat_session_behind_the_task
 
 
 @pytest.mark.asyncio
+async def test_decide_approval_says_that_the_time_is_over(app_session: Any) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        assistant, task = await _assistant_and_task(db, tenant)
+        await _human_behind(db, tenant, task, all_departments=True)
+        approval = await _pending_approval(db, tenant, department_id=task.department_id)
+        approval.expires_at = dt.datetime.now(tz=dt.UTC) - dt.timedelta(seconds=1)
+        await db.flush()
+        asked = {"approval_id": str(approval.id), "decision": "approve"}
+
+        outcome = await _decide(db, tenant, assistant, task, asked)
+        assert outcome.output.startswith("ERROR: the time to approve this is over")
+        await db.refresh(approval)
+        assert approval.status == "pending"
+
+        outcome = await _decide(db, tenant, assistant, task, {**asked, "decision": "reject"})
+        assert outcome.output == f"Approval {approval.id} rejected."
+
+
+@pytest.mark.asyncio
 async def test_decide_approval_reports_an_already_decided_approval(app_session: Any) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
@@ -2682,7 +2781,7 @@ async def test_decide_approval_dispatch_is_refused_for_a_non_assistant_agent(
             db, tenant, agent, task, {"approval_id": str(approval.id), "decision": "approve"}
         )
         assert outcome.output.startswith("ERROR")
-        assert "Assistant" in outcome.output
+        assert "only Oscar can" in outcome.output
 
 
 # --------------------------------------------- the 5 status tools' offer gate

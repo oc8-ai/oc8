@@ -27,7 +27,7 @@ from oc8.models.knowledge import McpConnection
 from oc8.models.ops import ApprovalRequest
 from oc8.models.run import AgentRun
 from oc8.runtime.fencing import one_line
-from oc8.runtime.person import is_withheld
+from oc8.runtime.person import SIGN_IN_ROLE_ENDED, is_withheld
 from oc8.runtime.repository import RunRepository
 from oc8.runtime.run_context import (
     append_consumed_approval,
@@ -36,6 +36,11 @@ from oc8.runtime.run_context import (
 )
 from oc8.runtime.states import RunState
 
+#: In an entry of a direct call: the login its card was raised for
+#: (`connections.direct_access.login_mark`), and whose it is ("own": the person's). A yes is
+#: to a call on that login (`agent.engine`).
+HELD_ON_LOGIN: Final = "held_on_login"
+HELD_ON_ACCOUNT: Final = "held_on_account"
 #: How long a rejection reason may be when the model is told it.
 REASON_LIMIT: Final = 500
 #: Who rejected a call, when the decider has no name the model may be told.
@@ -297,6 +302,7 @@ async def resolve_tool_approval(
     approval: ApprovalRequest,
     decision: str,
     edited_arguments: dict[str, Any] | None = None,
+    from_messenger: bool = False,
 ) -> AgentRun | None:
     """Record a tool_send approval decision on its run and re-queue the run.
 
@@ -314,6 +320,9 @@ async def resolve_tool_approval(
     that is somebody else (`end_persons_part`, R62): in this transaction, so
     they never lie in the run without the mark. The call they approved still
     runs as it was asked (`as_asked` on its entry, `runs_as_asked`).
+
+    `from_messenger`: decided from one. With words the run also no longer uses the role its
+    web turn was sent with, whoever wrote them (`person.claimed_role`).
     """
     if approval.task_id is None:
         return None
@@ -329,6 +338,8 @@ async def resolve_tool_approval(
     words = bool((approval.reason or "").strip())
     ended = await end_persons_part(db, run, approval.decided_by) if words else {}
     as_it_was_asked = bool(ended) and not is_withheld(run.context)
+    if words and from_messenger:
+        ended = {**ended, SIGN_IN_ROLE_ENDED: True}
     if ended:
         await merge_context(db, run, ended)
     if PRIVATE_WORDS_KEY in approval.payload:
@@ -341,11 +352,14 @@ async def resolve_tool_approval(
     arguments = approval.payload.get("arguments") or {}
     # The system the call was held for (`HeldCall`): None for a tool of no
     # connection, and nothing when the card does not say.
-    held_on = {
+    held_on: dict[str, Any] = {
         key: approval.payload[key]
         for key in ("connection_id", HELD_ON_NAME)
         if key in approval.payload
     } | await _system_told(db, run, approval, tool)
+    direct = approval.payload.get("direct_access")
+    if isinstance(direct, dict) and "login" in direct:
+        held_on |= {HELD_ON_LOGIN: direct["login"], HELD_ON_ACCOUNT: direct.get("account")}
     decider = await _decider_name(db, approval)
     if decision == "approve" and edited_arguments is not None:
         await append_resolved_approval(
@@ -453,6 +467,25 @@ def _approved_line(entry: Mapping[str, Any]) -> str:
     )
 
 
+def _rejected_line(entry: Mapping[str, Any]) -> str:
+    call = f"{_called(entry)} with {json.dumps(entry['arguments'], ensure_ascii=False)}"
+    if isinstance(entry.get("edited_to"), dict):
+        return (
+            "REPLACED — the person edited this action before approving it; do NOT "
+            f"carry out this version: {call}"
+        )
+    line, why = f"REJECTED — do NOT carry out this action: {call}", rejection_text(entry)
+    return line if why == REJECTED else f"{line} — {why}"
+
+
+def _decided_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One line for each decision: the approved calls, then the rejected ones."""
+    return [
+        *(_approved_line(e) for e in entries if e.get("decision") == "approve"),
+        *(_rejected_line(e) for e in entries if e.get("decision") == "reject"),
+    ]
+
+
 def resume_instruction(entries: list[dict[str, Any]], *, already_run: Collection[str] = ()) -> str:
     """A focused instruction for the resumed leg: perform exactly the
     approved calls (so the model reproduces them and the engine's pre-decision
@@ -463,30 +496,15 @@ def resume_instruction(entries: list[dict[str, Any]], *, already_run: Collection
 
     Every approved entry is an order: a run's text goes through `resume_told`,
     which leaves out the ones used up and names them in `already_run`."""
-    approved = [e for e in entries if e.get("decision") == "approve"]
-    rejected = [e for e in entries if e.get("decision") == "reject"]
-    lines: list[str] = [
-        "Resuming after a decision. A person decided one or more actions. Do NOT "
-        "repeat earlier steps (no new searches, no new notes).",
-        *already_run,
-        *(_approved_line(e) for e in approved),
-    ]
-    for e in rejected:
-        if isinstance(e.get("edited_to"), dict):
-            lines.append(
-                "REPLACED — the person edited this action before approving it; do NOT "
-                f"carry out this version: {_called(e)} with "
-                f"{json.dumps(e['arguments'], ensure_ascii=False)}"
-            )
-            continue
-        line = (
-            "REJECTED — do NOT carry out this action: "
-            f"{_called(e)} with {json.dumps(e['arguments'], ensure_ascii=False)}"
-        )
-        why = rejection_text(e)
-        lines.append(line if why == REJECTED else f"{line} — {why}")
-    lines.append("Then sum up in 1-2 sentences and call no further tools.")
-    return "\n".join(lines)
+    return "\n".join(
+        [
+            "Resuming after a decision. A person decided one or more actions. Do NOT "
+            "repeat earlier steps (no new searches, no new notes).",
+            *already_run,
+            *_decided_lines(entries),
+            "Then sum up in 1-2 sentences and call no further tools.",
+        ]
+    )
 
 
 def pre_decided_map(entries: list[dict[str, Any]]) -> dict[str, str]:
@@ -650,6 +668,21 @@ class Decisions:
         if key in self.open:
             self.open.remove(key)
 
+    def carries(self, call: HeldCall, connection_id: uuid.UUID | None) -> bool:
+        """Whether an unused approval of this very call takes it to that system. Never a call
+        without a system of its own (a core tool, one whose system is gone), whatever
+        connection the run would fall back to for it."""
+        return (
+            connection_id is not None
+            and call.connection_id == str(connection_id)
+            and self.available(call) > 0
+        )
+
+    def open_systems(self) -> set[uuid.UUID]:
+        """The connections an approved call not made yet goes to."""
+        ids = (uuid_or_none(self.entries[key].get("connection_id")) for key in self.open)
+        return {each for each in ids if each is not None}
+
     def claimed_call(self, call_id: str, call: HeldCall) -> str | None:
         """The approval claimed for this very call -- same id AND the same
         call -- before it ran, if any."""
@@ -690,20 +723,31 @@ def _already_run(decisions: Decisions) -> list[str]:
     return lines
 
 
+def _still_told(decisions: Decisions) -> list[dict[str, Any]]:
+    """The approvals not yet used up, and every rejection."""
+    rejected = [e for e in decisions.resolved if e["decision"] == "reject"]
+    return [*decisions.open_entries(), *rejected]
+
+
 def resume_told(decisions: Decisions) -> str | None:
     """`resume_instruction` for a run as it stands: only the approvals still
     open are orders, the used ones are named as run. None when nothing is open
     and nothing was rejected -- then no decision is left to carry out, and the
-    leg goes on with its task (`with_actions_run`)."""
-    rejected = [e for e in decisions.resolved if e["decision"] == "reject"]
-    still = [*decisions.open_entries(), *rejected]
+    leg goes on with its task (`with_decisions`)."""
+    still = _still_told(decisions)
     return resume_instruction(still, already_run=_already_run(decisions)) if still else None
 
 
-def with_actions_run(task_text: str, decisions: Decisions | None) -> str:
-    """The task of a leg no decision is left for, with the actions that were
-    already run on an approval, so that they are not done again."""
-    lines = _already_run(decisions) if decisions is not None else []
+def with_decisions(task_text: str, decisions: Decisions | None) -> str:
+    """The task of a leg that goes on with it -- no decision is left to carry
+    out, or a person's answer woke it -- with what was decided so far: the
+    actions already run on an approval and the rejected ones, so that they are
+    not done again, and the approved ones not run yet."""
+    lines = (
+        [*_already_run(decisions), *_decided_lines(_still_told(decisions))]
+        if decisions is not None
+        else []
+    )
     return "\n\n".join([task_text, "\n".join(lines)]) if lines else task_text
 
 

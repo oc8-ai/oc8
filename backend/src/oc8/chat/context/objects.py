@@ -67,10 +67,11 @@ from oc8.chat.context.base import ContextPage, Viewer
 from oc8.chat.context.registry import register
 from oc8.chat.context.sources import DEFAULT_CLASSIFICATION
 from oc8.chat.reach import reachable_chat_agent, reaches_agent_runs
-from oc8.chat.told import Told, hidden_messages, shown_parts
+from oc8.chat.told import told_to
 from oc8.chat.tree import visible_path
 from oc8.copilot.privacy import is_others_oscar_run
 from oc8.copilot.redaction import redact_text
+from oc8.data_rights.pins import closed_duties, words_restricted
 from oc8.data_rights.results import may_see_content
 from oc8.departments.repo import (
     department_kind,
@@ -455,13 +456,24 @@ class ResponsibilityResolver(_Summarized):
         ).scalar_one_or_none()
 
     async def authorize(self, db: AsyncSession, viewer: Viewer, obj: Any) -> bool:
-        return bool(obj.member_id == viewer.member.id)
+        return bool(obj.member_id == viewer.member.id) and not await closed_duties(
+            db, [obj], tenant_id=obj.tenant_id
+        )
 
     def ref_id(self, obj: Any) -> str:
         return str(obj.id)
 
     def label(self, obj: Any) -> str:
         return str(obj.title)
+
+    async def classification(self, db: AsyncSession, obj: Any) -> str:
+        # Its words are those of the runs that wrote them, and go to whatever model the
+        # chat has.
+        wrote = [(obj.created_by_run_id, obj.created_at)]
+        if obj.next_step:
+            wrote.append((obj.next_step_run_id, obj.updated_at))
+        holds = await words_restricted(db, obj, wrote, chat=obj.chat_session_id)
+        return "restricted" if holds else DEFAULT_CLASSIFICATION
 
     async def summary(self, db: AsyncSession, obj: Any) -> str:
         return _compact(
@@ -485,7 +497,9 @@ class ResponsibilityResolver(_Summarized):
             .order_by(m.Responsibility.created_at.desc())
             .limit(limit)
         )
-        return list(rows.scalars())
+        found = list(rows.scalars())
+        closed = await closed_duties(db, found, tenant_id=viewer.member.tenant_id)
+        return [duty for duty in found if duty.id not in closed]
 
 
 # ---------------------------------------------------------------- chat session
@@ -539,14 +553,21 @@ class ChatSessionResolver(_Summarized):
                 )
             )
         # Its owner is the only one who pins it (`authorize`).
-        hidden = await hidden_messages(db, newest_first, member_id=obj.member_id)
-        told = Told(parts=await shown_parts(db, newest_first, member_id=obj.member_id))
+        told = await told_to(db, newest_first, writer=obj.member_id, owner=obj.member_id)
         text = f"Chat '{_compact(obj.title or 'Chat', 80)}':"
         lines: list[str] = []
         budget = SUMMARY_CHARS - len(text)
         for msg in newest_first:
-            content = "(not shown)" if msg.id in hidden else told.answer(msg)
-            line = f" {msg.role}: {_compact(content, _CHAT_MESSAGE_CHARS)}"
+            content = told.answer(msg)
+            if msg.id in told.hidden:
+                content = "(not shown)"
+            elif msg.id in told.restricted:
+                # Any model may get the summary, as in `chat.context.manifest`.
+                content = "(restricted)"
+            # Of a colleague who wrote in it: their name, else it reads as the owner's words.
+            other = told.by_others.get(msg.id)
+            role = msg.role if other is None else f"{msg.role} ({_compact(other, 80)}, a colleague)"
+            line = f" {role}: {_compact(content, _CHAT_MESSAGE_CHARS)}"
             if len(line) > budget:
                 break
             lines.insert(0, line)

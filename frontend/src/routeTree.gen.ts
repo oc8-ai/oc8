@@ -48,6 +48,7 @@ import { Route as FlowsIndexRouteImport } from './routes/flows.index'
 import { Route as DepartmentsIndexRouteImport } from './routes/departments.index'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
 import { Route as OverviewRefIdRouteImport } from './routes/overview.$refId'
+import { Route as OscarSettingsRouteImport } from './routes/oscar_.settings'
 import { Route as MembersMemberIdRouteImport } from './routes/members.$memberId'
 import { Route as FlowsNewRouteImport } from './routes/flows.new'
 import { Route as DepartmentsIdRouteImport } from './routes/departments.$id'
@@ -250,6 +251,11 @@ const OverviewRefIdRoute = OverviewRefIdRouteImport.update({
   path: '/$refId',
   getParentRoute: () => OverviewRoute,
 } as any)
+const OscarSettingsRoute = OscarSettingsRouteImport.update({
+  id: '/oscar_/settings',
+  path: '/oscar/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const MembersMemberIdRoute = MembersMemberIdRouteImport.update({
   id: '/$memberId',
   path: '/$memberId',
@@ -320,6 +326,7 @@ export interface FileRoutesByFullPath {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/oscar/settings': typeof OscarSettingsRoute
   '/overview/$refId': typeof OverviewRefIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
@@ -362,6 +369,7 @@ export interface FileRoutesByTo {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/oscar/settings': typeof OscarSettingsRoute
   '/overview/$refId': typeof OverviewRefIdRoute
   '/agents': typeof AgentsIndexRoute
   '/departments': typeof DepartmentsIndexRoute
@@ -410,6 +418,7 @@ export interface FileRoutesById {
   '/departments/$id': typeof DepartmentsIdRoute
   '/flows/new': typeof FlowsNewRoute
   '/members/$memberId': typeof MembersMemberIdRoute
+  '/oscar_/settings': typeof OscarSettingsRoute
   '/overview/$refId': typeof OverviewRefIdRoute
   '/agents/': typeof AgentsIndexRoute
   '/departments/': typeof DepartmentsIndexRoute
@@ -459,6 +468,7 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/oscar/settings'
     | '/overview/$refId'
     | '/agents/'
     | '/departments/'
@@ -501,6 +511,7 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/oscar/settings'
     | '/overview/$refId'
     | '/agents'
     | '/departments'
@@ -548,6 +559,7 @@ export interface FileRouteTypes {
     | '/departments/$id'
     | '/flows/new'
     | '/members/$memberId'
+    | '/oscar_/settings'
     | '/overview/$refId'
     | '/agents/'
     | '/departments/'
@@ -592,6 +604,7 @@ export interface RootRouteChildren {
   StatisticsRoute: typeof StatisticsRoute
   WelcomeRoute: typeof WelcomeRoute
   WorkspaceRoute: typeof WorkspaceRoute
+  OscarSettingsRoute: typeof OscarSettingsRoute
   KnowledgeBasesKbIdContentRoute: typeof KnowledgeBasesKbIdContentRoute
 }
 
@@ -870,6 +883,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OverviewRefIdRouteImport
       parentRoute: typeof OverviewRoute
     }
+    '/oscar_/settings': {
+      id: '/oscar_/settings'
+      path: '/oscar/settings'
+      fullPath: '/oscar/settings'
+      preLoaderRoute: typeof OscarSettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/members/$memberId': {
       id: '/members/$memberId'
       path: '/$memberId'
@@ -1017,6 +1037,7 @@ const rootRouteChildren: RootRouteChildren = {
   StatisticsRoute: StatisticsRoute,
   WelcomeRoute: WelcomeRoute,
   WorkspaceRoute: WorkspaceRoute,
+  OscarSettingsRoute: OscarSettingsRoute,
   KnowledgeBasesKbIdContentRoute: KnowledgeBasesKbIdContentRoute,
 }
 export const routeTree = rootRouteImport

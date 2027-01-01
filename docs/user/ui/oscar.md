@@ -9,7 +9,8 @@ avatar are fixed and cannot be changed.
 ## What it is
 
 Your **AI workplace**: a general-purpose assistant you can talk to in the web
-chat (and by Telegram). It answers questions, writes, researches and analyses,
+chat and from a [messenger you have linked](../governance-and-approvals.md#approval-channels).
+It answers questions, writes, researches and analyses,
 and hands work to the right agent when one exists. For changes to the setup
 itself it drafts a **proposal** that you review and apply — it never silently
 changes production config.
@@ -55,6 +56,109 @@ Oscar does not replace [My work](my-work.md) approvals for tool calls.
    escalates billing”).
 3. For setup proposals: review carefully, apply only what you trust, then test.
 
+A change of the setup that Oscar proposes in your chat waits for you under **Pending
+proposals** (German: **Offene Vorschläge**) in the dock, with every value it sets. It may be worded
+from your own mails or appointments, so **only you** see it and can apply or reject it.
+Administrators do not see it. Applying needs the right **Use Oscar to configure**
+(German: **Oscar zum Konfigurieren nutzen**); without it Oscar tells you that your administration makes such changes, and proposes nothing. A new
+agent you can still have built in Agent mode and [send for approval](#send-a-proposal-for-approval).
+Proposals hold no passwords, keys or tokens. In an older one that does, the value reads
+**[hidden]**, and it can only be rejected.
+
+## Your main conversation
+
+You have **one lasting conversation** with Oscar. The Oscar page opens it, and it stands
+above your other chats as **Main conversation**. It starts empty; your older chats stay in the
+list, and you can start others beside it.
+
+It is the same conversation on the web and on your
+[messenger](#oscar-on-a-messenger): what you write on the phone stands there in oc8, and
+Oscar knows on the phone what you talked about on the web.
+
+- It cannot be deleted, renamed, pinned or moved into a project. When you leave the
+  organisation it is deleted.
+- What you allow for a conversation, such as using a login of your organisation, ends there
+  after 24 hours. The card says until when.
+- When he has read something confidential there, his later answers in it count as confidential
+  too. A messenger that may not show that gets a hint with a link instead.
+
+## Oscar's settings
+
+Open them with the **Oscar** tile, first under **Departments** and on your
+[profile](profile.md), or with **Oscar's settings** at the top of his page. What you see there
+is yours alone.
+
+- **Your systems:** where you are connected with your own login, and which of them your
+  administrators have [blocked](settings-general.md#blocked-systems).
+- **Report by:** the messenger your notices and approvals go to, and whether text or only a
+  hint arrives there.
+- **What Oscar may do:** what he does alone and what needs your yes.
+- **What Oscar remembers:** the way to your [notes](#what-oscar-remembers-about-you).
+- **Time zone:** the one of the browser you opened oc8 in last. Oscar goes by it for times and
+  days. The last day of a note is meant in your organisation's time zone.
+
+**Pause**, at the top of his page, stops what he is doing and his follow-ups. You can still
+write to him.
+
+## Oscar and your own logins
+
+Connect a login of your own under **Connections**, and Oscar can use it for you. No department
+has to lend you the system for that.
+
+- **He reads without asking.** The connected system decides what he finds, as it does for you.
+- **He changes nothing without your yes.** Every change asks you anew, and there is no
+  **Always allow** for it. The card shows the system, the login and everything that would be
+  sent; a long text scrolls and says how long it is. You find a waiting card in the chat, in
+  the work panel under **Waiting** and under **Approvals**, also without a department. You can
+  also [decide it on your phone](#approve-on-your-phone); an open page then shows how it was
+  decided. If a department of yours lends the system too, its limits and approvers count as
+  well.
+- **He asks once.** While a card waits you can go on writing, in oc8 or on the phone, and he
+  answers. The same change gets no second card until the first one is refused or carried out.
+  If he words it differently, or takes another number or address, it counts as another change:
+  look at what a second card says before you approve it.
+  After that you can have it again: it gets a new card, and each yes is carried out once.
+- **In a follow-up he only reads.** If Oscar was changed since you planned it, he may not use
+  your logins there until you plan it anew.
+- **A login of your organisation** needs a department that lends you the system, and your leave
+  in the conversation, on the web. That goes for a server your administrators added by hand
+  too: it has one login for everybody.
+- **A system your administrators have blocked** he does not use at all. A card from it that
+  still waits stays, says that it is blocked, and can only be rejected.
+
+## Approve on your phone
+
+If you have [linked a messenger](profile.md#link-a-messenger), a card for one of your own logins
+or for the web comes to your phone, and only to yours.
+
+- The message shows the request in full: the system, the login, the action and every value.
+  What somebody says about the request stands last, under **Text of the request:**.
+- **Your yes counts for exactly what the message showed.** If the request has changed since,
+  nothing is done and you get it anew.
+- Only the buttons decide. "Yes, do it" as a message approves nothing.
+- You can only reject there, and approve in oc8, when the request is too long for the messenger
+  or holds a password or key, which is hidden.
+- If the channel may not show confidential content, you get a hint with a link and no buttons.
+
+All rules are in [Approval channels](../governance-and-approvals.md#approval-channels).
+
+## Send a proposal for approval
+
+If you may not create agents in the department yourself, the card of a proposed agent or
+dashboard has **Send for approval** (German: **Zur Freigabe senden**) instead of a button to
+create it. Whoever decides then reads **everything on the card**, also where Oscar worded it
+from your own appointments or mails. So open what is folded before you send it: the mission,
+the task of every trigger, the goal of a new department and the texts of a dashboard. Each
+fold says how much text is in it. If something should not go to your colleague, tell Oscar what to change.
+
+Only what you have before you is sent. If the proposal was replaced meanwhile, or the
+dashboard it changes was changed by somebody else, oc8 says so and sends nothing.
+
+If your administrators [block](settings-general.md#blocked-systems) a system the proposal was
+worded from with your own login, nobody reads it while the block lasts: neither you nor whoever
+decides, also after the decision. An open request can then only be rejected. When the block ends,
+everything is back.
+
 ## Let Oscar build a solution
 
 (In the German interface: *Lösungen bauen lassen*.)
@@ -78,7 +182,9 @@ words ("Enquiries should become offers, and sales approves anything above
    may not apply yourself says what it **needs** (for example "Needs agent
    management in Sales") and is skipped; a part that depends on one you left
    out says so. Warnings, such as a change that will only be saved as a draft
-   because you may not publish agents, are shown on the part.
+   because you may not publish agents, are shown on the part. A change to an
+   existing agent lists every field it sets, with its new value; for a new
+   department or agent the same list is folded under **Everything it gets**.
 4. **Create selected** (German: **Anlegen**). The departments and agents are
    created and published as **your own** changes, exactly as if you had made
    them yourself, with your rights. If any selected part can no longer be
@@ -96,7 +202,9 @@ without you seeing it.
 
 **What Oscar never does:** publish a flow, start a flow run, or archive
 a flow. It also never applies a solution on its own: nothing is created until
-you choose **Create selected**.
+you choose **Create selected**. For an agent you already have, it
+switches on or off only the systems it names and leaves everything else as it
+is. It never picks the login of a system: you do that in the agent's settings.
 
 ## Your appointments and mails
 
@@ -106,6 +214,20 @@ finds with whom you chatted, about which topic and when somebody last wrote. He
 searches subjects, people and times, never the text, only when you ask, and only
 for you. See
 [Your own appointments and mails](../company-overview.md#your-own-appointments-and-mails).
+
+## Your earlier conversations
+
+Ask Oscar what the two of you talked about before: "What did we agree on for the
+trade fair?", "What did I ask you last week?" He searches your own
+conversations with him, on the web and from messengers, and names the date and a
+link. "Last week" is meant in your time zone.
+
+- Only you can have your conversations searched, and only while you are talking to
+  Oscar. Nobody else can, administrators included.
+- Temporary and deleted chats, versions you switched away from and chats with other
+  agents are not searched.
+- What you may no longer see is left out. Restricted content stays restricted when
+  Oscar reads it again, and is only given to local models.
 
 ## Long chats
 
@@ -125,7 +247,8 @@ On your own approval card for a **write**-level tool you can choose **Always
 allow (for me)**. It is never offered for delete, irreversible or outward-facing
 tools, nor for a department stage. On a web card it reads **Always allow
 example.com** or **Always allow web search** and covers only that site, or
-only searches (see [Web search](#web-search)). Review and revoke your rules
+only searches (see [Web search](#web-search)). A change through
+[your own login](#oscar-and-your-own-logins) never offers it. Review and revoke your rules
 under **Profile → Always-allowed tools**.
 
 ## Sending while an answer runs
@@ -355,6 +478,52 @@ your chats only.
   you may use that system; it gives you no access you do not have. A skill you
   chose follows its latest published version.
 
+## What Oscar remembers about you
+
+The **Notes** tab in Oscar's side panel holds what he keeps about you: what you
+told him to remember, what he noted, and what he learned from your feedback. Only
+you see it, no administrator does. You can write, change and delete notes there.
+
+- **Always present:** Oscar has the note in full in every conversation. That is for
+  your role, preferences and standing rules. At most 20 notes and 2,000 characters
+  together; one more is refused, and none is dropped for it.
+- **All others:** Oscar sees their titles (the 50 last used) and looks up the rest
+  when he needs it. Without a title of its own, a note goes by its first line.
+- **From protected knowledge:** what he noted after reading confidential or restricted
+  knowledge, or data of a connected system that not everybody may see, is in no
+  conversation by itself, not even its title or when it is set to always present. Oscar
+  only knows how many such notes there are, and reads one when a question fits it. The
+  page says so at the note. The same goes for an old note where nobody can tell any more
+  what it came from. When Oscar misses one, ask him to look in his notes.
+- **From a blocked system:** while your administrators block a system for personal
+  logins, a note Oscar made from your own login there is hidden. Neither you nor Oscar
+  sees its title or text, and it takes no room among the notes that are always present.
+  You can delete it. It is back when the block ends. Until then you cannot restore an
+  older version of it.
+- **Valid until:** after that day, in your organisation's timezone, Oscar is no longer
+  given the note. You still see it, marked as expired, and can set a new day.
+- **Similar notes** are shown before anything is saved, to you and to Oscar. A note
+  that is replaced goes to **Archived**, where you can restore it. When you press
+  **Replace**, the new note has the title, the last day and the setting the form shows,
+  not those of the old one.
+- **What you wrote or changed yourself** Oscar replaces only with wording he showed
+  you before, after you answered. He quotes the old note and the new one whole; if he
+  did not, he has to show them once more.
+- **While Oscar is changing a note** you cannot change it. The page says so; try again
+  when he has answered.
+- **Passwords and keys** are refused in every note.
+- Health, religion, politics and private finances he is told to note only when you ask
+  him to. That is an instruction to him, not a filter.
+
+He writes none in a [temporary chat](#temporary-chat) or when he follows something up
+on his own. An answer for which he read a note from protected knowledge counts as
+protected too: a messenger that is not cleared for it gets a hint instead of the
+answer. The same goes for an answer for which he read a department's goal, a dashboard's
+title or an agent's rule that he once proposed in a chat with protected knowledge. If you
+edit such a goal, that stays so until nothing of his wording is left. For
+those from before version 0.92.0 nobody can tell, so they count as protected if your
+organisation has knowledge that is marked confidential or restricted.
+
 ## Your customers, orders and tickets
 
 If your organisation uses the [company overview](../company-overview.md), Oscar
@@ -388,11 +557,15 @@ Once approved, further pages from that site pass for the rest of that
 answer. On the card, **Always allow example.com** lets Oscar read that
 site for you from then on without asking; review and revoke these rules
 under **Profile → Always-allowed tools**. If you have connected a messenger,
-the card also reaches your phone, and only yours, where you can approve or
-reject it once. A page that redirects between
+the card also reaches your phone, and only yours, with the whole address or the
+search words if the channel may show confidential content. There you can approve
+or reject it once. A page that redirects between
 `example.com` and `www.example.com` counts as the same site; one that
 redirects anywhere else is not read until Oscar asks for it.
 
+- On a messenger there is no **Web** switch, so Oscar cannot search there, and a follow-up
+  never searches. He tells you so. For a search, write to him in oc8 in the browser with **Web**
+  on.
 - A message you queue while an answer runs keeps its choice.
 - In a chat that holds restricted content, Oscar cannot search — a search
   query leaves your organisation — and says so.
@@ -450,12 +623,20 @@ Shown only when your admin set up speech models (Settings → **Speech**).
 - Recorded dictation and voice messages are not stored; an audio file you
   attach is stored like any other file.
 
-### Voice messages on Telegram and WhatsApp
+### Oscar on a messenger
 
-When your organisation runs the Telegram or WhatsApp approval channel and you
-have linked your account there, you can also **write or speak to the
-Assistant** in that chat:
+When your organisation runs an approval channel for Telegram, WhatsApp or Microsoft Teams and
+you have [linked your account](profile.md#link-a-messenger) there, you can also **write to
+Oscar** in that chat, and on Telegram and WhatsApp speak to him:
 
+- What you write or say there goes to your **main conversation** with Oscar,
+  not to the chat you used last on the web. If an answer is running there, your
+  message goes into it, and you are told when that answer appears in oc8 only.
+  An answer you asked for from the messenger in an older chat still takes your
+  words while it runs.
+- He may do **no more there than for you on the web**. Agent mode, his
+  questions with buttons and the set-up of guardrails exist on the web only, and
+  `/agent` on a messenger is plain text.
 - A **voice message** is turned into text, and the words come back to you as
   **🎤 your words**, so you can see what was understood. The Assistant then
   answers them like a typed message.
@@ -463,9 +644,10 @@ Assistant** in that chat:
   message from someone who has not linked their account. A total stranger
   gets no reply at all; only a sender whose account was linked before (and
   has since been unlinked) gets the usual refusal.
-- A linked member also needs a **role that allows the Assistant**; a member
-  whose role does not (or who has no role) is refused on the channel, for
-  typed and spoken messages alike.
+- A linked member also needs the right to **use Oscar**, from a role given in
+  oc8 or from their sign-in. A role that comes only from the sign-in counts
+  for 30 days after they last opened oc8. Everybody else is refused on the
+  channel, for typed and spoken messages alike.
 - A **one-word** message ("Thanks", "Hallo") from a linked member reaches the
   Assistant too; it is no longer taken for a link code.
 - A voice message that cannot be turned into text gets a short reply instead

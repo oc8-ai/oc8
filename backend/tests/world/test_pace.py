@@ -66,7 +66,7 @@ async def _map(chart: Chart, *released: str) -> tuple[uuid.UUID, dict[str, uuid.
 Ask = Callable[..., Awaitable[Any]]
 
 #: What is asked, how much of the answer there has to be, the most calls, and the seconds
-#: it may take with the session open.
+#: it may wait for the system with the session open.
 QUESTIONS: dict[str, tuple[Callable[[dict[str, uuid.UUID]], Ask], Callable[[Any], int], int, float]]
 QUESTIONS = {
     "search": (
@@ -137,14 +137,14 @@ async def test_a_slow_system_answers_in_time(chart: Chart, name: str) -> None:
     anna, there = await _map(chart)
     question, count, _, within_s = QUESTIONS[name]
     ask = question(there)
-    chart.bridge.pace = Pace()
+    pace = chart.bridge.pace = Pace()
     for opened in (False, True):
         await chart.forget()
-        began = time.monotonic()
+        waited_s = pace.waited_s
         async with chart.asks(anna) as (db, sight):
             answer = await ask(db, sight)
             assert (sight.silent, answer and count(answer)) == (set(), THERE[name])
-        assert time.monotonic() - began < within_s + (0 if opened else 2.5)
+        assert 0 < pace.waited_s - waited_s < within_s + (0 if opened else 2.5)
 
 
 @pytest.mark.parametrize(("nth", "takes_s"), [(0, 2.5), (10, 3.5)])

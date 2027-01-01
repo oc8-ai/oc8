@@ -29,6 +29,9 @@ export interface ChatSessionDTO {
   // project or export, deleted when the person leaves it
   // (components/conversation/temporary-chat.ts) or after 24 hours.
   temporary?: boolean;
+  // The person's one lasting conversation with Oscar (`useMainSession`): first
+  // in the list, under a fixed name, never deleted or renamed.
+  main?: boolean;
 }
 
 export interface ChatContextRefDTO {
@@ -67,6 +70,9 @@ export interface ChatMessageDTO {
   // The reader may not see what this answer was made from: its content,
   // parts, components and suggestions are left out.
   contentHidden?: boolean;
+  // Why, in the reader's own chat: an administrator blocked the system it
+  // came from. Absent or null for any other reason.
+  hiddenBecause?: "blocked" | null;
   // Typed parts an edition tool returned (spec §6.2), e.g.
   // {type: "sources", items: ChatSourceDTO[]} -- stored and delivered unchanged.
   parts?: Record<string, unknown>[];
@@ -119,7 +125,28 @@ export function answersOf(message: ChatMessageDTO | null | undefined): ChatAnswe
 export const chatKeys = {
   sessions: (agentId?: string) => ["chat", "sessions", agentId ?? "all"] as const,
   messages: (sessionId: string) => ["chat", "messages", sessionId] as const,
+  main: ["chat", "main"] as const,
 };
+
+/** The person's main conversation, created by the first request for it. */
+export function useMainSession(enabled: boolean) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: chatKeys.main,
+    queryFn: async () => {
+      const main = await api.get<ChatSessionDTO>("/copilot/main-session");
+      const lists = qc.getQueriesData<ChatSessionDTO[]>({ queryKey: ["chat", "sessions"] });
+      if (lists.some(([, list]) => !list?.some((s) => s.id === main.id))) {
+        void qc.invalidateQueries({ queryKey: ["chat", "sessions"] });
+      }
+      return main;
+    },
+    enabled,
+    // It stays the same one.
+    staleTime: Infinity,
+    retry: retryUnlessRefused,
+  });
+}
 
 export function useChatSessions(agentId?: string) {
   return useQuery({
@@ -161,11 +188,12 @@ export function useChatMessages(sessionId: string | null) {
   });
 }
 
-/** Newest activity first, pinned chats before the rest: the order of
+/** The main conversation, pinned chats, then newest activity first: the order of
  *  `GET /chat/sessions`, kept when a write changes one row in the cache. */
 function inListOrder(sessions: ChatSessionDTO[]): ChatSessionDTO[] {
   return [...sessions].sort(
     (a, b) =>
+      Number(!!b.main) - Number(!!a.main) ||
       Number(!!b.pinned) - Number(!!a.pinned) ||
       (b.lastMessageAt ?? "").localeCompare(a.lastMessageAt ?? ""),
   );

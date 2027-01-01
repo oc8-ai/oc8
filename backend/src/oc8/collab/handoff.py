@@ -10,7 +10,8 @@ import jsonschema
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8.auth.principal import Principal
-from oc8.authz.scope import _member_by_subject, subject_uuid_for
+from oc8.authz.scope import subject_uuid_for
+from oc8.authz.sign_in import member_of_token
 from oc8.hooks.bus import dispatch_action
 from oc8.hooks.executor import InProcessExecutor
 from oc8.hooks.types import HookCtx
@@ -90,7 +91,7 @@ async def creator_id(db: AsyncSession, principal: Principal) -> uuid.UUID:
     (`collab.intake`), or the agent's id. Any other token gets a random id: its
     subject may read like a person's, and they did not ask."""
     if principal.kind == "operator":
-        member = await _member_by_subject(db, principal.tenant_id, principal.subject)
+        member = await member_of_token(db, principal)
         return member.subject_uuid if member else subject_uuid_for(principal.subject)
     agent_id = uuid_or_none(principal.subject) if principal.is_agent else None
     return agent_id or uuid.uuid4()

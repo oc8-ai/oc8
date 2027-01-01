@@ -237,8 +237,9 @@ async def test_a_token_that_is_not_a_persons_has_none(chart: Chart) -> None:
 async def test_who_was_removed_reaches_none(chart: Chart) -> None:
     anna = await chart.person("anna", "support")
     made = await _made(chart, listKind="ticket")
-    await chart.acme.change(m.OrgMember, anna, deleted_at=dt.datetime.now(dt.UTC))
-    # Their session may still be valid.
+    # A sign-in counts from the second after the removal: theirs passes that door here.
+    left = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=2)
+    await chart.acme.change(m.OrgMember, anna, deleted_at=left)
     assert await _mine(chart) == []
     assert await _asked(chart, "DELETE", f"/{made['id']}") == NOTHING
     assert await _make(chart, listKind="ticket") == NOTHING

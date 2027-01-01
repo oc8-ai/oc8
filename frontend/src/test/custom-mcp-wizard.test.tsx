@@ -330,7 +330,7 @@ describe("CustomMcpWizard", () => {
       return Promise.reject(new Error(`unexpected POST ${path}`));
     });
     render(<CustomMcpWizard open onOpenChange={() => {}} />, { wrapper });
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tickets" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: " Tickets " } });
     fireEvent.click(screen.getByText("Plain HTTP API"));
     fireEvent.click(screen.getByRole("button", { name: /next/i }));
     fireEvent.change(screen.getByPlaceholderText("https://api.example.com"), {
@@ -347,6 +347,29 @@ describe("CustomMcpWizard", () => {
       }),
     );
     expect(await screen.findByText("The call worked.")).toBeInTheDocument();
+    // A blank at the end is not seen, and rules know the system by its name.
+    const [, sent] = postMock.mock.calls.find(([path]) => path === "/capas")!;
+    expect(sent.manifest).toMatchObject({
+      name: "Tickets",
+      tool_pack: { connections: [{ name: "Tickets" }] },
+      setup: { mcp: { name: "Tickets" } },
+    });
+  });
+
+  it("says why the server refused the manifest", async () => {
+    const why = "a connection's name must have 1 to 200 characters";
+    postMock.mockRejectedValue(new Error(why));
+    render(<CustomMcpWizard open onOpenChange={() => {}} />, { wrapper });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "x".repeat(201) } });
+    fireEvent.click(screen.getByText("Plain HTTP API"));
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    fireEvent.change(screen.getByPlaceholderText("https://api.example.com"), {
+      target: { value: "https://tickets.acme.test" },
+    });
+    addTool("list_tickets");
+    fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Run test call" }));
+    expect(await screen.findByText(why)).toBeInTheDocument();
   });
 
   it("installs the edited connection again when it changed after a test call", async () => {

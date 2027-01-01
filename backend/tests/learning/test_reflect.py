@@ -11,6 +11,7 @@ that same lesson, never adds a second.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import uuid
 from typing import Any
@@ -599,6 +600,32 @@ async def test_a_corrected_success_refines_the_same_lesson(
     assert updated.record_metadata.get("refined_by_run_id") == str(second)
     assert updated.record_metadata.get("previous_record_id") == str(lesson.id)
     assert len(complete.calls) == 3  # confirm, reflect, refine
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_a_lesson_that_expired_is_not_refined(
+    app_session: AppSessionFactory, redis_url: str, expired: bool
+) -> None:
+    """The new one would hold again without anybody having said so."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        seat = await copilot_seat(db, tenant, "alice")
+    first = await _send(app_session, tenant, seat, "Mach mir ein Angebot")
+    await _answer(app_session, tenant, first, "Hier ist das Angebot in Brutto.")
+    await _signal(app_session, tenant, first, kind="chat_correction", actor=seat.member_id)
+    assert await _reflect(app_session, tenant, first, FakeComplete(_reply())) is not None
+    if expired:
+        async with app_session(tenant) as db:
+            for lesson in await db.scalars(select(m.MemoryRecord)):
+                lesson.expires_at = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
+    second = await _send(app_session, tenant, seat, "Nein, bitte Netto-Preise")
+    await _answer(app_session, tenant, second, "Hier ist das Angebot in Netto.")
+    complete = FakeComplete(_reply("List net prices first, then gross prices.", "Accepted."))
+    with patch("oc8.learning.calls.complete_with_fallback", complete):
+        async with app_session(tenant) as db:
+            refined = await reflect.reflect_on_corrected_success(db, run_id=second)
+    assert (refined is None) is expired
+    assert len(await _lessons(app_session, tenant)) == (1 if expired else 2)
 
 
 async def test_a_corrected_success_never_adds_a_lesson(

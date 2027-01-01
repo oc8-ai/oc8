@@ -103,12 +103,76 @@ no answer, no notice. A warning in the log then names the channel, once per proc
 messenger without groups, `return True` is enough. This is new in 0.91.1; a capa from
 before that has to add it.
 
+**Give the capa a `label`** in `plugin.toml` (`label = "My messenger"`): the profile page and
+the notification settings name the channel by it. Without one they show its id.
+
 Two optional methods go with it (`backend/src/oc8/channels/base.py`):
 `point_to_direct_chat(update)` tells a group, in one fixed sentence, to write
 to the bot directly, and `asked_in(update)` names that group if somebody there
 turned to the bot itself (oc8 has each answered at most once an hour, and
 none without this method). An account that was linked earlier and is a group is
 shown on the profile page as one that has to be linked again.
+
+### An approval channel shows what is approved
+
+Somebody approves on a messenger exactly what the message shows. Since 0.92.0 a channel
+offers the approve button only when its capa does all of this
+(`backend/src/oc8/channels/notice.py` and `base.py`):
+
+- **Return the mark.** Put `notice.mark` into every button, hand it back in
+  `ChannelDecision(mark=...)`, and set `returns_mark=True` in `capabilities()`. The mark stands
+  for the content shown; oc8 compares it before it carries anything out. What comes back is data
+  from outside: a button that makes no sense is `None`, never an error.
+- **State the limit.** `max_text` is the longest message the platform takes, and
+  `text_size(notice)` says how long the message for a notice is as you send it, in the same unit
+  (characters, UTF-16 units, bytes). Never shorten a message yourself: oc8 does, and then sends
+  `may_approve=False`.
+- **Show all of it.** `notice.fields` are label and value of everything the call would do. Escape
+  both: a text from a record must not become markup, a link or a mention. Mark every line of a
+  value and of an option's `detail`, so that none looks like another field or option. Put
+  `notice.detail`, which is what somebody says about the request, at the very end, below the
+  line `TEXT_OF_REQUEST` from `oc8.channels.shown`: nothing in it can then pass for a line of
+  yours. oc8 has already made invisible characters visible and labels one line long.
+- **Name every option in the text**, in full and with its `detail`. Only those that
+  `button_options(notice.options)` from `oc8.channels.shown` returns may be a button: it leaves
+  out an answer that reads like your button to reject, or like another answer. Put
+  `button_title(number, option)` on it, whole or not at all, with the number the option has in
+  your text, and the line `EACH_APPROVES` above the options there if `may_approve`: a label is text from outside
+  and must not be what tells approving from rejecting. Where a key is
+  too long for a button, hand back `option_index` instead of `option_key`, never without the mark.
+- **Say if you may only answer.** With `unsolicited=False`, oc8 sends no request or notice to
+  somebody who is known not to have written for 24 hours. If you have
+  `notify_outside_window(external_id=...)`, oc8 calls it then, once per request: it may say
+  that something waits, never what.
+- **Obey `may_approve`.** When it is `False`, show the button to reject and `notice.open_url`,
+  and nothing that approves, options included.
+- **Obey `content_withheld`.** When it is `True`, show the title and `notice.open_url` and no
+  button at all, not even the one to reject. oc8 also sends what can only be decided in oc8
+  this way, for example taking on an agent.
+
+A capa without these keeps working: its messages arrive, people can reject there and approve in
+oc8.
+
+### A runtime mounts only the folder of its run
+
+A runtime whose sandbox mounts a folder below the session root (`OC8_RUNTIME_SESSION_ROOT`)
+may mount only what belongs to its own run. Since 0.92.0 the runtime provisioner refuses
+everything else:
+
+- **Label the sandbox** with `oc8.run` and the run's id (`RUN_LABEL` in
+  `backend/src/oc8/sandbox/reaper.py`).
+- **Use one of two places:** `<session root>/<run id>` or
+  `<session root>/sessions/<agent id>/<run id>`, or a path below one of them.
+- **Mount what is there, and no link.** A folder or file that does not exist yet, or is reached
+  through a link, is refused.
+- **Clean up before you write.** If your runtime writes to a run's folder itself when the run
+  goes on, call `remove_leftovers(run_id, folder)` of the sandbox driver first. A container of
+  an earlier leg may still be alive there. A driver of your own has to offer this method.
+
+oc8 collects the files in `<session root>/<run id>/output` when a leg of the run ends: regular
+files only, at most 1,000 of them, 25 MB each and 64 MB in all, from at most 7 folders below
+`output`. What is beyond that is left out, and the log says so. A sandbox without mounts is read
+another way and has no need of all this.
 
 ### A feed of a member's own appointments, mails or chats
 

@@ -284,6 +284,13 @@ describe("a Copilot flow draft in the editor", () => {
     await waitFor(() => expect(navigate).toHaveBeenCalled());
   });
 
+  it("says when the draft comes from a blocked system", async () => {
+    drafts.d3 = new ApiError("Conflict", 409);
+    const { EditFlowPage } = await import("./flows.$flowId.edit");
+    render(<EditFlowPage flowId="f1" draftId="d3" />, { wrapper });
+    expect(await screen.findByText(/administrators have blocked/)).toBeTruthy();
+  });
+
   it("says when the draft is gone and opens an empty new flow", async () => {
     drafts.d3 = new ApiError("flow draft expired", 410);
     const { NewFlowPage } = await import("./flows.new");

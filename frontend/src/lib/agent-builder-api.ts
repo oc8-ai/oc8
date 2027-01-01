@@ -93,6 +93,16 @@ export interface BuilderDatasetDTO {
   label: string;
   grain: string;
   fieldCount: number;
+  /** Empty for a reader who does not get the words of the proposal. */
+  fields?: { key: string; label: string; type: string; currency: string | null }[];
+}
+
+/** One block of a proposed dashboard: what it shows, as "dataset.field". */
+export interface BuilderBlockDTO {
+  type: string;
+  title: string | null;
+  shows: string[];
+  artifactRef: string | null;
 }
 
 /** The dashboard a proposal creates or changes. */
@@ -101,12 +111,21 @@ export interface BuilderBoardDTO {
   boardId: string | null;
   mode: "create" | "update";
   title: string;
+  /** Null where a change leaves it as it is. */
+  description?: string | null;
   datasets: BuilderDatasetDTO[];
   blockCount: number;
+  blocks?: BuilderBlockDTO[];
+  /** The earlier version a change brings back. */
+  restoresVersion?: number | null;
 }
 
 export interface AgentBuilderDTO {
   id: string;
+  /** "blocked": an administrator blocks a system it was worded from. Nothing of it is here. */
+  hiddenBecause?: "blocked" | null;
+  /** What is shown: sent back with "Send for approval". */
+  revision: number;
   status: BuilderStatus;
   sessionId: string | null;
   /** Null while the agent goes into a department the proposal creates. */
@@ -114,13 +133,20 @@ export interface AgentBuilderDTO {
   departmentName: string;
   /** The proposal creates `departmentName` for its agent. */
   newDepartment: boolean;
+  /** Of the department it creates. */
+  departmentGoal?: string;
+  departmentIcon?: string;
   name: string;
   roleTitle: string;
   mission: string;
+  /** Missions the same proposal sets before that one. */
+  earlierMissions?: string[];
   model: BuilderChoiceDTO | null;
   skills: BuilderChoiceDTO[];
   triggers: BuilderTriggerDTO[];
   systems: string[];
+  /** What else limits what the agent may use. */
+  narrowed?: { key: string; value: string }[];
   /** The agent's basic setting, when the proposal sets one. */
   basic?: string | null;
   rules: BuilderRuleDTO[];
@@ -142,6 +168,8 @@ export interface AgentBuilderDTO {
    *  `roleTitle` and `mission` are empty. */
   kind: "agent" | "board";
   board: BuilderBoardDTO | null;
+  /** The others, where the proposal has more than one. */
+  moreBoards?: BuilderBoardDTO[];
   /** Fixed codes for what was left out on apply, e.g. "trigger_needs_login". */
   notices?: string[];
 }
@@ -205,8 +233,12 @@ export function useAgentBuilder(proposalId: string | null) {
 function useBuilderAction(proposalId: string, action: "apply" | "request") {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () =>
-      api.post<AgentBuilderDTO>(`/copilot/builder/${encodeURIComponent(proposalId)}/${action}`, {}),
+    // `revision`: what the person has before them. A colleague is sent that and nothing else.
+    mutationFn: (revision?: number) =>
+      api.post<AgentBuilderDTO>(
+        `/copilot/builder/${encodeURIComponent(proposalId)}/${action}`,
+        revision === undefined ? {} : { revision },
+      ),
     onSuccess: (dto) => {
       qc.setQueryData(builderKeys.one(proposalId), dto);
       // An applied proposal created or changed a dashboard: read it and the
@@ -362,7 +394,7 @@ export function builderStepReasonText(reason: string, t: Translate): string | nu
     case "system_login_needed":
       return t(
         "A system needs a login chosen for this agent first. Set it up under Connections.",
-        "Für ein System muss erst ein Login für diesen Agenten gewählt werden. Richte es unter Verbindungen ein.",
+        "Für ein System muss erst ein Login für diesen Agenten gewählt werden. Richte ihn unter Verbindungen ein.",
       );
     case "system_no_amount_limit":
       return t(
@@ -388,12 +420,45 @@ export function builderRefusalText(
   switch (code) {
     case "name_taken":
       return t("That name is already taken.", "Diesen Namen gibt es schon.");
+    // Not a builder's: a held change whose person took the access back
+    // (`approvals.service.decide_approval`).
+    case "direct_access_revoked":
+      return t(
+        "The access for this change was revoked, so it can't be made. Reject it; Oscar can ask again.",
+        "Der Zugriff für diese Änderung wurde entzogen, sie kann nicht mehr ausgeführt werden. Lehne sie ab; Oscar kann neu fragen.",
+      );
+    // Not a builder's either: an administrator blocked the system since.
+    case "direct_access_blocked":
+      return t(
+        "Your administrators have blocked this system, so this change can't be made. Reject it.",
+        "Die Administration hat dieses System gesperrt, die Änderung kann nicht ausgeführt werden. Lehne sie ab.",
+      );
     case "department_unknown":
       return t("That department no longer exists.", "Diese Abteilung gibt es nicht mehr.");
     case "connection_not_allowed":
       return t(
         "A system is no longer connected or not released for this department.",
         "Ein System ist nicht mehr verbunden oder für diese Abteilung nicht freigegeben.",
+      );
+    case "not_shown":
+      return t(
+        "This proposal holds something this card cannot show you, so it is not used. Ask Oscar to propose it again.",
+        "Dieser Vorschlag enthält etwas, das diese Karte dir nicht zeigen kann, und wird deshalb nicht verwendet. Bitte Oscar, ihn neu zu machen.",
+      );
+    case "system_not_shown":
+      return t(
+        "This change holds something about a system that this card cannot show you, such as a login, so it is not used. Choose the login in the agent's settings.",
+        "Diese Änderung enthält etwas zu einem System, das diese Karte dir nicht zeigen kann, etwa einen Login, und wird deshalb nicht verwendet. Wähle den Login in den Einstellungen des Agenten.",
+      );
+    case "system_login_held":
+      return t(
+        "A login is already chosen for a system this change would switch on. Check the login and switch the system on in the agent's settings.",
+        "Für ein System, das diese Änderung einschalten würde, ist schon ein Login gewählt. Prüfe den Login und schalte das System in den Einstellungen des Agenten ein.",
+      );
+    case "system_limits_held":
+      return t(
+        "This agent has older limits on a system that would be lost with this change. Change the systems in the agent's settings.",
+        "Dieser Agent hat ältere Grenzen für ein System, die mit dieser Änderung verloren gingen. Ändere die Systeme in den Einstellungen des Agenten.",
       );
     case "model_not_allowed":
       return t(
@@ -418,6 +483,16 @@ export function builderRefusalText(
         : t("This agent was already created.", "Dieser Agent wurde schon angelegt.");
     case "expired":
       return t("This proposal has expired.", "Dieser Vorschlag ist abgelaufen.");
+    case "changed":
+      return t(
+        "This proposal is no longer as you saw it, so it was not sent. Read it again, then send it.",
+        "Dieser Vorschlag ist nicht mehr so, wie du ihn gesehen hast, und wurde nicht gesendet. Lies ihn noch einmal und sende ihn dann.",
+      );
+    case "system_blocked":
+      return t(
+        "This comes from a system your administrators have blocked, so nothing was done. It is possible again when the block ends.",
+        "Das stammt aus einem System, das die Administration gesperrt hat. Es ist nichts passiert. Es geht wieder, wenn die Sperre endet.",
+      );
     case "not_open":
       return t("This proposal is no longer open.", "Dieser Vorschlag ist nicht mehr offen.");
     case "superseded_concurrently":

@@ -469,6 +469,7 @@ _NEW_REASONS = (
     "test_pending",
     "test_failed",
     "limit_scope_unsupported",
+    "kind_not_of_tool",
 )
 
 
@@ -514,6 +515,7 @@ def test_every_new_refusal_is_explained_to_the_copilot() -> None:
         "read_tool_not_offered",
         "record_scope_unsupported",
         "limit_scope_unsupported",
+        "kind_not_of_tool",
     ):
         assert RULE_REFUSALS[reason], reason
         assert REASONS[reason], reason
@@ -567,7 +569,7 @@ def _assistant() -> m.Agent:
     )
 
 
-@pytest.mark.parametrize("door", ["web", "telegram", "followup", None])
+@pytest.mark.parametrize("door", ["web", "messenger", "followup", None])
 def test_guardrail_setup_is_offered_on_the_web_door_only(door: str | None) -> None:
     from oc8.agent.control_tools import offered_tools
 
@@ -644,7 +646,7 @@ async def test_guardrail_setup_answers_only_who_may_change_the_agents_rules(
         }
         admin = await _setup_call(db, office, office.admin, **args)
         viewer = await _setup_call(db, office, office.employee, **args)
-        messenger = await _setup_call(db, office, office.admin, door="telegram", **args)
+        messenger = await _setup_call(db, office, office.admin, door="messenger", **args)
         unknown = await _setup_call(db, office, office.admin, op="agent.guardrails.set")
         await db.refresh(vera)
         assert vera.guardrails == {"schema_version": 1, "basic": "ausgewogen", "rules": []}
@@ -907,3 +909,48 @@ async def test_onto_own_action_never_widens_while_the_listing_is_unknown(
         limit=RuleLimit(max=5, per="day").model_dump(),
     )
     assert onto_own_action(limited, hint, catalog, own) is None
+
+
+def test_a_rule_read_from_words_on_one_action_carries_no_kind() -> None:
+    """Every call of it is of that kind, which says nothing more there."""
+    from oc8.copilot.guardrail_rules import RuleInput, _read
+    from oc8.guardrails.instant import RuleDraft
+    from tests.guardrails.test_instant import _catalog
+
+    def read(kind: str) -> RuleInput:
+        scope = {"connection": "email", "tool": "mail_send", "kind": kind}
+        item = RuleInput.model_validate(
+            {"id": "r1", "scope": {"connection": "email"}, "text": "frag mich", "state": None}
+        )
+        rule = RuleInput.model_validate({"id": "r1", "scope": scope, "state": "approval"})
+        draft = RuleDraft(rule.rule(accepted=False), "de", "en", "model")
+        return _read(item, draft, _catalog("mail"), [])[0]
+
+    assert (read("outward").scope.tool, read("outward").scope.kind) == ("mail_send", None)
+    assert read("delete").scope.kind == "delete", "never made to apply where it did not"
+
+
+def test_a_rule_read_from_words_keeps_the_kind_of_an_action_with_several() -> None:
+    """Without it, a rule on what goes outward would hold the notes too. The
+    card names the kind, so the rule can be sent."""
+    from oc8.copilot.builder import _rule_is_shown
+    from oc8.copilot.guardrail_rules import RuleInput, _read
+    from oc8.guardrails.instant import RuleDraft, understood_as
+    from tests.guardrails.test_status import _shipped
+
+    def read(kind: str) -> RuleInput:
+        scope = {"connection": "odoo", "tool": "post_message", "kind": kind}
+        item = RuleInput.model_validate(
+            {"id": "r1", "scope": {"connection": "odoo"}, "text": "frag mich", "state": None}
+        )
+        rule = RuleInput.model_validate({"id": "r1", "scope": scope, "state": "approval"}).rule(
+            accepted=False
+        )
+        said = understood_as(rule, [_shipped()])
+        return _read(item, RuleDraft(rule, *said, "model"), [_shipped()], [])[0]
+
+    outward = read("outward")
+    assert outward.scope.kind == "outward"
+    assert "nur was nach außen geht" in (outward.understood_as or "")
+    assert _rule_is_shown(outward)
+    assert read("change").scope.kind is None

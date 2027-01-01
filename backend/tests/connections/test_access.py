@@ -19,6 +19,7 @@ from oc8.connections.access import (
     trigger_fingerprint,
 )
 from oc8.connections.revoke import purge_member_connections
+from oc8.data_rights.decide import LoginGone
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import credential_row, enable_plugin_row, member, oauth_row
 from tests.data_rights.rights import release_agent
@@ -171,7 +172,7 @@ async def test_a_fixed_binding_is_used_for_everyone(app_session: AppSessionFacto
     assert (access.kind, access.oauth_connection.id) == ("oauth", annas)  # type: ignore[union-attr]
 
 
-async def test_fixed_binding_with_deleted_target_requires_a_connection(
+async def test_fixed_binding_with_deleted_target_needs_another_choice(
     app_session: AppSessionFactory,
 ) -> None:
     agent, anna, conn, run = await _setup(app_session)
@@ -188,13 +189,20 @@ async def test_fixed_binding_with_deleted_target_requires_a_connection(
         await db.delete(target)
     with pytest.raises(ConnectionRequired) as exc:
         await _access(app_session, agent, conn, run)
-    assert exc.value.reason == "not_connected"
+    assert exc.value.reason == "login_unusable"
 
 
 async def test_a_departments_app_only_setup_keeps_working(app_session: AppSessionFactory) -> None:
     agent, _anna, conn, run = await _setup(
         app_session, cfg={**MS_CFG, "oauth_connection_id": str(uuid.uuid4())}, department=True
     )
+    # A login that is gone may have been anybody's: it is not taken for the organisation's.
+    with pytest.raises(LoginGone):
+        await _access(app_session, agent, conn, run)
+    its = await oauth_row(app_session, agent.tenant_id, owner=None, grant_type="client_credentials")
+    async with app_session(agent.tenant_id) as db:
+        row = await db.get_one(m.McpConnection, conn)
+        row.config = {**row.config, "oauth_connection_id": str(its)}
     access = await _access(app_session, agent, conn, run)
     assert access.kind == "legacy"
 

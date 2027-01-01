@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
 from sqlalchemy import text as sql_text
@@ -42,7 +42,6 @@ from oc8.sandbox.driver import SandboxDriver
 from oc8.sandbox.mounts import validate_mounts
 from oc8.sandbox.naming import container_name
 from oc8.sandbox.reaper import RUN_LABEL, TENANT_LABEL
-from oc8.sandbox.shared_files import list_files, read_file
 from oc8.sandbox.types import SandboxError, SandboxHandle, SandboxSpec
 from oc8.skills.runtime import catalog_block, load_assigned_skills
 
@@ -73,6 +72,16 @@ from .session_db import (
     read_messages_out,
     write_message_in,
 )
+from .transcript import (
+    Leg,
+    read_leg,
+    reminds,
+    same,
+    sent_by_harness,
+    sizes,
+    visible,
+    without_internal,
+)
 
 #: NEVER `__name__`. This package is called `runtime/` (the folder convention
 #: for every `runtime_adapter` plugin), so `__name__` here is `runtime.runtime`
@@ -96,6 +105,16 @@ _HEARTBEAT_STALE_S = 120.0
 #: burns the whole deadline and then reports a misleading timeout. Generous
 #: enough for an image start plus a first turn.
 _STARTUP_GRACE_S = 300.0
+#: How long a run whose turn is acked waits for a message the transcript shows, or for a
+#: transcript that does not show the end of the turn yet. The harness writes the message
+#: right after the ack, without a step in between; what can hold it up is its own
+#: `busy_timeout` of 5 s on the database, which is doubled here. The CLI writes its lines on
+#: its own time; up to 1.4 s after the ack have been seen.
+_DELIVERY_WAIT_S = 10.0
+#: How long, counted from the ack, a run waits for an answer the harness asked for again.
+#: That is one more turn of the model. As long as the heartbeat watchdog gives a container
+#: that shows no sign of life; after that the text it wrote the first time is taken.
+_ANSWER_WAIT_S = 120.0
 #: `SandboxDriver.wait` returns -1 for a docker-API fault -- container gone,
 #: daemon error -- which says nothing about the process, so -1 is treated as "no
 #: verdict", never as a dead container. It does NOT mean a timeout: reaching
@@ -269,13 +288,14 @@ class _Progress:
 
     seen_seq: int = 0
     last_text: str = ""
-
-
-
-#: Of a longer transcript the end is read: the last turn is what is asked for.
-MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
-#: One line is one turn. Nobody reads an answer that is longer.
-_MAX_TURN_BYTES = 1024 * 1024
+    #: Every message of this leg, as `same` compares them.
+    delivered: set[str] = field(default_factory=set)
+    #: How far the transcripts reached before this leg's container was started.
+    transcripts: Mapping[str, int] = field(default_factory=dict)
+    #: The turn is acked `completed`; when that was seen, and what is waited for since.
+    acked_at: float | None = None
+    waits_for: str | None = None
+    waits_since: float = 0.0
 
 
 async def _work_already_done(db: AsyncSession, task_id: uuid.UUID | None) -> str | None:
@@ -320,21 +340,7 @@ async def _work_already_done(db: AsyncSession, task_id: uuid.UUID | None) -> str
 
 
 
-def _without_internal(text: str) -> str:
-    """`<internal>…</internal>` is how a model marks thinking it does not want sent. What is
-    never closed stays. Not a regular expression: with many marks that are not closed it
-    searches to the end for each, and holds every thread of the worker meanwhile."""
-    kept, at = [], 0
-    while (start := text.find("<internal>", at)) >= 0:
-        end = text.find("</internal>", start)
-        if end < 0:
-            break
-        kept.append(text[at:start])
-        at = end + len("</internal>")
-    return "".join(kept) + text[at:]
-
-
-def _unsent_answer(session: str) -> str | None:
+def _unsent_answer(session: str, since: Mapping[str, int] | None = None) -> str | None:
     """The last thing the model actually wrote, if it never sent it, else None.
 
     This runtime delivers only text wrapped in a `<message to="operator">` block.
@@ -359,56 +365,78 @@ def _unsent_answer(session: str) -> str | None:
     * best-effort throughout -- this runs on a path that is already failing, so
       it must never be able to raise.
     """
-    try:
-        files = [
-            (info.st_mtime, path)
-            for path, info in list_files(session, "claude-home/projects")
-            if path.endswith(".jsonl")
-        ]
-        if not files:
-            return None
-        last: str | None = None
-        transcript = read_file(session, max(files)[1], max_bytes=MAX_TRANSCRIPT_BYTES, tail=True)
-        # From the end: the last turn that says something is the one.
-        end = len(transcript)
-        while end > 0:
-            start = transcript.rfind(b"\n", 0, end) + 1
-            line, end = transcript[start:end], start - 1
-            if b'"assistant"' not in line:
-                continue
-            if len(line) > _MAX_TURN_BYTES:
-                return None
-            try:
-                entry = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(entry, dict) or entry.get("type") != "assistant":
-                continue
-            message = entry.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            if not isinstance(content, list):
-                continue
-            texts = [
-                str(part.get("text", ""))
-                for part in content
-                if isinstance(part, dict) and part.get("type") == "text"
-            ]
-            joined = "\n".join(t for t in texts if t.strip())
-            if joined.strip():
-                last = joined
-                break
-    except Exception:
-        logger.warning("could not read the transcript for an unsent answer", exc_info=True)
+    leg = read_leg(session, since)
+    return _taken(leg.last_text) if leg is not None and leg.last_text is not None else None
+
+
+def _taken(text: str) -> str | None:
+    """A text out of the transcript as an answer, or None where nothing of it is meant to
+    be read. Marked as oc8's own doing, for the same reason _work_already_done is: an
+    operator must be able to tell a report that was delivered from one that had to be
+    fetched out of a transcript."""
+    shown = visible(text)
+    return f"[von oc8 nachgereicht] {shown}" if shown else None
+
+
+def _undelivered(leg: Leg, delivered: set[str]) -> str | None:
+    """The answer the model wrote and nobody was sent, or None."""
+    if leg.answer is None or same(visible(leg.answer)) in delivered:
         return None
-    if last is None:
+    if not sent_by_harness(leg.answer):
+        return _taken(leg.answer)
+    # The harness sends a message out of an `<internal>` block as well. oc8 does not.
+    sent = [x for x in sent_by_harness(without_internal(leg.answer)) if same(x) not in delivered]
+    return _taken("\n\n".join(sent)) if sent else None
+
+
+def _still_coming(leg: Leg | None, delivered: set[str]) -> str | None:
+    """What an acked run has still to wait for: its "message", another "turn", the "line"
+    of a transcript that is not written yet -- or nothing."""
+    if leg is None:
+        return "line"
+    if leg.open and leg.prompts > 1:
+        return "turn"
+    if leg.open or leg.closing is None:
+        # The ack says that the turn of the FIRST prompt is over, whatever the file shows:
+        # its last line is late, or it ended with no content and there will never be one.
+        # Only a later prompt (the reminder, a word of the operator) is a turn to wait for.
+        return "line"
+    if leg.failed:
+        # Delivered as it is, without an envelope and without a reminder.
+        return None if same(leg.closing) in delivered else "message"
+    if any(same(text) not in delivered for text in sent_by_harness(leg.closing)):
+        return "message"
+    if leg.asked_again or not reminds(leg.closing) or same(visible(leg.closing)) in delivered:
         return None
-    without_internal = _without_internal(last).strip()
-    if not without_internal:
-        return None
-    # Marked as oc8's own doing, for the same reason _work_already_done is: an
-    # operator must be able to tell a report that was delivered from one that had
-    # to be fetched out of a transcript.
-    return f"[von oc8 nachgereicht] {without_internal}"
+    return "turn"
+
+
+def _outcome(leg: Leg, progress: _Progress) -> tuple[str, str] | None:
+    """How a run ends whose turn is over, by its transcript; None if that adds nothing to
+    what was delivered."""
+    late = _undelivered(leg, progress.delivered)
+    report = next((x for x in reversed(leg.by_tool) if same(x) in progress.delivered), None)
+    if leg.failed and leg.closing is not None:
+        # Asked for the same once more, the model had said it before. Any other call that
+        # fails leaves something unsaid.
+        if not leg.asked_again or (late is None and report is None):
+            return "failed", visible(leg.closing) or "the call of the model failed"
+    if late is not None:
+        if _is_gateway_error(late):
+            return "failed", visible(leg.answer or "")
+        logger.warning("run: recovered an undelivered answer from the transcript")
+    if leg.answer is None:
+        said = None
+    else:
+        sent = sent_by_harness(without_internal(leg.answer))
+        said = late or (sent or [visible(leg.answer)])[-1]
+    if said is None or _is_gateway_error(said):
+        return ("done", report) if leg.failed and report is not None else None
+    if report is None or same(report) == same(said):
+        return "done", said
+    # The report went out by tool and the turn closed with a word about it. Whoever gets
+    # the output only -- a chat, the run that asked for this one -- needs both.
+    return "done", f"{report}\n\n{said}"
 
 
 class NanoclawRuntime:
@@ -521,6 +549,9 @@ class NanoclawRuntime:
         )
         root = _root()
         driver = get_sandbox_driver()
+        # Before anything is written for this leg: a container of the leg before, left
+        # running by a worker that died, would take the message and answer it.
+        await driver.remove_leftovers(str(run_id), session_dir(root, agent.id, run_id))
         session = await provision_session(
             root,
             tenant_id=tenant_id,
@@ -609,6 +640,7 @@ class NanoclawRuntime:
             cpu_limit=2.0,
             user=settings.sandbox_user or None,
         )
+        transcripts = await asyncio.to_thread(sizes, session)
         handle = await driver.provision(spec)
         logger.info("run %s: nanoclaw container %s started", run_id, handle.container_id[:12])
         # Seeded from the run's own context: a resume leg opens the SAME session
@@ -623,7 +655,7 @@ class NanoclawRuntime:
             if run_row is not None
             else 0
         )
-        progress = _Progress(seen_seq=seen_seq)
+        progress = _Progress(seen_seq=seen_seq, transcripts=transcripts)
         try:
             status, output = await self._drive(
                 db,
@@ -694,8 +726,8 @@ class NanoclawRuntime:
         in-process. That is an honest gap rather than a quiet leak: KB retrieval
         admits restricted material based on the model locality AT THE MOMENT OF
         RETRIEVAL, and this file would carry it into a resumed leg whose
-        ModelConfig has since become a cloud model -- which nothing downstream
-        can catch, since the LLM gateway passes contains_restricted=False. Doing
+        ModelConfig has since become a cloud model -- which the LLM gateway could
+        only answer by refusing the whole run (`contains_restricted`). Doing
         it right needs a locality-aware channel, re-evaluated on every leg, that
         does not exist yet. Until it does, the agent reaches knowledge through its
         tools, over the MCP gateway, where the PEP still sees every call.
@@ -745,7 +777,82 @@ class NanoclawRuntime:
         inbox_check: InboxCheck | None,
         progress: _Progress,
     ) -> tuple[str, str]:
-        """Poll the session while the harness works. Returns (status, output)."""
+        """Watch the run to its end. Returns (status, output).
+
+        However it ends, by an error too, a call held for approval in this leg comes
+        first: the model answers the refusal of its call at once, so its last word and the
+        hold are often seen together. What was approved would never be carried out for a
+        finished run.
+        """
+        held: str | None
+        try:
+            status, output = await self._watch(
+                db,
+                driver=driver,
+                handle=handle,
+                session=session,
+                message_id=message_id,
+                agent=agent,
+                tenant_id=tenant_id,
+                run_id=run_id,
+                task_id=task_id,
+                deadline_s=deadline_s,
+                cancel_check=cancel_check,
+                inbox_check=inbox_check,
+                progress=progress,
+            )
+        except Exception as exc:
+            try:
+                held = await self._held_call(db, run_id=run_id, tenant_id=tenant_id)
+            except Exception:  # the session may be what broke: the first error is the news
+                logger.warning("run %s: cannot tell whether a call is held", run_id, exc_info=True)
+                held = None
+            if held is None:
+                raise
+            logger.warning("run %s waits for a decision despite: %s", run_id, exc)
+        else:
+            if status == "interrupted":
+                return status, output
+            held = output
+            if status != "waiting_for_approval":
+                held = await self._held_call(db, run_id=run_id, tenant_id=tenant_id)
+            if held is None:
+                return status, output
+        # The gateway parked this run in its own transaction. Keeping
+        # the container alive would put the decision on a clock no
+        # human can beat: it stops touching .heartbeat while it waits,
+        # and the watchdog then kills it as unresponsive. Tearing it
+        # down is what makes the approval survivable -- the session
+        # folder stays, so the resume leg picks the conversation up.
+        logger.info("run %s parked for approval: %s", run_id, held)
+        # Best-effort, like every other line on this feed: a failed
+        # write here must not turn a legitimate park into a failed
+        # run -- the operator still sees the run's real state either
+        # way, just not this one line about it.
+        await self._record(
+            db, tenant_id=tenant_id, agent=agent,
+            message=AgentMessage(text=f"Waiting for approval: {held}", status="warning"),
+        )
+        return "waiting_for_approval", held
+
+    async def _watch(
+        self,
+        db: AsyncSession,
+        *,
+        driver: SandboxDriver,
+        handle: SandboxHandle,
+        session: str,
+        message_id: str,
+        agent: m.Agent,
+        tenant_id: uuid.UUID,
+        run_id: uuid.UUID,
+        task_id: uuid.UUID | None,
+        deadline_s: float,
+        cancel_check: CancelCheck | None,
+        inbox_check: InboxCheck | None,
+        progress: _Progress,
+    ) -> tuple[str, str]:
+        """Poll the session while the harness works, or until an action is held."""
         # Watched alongside the session files, because a container that dies on
         # startup (missing image, bad command) never writes a heartbeat -- the
         # stale-heartbeat watchdog only ever fires on a heartbeat that once
@@ -797,23 +904,6 @@ class NanoclawRuntime:
 
                 held = await self._held_for_approval(db, run_id=run_id, tenant_id=tenant_id)
                 if held is not None:
-                    # The gateway parked this run in its own transaction. Keeping
-                    # the container alive would put the decision on a clock no
-                    # human can beat: it stops touching .heartbeat while it waits,
-                    # and the watchdog then kills it as unresponsive. Tearing it
-                    # down is what makes the approval survivable -- the session
-                    # folder stays, so the resume leg picks the conversation up.
-                    logger.info("run %s parked for approval: %s", run_id, held)
-                    # Best-effort, like every other line on this feed: a failed
-                    # write here must not turn a legitimate park into a failed
-                    # run -- the operator still sees the run's real state either
-                    # way, just not this one line about it.
-                    await self._record(
-                        db, tenant_id=tenant_id, agent=agent,
-                        message=AgentMessage(
-                            text=f"Waiting for approval: {held}", status="warning"
-                        ),
-                    )
                     return "waiting_for_approval", held
 
                 if exited is not None and exited.done():
@@ -832,6 +922,7 @@ class NanoclawRuntime:
                             tenant_id=tenant_id,
                             task_id=task_id,
                             progress=progress,
+                            last=True,
                         )
                         if verdict is not None:
                             return verdict
@@ -848,6 +939,24 @@ class NanoclawRuntime:
                     )
 
                 age = await asyncio.to_thread(heartbeat_age_s, session, since=started_wall)
+                out_of_time = time.monotonic() >= ends_at
+                if progress.acked_at is not None and (
+                    out_of_time or (age is not None and age > _HEARTBEAT_STALE_S)
+                ):
+                    # The turn is over and only its answer is awaited. These two end the
+                    # wait, not the run: it did its work.
+                    verdict = await self._sweep(
+                        db,
+                        session=session,
+                        message_id=message_id,
+                        agent=agent,
+                        tenant_id=tenant_id,
+                        task_id=task_id,
+                        progress=progress,
+                        last=True,
+                    )
+                    if verdict is not None:
+                        return verdict
                 if age is None:
                     # No heartbeat has EVER appeared: the container is not up.
                     if time.monotonic() - started_at > _STARTUP_GRACE_S:
@@ -865,7 +974,7 @@ class NanoclawRuntime:
                     await self._log_container(driver, handle)
                     return "failed", "the agent container stopped responding"
 
-                if time.monotonic() >= ends_at:
+                if out_of_time:
                     await self._log_container(driver, handle)
                     return "failed", progress.last_text or "the run exceeded its time limit"
                 await asyncio.sleep(_POLL_SECONDS)
@@ -890,8 +999,22 @@ class NanoclawRuntime:
             handle.container_id[:12], logs[-2000:],
         )
 
-    async def _held_for_approval(
+    async def _held_call(
         self, db: AsyncSession, *, run_id: uuid.UUID, tenant_id: uuid.UUID
+    ) -> str | None:
+        """Why a call of this leg waits for a person, or None. Not for a run that was
+        stopped for reaching too far: no decision wakes that one, so it keeps its end."""
+        return await self._held_for_approval(
+            db, run_id=run_id, tenant_id=tenant_id, only_calls=True
+        )
+
+    async def _held_for_approval(
+        self,
+        db: AsyncSession,
+        *,
+        run_id: uuid.UUID,
+        tenant_id: uuid.UUID,
+        only_calls: bool = False,
     ) -> str | None:
         """The gateway's own marker, or None.
 
@@ -907,6 +1030,8 @@ class NanoclawRuntime:
         result = run.context.get("isolated_result") or {}
         if result.get("status") != "waiting_for_approval":
             return None
+        if only_calls and result.get("stopped_for"):
+            return None
         return str(result.get("output") or "an action needs human approval")
 
     async def _sweep(
@@ -919,8 +1044,13 @@ class NanoclawRuntime:
         tenant_id: uuid.UUID,
         task_id: uuid.UUID | None,
         progress: _Progress,
+        last: bool = False,
     ) -> tuple[str, str] | None:
-        """One read of the session: stream new messages, then check the ack.
+        """One read of the session: stream new messages and say whether the run is over.
+
+        The ack is read before the transcript and the transcript before the messages, so
+        what either of them speaks of is among the messages if it was written by then.
+        `last` says that there will be no other read: whatever is there has to do.
 
         The SQLite calls go to a thread: they are blocking, they run every
         _POLL_SECONDS for every live run, and a worker drives several runs on one
@@ -928,6 +1058,10 @@ class NanoclawRuntime:
         coroutine in the process) on file locks held by a container that is
         writing at that moment.
         """
+        ack = await asyncio.to_thread(ack_status, session, message_id)
+        leg = None
+        if ack == "completed":
+            leg = await asyncio.to_thread(read_leg, session, progress.transcripts)
         rows = await asyncio.to_thread(read_messages_out, session, after_seq=progress.seen_seq)
         for row in rows:
             progress.seen_seq = row.seq
@@ -935,10 +1069,20 @@ class NanoclawRuntime:
             if message is None:
                 continue
             progress.last_text = message.text
+            progress.delivered.add(same(message.text))
             await self._record(db, tenant_id=tenant_id, agent=agent, message=message)
 
-        ack = await asyncio.to_thread(ack_status, session, message_id)
         if ack == "completed":
+            if not last and self._waits(leg, progress):
+                return None
+            if leg is None:
+                logger.warning("run: no transcript to read; the ack alone ends the run")
+            else:
+                # What closes the leg is there, delivered or not: an interim message must
+                # not pass for the answer.
+                outcome = _outcome(leg, progress)
+                if outcome is not None:
+                    return outcome
             if not progress.last_text:
                 # "Completed with nothing said" has two causes that look
                 # identical from here, and the difference decides the verdict.
@@ -966,7 +1110,9 @@ class NanoclawRuntime:
                 # its work in ONE final turn (decompose an order, decide, plan)
                 # and lose it purely to the delivery convention. Read before it
                 # is called a failure.
-                unsent = await asyncio.to_thread(_unsent_answer, session)
+                unsent = await asyncio.to_thread(
+                    _unsent_answer, session, progress.transcripts
+                )
                 if unsent is not None and not _is_gateway_error(unsent):
                     logger.warning("run: recovered an undelivered answer from the transcript")
                     return "done", unsent
@@ -986,6 +1132,27 @@ class NanoclawRuntime:
         if ack == "failed":
             return "failed", progress.last_text or "the harness reported a failure"
         return None
+
+    @staticmethod
+    def _waits(leg: Leg | None, progress: _Progress) -> bool:
+        """Whether an acked run has a reason to go on polling, and time left for it."""
+        now = time.monotonic()
+        if progress.acked_at is None:
+            progress.acked_at = now
+        reason = _still_coming(leg, progress.delivered)
+        if reason != progress.waits_for:
+            progress.waits_for, progress.waits_since = reason, now
+        if reason is None:
+            return False
+        if reason != "turn" and now - progress.waits_since >= _DELIVERY_WAIT_S:
+            return False
+        if now - progress.acked_at < _ANSWER_WAIT_S:
+            return True
+        if leg is not None and leg.open:
+            logger.warning(
+                "run: ended %d s after the ack, in the middle of a later turn", _ANSWER_WAIT_S
+            )
+        return False
 
     async def _record(
         self, db: AsyncSession, *, tenant_id: uuid.UUID, agent: m.Agent, message: AgentMessage

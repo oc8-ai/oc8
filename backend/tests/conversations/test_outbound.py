@@ -14,21 +14,29 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy import text as sql_text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import config
 from oc8 import models as m
-from oc8.capas.discovery import invalidate_discovery_cache
+from oc8.agent import engine
+from oc8.capas.discovery import find_plugin, invalidate_discovery_cache
 from oc8.capas.manifest import CredentialTypeSpec, SetupFieldSpec
 from oc8.conversations.log import ConversationRef, recent, record
 from oc8.conversations.outbound import message_id_of, record_outbound_call
 from oc8.credentials import registry
 from oc8.credentials.enablement import set_departments
 from oc8.data_rights.asker import OUTSIDE, asker_stamp
+from oc8.data_rights.touched import entries_of, member_of
+from oc8.modelrouter import ToolCall
+from tests.agent.test_engine_direct_access import _copilot, _held, _patch, _run
+from tests.agent.test_engine_parallel_reads import _RecordingServer, _turn
+from tests.agent.test_engine_yes_after_the_end import _end, _resume, _yes
 from tests.api.test_internal_agent import _post_tool
 from tests.conftest import AppSessionFactory
 from tests.connections.helpers import enable_plugin_row
+from tests.copilot.direct_access_helpers import chat_run, direct_office, grant
 from tests.data_rights.rights import release_agent
 from tests.factories import _make_agent
 
@@ -369,7 +377,11 @@ class _Bridge:
 
 @pytest.fixture
 def bridge(monkeypatch: pytest.MonkeyPatch) -> type[_Bridge]:
+    from oc8.modelrouter import NeutralTool
+
     _Bridge.sent = []
+    send = NeutralTool(name="chat_send", description="send", parameters={"type": "object"})
+    monkeypatch.setattr(_Bridge, "tools", [send])
     monkeypatch.setattr("oc8.agent.mcp_client.McpSession", _Bridge)
 
     async def pooled(*_a: Any, tool: str, arguments: dict[str, Any], **_kw: Any) -> str:
@@ -754,3 +766,157 @@ async def test_a_send_that_failed_part_way_logs_what_was_delivered(
         "wamid.p1",
         login_id,
     )
+
+
+@pytest.mark.parametrize("whose", ["own", "department"])
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_send_on_a_persons_yes_is_logged_under_the_login_it_went_out_on(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    bridge: type[_Bridge],
+    ended: bool,
+    whose: str,
+) -> None:
+    """Oscar sends for a person whose access has ended since: the one call they approved goes
+    out on their own login, or the one their department lends them, and the log says so."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await direct_office(db, tenant)
+        dept = await db.get(m.Department, office.department_id)
+        conn = await db.get(m.McpConnection, office.connection_id)
+        assert dept is not None and conn is not None
+        dept.frame = FRAME
+        conn.name, conn.config, conn.department_id, conn.server_url = KEY, CFG, None, ""
+        conn.scopes = {"read": ["chat_look"], "modify": ["chat_send"]}
+        await db.flush()
+        agent = await _copilot(db, office)
+        await release_agent(db, agent, office.department_id, KEY)
+        used = m.Credential(
+            tenant_id=tenant,
+            name="Login",
+            credential_type=TYPE,
+            field_values={"token": "t"},
+            secret_refs={},
+            owner_member_id=office.member_id if whose == "own" else None,
+        )
+        db.add(used)
+        await db.flush()
+        if whose == "department":
+            await set_departments(
+                db, used, department_ids={office.department_id}, all_departments=False
+            )
+        used_id = used.id
+        row = await grant(db, office, tool_key=KEY)
+        run_id = (await chat_run(db, office)).id
+    await enable_plugin_row(app_session, tenant, PLUGIN)
+    # As installed for real: a person's own login is offered of an installed capa only.
+    async with app_session(tenant) as db:
+        found = find_plugin(PLUGIN)
+        capa = await db.scalar(select(m.Capa).where(m.Capa.name == PLUGIN))
+        assert found is not None and found.manifest is not None and capa is not None
+        version = m.CapaVersion(
+            tenant_id=tenant,
+            capa_id=capa.id,
+            semver="1.0.0",
+            manifest=dict(found.manifest),
+            artifact_hash=b"",
+            permissions=[],
+        )
+        db.add(version)
+        await db.flush()
+        capa.current_version_id = version.id
+    sent = {"to": CUSTOMER, "text": "Hallo!"}
+    recorder = _RecordingServer(delay_s=0)
+    opens = engine._open_mcp_session
+    _patch(
+        monkeypatch,
+        recorder,
+        [
+            _turn("", ToolCall(id="c1", name="chat_send", arguments=dict(sent))),
+            _turn("", ToolCall(id="c2", name="chat_send", arguments=dict(sent))),
+            *[_turn("done") for _ in range(6)],
+        ],
+    )
+    # The real way to open a session: it says which login it opened with.
+    monkeypatch.setattr(engine, "_open_mcp_session", opens)
+    async with app_session(tenant) as db:
+        agent = await db.get(m.Agent, office.copilot_id)
+        run = await db.get(m.AgentRun, run_id)
+        assert agent is not None and run is not None
+        assert (await _run(db, office, agent, run)).status == "waiting_for_approval"
+        run.state = "waiting_for_approval"
+        if ended:
+            stored = await db.get(m.DirectAccessGrant, row.id)
+            assert stored is not None
+            await _end(db, stored)
+        await _yes(db, office, await _held(db))
+        await _resume(db, office, agent, run)
+    assert bridge.sent == [sent]
+    [logged] = await _rows(app_session, tenant)
+    assert (logged.text, logged.login_id, logged.run_id) == ("Hallo!", used_id, run_id)
+
+
+async def test_a_send_whose_login_is_removed_meanwhile_is_no_other_logins(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    bridge: type[_Bridge],
+) -> None:
+    """The message is out, and the run says so. The log of conversations is kept by login:
+    it is not written into the one of the login the run would be given by now."""
+    tenant, agent_id, run_id, login_id = await _world(app_session)
+
+    async def _then_replaced(*_a: Any, tool: str, arguments: dict[str, Any], **_kw: Any) -> str:
+        out = await _Bridge().call(tool, arguments)
+        async with app_session(tenant) as db:
+            await db.execute(delete(m.Credential).where(m.Credential.id == login_id))
+            other = m.Credential(
+                tenant_id=tenant,
+                name="Another number",
+                credential_type=TYPE,
+                field_values={"token": "u"},
+                secret_refs={},
+            )
+            db.add(other)
+            await db.flush()
+            agent = await db.get_one(m.Agent, agent_id)
+            await set_departments(
+                db, other, department_ids={agent.department_id}, all_departments=False
+            )
+        return out
+
+    monkeypatch.setattr("oc8.agent.mcp_pool.call", _then_replaced)
+    reply = {"to": CUSTOMER, "text": "Es kommt morgen."}
+    code, body = await _post_tool(tenant, agent_id, run_id, "chat_send", reply)
+    assert (code, body["status"]) == (200, "ok"), body
+    assert bridge.sent == [reply]
+    assert await _rows(app_session, tenant) == []
+    assert "not logged" not in caplog.text, "told apart from a failure"
+    async with app_session(tenant) as db:
+        [call] = (await db.get_one(m.AgentRun, run_id)).context["toolCalls"]
+    assert (call["arguments"], call["state"], call["messageId"]) == (reply, "done", "wamid.out1")
+
+
+async def test_a_send_on_a_login_nobody_can_say_the_owner_of_is_not_the_organisations(
+    app_session: AppSessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The connection names a login that was removed, and the caller did not keep whose it
+    was: what the run sent is marked as of somebody no member is."""
+    tenant, _agent, run_id, login_id = await _world(app_session)
+    async with app_session(tenant) as db:
+        [conn] = (await db.scalars(select(m.McpConnection))).all()
+        conn.credential_id = login_id
+        await db.execute(delete(m.Credential).where(m.Credential.id == login_id))
+
+    async def _pinned(db: AsyncSession, **_kw: Any) -> m.McpConnection:
+        return (await db.scalars(select(m.McpConnection))).one()
+
+    monkeypatch.setattr("oc8.conversations.outbound.tool_connection", _pinned)
+    await _record(app_session, tenant, run_id, _entry())
+    assert await _rows(app_session, tenant) == []
+    assert "not logged" not in caplog.text, "told apart from a failure"
+    async with app_session(tenant) as db:
+        run = await db.get_one(m.AgentRun, run_id)
+        assert {member_of(one) for one in entries_of(run.context)} == {login_id}

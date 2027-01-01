@@ -41,7 +41,7 @@ from oc8.api.v1._chat_common import session_owned_by_caller
 from oc8.audit import append_event
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor
-from oc8.chat.told import hidden_messages
+from oc8.chat.told import hidden_messages, restricted_among
 from oc8.modelrouter.adapters._openai_audio import UnexpectedAudioResponse
 from oc8.modelrouter.router import ClassificationViolation
 from oc8.modelrouter.speech import (
@@ -420,7 +420,7 @@ async def speak_message(
             db,
             tenant_id=tenant_id,
             text=text,
-            restricted=bool(msg.restricted),
+            restricted=msg.id in await restricted_among(db, [msg]),
             member_id=member_id,
             agent_id=session.agent_id,
             department_id=agent.department_id if agent is not None else None,

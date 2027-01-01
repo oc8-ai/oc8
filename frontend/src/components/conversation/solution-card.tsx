@@ -7,6 +7,8 @@ import { Link } from "@tanstack/react-router";
 import { Lightbulb, Workflow } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { ChangeLines } from "@/components/conversation/change-lines";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -40,6 +42,10 @@ const BUILDER_WORDED = new Set([
   "name_taken",
   "department_unknown",
   "connection_not_allowed",
+  "not_shown",
+  "system_not_shown",
+  "system_login_held",
+  "system_limits_held",
   "model_not_allowed",
   "skill_not_allowed",
   "skill_needs_system",
@@ -111,6 +117,8 @@ function refusalText(
         );
   }
   switch (code) {
+    case "system_blocked":
+      return builderRefusalText(code, null, t);
     case "already_applied":
       return t("This solution was already applied.", "Diese Lösung wurde schon angelegt.");
     case "expired":
@@ -164,6 +172,17 @@ export function SolutionCard({
       <p className="text-xs text-muted-foreground">
         {t("Replaced by a newer proposal", "Durch einen neueren Vorschlag ersetzt")}
       </p>
+    );
+  }
+
+  if (card.hiddenBecause) {
+    return (
+      <section className="space-y-2 rounded-lg border border-border bg-card p-4">
+        <div className="flex justify-end">
+          <StatusLine status={card.status} t={t} />
+        </div>
+        <ContentWithheld because={card.hiddenBecause} />
+      </section>
     );
   }
 
@@ -285,6 +304,41 @@ export function SolutionCard({
     ];
   }
 
+  /** All that a part does; of a new agent or department, whose main things stand above it,
+   *  folded, and the line says how much there is. */
+  function partChanges(p: SolutionPartDTO, folded = false): ReactNode {
+    const changes = p.changes ?? [];
+    const count = changes.reduce(
+      (sum, c) =>
+        sum +
+        (c.lines?.length ?? 1) +
+        (c.rules?.length ?? 0) +
+        (c.removed?.length ?? 0) +
+        (c.ownActions?.length ?? 0),
+      0,
+    );
+    if (!count) return null;
+    const list = (
+      <div className="space-y-1 text-xs">
+        {changes.map((change, index) => (
+          <ChangeLines key={index} change={change} />
+        ))}
+      </div>
+    );
+    if (!folded) return list;
+    return (
+      <details className="text-xs">
+        <summary className="min-h-9 cursor-pointer text-muted-foreground">
+          {t(
+            "Everything it gets ({count} entries)",
+            "Alles, was angelegt wird ({count} Angaben)",
+          ).replace("{count}", () => String(count))}
+        </summary>
+        {list}
+      </details>
+    );
+  }
+
   /** " · Kind · who", a handoff as " · Handoff · type → department". */
   function stageLine(stage: SolutionStageDTO): string {
     const who = stage.target ? solutionTargetText(stage.target, t) : "";
@@ -370,7 +424,7 @@ export function SolutionCard({
           <p className="text-xs text-status-warning">
             {t(
               "Someone published a newer version of this flow since. Check the draft in the editor before you publish it.",
-              "Inzwischen wurde eine neuere Version dieses Flows veröffentlicht. Prüf den Entwurf im Editor, bevor du ihn veröffentlichst.",
+              "Inzwischen wurde eine neuere Version dieses Flows veröffentlicht. Prüfe den Entwurf im Editor, bevor du ihn veröffentlichst.",
             )}
           </p>
         )}
@@ -407,6 +461,7 @@ export function SolutionCard({
         <>
           <div className="font-medium">{p.title}</div>
           {p.detail && <p className="text-xs text-muted-foreground">{p.detail}</p>}
+          {partChanges(p, true)}
         </>
       ))}
       {group(t("New agents", "Neue Agenten"), ofKind("agent"), (p) => (
@@ -423,6 +478,7 @@ export function SolutionCard({
               </div>
             ))}
           </dl>
+          {partChanges(p, true)}
           {isDraft &&
             p.warnings.map((code) => {
               const text = solutionWarningText(code, t);
@@ -435,10 +491,13 @@ export function SolutionCard({
         </>
       ))}
       {group(t("Changes", "Änderungen"), ofKind("change"), (p) => (
-        <div className="flex flex-wrap items-baseline gap-2">
-          <span className="font-medium">{p.title}</span>
-          <span className="text-xs text-muted-foreground">{solutionChangeText(p.detail, t)}</span>
-        </div>
+        <>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="font-medium">{p.title}</span>
+            <span className="text-xs text-muted-foreground">{solutionChangeText(p.detail, t)}</span>
+          </div>
+          {partChanges(p)}
+        </>
       ))}
       {group(t("Flow", "Flow"), ofKind("flow"), flowBody)}
 

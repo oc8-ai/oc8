@@ -5,8 +5,10 @@ import {
   type UseQueryResult,
   type UseMutationResult,
 } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { api } from "@/lib/api";
 import type { RunDTO } from "@/lib/hooks";
+import { browserTimezone } from "@/lib/timezones";
 import type { CopilotStatus } from "@/lib/copilot-status";
 
 export type { CopilotStatus } from "@/lib/copilot-status";
@@ -23,6 +25,12 @@ export interface CopilotProfileDTO {
   status: CopilotStatus;
   activeCount: number;
   agentId: string;
+  /** The messenger chosen for notices and approvals; null: the last used. */
+  channel?: string | null;
+  /** What it is called, also when it is no longer linked. */
+  channelLabel?: string | null;
+  /** The member's own time zone; null: the organisation's. */
+  timezone?: string | null;
 }
 
 export interface ResponsibilityDTO {
@@ -36,6 +44,8 @@ export interface ResponsibilityDTO {
   lastUpdateAt: string | null;
   createdAt: string;
   chatSessionId: string;
+  /** Set, with its words left out, while a system they come from is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export interface FollowupDTO {
@@ -49,6 +59,8 @@ export interface FollowupDTO {
   endsAt: string | null;
   enabled: boolean;
   lastSkipReason: string | null;
+  /** As of its responsibility, whose title it bears. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export interface CopilotNoteDTO {
@@ -61,6 +73,31 @@ export interface CopilotNoteDTO {
   origin?: string;
   /** Retired: recalled by no run, restorable. */
   archived?: boolean;
+  /** "always": Oscar has it in full in every conversation; "lookup": its title. */
+  kind?: "always" | "lookup";
+  /** The first line for a note without a title of its own. */
+  title?: string;
+  /** From then on Oscar is no longer given it. */
+  expiresAt?: string | null;
+  /** The last day before that where the organisation is (2026-12-31). */
+  lastDay?: string | null;
+  /** Written or reworded by the caller: Oscar replaces it only when they agree. */
+  writtenByMe?: boolean;
+  /** From protected knowledge: Oscar reads it only when a question fits it, whatever `kind` says. */
+  onlyWhenNeeded?: boolean;
+  /** It may hold restricted content: only a turn on a local model is given it. */
+  localModelOnly?: boolean;
+  /** Why its text is kept back (`title` and `content` are empty then): "blocked", it is
+   *  from a system the administrators have blocked for personal logins. */
+  hidden?: string | null;
+}
+
+/** What the caller sets on a note of theirs. Null takes the title or the end off. */
+export interface CopilotNoteFields {
+  content?: string;
+  kind?: "always" | "lookup";
+  title?: string | null;
+  lastDay?: string | null;
 }
 
 export const copilotKeys = {
@@ -78,6 +115,37 @@ export function useCopilotProfile(enabled = true): UseQueryResult<CopilotProfile
     enabled,
     queryFn: () => api.get<CopilotProfileDTO>("/copilot/profile"),
   });
+}
+
+export function useUpdateCopilotProfile(): UseMutationResult<
+  CopilotProfileDTO,
+  Error,
+  { channel?: string | null; timezone?: string | null }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (change) => api.patch<CopilotProfileDTO>("/copilot/profile", change),
+    onSuccess: (profile) => {
+      qc.setQueryData(copilotKeys.profile, profile);
+      qc.invalidateQueries({ queryKey: ["channels", "mine"] });
+    },
+  });
+}
+
+/** Tell the server this browser's time zone when it has another one stored. At most once
+ *  while the page is open: with a second device in another zone the two would otherwise
+ *  answer each other for ever. */
+export function useReportTimezone(profile: CopilotProfileDTO | undefined): void {
+  const reported = useRef(false);
+  const { mutate } = useUpdateCopilotProfile();
+  const stored = profile?.timezone;
+  useEffect(() => {
+    // undefined: not loaded yet, or a server that does not know it.
+    if (stored === undefined || reported.current) return;
+    reported.current = true;
+    const here = browserTimezone();
+    if (here !== stored) mutate({ timezone: here });
+  }, [stored, mutate]);
 }
 
 export function usePauseCopilot(): UseMutationResult<CopilotProfileDTO, Error, void> {
@@ -169,16 +237,32 @@ export function useDeleteCopilotNote(): UseMutationResult<void, Error, string> {
   });
 }
 
-/** Reword one of the caller's own notes (`PATCH /copilot/notes/{id}`). */
-export function useUpdateCopilotNote(): UseMutationResult<
+/** Write a note in Oscar's memory of the caller. Refused with 409 and the notes in
+ *  question (`detail.code`) when there are similar ones, or too many always present. */
+export function useCreateCopilotNote(): UseMutationResult<
   CopilotNoteDTO,
   Error,
-  { id: string; content: string }
+  CopilotNoteFields & { content: string; replaces?: string[]; keepBoth?: boolean }
 > {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, content }) =>
-      api.patch<CopilotNoteDTO>(`/copilot/notes/${encodeURIComponent(id)}`, { content }),
+    mutationFn: (note) => api.post<CopilotNoteDTO>("/copilot/notes", note),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: copilotKeys.notes });
+    },
+  });
+}
+
+/** Change one of the caller's own notes (`PATCH /copilot/notes/{id}`): what is given. */
+export function useUpdateCopilotNote(): UseMutationResult<
+  CopilotNoteDTO,
+  Error,
+  { id: string } & CopilotNoteFields
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...fields }) =>
+      api.patch<CopilotNoteDTO>(`/copilot/notes/${encodeURIComponent(id)}`, fields),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: copilotKeys.notes });
     },

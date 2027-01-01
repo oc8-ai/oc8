@@ -692,6 +692,31 @@ async def test_a_restricted_answer_is_not_read_by_a_cloud_model(
     assert provider == []
 
 
+async def test_an_answer_restricted_by_its_run_is_not_read_by_a_cloud_model(
+    app_session: AppSessionFactory, provider: list[httpx.Request]
+) -> None:
+    async with _http() as http:
+        w, *_ = await _speech_world(app_session, http)
+        session_id, message_id = await _chat(app_session, w.tenant, w.personal_agent, "owner")
+        async with app_session(w.tenant) as db:
+            run = m.AgentRun(
+                tenant_id=w.tenant,
+                agent_id=w.personal_agent,
+                source="chat",
+                state="done",
+                context={"contains_restricted": True},
+            )
+            db.add(run)
+            await db.flush()
+            (await db.get_one(m.ChatMessage, message_id)).run_id = run.id
+        r = await http.post(
+            f"/api/v1/chat/sessions/{session_id}/messages/{message_id}/speech",
+            headers=_headers(w.tenant, "owner", "member"),
+        )
+    assert r.status_code == 409, r.text
+    assert provider == []
+
+
 async def test_a_restricted_answer_is_read_by_a_local_model(
     app_session: AppSessionFactory, provider: list[httpx.Request]
 ) -> None:

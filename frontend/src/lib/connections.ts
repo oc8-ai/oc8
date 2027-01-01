@@ -65,6 +65,10 @@ export interface Integration {
   permissions?: string[];
   /** Opt-in permissions a person may switch on when signing in. */
   scopeOptions?: ScopeOption[];
+  /** The administrators allow nobody's own login to it. */
+  blocked?: boolean;
+  /** `blocked`: the entries of the administrators' list that do it, where they have another name. */
+  blockedAs?: string[];
 }
 
 /** Extra permissions a capa offers for its provider's sign-in, off unless
@@ -142,9 +146,13 @@ export interface ConnectionRequiredInfo {
     | "not_configured"
     | "ambiguous"
     | "incomplete"
-    | "update_required";
+    | "blocked"
+    | "update_required"
+    | "login_unusable";
   /** `incomplete`: the required field keys the login leaves empty. */
   missing?: string[];
+  /** `blocked`: as `Integration.blockedAs`. */
+  blockedAs?: string[];
 }
 
 /** A tool a run's listing skipped for an admin's configuration error
@@ -153,7 +161,7 @@ export interface ToolNoticeInfo {
   tool: string;
   integration: string;
   label: string;
-  reason: "incomplete" | "ambiguous" | "update_required";
+  reason: "incomplete" | "ambiguous" | "update_required" | "login_unusable";
   missing: string[];
 }
 

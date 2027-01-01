@@ -106,6 +106,26 @@ describe("ConnectDialog", () => {
   });
   afterEach(() => window.localStorage.removeItem("oc8-lang"));
 
+  it.each([MS, ODOO])("offers no login of one's own to a blocked system ($name)", (one) => {
+    integrations.mockReturnValue({ data: [{ ...one, blocked: true }], isLoading: false });
+    renderDialog(one.name);
+    expect(screen.getByText(/do not allow personal logins/)).toHaveTextContent(one.label);
+    expect(screen.queryByText(/Oscar may read/)).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    // Only the one that closes it.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("goes on taking the organisation's login to a blocked system", () => {
+    may.mockReturnValue(true);
+    integrations.mockReturnValue({ data: [{ ...ODOO, blocked: true }], isLoading: false });
+    renderDialog("odoo_mcp");
+    expect(screen.getByText(/do not allow personal logins/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "For the organisation" }));
+    expect(screen.queryByText(/do not allow personal logins/)).toBeNull();
+    expect(screen.getByLabelText("Odoo URL")).toBeInTheDocument();
+  });
+
   it("signs a member in with Microsoft for themselves, in German", async () => {
     window.localStorage.setItem("oc8-lang", "de");
     start.mockResolvedValue({ authorizationUrl: "https://login.microsoftonline.com/x" });
@@ -293,6 +313,28 @@ describe("ConnectDialog", () => {
     await waitFor(() =>
       expect(start).toHaveBeenCalledWith({ provider: "microsoft", owner: "organisation" }),
     );
+  });
+
+  it("says what Oscar may do with one's own access, and nothing of it for the organisation's", () => {
+    may.mockReturnValue(true);
+    const said = /From now on Oscar may read .* changes nothing without your yes/;
+    const unknown = {
+      name: "zz_unknown",
+      label: "Zz Unknown",
+      summary: "",
+      toolKey: "zz_unknown",
+      kind: "credential",
+      provider: null,
+      credentialType: "zz_unknown_login",
+      available: true,
+      capaId: "c3",
+      credentialFields: [{ key: "url", label: "URL", kind: "url" }],
+    };
+    integrations.mockReturnValue({ data: [unknown], isLoading: false });
+    renderDialog("zz_unknown");
+    expect(screen.getByText(said)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("For the organisation"));
+    expect(screen.queryByText(said)).toBeNull();
   });
 
   it("lets an admin connect for the organisation", async () => {

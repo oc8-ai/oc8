@@ -59,11 +59,11 @@ from oc8.agent.control_tools import (
     has_readable_context,
     has_released_knowledge,
     offered_tools,
-    person_web_consent,
     pinned_model_locality,
     runs_under_routine_denial,
     submit_result_tool,
     web_call_refusal,
+    web_consent_now,
 )
 from oc8.agent.elicitation import ElicitationNeeded, arguments_with_answer
 from oc8.agent.engine import _max_steps, is_assistant_chat_turn
@@ -183,7 +183,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, unguarded
 from oc8.approvals import publish_created, raise_approval
 from oc8.approvals.changed_system import told_of_changed_system
 from oc8.audit import append_event
-from oc8.audit.tool_calls import audit_tool_result, run_link, told_arguments
+from oc8.audit.tool_calls import audit_tool_result, kept_arguments, run_link, told_arguments
 from oc8.authz.pdp import (
     Decision,
     Effect,
@@ -196,20 +196,22 @@ from oc8.chat.modes import ChatMode, mode_from_context, mode_refusal
 from oc8.chat.temporary import in_temporary_chat
 from oc8.config import get_settings
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.causal import rights_chat_door, rights_door
 from oc8.connections.runtime_env import McpLaunchEnv, pool_launch, run_mcp_env
 from oc8.connections.tool_connection import CONNECTED_KEY, lost_a_connection, with_listed
 from oc8.connections.tool_denied import record_tool_denied, tool_denied
 from oc8.conversations.outbound import MESSAGE_ID_KEY, message_id_of, record_outbound_call
-from oc8.copilot.door import chat_door, door_of
 from oc8.data_rights.asker import with_text_author
 from oc8.data_rights.decide import (
     DATA_RIGHTS,
     DataCheck,
     Reader,
+    SessionLogin,
     apply_check,
     check_data,
     login_key,
     no_access_text,
+    open_login,
     stored_reader,
 )
 from oc8.data_rights.touched import inherit_from_files, store_notes
@@ -232,6 +234,7 @@ from oc8.modelrouter.accumulate import StreamTiming, accumulate_stream
 from oc8.modelrouter.auto_router import AutoRouterError
 from oc8.modelrouter.fallback import limit_reason
 from oc8.modelrouter.keys import resolve_model_base_url
+from oc8.modelrouter.router import LOCAL_MODEL_NEEDED, ClassificationViolation
 from oc8.modelrouter.sampling import (
     budget_exhausted_message,
     bumped_for_length_retry,
@@ -469,11 +472,17 @@ def _to_messages(raw: list[dict[str, Any]]) -> list[NeutralMessage]:
     return out
 
 
+def _stored_arguments(tc: ToolCall) -> dict[str, Any]:
+    """Of a call in the transcript, which is kept with the run. The shell is handed what the
+    model said, and sends that back."""
+    return kept_arguments(tc.name, tc.arguments, core=is_core_call(tc.name, routed=False))
+
+
 def _from_message(msg: NeutralMessage) -> dict[str, Any]:
     d: dict[str, Any] = {"role": msg.role, "content": _content_to_json(msg.content)}
     if msg.tool_calls:
         d["tool_calls"] = [
-            {"id": t.id, "name": t.name, "arguments": t.arguments} for t in msg.tool_calls
+            {"id": t.id, "name": t.name, "arguments": _stored_arguments(t)} for t in msg.tool_calls
         ]
     if msg.tool_call_id:
         d["tool_call_id"] = msg.tool_call_id
@@ -788,7 +797,7 @@ def _b_gate(
     sent; `advertised` is the name the model saw (annotations are listed under
     it); `renamed` says the route rewrote it to a connection's tool.
     `web_consent`: the web scopes the person approved themselves on this turn
-    (`person_web_consent`); only a web call reads it. `web_refusal`: the
+    (`web_consent_now`); only a web call reads it. `web_refusal`: the
     web tool's own refusal of this call (`web_call_refusal`), denied with
     before anybody is asked. Only the core web tools are asked about: a
     renamed call is a connection's tool of the same name. `rules_decided`:
@@ -1832,8 +1841,15 @@ async def _finish_elicitation(
         else None
     )
     # Run as it was asked, it uses up that approval, needed or not.
-    if effect == "run" and (on_approval or held_asked) and held_sim is None:
-        if await claim_approval(db, run, decisions, held_call, ctx=ctx) is None:
+    # Likewise once the rules let it through: somebody said yes to this very call.
+    held_yes: str | None = None
+    if (
+        effect == "run"
+        and (on_approval or held_asked or decisions.available(held_call))
+        and held_sim is None
+    ):
+        held_yes = await claim_approval(db, run, decisions, held_call, ctx=ctx)
+        if held_yes is None and (on_approval or held_asked):
             # A racing request used the approval: a person is asked again.
             effect = "park"
         else:
@@ -1928,6 +1944,7 @@ async def _finish_elicitation(
             writes=held_writes and held_check.may_answer,
             reader=held_reader,
             idempotent=held_idempotent,
+            approval=held_yes,
         )
         held_hold = (
             await reserve_usage(
@@ -2011,6 +2028,7 @@ async def _finish_elicitation(
                     output=output,
                     idempotent=held_idempotent,
                     account=held_login,
+                    approval=held_yes,
                 )
             except ElicitationNeeded as exc:
                 # Asked again: suspend for the operator, as the engine does and
@@ -2277,12 +2295,15 @@ async def step(
         result.files = placed
         return result
     except Exception as exc:
-        reason = limit_reason(exc)
+        reason, code = limit_reason(exc), status.HTTP_429_TOO_MANY_REQUESTS
+        if isinstance(exc, ClassificationViolation):
+            reason, code = LOCAL_MODEL_NEEDED, status.HTTP_403_FORBIDDEN
         if reason is None:
             raise
         # A spent quota or a throttling provider is a limit, not a fault: the
         # shell gets a 429 that says which one, and the run gets the same
-        # sentence as its failed verdict. The shell dies on the 429 and never
+        # sentence as its failed verdict -- likewise restricted content no model
+        # of the run may see, a 403. The shell dies on either and never
         # reaches /finish, so without this the run would end with nothing but
         # a non-zero container exit for an operator to go on.
         logger.warning("run %s: model turn refused: %s", run_id, exc)
@@ -2291,7 +2312,7 @@ async def step(
             "isolated_result": {"status": "failed", "output": reason},
         }
         await db.commit()
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, reason) from exc
+        raise HTTPException(code, reason) from exc
 
 
 #: Said in place of viewed images no model of the run can see.
@@ -2620,6 +2641,7 @@ async def _step(
         ctx["has_knowledge"] = preamble.has_knowledge
         ctx["produces_board"] = preamble.produces_board
         ctx["has_web_search"] = preamble.has_web_search
+        ctx["web_facts"] = preamble.web_facts
         ctx["world_tools"] = sorted(preamble.world_tools)
         ctx["has_instruction_files"] = preamble.has_instruction_files
         # Persisted like has_knowledge: the chat's base exists from the first
@@ -2755,7 +2777,7 @@ async def _step(
     )
     edition = await edition_offer(
         run.tenant_id,
-        door=chat_door(run.source, ctx),
+        door=await rights_chat_door(db, run),
         taken=_taken_tool_names(ctx, assigned_skills),
         chat_mode=mode_from_context(ctx),
     )
@@ -2780,7 +2802,7 @@ async def _step(
         offer_run_program=caps.code_mode,
         offer_view_images=vision,
         chat_mode=mode_from_context(ctx),
-        copilot_door=door_of(ctx) if agent.is_tenant_assistant else None,
+        copilot_door=await rights_door(db, run) if agent.is_tenant_assistant else None,
         edition_tools=edition.neutral_tools(),
         temporary_chat=await in_temporary_chat(db, ctx),
         offer_fetch_url=fetch_url_offered(
@@ -2923,6 +2945,7 @@ async def _step(
         publish: bool = True,
         timing: StreamTiming | None = None,
         tls: list[NeutralTool] | None = None,
+        is_answer: bool = True,
     ) -> Any:
         return await accumulate_stream(
             stream_completion_with_fallback(
@@ -2941,6 +2964,7 @@ async def _step(
                 needs_vision=needs_vision,
             ),
             on_text=_live_token_delta if publish else None,
+            is_answer=is_answer,
             on_reasoning=_live_reasoning_delta if publish else None,
             timing=timing,
         )
@@ -2981,6 +3005,7 @@ async def _step(
             resolved_params,
             summary_request_id,
             publish=False,
+            is_answer=False,
         )
         await _record(summary_result, summary_request_id)
         rebuilt = rebuild_transcript(
@@ -3014,6 +3039,7 @@ async def _step(
                     shaped,
                     context_window_tokens=harness.caps.context_window_tokens,
                     question_text=fallback_terms(ctx)[0],
+                    facts=ctx.get("web_facts"),
                 ),
                 with_prompt_cache_key(resolved_params, str(run.id)),
                 req_id,
@@ -3693,10 +3719,12 @@ class _ToolsBatch:
             self.skills_key = key
         return self.assigned_skills
 
-    async def edition(self, run: m.AgentRun, skills: Sequence[LoadedSkill]) -> EditionOffer:
+    async def edition(
+        self, db: DbSession, run: m.AgentRun, skills: Sequence[LoadedSkill]
+    ) -> EditionOffer:
         """`edition_offer` for the run as it is now: its door, the names its
         own tools hold and its chat mode are the key."""
-        door = chat_door(run.source, run.context)
+        door = await rights_chat_door(db, run)
         taken = frozenset(_taken_tool_names(dict(run.context), skills))
         mode = mode_from_context(run.context)
         key = (door, taken, mode.key if mode is not None else None)
@@ -4652,7 +4680,7 @@ async def _dispatch_one_tool(
     # Keyed per call on the run as it is now, exactly as the /step that
     # offered the tools computed it: a call is checked against what this leg
     # offered.
-    edition = await batch.edition(run, assigned_skills)
+    edition = await batch.edition(db, run, assigned_skills)
     # Never an edition call through a connection's route, and never the core
     # tool (or a skill) of the same name when the route renamed the call.
     is_edition_call = routed is None and unreachable is None and edition.claims(tc.name)
@@ -4817,6 +4845,19 @@ async def _dispatch_one_tool(
     if unreachable is not None and (conn is None or decision.effect is not Effect.DENY):
         # Neither run nor held: the system it routes to is gone.
         decision = Decision(Effect.DENY, unreachable, reason_code=DATA_RIGHTS)
+    #: None: not listed yet. Listed and empty is another thing: then the run has no tool.
+    listed = ctx.get("tool_schemas")
+    if (
+        listed is not None
+        and body.name not in {str(raw.get("name")) for raw in listed}
+        and routed is None
+        and not is_control_call
+        and tc.name not in _LOCAL_TOOLS
+        and decision.effect is not Effect.DENY
+    ):
+        # No tool of this run: held, its card would name a system it does not go to, and the
+        # yes to it could never be carried out.
+        decision = Decision(Effect.DENY, f"unknown tool {tc.name!r}")
     #: Set when where this tool takes a file is still unknown: then it is
     #: never held, and never run on an approval (here, and at the gate below).
     unknown_files = _unknown_files_refusal(ctx, body.name, None if is_control_call else conn)
@@ -4834,13 +4875,16 @@ async def _dispatch_one_tool(
         calls = message.get("tool_calls", [])
         matched = next((call for call in calls if call.get("id") == tc.id), None)
         if matched is not None:
-            matched["arguments"] = dict(tc.arguments)
+            core = is_core_call(tc.name, routed=renamed)
+            matched["arguments"] = kept_arguments(tc.name, tc.arguments, core=core)
             break
     ctx["transcript"] = transcript
     # Honour an operator's earlier decision on this exact call (resume) -- an
     # approval only until the call it approved has run once.
     approved_call = False
     is_local = tc.name in _LOCAL_TOOLS
+    #: The person's yes the call runs on, once claimed for it.
+    yes: str | None = None
 
     async def _approve() -> bool:
         """An approval for THIS call, claimed before it runs (one approval,
@@ -4854,8 +4898,9 @@ async def _dispatch_one_tool(
             )
         if decisions.get(this_call) != "approve":
             return False
-        key = await claim_approval(db, run, decisions, this_call, call_id=tc.id, ctx=ctx)
-        return key is not None
+        nonlocal yes
+        yes = await claim_approval(db, run, decisions, this_call, call_id=tc.id, ctx=ctx)
+        return yes is not None
 
     if decision.effect is Effect.REQUIRE_APPROVAL:
         if await _approve():
@@ -4905,7 +4950,11 @@ async def _dispatch_one_tool(
             schemas=ctx.get("tool_schemas", []),
             guardrails=guardrails,
             rules_decided=guardrail_runtime.rules_decided(decision),
-            web_consent=person_web_consent(ctx),
+            web_consent=(
+                await web_consent_now(db, run, harness.state)
+                if tc.name in WEB_TOOLS
+                else frozenset()
+            ),
             web_refusal=(
                 web_call_refusal(
                     agent,
@@ -4940,6 +4989,10 @@ async def _dispatch_one_tool(
                 approved_call = True
             else:
                 decision = Decision(Effect.DENY, "its approval was used up; ask again")
+        elif not approved_call and decision.effect is Effect.ALLOW and not is_local:
+            # Nor when the rules let it through since: a yes to this very call is one
+            # more time, and used up by it.
+            approved_call = await _approve()
     elif decision.effect is Effect.REQUIRE_APPROVAL and guardrail_runtime.rules_decided(decision):
         # Held by the agent's rules: the gate's own refusals (a procedure,
         # read-before-write) still come first -- a person must not be asked
@@ -5390,6 +5443,9 @@ async def _dispatch_one_tool(
     precomputed_duration_ms: int | None = None
     #: The files this call's result kept (oc8.agent.run_files), bytes included.
     kept_files: list[KeptFile] = []
+    #: The login the call went out on and whose it was, kept from before: it may be removed
+    #: meanwhile.
+    sent_on: SessionLogin | None = None
     source = conn.name if conn is not None else "oc8"
     writes = required_right(tc.name, scopes) != "read"
     # Without a login nothing was judged: the call goes on to fail for want of
@@ -5642,6 +5698,7 @@ async def _dispatch_one_tool(
                     writes=writes and may_answer,
                     reader=reader,
                     idempotent=idempotent,
+                    approval=yes,
                 )
             )
             is not None
@@ -5729,6 +5786,7 @@ async def _dispatch_one_tool(
                     if not data_check.covers(launch.identity.login):
                         raise PermissionError(no_access_text(conn, data_check.asker))
                     ran_on = login_key(conn, launch.identity.login)
+                    sent_on = await open_login(db, conn, launch.identity.login)
                     clock.mark("access")
                     in_pool = True
                     pool = pool_launch(conn, launch)
@@ -5823,6 +5881,7 @@ async def _dispatch_one_tool(
                     output=output,
                     idempotent=idempotent,
                     account=ran_on,
+                    approval=yes,
                 )
                 await touches.note_touch(
                     db,
@@ -6040,7 +6099,9 @@ async def _dispatch_one_tool(
     await db.flush()
     live_call: dict[str, Any] = {
         "tool": tc.name,
-        "arguments": tc.arguments,
+        "arguments": kept_arguments(
+            tc.name, tc.arguments, core=is_core_call(tc.name, routed=renamed)
+        ),
         "result": output[:300],
         "step": int(ctx.get("steps", 0)),
         "connection": conn.name if conn is not None else None,
@@ -6087,7 +6148,7 @@ async def _dispatch_one_tool(
         live_call.update(clock.pool_facts())
         live_call["durationMs"] = clock.total_ms()
     await append_tool_call(db, run, live_call)
-    await record_outbound_call(db, run, live_call)
+    await record_outbound_call(db, run, live_call, sent_on=sent_on)
     await db.commit()
     if dispatched:
         # The metric's `after` runs on through the commit.

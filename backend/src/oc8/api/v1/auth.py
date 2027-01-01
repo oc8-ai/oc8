@@ -35,10 +35,10 @@ from oc8.auth.password import (
     verify_password,
 )
 from oc8.auth.provider import mint_password_session
-from oc8.auth.second_factors import sign_in_address_changed
 from oc8.auth.totp_gate import second_factor_gate
 from oc8.authz.permissions import MEMBER_ROLE
-from oc8.authz.scope import scope_for_principal, subject_uuid_for
+from oc8.authz.scope import scope_for_principal
+from oc8.authz.sign_in import member_of_token
 from oc8.config import get_settings
 from oc8.constants import ACME_TENANT_ID, DEV_OPERATOR_SUBJECT
 from oc8.db.session import owner_session, tenant_session
@@ -61,7 +61,7 @@ from oc8.tenants.provision import (
 )
 from oc8.triggers.zones import organisation_timezone
 from oc8.workspace.inviter import get_member_inviter
-from oc8.workspace.members import list_members, seats_for
+from oc8.workspace.members import change_sign_in_address, list_members, seats_for
 
 router = APIRouter()
 
@@ -547,17 +547,9 @@ class EmailChangeResponse(CamelModel):
     #: and they must sign in again. **The frontend must act on this, not just
     #: render it**: discard the token and redirect to /login.
     #:
-    #: Sessions are stateless JWTs carrying the subject as a claim, and this
-    #: endpoint has no way to revoke one. So the moment the immediate-apply
-    #: branch rewrites `org_member.subject`, the token in the caller's browser
-    #: names an identity that no longer has a row -- and the next authenticated
-    #: request runs `scope_for_principal(upsert=True)`, which INSERTS a fresh
-    #: empty member under the old subject: no seats, no role, no password. The
-    #: person is then silently signed in as a ghost of themselves with none of
-    #: their access, and that ghost holds `(tenant_id, old_subject)` for good,
-    #: so changing the address back later 409s against their own leftovers.
-    #:
-    #: Signing out immediately is what avoids all of it. Left False on the
+    #: The token in the caller's browser names them by the former address. Once the
+    #: immediate-apply branch gave them another, that sign-in is over (`authz.sign_in`): the
+    #: next request with it is refused. Left False on the
     #: verification branch, where nothing has moved yet and the session is
     #: still perfectly valid.
     reauth_required: bool = False
@@ -643,11 +635,9 @@ async def change_own_email(
 
     if await active_smtp_credential(db, tenant_id=principal.tenant_id) is None:
         old_subject = member.subject
-        member.subject = new_email
-        member.subject_uuid = subject_uuid_for(new_email)
-        member.email = new_email
-        # A code by email was confirmed for the old address only.
-        await sign_in_address_changed(db, member, actor_id=member.id, principal=principal)
+        await change_sign_in_address(
+            db, member, new_email, email=new_email, actor_id=member.id, principal=principal
+        )
         await append_event(
             db,
             tenant_id=principal.tenant_id,
@@ -665,9 +655,8 @@ async def change_own_email(
         )
         dto = await _member_dto(db, member)
         await db.commit()
-        # `reauth_required`: the caller's own token still carries the OLD
-        # subject and nothing here can revoke it. See the field's own comment
-        # -- the next request would mint them a ghost member row.
+        # `reauth_required`: the caller's own token names the former address and
+        # is refused from now on (`change_sign_in_address`).
         return EmailChangeResponse(verification_required=False, member=dto, reauth_required=True)
 
     if await _mail_is_cooling_down(
@@ -1064,6 +1053,7 @@ async def password_setup(
     provider = get_identity_provider()
     token = mint_password_session(
         tenant_id=org.id,
+        member_id=member_id,
         subject=body.email,
         role="org_admin",  # Initial admin
         password_hash=password_hash,
@@ -1189,11 +1179,12 @@ async def password_login(
 
     if outcome.requires_totp_code:
         # Outcome 3: a challenge is required, whatever the member's role.
-        token = provider.mint(
+        token = mint_password_session(
             tenant_id=org.id,
+            member_id=member_id,
             subject=subject,
             role=token_role,
-            kind="operator",
+            password_hash=None,
             scopes=["totp:challenge"],
         )
         principal = provider.verify(token)
@@ -1208,11 +1199,12 @@ async def password_login(
     if outcome.requires_totp_enrollment:
         # Outcome 2: a mandatory member's grace expired with nothing
         # enrolled -- refuse a full session.
-        token = provider.mint(
+        token = mint_password_session(
             tenant_id=org.id,
+            member_id=member_id,
             subject=subject,
             role=token_role,
-            kind="operator",
+            password_hash=None,
             scopes=["totp:enroll"],
         )
         principal = provider.verify(token)
@@ -1229,7 +1221,11 @@ async def password_login(
     # actually running (the frontend's nag banner); an opt-in, non-mandatory
     # member has no clock at all and gets exactly the response they always got.
     token = mint_password_session(
-        tenant_id=org.id, subject=subject, role=token_role, password_hash=password_hash
+        tenant_id=org.id,
+        member_id=member_id,
+        subject=subject,
+        role=token_role,
+        password_hash=password_hash,
     )
     # Only here, at a full session: never for the challenge or enrolment
     # tokens above, which have proven the password alone.
@@ -1286,13 +1282,7 @@ async def renew_session(
     now = int(dt.datetime.now(tz=dt.UTC).timestamp())
     if now - signed_in > settings.session_max_seconds:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "session too old; sign in again")
-    member = (
-        await db.execute(
-            select(m.OrgMember).where(
-                m.OrgMember.subject == principal.subject, m.OrgMember.deleted_at.is_(None)
-            )
-        )
-    ).scalar_one_or_none()
+    member = await member_of_token(db, principal)
     # The token names the password hash it was signed in with; a member whose
     # password changed since (or who has none now) signs in again.
     if (
@@ -1316,6 +1306,7 @@ async def renew_session(
     return SessionRenewResponse(
         token=mint_password_session(
             tenant_id=principal.tenant_id,
+            member_id=member.id,
             subject=principal.subject,
             role=principal.role,
             password_hash=member.password_hash,
@@ -1413,6 +1404,7 @@ async def refresh_session(request: Request, response: Response) -> SessionRenewR
             return _no_remembered_session(request)
         token = mint_password_session(
             tenant_id=org.id,
+            member_id=member.id,
             subject=member.subject,
             role=password_login_role(),
             password_hash=member.password_hash,
@@ -1699,11 +1691,9 @@ async def confirm_email_change(body: ConfirmEmailChangeRequest) -> MemberDTO:
             )
 
         old_subject = member.subject
-        member.subject = row.new_email
-        member.subject_uuid = subject_uuid_for(row.new_email)
-        member.email = row.new_email
-        # A code by email was confirmed for the old address only.
-        await sign_in_address_changed(db, member, actor_id=member.id)
+        await change_sign_in_address(
+            db, member, row.new_email, email=row.new_email, actor_id=member.id
+        )
         await append_event(
             db,
             tenant_id=org.id,

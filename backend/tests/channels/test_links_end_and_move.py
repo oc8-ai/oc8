@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from oc8 import models as m
 from oc8.auth.provider import get_identity_provider
@@ -19,6 +19,7 @@ from oc8.channels.notice import ChannelLink
 from oc8.copilot.profile import offboard_member
 from oc8.notifications import service
 from oc8.workspace.members import delete_member
+from tests.channels.linking import sign_in
 from tests.channels.test_webhook import CHANNEL, FakeChannel, _http
 from tests.conftest import AppSessionFactory
 
@@ -30,8 +31,10 @@ CONNECTED = "Connected. Approvals will arrive here from now on."
 
 async def _member(app_session: AppSessionFactory, tenant: uuid.UUID, name: str) -> m.OrgMember:
     async with app_session(tenant) as db:
-        member = m.OrgMember(
-            tenant_id=tenant, subject=name, display_name=name, subject_uuid=uuid.uuid4()
+        member = sign_in(
+            m.OrgMember(
+                tenant_id=tenant, subject=name, display_name=name, subject_uuid=uuid.uuid4()
+            )
         )
         db.add(member)
         await db.flush()
@@ -153,6 +156,9 @@ async def test_one_person_who_links_two_accounts_at_once_keeps_one(
         tenant = uuid.uuid4()
         anna = await _member(app_session, tenant, "Anna")
         codes = [await _code(app_session, anna) for _ in range(2)]
+        # A new code ends the one before. Two that were asked for at once do not.
+        async with app_session(tenant) as db:
+            await db.execute(update(m.ApprovalChannelBinding).values(revoked_at=None))
         await asyncio.gather(
             *(_sends(app_session, tenant, code, f"phone-{n}") for n, code in enumerate(codes))
         )

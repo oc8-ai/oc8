@@ -63,6 +63,11 @@ class ScratchDirDTO(_TransportModel):
         return ScratchDir(path=self.path, size_mb=self.size_mb)
 
 
+class LeftoversRequestDTO(_TransportModel):
+    run_id: str
+    folder: str
+
+
 class SandboxSpecDTO(_TransportModel):
     """The JSON half of a spec. ``seed`` never travels in here: it is a tar of
     any size and goes as its own ``application/x-tar`` part (see

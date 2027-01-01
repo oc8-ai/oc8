@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from oc8.copilot.door import stamped
 from oc8.licensing.contracts import CommunityEntitlements, Entitlements
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ class EditionTool:
     capability: Capability
     #: True withholds it in read-only modes (/plan, /ask, /summarise).
     writes: bool
-    #: Doors (`web`, `telegram`, `followup`, ...) it may be offered on; None = all.
+    #: Doors (`web`, `messenger`, `followup`) it may be offered on; None = all.
     door_ok: frozenset[str] | None = None
 
 
@@ -185,7 +186,7 @@ async def offered_edition_tools(
     for name, tool in state.tools.items():
         if not entitlements.has(tool.capability):
             continue
-        if tool.door_ok is not None and (door is None or door not in tool.door_ok):
+        if tool.door_ok is not None and (door is None or door not in {*map(stamped, tool.door_ok)}):
             continue
         if name in taken:
             if name not in _WARNED_CLASHES:

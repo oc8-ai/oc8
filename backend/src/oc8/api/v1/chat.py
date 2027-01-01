@@ -40,6 +40,7 @@ from oc8.chat.export import (
     export_markdown,
 )
 from oc8.chat.feedback import answer_model
+from oc8.chat.main import MainSessionKept
 from oc8.chat.model_choice import ModelOption, is_allowed_override, model_options
 from oc8.chat.modes import ASSISTANT_ONLY_REFUSAL, MODES, ModeNotAvailable
 from oc8.chat.port import session_access
@@ -60,7 +61,13 @@ from oc8.chat.service import (
     rename_session,
     send_message,
 )
-from oc8.chat.told import Parts, hidden_messages, parts_without_records, shown_parts
+from oc8.chat.told import (
+    Parts,
+    hidden_by_a_block,
+    hidden_messages,
+    parts_without_records,
+    shown_parts,
+)
 from oc8.chat.tree import MessageGone, switch_leaf, visible_path
 from oc8.data_rights.results import may_see_content
 from oc8.learning.outcomes import record_feedback
@@ -124,12 +131,14 @@ async def _message_dto(
     *,
     reader: Viewer | None = None,
     hidden: bool = False,
+    blocked: bool = False,
     parts: Parts = None,
 ) -> ChatMessageDTO:
     """`reader` is the viewer of a read-only share: the owner's stored context
     labels are re-resolved for them (blank when they cannot see the object), and
     attachments show neither a file name nor a size (downloads stay owner-only).
     `hidden`: they may not see what the answer was made from (`chat.told`).
+    `blocked`: for that reason alone (`chat.told.hidden_by_a_block`).
     `parts`: as `shown_parts` has them for the reader; else no record is shown."""
     shown = [] if hidden else parts or parts_without_records(msg) or []
     result = await db.execute(
@@ -195,6 +204,7 @@ async def _message_dto(
         ],
         restricted=msg.restricted,
         content_hidden=hidden,
+        hidden_because="blocked" if hidden and blocked else None,
     )
 
 
@@ -354,6 +364,7 @@ async def get_messages(
     messages = await list_messages(db, tenant_id=actor.principal.tenant_id, session_id=session_id)
     viewer = await actor_viewer(db, actor) if read_only else None
     hidden = await hidden_messages(db, messages, member_id=actor.member.id)
+    blocked = await hidden_by_a_block(db, messages, hidden, member_id=actor.member.id)
     parts = await shown_parts(db, messages, member_id=actor.member.id)
     return [
         await _message_dto(
@@ -362,6 +373,7 @@ async def get_messages(
             actor.principal.tenant_id,
             reader=viewer,
             hidden=msg.id in hidden,
+            blocked=msg.id in blocked,
             parts=parts[msg.id],
         )
         for msg in messages
@@ -673,7 +685,10 @@ async def rename_chat_session(
 ) -> ChatSessionDTO:
     session = await session_owned_by_caller(session_id, db, actor)
     refuse_if_temporary(session, "be renamed")
-    await rename_session(db, session=session, title=body.title)
+    try:
+        await rename_session(db, session=session, title=body.title)
+    except MainSessionKept as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await db.commit()
     return session_dto(session)
 
@@ -688,13 +703,16 @@ async def delete_chat_session(
     ],
 ) -> None:
     session = await session_owned_by_caller(session_id, db, actor)
-    await delete_session(
-        db,
-        tenant_id=actor.principal.tenant_id,
-        session=session,
-        actor_id=actor.member.id,
-        principal=actor.principal,
-    )
+    try:
+        await delete_session(
+            db,
+            tenant_id=actor.principal.tenant_id,
+            session=session,
+            actor_id=actor.member.id,
+            principal=actor.principal,
+        )
+    except MainSessionKept as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     await db.commit()
 
 

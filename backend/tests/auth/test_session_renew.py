@@ -191,6 +191,10 @@ async def test_a_full_session_minted_at_sign_in_names_the_password() -> None:
     from oc8.auth.provider import mint_password_session
 
     token = mint_password_session(
-        tenant_id=uuid.uuid4(), subject="a", role="member", password_hash=_HASH
+        tenant_id=uuid.uuid4(),
+        member_id=uuid.uuid4(),
+        subject="a",
+        role="member",
+        password_hash=_HASH,
     )
     assert _claims(token)["pwd"] == password_fingerprint(_HASH)

@@ -28,6 +28,7 @@ from oc8.capas.i18n import translations_for
 from oc8.capas.manifest import ManifestError, ToolPackConnection, parse_manifest
 from oc8.capas.service import _artifact_hash
 from oc8.connections.access import ConnectionRequired
+from oc8.connections.blocked import keep_names, keep_out, where_to
 from oc8.connections.checks import classify_check_error
 from oc8.connections.credential_env import with_login
 from oc8.connections.integrations import integration_for_connection
@@ -46,6 +47,7 @@ from oc8.credentials.service import (
     test_credential,
 )
 from oc8.data_rights.lost_names import (
+    after_rename,
     claim_for_connection,
     claim_set_up,
     lost_now,
@@ -430,6 +432,7 @@ async def create_connection(
     )
     db.add(conn)
     await db.flush()
+    await keep_out(db, conn)
     return _to_dto(conn)
 
 
@@ -458,6 +461,7 @@ async def update_connection(
         await lock_systems(db, principal.tenant_id, {old_name, body.name or old_name})
         await _reread_locked(db, conn, name=old_name)
     was = await system_named(db, conn)
+    led_to = where_to(conn)
     renamed = body.name is not None and body.name != old_name
     if body.name is not None and renamed:
         await claim_name(db, tenant_id=principal.tenant_id, name=body.name)
@@ -504,10 +508,12 @@ async def update_connection(
     # already been written. `tenant_session` commits when the request ends.
     await db.flush()
     if renamed:
-        await withdraw_unless_kept(db, principal=principal, name=old_name, conn=conn)
-        await remember(db, tenant_id=conn.tenant_id, conn_id=conn.id, name=old_name, system=was)
+        await after_rename(db, conn, old_name=old_name, was=was, principal=principal)
     elif moved:
         await withdraw(db, tenant_id=conn.tenant_id, name=old_name, principal=principal)
+    # Not for a name of the same address alone, nor for a header.
+    if where_to(conn) != led_to:
+        await keep_out(db, conn)
     return _to_dto(conn)
 
 
@@ -562,6 +568,7 @@ async def delete_connection(
     await withdraw_unless_kept(db, principal=principal, name=name, conn=conn, deleted=True)
     if not retired:
         await remember(db, tenant_id=principal.tenant_id, conn_id=conn_id, name=name, system=was)
+    await keep_names(db, principal.tenant_id, [conn])
     await db.commit()
     # Its pooled sessions hold its secrets: closed now, not at their idle
     # timeout. After the commit, so a call in between cannot reopen one.

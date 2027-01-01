@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { CopilotNoteForm } from "@/components/copilot-note-form";
 import { CopilotSkillsTab } from "@/components/copilot-skills-tab";
 import type { WorkPanelTab } from "@/components/copilot-work-rail";
 import { MemoryPanel } from "@/components/memory-panel";
@@ -16,6 +17,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { DiscussWithCopilot } from "@/components/conversation/discuss-with-copilot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +31,6 @@ import {
   useCopilotProfile,
   useCopilotNoteAction,
   useDeleteCopilotNote,
-  useUpdateCopilotNote,
   useEndFollowup,
   useFollowups,
   useResponsibilities,
@@ -38,6 +39,7 @@ import {
   type ResponsibilityDTO,
 } from "@/lib/hooks-copilot";
 import { useLang, useT } from "@/lib/i18n";
+import { noteErrorText } from "@/lib/note-error";
 
 const ACTIVE_RUN_STATES = new Set([
   "queued",
@@ -45,6 +47,9 @@ const ACTIVE_RUN_STATES = new Set([
   "waiting_for_input",
   "waiting_for_approval",
 ]);
+
+/** Why a schedule that is still on did nothing: it lasts, and the person can do something. */
+const SAID_WHILE_ON = new Set(["local_model_needed", "system_blocked"]);
 
 function ago(iso: string | null, lang: string): string | null {
   if (!iso) return null;
@@ -128,6 +133,16 @@ function skipReasonLabel(t: ReturnType<typeof useT>, reason: string): string {
       return t("Skipped: the chat session is gone", "Übersprungen: Chat-Sitzung fehlt");
     case "ended":
       return t("The schedule has ended", "Der Zeitplan ist beendet");
+    case "local_model_needed":
+      return t(
+        "Not done: this follow-up holds restricted content and needs a local model. Choose one for the chat, or have it planned anew without that content.",
+        "Nicht erledigt: Diese Wiedervorlage enthält eingeschränkte Inhalte und braucht ein lokales Modell. Wähle eines für den Chat oder lass sie ohne diese Inhalte neu planen.",
+      );
+    case "system_blocked":
+      return t(
+        "Skipped: this follow-up holds something from a system your administrators have blocked",
+        "Übersprungen: Diese Wiedervorlage enthält etwas aus einem System, das die Administration gesperrt hat",
+      );
     case "tenant_inactive":
       return t("Skipped: the organisation is not active", "Übersprungen: Organisation nicht aktiv");
     default:
@@ -144,10 +159,14 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
   return (
     <div className="space-y-1.5 rounded-xl bg-muted p-3 text-sm">
       <div className="flex items-start gap-2">
-        <span className="min-w-0 flex-1 font-medium">{r.title}</span>
+        {r.hiddenBecause ? (
+          <ContentWithheld because={r.hiddenBecause} className="min-w-0 flex-1 text-xs" />
+        ) : (
+          <span className="min-w-0 flex-1 font-medium">{r.title}</span>
+        )}
         <Badge variant="secondary">{stateLabel(t, r.state)}</Badge>
       </div>
-      <p className="text-xs text-muted-foreground">{r.goal}</p>
+      {r.goal && <p className="text-xs text-muted-foreground">{r.goal}</p>}
       {r.nextStep && (
         <p className="text-xs">
           <span className="text-muted-foreground">{t("Next step", "Nächster Schritt")}: </span>
@@ -200,7 +219,9 @@ function ResponsibilityRow({ r }: { r: ResponsibilityDTO }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        <DiscussWithCopilot kind="responsibility" id={r.id} label={r.title} variant="link" />
+        {!r.hiddenBecause && (
+          <DiscussWithCopilot kind="responsibility" id={r.id} label={r.title} variant="link" />
+        )}
       </div>
     </div>
   );
@@ -269,7 +290,11 @@ function FollowupRow({ f }: { f: FollowupDTO }) {
   const ends = dayInZone(f.endsAt, f.timezone, lang);
   return (
     <div className={`space-y-1 rounded-xl bg-muted p-3 text-sm ${f.enabled ? "" : "opacity-60"}`}>
-      <div className="font-medium">{f.responsibilityTitle}</div>
+      {f.hiddenBecause ? (
+        <ContentWithheld because={f.hiddenBecause} className="text-xs" />
+      ) : (
+        <div className="font-medium">{f.responsibilityTitle}</div>
+      )}
       <div className="text-xs text-muted-foreground" title={f.cronExpression ?? undefined}>
         {f.kind === "once" || !f.cronExpression
           ? t("Once", "Einmalig")
@@ -290,7 +315,7 @@ function FollowupRow({ f }: { f: FollowupDTO }) {
           {t("Ends", "Endet")}: {ends}
         </div>
       )}
-      {!f.enabled && f.lastSkipReason && (
+      {f.lastSkipReason && (!f.enabled || SAID_WHILE_ON.has(f.lastSkipReason)) && (
         <div className="text-xs text-muted-foreground">{skipReasonLabel(t, f.lastSkipReason)}</div>
       )}
       <Button size="sm" variant="outline" onClick={() => end.mutate(f.id)}>
@@ -320,19 +345,26 @@ function NotesTab() {
   const t = useT();
   const { data: notes, isLoading } = useCopilotNotes();
   const del = useDeleteCopilotNote();
-  const update = useUpdateCopilotNote();
   const restore = useCopilotNoteAction("restore");
   const accept = useCopilotNoteAction("accept");
   const reject = useCopilotNoteAction("reject");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   /** One note's action; its buttons wait until it is done. */
   function run(
-    action: { mutate: (id: string, options: { onSettled: () => void }) => void },
+    action: {
+      mutate: (
+        id: string,
+        options: { onSettled: () => void; onError: (error: Error) => void },
+      ) => void;
+    },
     id: string,
   ) {
     setBusyId(id);
-    action.mutate(id, { onSettled: () => setBusyId(null) });
+    setError(null);
+    action.mutate(id, { onSettled: () => setBusyId(null), onError: setError });
   }
 
   return (
@@ -343,13 +375,30 @@ function NotesTab() {
           "Notizen, die Oscar über dich führt, und was er aus deinem Feedback gelernt hat. Nur du siehst sie.",
         )}
       </p>
+      {writing ? (
+        <div className="rounded-md border border-border/60 p-3">
+          <CopilotNoteForm onDone={() => setWriting(false)} />
+        </div>
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setWriting(true)}>
+          {t("Write a note", "Notiz schreiben")}
+        </Button>
+      )}
+      {error != null && (
+        <p role="alert" className="text-xs text-[color:var(--status-error)]">
+          {noteErrorText(t, error)}
+        </p>
+      )}
       <MemoryPanel
         bare
         records={notes}
         isLoading={isLoading}
         mayManage
         onDelete={(id) => run(del, id)}
-        onEdit={(id, content) => update.mutateAsync({ id, content })}
+        renderEditor={(id, close) => {
+          const note = notes?.find((one) => one.id === id);
+          return note && <CopilotNoteForm note={note} onDone={close} />;
+        }}
         onRestore={(id) => run(restore, id)}
         onAccept={(id) => run(accept, id)}
         onReject={(id) => run(reject, id)}

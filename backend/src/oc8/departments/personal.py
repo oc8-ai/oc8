@@ -28,6 +28,7 @@ from oc8.departments.frames import FrameToolsInvalid, cascade_department_tools_c
 from oc8.departments.repo import live_department, lock_departments_owned_by
 from oc8.metering.budget import get_budget, resume_budget_scope, set_budget
 from oc8.models.core import DEPARTMENT_KIND_PERSONAL
+from oc8.tenants.settings import change_settings
 
 #: `organization.settings` keys for the tenant defaults.
 ENABLED_KEY = "personal_departments_enabled"
@@ -342,16 +343,9 @@ async def personal_defaults(db: AsyncSession, *, tenant_id: uuid.UUID) -> Person
 async def update_personal_settings(
     db: AsyncSession, *, tenant_id: uuid.UUID, updates: dict[str, Any]
 ) -> m.Organization | None:
-    """Write tenant defaults into `organization.settings`. Reassigns the dict,
-    never mutates it in place, so SQLAlchemy tracks the JSONB change (as
-    `agents.hire.set_require_hire_approval` does). `None` if the org row is
+    """Write tenant defaults into `organization.settings`. `None` if the org row is
     missing. Flushes only."""
-    org = await db.get(m.Organization, tenant_id)
-    if org is None:
-        return None
-    org.settings = {**(org.settings or {}), **updates}
-    await db.flush()
-    return org
+    return await change_settings(db, tenant_id, updates)
 
 
 def personal_frame(tools: dict[str, Any]) -> dict[str, Any]:
@@ -772,7 +766,7 @@ async def follow_default(
     return dept
 
 
-def _announce_departure_after_commit(
+def announce_departure_after_commit(
     db: AsyncSession, tenant_id: uuid.UUID, member_id: uuid.UUID
 ) -> None:
     """Once the offboarding commits -- not before: a lookup in between would
@@ -824,7 +818,7 @@ async def stop_departments_owned_by(
     # gone. Without the lock a hire committing after this select would leave
     # a live agent behind.
     owned = await lock_departments_owned_by(db, tenant_id=tenant_id, member_id=member_id)
-    _announce_departure_after_commit(db, tenant_id, member_id)
+    announce_departure_after_commit(db, tenant_id, member_id)
     agent_ids = list(
         (
             await db.execute(

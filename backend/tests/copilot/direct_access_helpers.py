@@ -3,6 +3,7 @@ with their own Copilot conversation -- the direct-access fixture."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.assistant import get_or_create_assistant
 from oc8.agent.engine import open_run_task
+from oc8.chat.main import MAIN_GRANT_TTL
 from tests.data_rights.rights import release_agent
 
 READ_WRITE: dict[str, Any] = {"enabled": True, "read": True, "modify": True}
@@ -130,13 +132,17 @@ async def grant(
     tool_key: str = "things",
     session_id: uuid.UUID | None = None,
 ) -> m.DirectAccessGrant:
+    """As the app writes one: with an end in the main conversation, without elsewhere."""
     approval = await approved_offer(db, office, tool_key=tool_key)
+    session = await db.get(m.ChatSession, session_id or office.session_id)
+    assert session is not None
     row = m.DirectAccessGrant(
         tenant_id=office.tenant,
-        chat_session_id=session_id or office.session_id,
+        chat_session_id=session.id,
         member_id=office.member_id,
         tool_key=tool_key,
         approval_id=approval.id,
+        expires_at=dt.datetime.now(dt.UTC) + MAIN_GRANT_TTL if session.main else None,
     )
     db.add(row)
     await db.flush()

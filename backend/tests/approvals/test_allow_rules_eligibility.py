@@ -40,7 +40,11 @@ def card(
     if scope is not None:
         payload["scope"] = scope
     if member_owned:
-        payload["direct_access"] = {"member_id": str(uuid.uuid4()), "decider": "member"}
+        payload["direct_access"] = {
+            "member_id": str(uuid.uuid4()),
+            "decider": "member",
+            "account": "organisation" if connection else None,
+        }
     return m.ApprovalRequest(
         tenant_id=uuid.uuid4(),
         agent_id=uuid.uuid4(),
@@ -67,6 +71,16 @@ def test_card_from_a_plain_hold_is_eligible(source: str) -> None:
 def test_card_from_source_not_eligible(source: str) -> None:
     assert not rule_eligible(card(source=source))
     assert not rule_offered(card(source=source))
+
+
+@pytest.mark.parametrize("account", ["own", None])
+def test_a_change_on_the_persons_own_login_is_not_eligible(account: str | None) -> None:
+    """Nor one whose card does not say whose login it is about."""
+    approval = card()
+    assert rule_eligible(approval)
+    direct = {**approval.payload["direct_access"], "account": account}
+    approval.payload = {**approval.payload, "direct_access": direct}
+    assert not rule_eligible(approval)
 
 
 def test_card_without_a_guardrail_source_is_not_eligible() -> None:

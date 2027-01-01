@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   endFollowup: vi.fn(),
   deleteNote: vi.fn(),
   updateNote: vi.fn(),
+  createNote: vi.fn(),
   restoreNote: vi.fn(),
   acceptNote: vi.fn(),
   rejectNote: vi.fn(),
@@ -18,6 +19,7 @@ const m = vi.hoisted(() => ({
   followupEnabled: true,
   stopVia: "cancel" as string | null,
   lastSkipReason: null as string | null,
+  blocked: false,
 }));
 
 vi.mock("@/lib/hooks-copilot", () => ({
@@ -38,10 +40,11 @@ vi.mock("@/lib/hooks-copilot", () => ({
     data: [
       {
         id: "r1",
-        title: "Watch the invoice",
-        goal: "Tell me when it is paid",
+        title: m.blocked ? "" : "Watch the invoice",
+        goal: m.blocked ? "" : "Tell me when it is paid",
         state: "active",
-        nextStep: "Check the bank feed",
+        nextStep: m.blocked ? "" : "Check the bank feed",
+        hiddenBecause: m.blocked ? "blocked" : null,
         notifyRule: "risks_and_decisions",
         originChannel: null,
         lastUpdateAt: null,
@@ -56,7 +59,8 @@ vi.mock("@/lib/hooks-copilot", () => ({
       {
         id: "f1",
         responsibilityId: "r1",
-        responsibilityTitle: "Watch the invoice",
+        responsibilityTitle: m.blocked ? "" : "Watch the invoice",
+        hiddenBecause: m.blocked ? "blocked" : null,
         kind: "cron",
         cronExpression: m.cron,
         timezone: "Europe/Berlin",
@@ -107,10 +111,48 @@ vi.mock("@/lib/hooks-copilot", () => ({
         status: "approved",
         archived: true,
       },
+      {
+        id: "n5",
+        content: "Leads the Berlin office",
+        createdAt: "2026-10-01T00:00:00Z",
+        origin: "manual",
+        kind: "always",
+        title: "Role",
+        // Where the organisation is; elsewhere the end is on another day.
+        expiresAt: "2999-07-01T12:00:00Z",
+        lastDay: "2999-07-01",
+        writtenByMe: true,
+      },
+      {
+        id: "n6",
+        content: "On holiday",
+        createdAt: "2026-10-01T00:00:00Z",
+        kind: "lookup",
+        title: "On holiday",
+        expiresAt: "2020-07-02T10:00:00Z",
+        lastDay: "2020-07-01",
+      },
+      {
+        id: "n7",
+        content: "Heron budget",
+        createdAt: "2026-10-01T00:00:00Z",
+        kind: "always",
+        title: "Heron budget",
+        onlyWhenNeeded: true,
+      },
+      {
+        id: "n8",
+        content: "Osprey budget",
+        createdAt: "2026-10-01T00:00:00Z",
+        kind: "always",
+        title: "Osprey budget",
+        localModelOnly: true,
+      },
     ],
     isLoading: false,
   }),
   useDeleteCopilotNote: () => ({ mutate: m.deleteNote, isPending: false }),
+  useCreateCopilotNote: () => ({ mutateAsync: m.createNote, isPending: false }),
   useUpdateCopilotNote: () => ({ mutateAsync: m.updateNote, isPending: false }),
   useCopilotNoteAction: (action: "restore" | "accept" | "reject") => ({
     mutate: { restore: m.restoreNote, accept: m.acceptNote, reject: m.rejectNote }[action],
@@ -146,6 +188,7 @@ vi.mock("@/components/dashboard/widgets/needs-me-widget", () => ({
 
 import { CopilotPersonaHeader } from "@/components/copilot-persona";
 import { CopilotWorkPanel } from "@/components/copilot-work-panel";
+import { ApiError } from "@/lib/api";
 import { isWorkPanelTab } from "@/components/copilot-work-rail";
 
 function wrap(ui: React.ReactNode) {
@@ -163,6 +206,7 @@ beforeEach(() => {
   m.followupEnabled = true;
   m.stopVia = "cancel";
   m.lastSkipReason = null;
+  m.blocked = false;
 });
 
 describe("CopilotWorkPanel", () => {
@@ -192,6 +236,34 @@ describe("CopilotWorkPanel", () => {
     wrap(<CopilotWorkPanel />);
     openTab(/scheduled/i);
     expect(screen.getByText("Skipped: the organisation is not active")).toBeInTheDocument();
+  });
+
+  it("says that a follow-up waits for a local model, also while it is on", () => {
+    m.lastSkipReason = "local_model_needed";
+    wrap(<CopilotWorkPanel />);
+    openTab(/scheduled/i);
+    expect(screen.getByText(/follow-up.*needs a local model.*planned anew/)).toBeInTheDocument();
+  });
+
+  it("says that a responsibility comes from a blocked system, and it can still be ended", () => {
+    m.blocked = true;
+    wrap(<CopilotWorkPanel />);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/blocked/);
+    expect(screen.queryByRole("button", { name: /Oscar/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(m.setState).toHaveBeenCalledWith({ id: "r1", state: "done" });
+    openTab(/scheduled/i);
+    expect(screen.getByTestId("content-withheld")).toHaveTextContent(/blocked/);
+    fireEvent.click(screen.getByRole("button", { name: "End schedule" }));
+    expect(m.endFollowup).toHaveBeenCalledWith("f1");
+  });
+
+  it.each([true, false])("says that a follow-up met a blocked system (still on: %s)", (on) => {
+    m.followupEnabled = on;
+    m.lastSkipReason = "system_blocked";
+    wrap(<CopilotWorkPanel />);
+    openTab(/scheduled/i);
+    expect(screen.getByText(/^Skipped:.*administrators have blocked/)).toBeInTheDocument();
   });
 
   it("names the weekday of a weekly schedule, and falls back to the raw cron", () => {
@@ -296,9 +368,168 @@ describe("CopilotWorkPanel", () => {
 
     const first = screen.getByText("Prefers short answers").closest("li") as HTMLElement;
     fireEvent.click(within(first).getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Prefers bullet points" } });
+    fireEvent.change(screen.getByLabelText("Note"), {
+      target: { value: "Prefers bullet points" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(m.updateNote).toHaveBeenCalledWith({ id: "n1", content: "Prefers bullet points" });
+  });
+
+  it("notes tab says what is always present and what has expired", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const always = screen.getByText("Leads the Berlin office").closest("li") as HTMLElement;
+    expect(within(always).getByText("Role")).toBeInTheDocument();
+    expect(within(always).getByText("Always present")).toBeInTheDocument();
+    const day = new Date(2999, 6, 1).toLocaleDateString();
+    expect(within(always).getByText(`Until ${day}`)).toBeInTheDocument();
+    expect(within(always).queryByText(/Expired/)).toBeNull();
+    const ended = screen.getByText("On holiday").closest("li") as HTMLElement;
+    expect(within(ended).getByText(/Expired/)).toBeInTheDocument();
+    expect(within(ended).queryByText("Always present")).toBeNull();
+  });
+
+  it("notes tab says which note Oscar reads only when it is needed", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const kept = screen.getByText("Heron budget").closest("li") as HTMLElement;
+    expect(within(kept).getByText(/only when it is needed/)).toBeInTheDocument();
+    expect(within(kept).queryByText("Always present")).toBeNull();
+    expect(screen.getAllByText(/only when it is needed/)).toHaveLength(1);
+  });
+
+  it("notes tab says which note only a local model is given", () => {
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const kept = screen.getByText("Osprey budget").closest("li") as HTMLElement;
+    expect(within(kept).getByText(/Only used with a local model/)).toBeInTheDocument();
+    expect(within(kept).queryByText("Always present")).toBeNull();
+    expect(screen.getAllByText(/Only used with a local model/)).toHaveLength(1);
+  });
+
+  it("notes tab prolongs an expired note and sends nothing else", async () => {
+    m.updateNote.mockReset().mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const ended = screen.getByText("On holiday").closest("li") as HTMLElement;
+    fireEvent.click(within(ended).getByRole("button", { name: "Edit" }));
+    const day = screen.getByLabelText("Valid until") as HTMLInputElement;
+    // The last day on which it held.
+    expect(day.value).toBe("2020-07-01");
+    fireEvent.change(day, { target: { value: "2999-03-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.updateNote).toHaveBeenCalledWith({
+      id: "n6",
+      lastDay: "2999-03-31",
+    });
+    await waitFor(() => expect(screen.queryByLabelText("Valid until")).toBeNull());
+  });
+
+  it("notes tab takes the title and the end off a note", () => {
+    m.updateNote.mockReset().mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    const always = screen.getByText("Leads the Berlin office").closest("li") as HTMLElement;
+    fireEvent.click(within(always).getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: " " } });
+    fireEvent.change(screen.getByLabelText("Valid until"), { target: { value: "" } });
+    fireEvent.click(screen.getByLabelText("Always present"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(m.updateNote).toHaveBeenCalledWith({
+      id: "n5",
+      title: null,
+      kind: "lookup",
+      lastDay: null,
+    });
+  });
+
+  it("notes tab writes a note, and asks first when there is a similar one", async () => {
+    const similar = new ApiError("similar", 409, {
+      detail: {
+        code: "similar_notes",
+        notes: [{ id: "n1", title: "Prefers short answers", content: "Prefers short answers" }],
+      },
+    });
+    m.createNote.mockReset().mockRejectedValueOnce(similar).mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "Prefers long answers" } });
+    fireEvent.click(screen.getByLabelText("Always present"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const written = { content: "Prefers long answers", kind: "always" };
+    expect(m.createNote).toHaveBeenLastCalledWith(written);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Prefers short answers");
+    fireEvent.click(within(alert).getByRole("button", { name: "Replace" }));
+    // All that the form shows: the old note may have a title and an end.
+    expect(m.createNote).toHaveBeenLastCalledWith({
+      ...written,
+      title: null,
+      lastDay: null,
+      replaces: ["n1"],
+    });
+    await waitFor(() => expect(screen.queryByLabelText("Note")).toBeNull());
+  });
+
+  it("notes tab keeps both when told so", async () => {
+    const similar = new ApiError("similar", 409, {
+      detail: { code: "similar_notes", notes: [{ id: "n1", title: "A", content: "A" }] },
+    });
+    m.createNote.mockReset().mockRejectedValueOnce(similar).mockResolvedValue(undefined);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keep both" }));
+    expect(m.createNote).toHaveBeenLastCalledWith({ content: "B", keepBoth: true });
+  });
+
+  it("notes tab names the limit of the notes that are always present", async () => {
+    m.createNote
+      .mockReset()
+      .mockRejectedValue(new ApiError("full", 409, { detail: { code: "always_full", notes: [] } }));
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("20 notes and 2,000 characters");
+    // What was written is still there.
+    expect(screen.getByLabelText("Note")).toHaveValue("B");
+  });
+
+  it.each([
+    ["note_busy", 409, /Oscar is changing this note/],
+    ["note_changed", 409, /changed in the meantime/],
+    ["note_blocked", 409, /administrators have blocked.* only delete it/],
+    [
+      "newer_note_blocked",
+      409,
+      /newer version of this note.*bring this one back when the block ends/,
+    ],
+    ["credential", 422, /can't hold a password/],
+    ["past_end", 422, /in the past/],
+    ["far_end", 422, /too far away/],
+    ["lesson_too_long", 422, /Shorten it/],
+    ["something new", 422, /Couldn't save the change/],
+  ])("notes tab says %s in its own words", async (code, status, words) => {
+    const raw = "text of the server";
+    const refused = new ApiError(raw, status, { detail: { code, message: raw, notes: [] } });
+    m.createNote.mockReset().mockRejectedValue(refused);
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: "Write a note" }));
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "B" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(words);
+    expect(alert).not.toHaveTextContent(raw);
+  });
+
+  it("notes tab says why a note could not be restored", () => {
+    m.restoreNote.mockImplementationOnce(
+      (_id: string, o: { onSettled: () => void; onError: (e: Error) => void }) => {
+        o.onError(new ApiError("full", 409, { detail: { code: "always_full", notes: [] } }));
+        o.onSettled();
+      },
+    );
+    wrap(<CopilotWorkPanel initialTab="notes" />);
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("20 notes and 2,000 characters");
   });
 
   it("waiting tab never renders the unscoped queue before the profile is known", () => {

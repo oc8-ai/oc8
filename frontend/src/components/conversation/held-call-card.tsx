@@ -7,16 +7,18 @@
 import { Check, Pencil, Send, ShieldQuestion, X } from "lucide-react";
 import { useState } from "react";
 
-import { isHttpUrl, RecordLink } from "@/components/dashboard/widgets/approvals-widget";
+import { isHttpUrl, RecordLink } from "@/components/approvals/record-link";
 import { ConfirmApprove } from "@/components/approvals/confirm-approve";
+import { HeldArguments } from "@/components/approvals/held-arguments";
 import { SystemChangedNotice } from "@/components/connections/system-changed-notice";
 import { ContentWithheld } from "@/components/data-rights/content-withheld";
 import { ApprovalRuleSuggestion } from "@/components/guardrails/rule-suggestion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { builderRefusalCode, builderRefusalText } from "@/lib/agent-builder-api";
 import { ApiError } from "@/lib/api";
-import { formatReasonContext } from "@/lib/approval-reason";
+import { formatReasonContext, ruleLimitText } from "@/lib/approval-reason";
 import { useKeptSuggestion } from "@/lib/guardrails-api";
 import { useMay } from "@/lib/governance-hooks";
 import { mayActOn, useApprovals, useDecideApproval, useStanding, type Approval } from "@/lib/hooks";
@@ -78,10 +80,10 @@ export function messageShape(args: Record<string, unknown>): MessageShape | null
   };
 }
 
-/** `reply_all` -> "Reply all". */
-function label(key: string): string {
-  const words = key.replace(/[_-]+/g, " ").trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
+/** The arguments a message card lists beside its text and subject. */
+function besides(shape: MessageShape, args: Record<string, unknown>): Record<string, unknown> {
+  const names = new Set(shape.fields.map((f) => f.key));
+  return Object.fromEntries(Object.entries(args).filter(([name]) => names.has(name)));
 }
 
 /** The pending held calls this person may see: My work's list, polled while
@@ -111,9 +113,11 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
   const [sentEdit, setSentEdit] = useState<Record<string, unknown> | null>(null);
   const withheld = !!approval.contentHidden;
-  const mayDecide =
-    (!withheld || !!approval.partWithheld) &&
-    mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
+  // Of a hidden card the server says who decides it all the same.
+  const mayDecide = withheld
+    ? !!approval.partWithheld
+    : mayActOn(standing.seats, standing.decidesEverywhere, approval.departmentId ?? null);
+  const blocked = approval.hiddenBecause === "blocked";
   const held = approval.toolArguments ?? {};
   const message = messageShape(held);
   // Once approved with an edit, the card shows what was actually approved.
@@ -141,9 +145,13 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
   const title = resolveTranslation(approval.title, approval.titleTranslations, lang);
   // Why it waits: in words when the reason is known (an agent rule, a
   // condition), else the server's own detail.
-  const why =
+  const why = [
     formatReasonContext(approval.reasonContext, t) ??
-    resolveTranslation(approval.detail, approval.detailTranslations, lang);
+      resolveTranslation(approval.detail, approval.detailTranslations, lang),
+    ruleLimitText(approval, t),
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   /** The held arguments with the draft's text, or undefined when the
    *  draft changes nothing (then it is a plain approval). */
@@ -168,22 +176,26 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
           setDraft(null);
           setDecided(decision === "approve" ? "approved" : "rejected");
         },
-        onError: (error) =>
+        onError: (error) => {
+          const code = builderRefusalCode(error);
           setProblem(
-            error instanceof ApiError && error.status === 422
-              ? t(
-                  "Only the text and the subject can be changed.",
-                  "Nur Text und Betreff können geändert werden.",
-                )
-              : error instanceof ApiError && error.status === 409
-                ? t("Someone else has decided already.", "Jemand anderes hat schon entschieden.")
-                : error instanceof ApiError && error.status === 403
-                  ? t("You may not decide this.", "Du darfst das nicht entscheiden.")
-                  : t(
-                      "That did not work. Please try again.",
-                      "Das hat nicht geklappt. Bitte versuch es erneut.",
-                    ),
-          ),
+            code
+              ? builderRefusalText(code, null, t)
+              : error instanceof ApiError && error.status === 422
+                ? t(
+                    "Only the text and the subject can be changed.",
+                    "Nur Text und Betreff können geändert werden.",
+                  )
+                : error instanceof ApiError && error.status === 409
+                  ? t("Someone else has decided already.", "Jemand anderes hat schon entschieden.")
+                  : error instanceof ApiError && error.status === 403
+                    ? t("You may not decide this.", "Du darfst das nicht entscheiden.")
+                    : t(
+                        "That did not work. Please try again.",
+                        "Das hat nicht geklappt. Bitte versuch es erneut.",
+                      ),
+          );
+        },
       },
     );
   };
@@ -215,14 +227,9 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
       {message && shown && draft ? (
         <div className="mt-3 space-y-2 rounded-lg border border-border bg-background p-3">
           {message.fields.length > 0 && (
-            <dl className="space-y-0.5 text-xs">
-              {message.fields.map((f) => (
-                <div key={f.key} className="flex gap-2">
-                  <dt className="w-24 shrink-0 text-muted-foreground">{label(f.key)}</dt>
-                  <dd className="max-h-40 min-w-0 overflow-y-auto break-all">{f.value}</dd>
-                </div>
-              ))}
-            </dl>
+            <div className="text-xs">
+              <HeldArguments args={besides(message, held)} />
+            </div>
           )}
           {message.subjectKey && (
             <Input
@@ -241,20 +248,15 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
       ) : shown ? (
         <div className="mt-3 overflow-hidden rounded-lg border border-border bg-background">
           {(shown.fields.length > 0 || shown.subject) && (
-            <dl className="space-y-0.5 border-b border-border px-3 py-2 text-xs">
-              {shown.fields.map((f) => (
-                <div key={f.key} className="flex gap-2">
-                  <dt className="w-24 shrink-0 text-muted-foreground">{label(f.key)}</dt>
-                  <dd className="max-h-40 min-w-0 overflow-y-auto break-all">{f.value}</dd>
-                </div>
-              ))}
+            <div className="space-y-0.5 border-b border-border px-3 py-2 text-xs">
+              <HeldArguments args={besides(shown, args)} />
               {shown.subject && (
-                <div className="flex gap-2">
+                <dl className="flex gap-2">
                   <dt className="w-24 shrink-0 text-muted-foreground">{t("Subject", "Betreff")}</dt>
                   <dd className="min-w-0 break-words font-medium">{shown.subject}</dd>
-                </div>
+                </dl>
               )}
-            </dl>
+            </div>
           )}
           <p className="max-h-72 overflow-y-auto whitespace-pre-wrap px-3 py-2.5 text-sm [overflow-wrap:anywhere]">
             {shown.body}
@@ -262,20 +264,19 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
         </div>
       ) : (
         Object.keys(args).length > 0 && (
-          <dl className="mt-3 space-y-0.5 rounded-lg border border-border bg-background px-3 py-2 text-xs">
-            {Object.entries(args).map(([key, v]) => (
-              <div key={key} className="flex gap-2">
-                <dt className="w-24 shrink-0 text-muted-foreground">{label(key)}</dt>
-                <dd className="max-h-40 min-w-0 overflow-y-auto break-all font-mono">
-                  {argText(v)}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <div className="mt-3 rounded-lg border border-border bg-background px-3 py-2 text-xs">
+            <HeldArguments args={args} />
+          </div>
         )
       )}
 
-      {withheld && <ContentWithheld part={approval.partWithheld} className="mt-3" />}
+      {withheld && (
+        <ContentWithheld
+          part={approval.partWithheld}
+          because={approval.hiddenBecause}
+          className="mt-3"
+        />
+      )}
       <HeldFilePreview approval={approval} />
 
       {isHttpUrl(approval.recordUrl) && (
@@ -287,14 +288,16 @@ export function HeldCallCard({ approval }: { approval: Approval }) {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {status === null && mayDecide && (
           <>
-            <Button
-              size="sm"
-              disabled={decide.isPending}
-              onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
-            >
-              {message ? <Send /> : <Check />}
-              {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
-            </Button>
+            {!blocked && (
+              <Button
+                size="sm"
+                disabled={decide.isPending}
+                onClick={() => (approval.partWithheld ? setConfirming(true) : answer("approve"))}
+              >
+                {message ? <Send /> : <Check />}
+                {message ? t("Send", "Senden") : t("Allow", "Erlauben")}
+              </Button>
+            )}
             {message && !draft && (
               <Button
                 size="sm"

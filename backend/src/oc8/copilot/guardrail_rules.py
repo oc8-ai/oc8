@@ -192,6 +192,10 @@ RULE_REFUSALS: Final[dict[str, str]] = {
         "a limit only works on a system or one of its actions, never on a kind of action "
         "or an own action; drop the limit or the kind"
     ),
+    "kind_not_of_tool": (
+        "a rule names an action and a kind that action is not of, so it would never apply; "
+        "name only the action, or only the kind"
+    ),
 }
 #: Reasons a structured rule is refused with as they are: the Copilot can fix
 #: each (any other uncheckable rule is `rule_uncheckable`).
@@ -206,6 +210,7 @@ _SPECIFIC_REFUSALS: Final = frozenset(
         "read_tool_not_offered",
         "record_scope_unsupported",
         "limit_scope_unsupported",
+        "kind_not_of_tool",
     }
 )
 
@@ -425,9 +430,15 @@ def _read(
     own_actions: Sequence[OwnAction],
 ) -> tuple[RuleInput, dict[str, Any]]:
     rule = draft.rule
+    scope = rule.scope
+    conn = next((c for c in catalog if c.connection == scope.connection), None)
+    action = next((a for a in conn.actions if a.tool == scope.tool), None) if conn else None
+    if action is not None and scope.kind is not None and action.always_has_kind(scope.kind):
+        # Every call of the action is of that kind; where only some are, it stays.
+        scope = scope.model_copy(update={"kind": None})
     read = RuleInput(
         id=item.id,
-        scope=rule.scope,
+        scope=scope,
         state=rule.state,
         conditions=rule.conditions,
         limit=rule.limit,

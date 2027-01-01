@@ -3,6 +3,7 @@ decides and revokes -- no seat needed."""
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from unittest.mock import patch
 
@@ -141,6 +142,34 @@ async def test_only_the_member_sees_decides_and_revokes(
             assert (await c.post(revoke, headers=eve)).status_code == 404
             assert (await c.post(revoke, headers=anna)).status_code == 204
             assert (await c.get(grants_url, headers=anna)).json() == []
+            assert (await c.post(revoke, headers=anna)).status_code == 404
+
+
+async def test_a_grant_that_ended_is_shown_nowhere_and_can_still_be_revoked(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            anna = _h(tenant, "anna")
+            main = (await c.get("/api/v1/copilot/main-session", headers=anna)).json()
+            offer_id, _run_id = await _seed(app_session, tenant, main["id"], main["agentId"])
+            url = f"/api/v1/chat/direct-access/approvals/{offer_id}/decision"
+            with patch("oc8.api.v1.chat_direct_access.publish_run"):
+                assert (await c.post(url, json={"decision": "approve"}, headers=anna)).is_success
+            grants_url = f"/api/v1/chat/sessions/{main['id']}/direct-access"
+            (given,) = (await c.get(grants_url, headers=anna)).json()
+            assert given["expiresAt"] is not None
+            async with app_session(tenant) as db:
+                row = await db.get(m.DirectAccessGrant, uuid.UUID(given["id"]))
+                assert row is not None
+                row.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
+            assert (await c.get(grants_url, headers=anna)).json() == []
+            assert (await c.get("/api/v1/chat/direct-access/approvals", headers=anna)).json() == []
+            # From a tab left open: a change approved under it is not made any more.
+            revoke = f"{grants_url}/{given['id']}/revoke"
+            assert (await c.post(revoke, headers=anna)).status_code == 204
             assert (await c.post(revoke, headers=anna)).status_code == 404
 
 
@@ -536,3 +565,51 @@ async def test_a_list_longer_than_one_statement_takes_parameters(
             r = await c.get("/api/v1/chat/direct-access/approvals", headers=anna)
             assert r.status_code == 200, r.text[:300]
             assert len(r.json()) == count + 1
+
+
+@pytest.mark.parametrize("outcome", ["approved", "rejected", "expired"])
+async def test_a_card_that_left_the_list_still_says_how_it_ended(
+    app_session: AppSessionFactory, redis_url: str, outcome: str
+) -> None:
+    """Decided on the phone or called off: an open page asks for that one card."""
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        anna, eve = _h(tenant, "anna"), _h(tenant, "eve", role="org_admin")
+        copilot_id, sid = await _anna_chat(c, anna)
+        offer_id, _run_id = await _seed(app_session, tenant, sid, copilot_id)
+        url = f"/api/v1/chat/direct-access/approvals/{offer_id}"
+        assert (await c.get(url, headers=anna)).json()["status"] == "pending"
+        async with app_session(tenant) as db:
+            (await db.get_one(m.ApprovalRequest, offer_id)).status = outcome
+        assert (await c.get(url.rpartition("/")[0], headers=anna)).json() == []
+        now = await c.get(url, headers=anna)
+        assert (now.status_code, now.json()["status"]) == (200, outcome)
+        # Nobody else's, an administrator's neither, and like one that is not there.
+        theirs = await c.get(url, headers=eve)
+        missing = await c.get(url.replace(str(offer_id), str(uuid.uuid4())), headers=eve)
+        assert (theirs.status_code, theirs.json()) == (404, missing.json())
+
+
+async def test_the_departments_card_after_an_own_one_is_not_in_this_door(
+    app_session: AppSessionFactory, redis_url: str
+) -> None:
+    tenant = uuid.uuid4()
+    app = create_app()
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        anna = _h(tenant, "anna")
+        copilot_id, sid = await _anna_chat(c, anna)
+        offer_id, _run_id = await _seed(app_session, tenant, sid, copilot_id)
+        async with app_session(tenant) as db:
+            card = await db.get_one(m.ApprovalRequest, offer_id)
+            info = {**card.payload["direct_access"], "decider": "department"}
+            card.action_type = "tool_send"
+            card.payload = {**card.payload, "direct_access": info}
+        url = f"/api/v1/chat/direct-access/approvals/{offer_id}"
+        assert (await c.get(url, headers=anna)).status_code == 404

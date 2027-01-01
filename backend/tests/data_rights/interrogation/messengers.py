@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import hmac
 import json
+import re
 import sys
+import uuid
 from collections.abc import Mapping
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -72,6 +75,9 @@ class Messenger:
             patch(module.TeamsChannel, "_access_token", token)
         async with o.db() as db:
             member = await db.get_one(m.OrgMember, o.people[who])
+            # Signed in, as whoever asks for a code is: the role of a sign-in counts for a while
+            # after it (`authz.off_request`), and the code only of who may talk to Oscar.
+            member.last_seen_at = dt.datetime.now(dt.UTC)
             row = await issue_code(
                 db,
                 tenant_id=o.tenant,
@@ -100,10 +106,14 @@ class Messenger:
         for name in _GROUPS[self.name]:
             o.monkeypatch.setattr(self.module, name, lambda *_: True)
 
-    async def presses(self, o: Org, button: str) -> None:
+    async def presses(self, o: Org, card: Any, answer: str) -> None:
         """The button of a card, by what the messenger was given for it."""
-        assert button in "".join(self.sent), f"no such button: {self.sent}"
-        await self._receives(o, self._pressed(button))
+        # Telegram has little room for what a button sends back.
+        named = uuid.UUID(str(card)).hex if self.name == "telegram" else card
+        # With the mark it was sent with: without one the answer counts for no card with options.
+        button = re.search(rf"{re.escape(f'{named}:{answer}')}:[A-Z2-7]+", "".join(self.sent))
+        assert button is not None, f"no such button: {self.sent}"
+        await self._receives(o, self._pressed(button[0]))
 
     async def _receives(self, o: Org, update: dict[str, Any]) -> None:
         raw = json.dumps(update).encode()

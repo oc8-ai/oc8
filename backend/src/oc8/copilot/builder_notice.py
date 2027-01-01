@@ -159,6 +159,10 @@ REASONS: Final[dict[str, str]] = {
         "a limit only works on a system or one of its actions, never on a kind of action "
         "or an own action. Drop the limit or the kind"
     ),
+    "kind_not_of_tool": (
+        "a rule names an action and a kind that action is not of, so it would never apply. "
+        "Name only the action, or only the kind"
+    ),
     "connection_not_allowed": (
         "a system is no longer usable in this department. Call builder_options "
         "again and use only the systems it lists; a missing one is connected on "
@@ -166,6 +170,10 @@ REASONS: Final[dict[str, str]] = {
     ),
     "model_not_allowed": "the model is no longer available. Pick one from builder_options",
     "skill_not_allowed": "a skill is no longer available. Pick one from builder_options",
+    "not_shown": (
+        "a step carries something its card cannot show, such as a login. Propose it again "
+        "without that; the person chooses a login in the agent's settings"
+    ),
     "name_taken": "an agent with this name already exists. Pick another name",
     "department_unknown": "the department no longer exists. Pick one from builder_options",
     "department_exists": (

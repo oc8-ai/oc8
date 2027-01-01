@@ -88,13 +88,11 @@ def test_at_most_three_buttons_and_refusing_always_survives() -> None:
     """Meta caps interactive replies at three; extra ones do not appear at all.
     Dropping options is a loss, dropping "Reject" would mean saying no
     requires leaving the chat."""
-    notice = _notice(
-        options=tuple(NoticeOption(f"k{i}", f"Option {i}") for i in range(5))
-    )
+    notice = _notice(options=tuple(NoticeOption(f"k{i}", f"Option {i}") for i in range(5)))
     rows = buttons(notice)
     assert len(rows) <= 3
     titles = [r["reply"]["title"] for r in rows]
-    assert "Reject" in titles
+    assert titles[-1] == "✖️ Reject"
     assert all(len(t) <= 20 for t in titles), "a longer title rejects the whole message"
 
 

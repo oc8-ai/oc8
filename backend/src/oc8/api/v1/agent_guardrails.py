@@ -337,7 +337,7 @@ def _action_dto(
         theirs = cast(State, of_single.state)
         if STATE_RANK[theirs] > STATE_RANK[state]:
             state, source = theirs, of_single.state_source
-    kinds = kinds_of(entry.tier, entry.right)
+    kinds = frozenset().union(*(kinds_of(tier, entry.right) for tier in entry.tiers))
     known_own = frozenset(a.id for a in gs.own_actions)
     calls_own = frozenset() if own_id is None else frozenset({own_id})
     count = sum(
@@ -367,6 +367,7 @@ def _action_dto(
         locked=locked,
         fields=[_field_dto(f) for f in entry.fields],
         own_action_id=own_id,
+        skipped_tier=entry.skipped_tier,
     )
 
 

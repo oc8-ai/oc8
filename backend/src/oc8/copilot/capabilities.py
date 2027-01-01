@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
+from collections.abc import Collection
 from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException
@@ -813,6 +814,7 @@ async def apply_operation(
     actor_member_id: uuid.UUID | None = None,
     publish: bool = True,
     principal: Principal | None = None,
+    systems: Collection[str] | None = None,
 ) -> uuid.UUID | None:
     """Apply exactly one validated operation through existing service boundaries.
 
@@ -825,7 +827,8 @@ async def apply_operation(
     after its last step (`apply_builder_proposal`: the person's "Create" is
     one decision, so the new agent's first version holds all of it).
     `principal`: who applies it, and is told who uses a system's name as far as
-    they may see it."""
+    they may see it. `systems`: of an agent's systems only these are changed, and
+    only they are checked; the rest is what the agent had. None: all."""
     operation = parse_operations([data])[0]
     await refuse_personal_agent(db, operation)
     if isinstance(operation, MissionSet):
@@ -1159,7 +1162,11 @@ async def apply_operation(
         except HTTPException as exc:
             raise InvalidOperation("guardrails_moved") from exc
         try:
-            refuse_assignment_beyond_frame(dept, narrowing)
+            changed = narrowing
+            if systems is not None:
+                tools = {key: raw for key, raw in narrowing["tools"].items() if key in systems}
+                changed = {**narrowing, "tools": tools}
+            refuse_assignment_beyond_frame(dept, changed)
         except HTTPException as exc:
             raise InvalidOperation("system_outside_frame") from exc
         # Read BEFORE `enforce_narrowing_logins`: it records the override in
@@ -1171,7 +1178,7 @@ async def apply_operation(
                 db,
                 tenant_id=tenant_id,
                 agent=agent,
-                narrowing=narrowing,
+                narrowing=changed,
                 frame=frame,
                 # No principal, nobody known who may.
                 may_manage=principal is not None

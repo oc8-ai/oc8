@@ -38,10 +38,21 @@ def outranks(material: str, ceiling: str) -> bool:
 
 @dataclass(frozen=True)
 class NoticeOption:
-    """One answer the approver may pick. `key` is what comes back."""
+    """One answer the approver may pick. `key` is what comes back. `detail` says what it
+    means: part of what is approved, so a channel shows it in full with its option."""
 
     key: str
     label: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class NoticeField:
+    """One line of what is to be approved. Both parts are text from outside: a channel
+    escapes them, so that neither becomes markup, a link or a mention."""
+
+    label: str
+    value: str
 
 
 @dataclass(frozen=True)
@@ -70,6 +81,16 @@ class ApprovalNotice:
     #: be given in a chat).
     hint: str = ""
     hint_url: str = ""
+    #: What the held call would do, in full and in its order.
+    fields: tuple[NoticeField, ...] = ()
+    #: Stands for exactly the content shown. A channel puts it into its buttons and hands it
+    #: back in `ChannelDecision.mark`; it says nothing to anybody and is no secret.
+    mark: str = ""
+    #: False: the message offers no way to approve, only to reject and `open_url`. So when
+    #: it does not show everything that would be approved.
+    may_approve: bool = True
+    #: Where the request can be read in full and decided in oc8.
+    open_url: str = ""
 
     def without_content(self, title: str) -> ApprovalNotice:
         """The same request for somebody who may not read what it says
@@ -96,6 +117,10 @@ class ApprovalNotice:
             record_url="",
             hint="",
             hint_url="",
+            fields=(),
+            # Nobody approves what they cannot read, and the mark stands for what is shown.
+            mark="",
+            may_approve=False,
         )
 
 
@@ -106,12 +131,19 @@ class ChannelDecision:
     approval_id: uuid.UUID
     verdict: str  # "approve" | "reject"
     option_key: str | None = None
+    #: Instead of `option_key` where a key is too long for a button: the place of the option
+    #: in `ApprovalNotice.options`, from 0. It means something only together with a `mark` that
+    #: is still the right one, as the options may have changed since.
+    option_index: int | None = None
     reason: str | None = None
     #: The far platform's account id, resolved to an oc8 user by the binding.
     external_id: str = ""
     #: Whether the message came from a chat of its sender with the bot alone. Core takes
     #: no other. None: the channel does not say, which is a fault of the capa.
     direct: bool | None = None
+    #: The mark of the button that was pressed (`ApprovalNotice.mark`), as it came back: data
+    #: from outside. Empty: the button had none, as in messages from before there were marks.
+    mark: str = ""
 
 
 @dataclass(frozen=True)
@@ -185,4 +217,11 @@ class ChannelCapabilities:
     #: True for a channel that renders `ApprovalNotice.hint`; core looks a hint
     #: up only for those.
     renders_hint: bool = False
+    #: The longest message `deliver` can show whole, in what the platform counts (characters,
+    #: UTF-16 units, bytes): with `text_size` (`channels.base`) core measures a notice in the
+    #: same. 0: not stated, and nothing can be approved there.
+    max_text: int = 0
+    #: True for a channel that hands `ApprovalNotice.mark` back in `ChannelDecision.mark`.
+    #: Nothing can be approved on any other: which content a button stood under is unknown.
+    returns_mark: bool = False
     metadata: dict[str, str] = field(default_factory=dict)

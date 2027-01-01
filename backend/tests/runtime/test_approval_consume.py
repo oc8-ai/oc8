@@ -18,6 +18,7 @@ from oc8.runtime.approval_resume import (
     call_target,
     claim_approval,
     live_decisions,
+    resume_told,
     runs_as_asked,
     told_why,
     waits_as_asked,
@@ -285,3 +286,18 @@ async def test_two_concurrent_claims_of_one_approval_let_exactly_one_win(
 
     results = await asyncio.gather(claim(), claim())
     assert sorted(r or "" for r in results) == ["", "a1"]
+
+
+def test_an_approval_known_as_used_by_its_marker_alone_is_no_order() -> None:
+    def entry(id_: str, decision: str) -> dict[str, Any]:
+        said = {"tool": "zz_unknown", "arguments": {"id": id_}}
+        return {"sig": id_, "approval_id": id_, "decision": decision, **said}
+
+    decisions = Decisions(
+        {"resolved_tool_approvals": [entry("a1", "approve"), entry("a2", "reject")]}
+    )
+    told = resume_told(decisions)
+    assert told is not None and "APPROVED" in told
+    decisions.discard("a1")
+    told = resume_told(decisions)
+    assert told is not None and "APPROVED" not in told and '"a2"' in told

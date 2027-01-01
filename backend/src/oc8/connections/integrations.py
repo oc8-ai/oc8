@@ -151,6 +151,22 @@ def integration_of_row(conn: m.McpConnection) -> Integration | None:
     return integration_from_manifest(manifest)
 
 
+def named_after_row(conn: m.McpConnection) -> Integration:
+    """A server added by hand, which is no integration, as one to tell people
+    about: it is known by its connection's name alone."""
+    return Integration(
+        name=conn.name,
+        label=conn.name,
+        summary="",
+        tool_key=conn.name,
+        connection_key="",
+        kind="credential",
+        provider=None,
+        credential_type=None,
+        credential_env_fields={},
+    )
+
+
 async def integration_enabled(db: AsyncSession, integration: Integration) -> bool:
     """Whether the integration's plugin is enabled in this tenant (RLS-bound
     session). A disabled or never-enabled plugin's tools act through nobody."""

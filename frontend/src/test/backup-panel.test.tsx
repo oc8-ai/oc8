@@ -37,6 +37,9 @@ const CLEAN_PREVIEW: BackupPreviewDTO = {
   table_counts: { agents: { current: 3, archive: 5 } },
   has_secrets: false,
   problems: [],
+  links_left_out: 0,
+  logins_left_out: 0,
+  permissions_left_out: 0,
 };
 
 const PROBLEM_PREVIEW: BackupPreviewDTO = {
@@ -44,6 +47,9 @@ const PROBLEM_PREVIEW: BackupPreviewDTO = {
   table_counts: { agents: { current: 3, archive: 5 } },
   has_secrets: false,
   problems: ["schema version 7 is newer than this server supports"],
+  links_left_out: 0,
+  logins_left_out: 0,
+  permissions_left_out: 0,
 };
 
 const RESTORE_RESULT: BackupRestoreResultDTO = {
@@ -51,6 +57,12 @@ const RESTORE_RESULT: BackupRestoreResultDTO = {
   secrets_restored: 0,
   excluded: ["audit_log", "metering"],
   directory_left_out: 0,
+  links_left_out: 0,
+  logins_left_out: 0,
+  permissions_left_out: 0,
+  members_back: [],
+  requests_expired: 0,
+  runs_ended: 0,
 };
 
 function renderPanel() {
@@ -203,6 +215,31 @@ describe("BackupPanel", () => {
     );
   });
 
+  it("says which settings are not in it, before the export and at a restore", async () => {
+    getOrg.mockResolvedValue(ORG);
+    const excluded = ["audit_log", "organization_settings"];
+    previewBackup.mockResolvedValue({
+      ...CLEAN_PREVIEW,
+      manifest: { excluded, blocked_systems: [] },
+    });
+    restoreBackup.mockResolvedValue({ ...RESTORE_RESULT, excluded });
+    renderPanel();
+    expect(await screen.findByText(/of the settings only the blocked systems/i)).toHaveTextContent(
+      /two-factor.*approval of new agents.*learning.*web search/i,
+    );
+    await downloadAFreshExport();
+    selectArchiveFile();
+    expect(await screen.findByText(/blocked systems of this archive/i)).toHaveTextContent(
+      /are added to yours/,
+    );
+    fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+      target: { value: ORG.name },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+    expect(await screen.findByText(/check the settings now/i)).toBeInTheDocument();
+    expect(screen.queryByText(/organization_settings/)).toBeNull();
+  });
+
   it("says before and after a restore that they are missing, in words", async () => {
     getOrg.mockResolvedValue(ORG);
     const excluded = ["audit_log", "oscar_chats"];
@@ -239,6 +276,52 @@ describe("BackupPanel", () => {
       const said = screen.queryByText(/entries of “Who's who” left out/i);
       if (n === 0) expect(said).toBeNull();
       else expect(said).toHaveTextContent(/cannot be shown: 2$/);
+    },
+  );
+
+  it("counts what members ended since, before and after, and what came back as ended", async () => {
+    getOrg.mockResolvedValue(ORG);
+    const left = { links_left_out: 1, logins_left_out: 2, permissions_left_out: 5 };
+    previewBackup.mockResolvedValue({ ...CLEAN_PREVIEW, ...left });
+    restoreBackup.mockResolvedValue({
+      ...RESTORE_RESULT,
+      ...left,
+      requests_expired: 3,
+      runs_ended: 4,
+    });
+    renderPanel();
+    await downloadAFreshExport();
+    selectArchiveFile();
+    expect(await screen.findByText(/open requests come back as expired/i)).toBeInTheDocument();
+    const said = /people have ended them.*links: 1, own logins: 2, permissions taken back: 5$/i;
+    expect(screen.getByText(said)).toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+      target: { value: ORG.name },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+    await screen.findByText("Restore complete.");
+    expect(screen.getAllByText(said)).toHaveLength(2);
+    expect(screen.getByText(/ask for it again.*requests: 3, runs: 4$/i)).toBeInTheDocument();
+  });
+
+  it.each([[[]], [["Anna Meier", "ben@example.com"]]])(
+    "says that removed members come back, and names them (%j)",
+    async (names) => {
+      getOrg.mockResolvedValue(ORG);
+      previewBackup.mockResolvedValue(CLEAN_PREVIEW);
+      restoreBackup.mockResolvedValue({ ...RESTORE_RESULT, members_back: names });
+      renderPanel();
+      await downloadAFreshExport();
+      selectArchiveFile();
+      expect(await screen.findByText(/members removed since the backup/i)).toBeInTheDocument();
+      fireEvent.change(await screen.findByLabelText(/type this company's name to confirm/i), {
+        target: { value: ORG.name },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /restore company from backup/i }));
+      await screen.findByText("Restore complete.");
+      const said = screen.queryByText(/in the organisation again, with the access/i);
+      if (names.length === 0) expect(said).toBeNull();
+      else expect(said).toHaveTextContent(/should not be: Anna Meier, ben@example.com$/);
     },
   );
 

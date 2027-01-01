@@ -269,7 +269,7 @@ export function AssistantTurn({
           now -- "Thinking …", the current step, or an isolated run's
           workspace start. Gone the moment text arrives. */}
       {presence && <ThinkingPresence run={run ?? null} fromOscar={fromOscar} />}
-      {withheld && <ContentWithheld />}
+      {withheld && <ContentWithheld because={message?.hiddenBecause} />}
       <StreamingText
         text={holdText || withheld ? "" : answer}
         streaming={live || holdText}

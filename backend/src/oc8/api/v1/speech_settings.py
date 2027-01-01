@@ -44,6 +44,7 @@ from oc8.modelrouter.speech import (
     daily_limit,
 )
 from oc8.schemas.base import CamelModel
+from oc8.tenants.settings import change_settings, locked_organization
 
 router = APIRouter()
 
@@ -66,7 +67,11 @@ class SpeechSettings(CamelModel):
 async def _organization(
     db: DbSession, principal: CurrentPrincipal, *, lock: bool = False
 ) -> m.Organization:
-    organization = await db.get(m.Organization, principal.tenant_id, with_for_update=lock)
+    organization = (
+        await locked_organization(db, principal.tenant_id)
+        if lock
+        else await db.get(m.Organization, principal.tenant_id)
+    )
     if organization is None:
         raise HTTPException(status_code=404, detail="organization not found")
     return organization
@@ -138,7 +143,7 @@ async def _save(
     organization: m.Organization,
     picks: dict[str, object],
 ) -> SpeechSettings:
-    organization.settings = {**(organization.settings or {}), SETTINGS_KEY: picks}
+    await change_settings(db, principal.tenant_id, {SETTINGS_KEY: picks})
     await append_event(
         db,
         tenant_id=principal.tenant_id,

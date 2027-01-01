@@ -271,3 +271,59 @@ async def test_the_phone_narrows_with_the_row(app_session: AppSessionFactory) ->
         _who, scope = await scope_for_binding(db, binding)
         assert scope.is_unrestricted is False
         assert scope.is_empty is True
+
+
+async def test_the_list_marks_who_has_it_through_linking(app_session: AppSessionFactory) -> None:
+    """Up to 0.91.1 linking a messenger set the flag. Nothing takes it away silently: an
+    administrator sees whose came from there, and taking it back or confirming it ends
+    the mark."""
+    from oc8.audit import append_event
+
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        ids: dict[str, uuid.UUID] = {}
+        for subject in ("linked", "given", "confirmed", "again", "gone", "elsewhere"):
+            member = m.OrgMember(
+                tenant_id=tenant,
+                subject=subject,
+                subject_uuid=uuid.uuid4(),
+                all_departments=subject not in ("gone", "elsewhere"),
+            )
+            db.add(member)
+            await db.flush()
+            ids[subject] = member.id
+
+        async def grant(subject: str, *, channel: str | None, taken: bool = False) -> None:
+            await append_event(
+                db,
+                tenant_id=tenant,
+                actor_type="operator",
+                actor_id=None,
+                category="member",
+                action=f"member.all_departments_{'revoked' if taken else 'granted'}",
+                resource={"member_id": str(ids[subject])}
+                | ({"channel": channel} if channel else {}),
+            )
+
+        for subject in ("linked", "confirmed", "again", "gone"):
+            await grant(subject, channel="zz_unknown")
+        await grant("given", channel=None)
+        await grant("again", channel=None, taken=True)
+        await grant("again", channel="zz_unknown")
+        await grant("gone", channel=None, taken=True)
+
+    async with _http() as http:
+        headers = _headers(tenant, "admin", ORG_ADMIN)
+        confirmed = await http.post(
+            "/api/v1/members",
+            json={"subject": "confirmed", "allDepartments": True},
+            headers=headers,
+        )
+        assert confirmed.json()["allDepartmentsByLinking"] is False
+        renamed = await http.post(
+            "/api/v1/members", json={"subject": "linked", "displayName": "L"}, headers=headers
+        )
+        assert renamed.json()["allDepartmentsByLinking"] is True
+        got = await http.get("/api/v1/members", headers=headers)
+    marked = {p["subject"] for p in got.json()["items"] if p["allDepartmentsByLinking"]}
+    assert marked == {"linked", "again"}

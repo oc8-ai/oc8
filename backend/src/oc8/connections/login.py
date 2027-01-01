@@ -47,6 +47,7 @@ from oc8.connections.access import (
     single_organisation_credential,
 )
 from oc8.connections.acting import ACTING_PERSON_WITHHELD, ActingPerson, resolve_acting_person
+from oc8.connections.blocked import Blocks, load_blocks
 from oc8.connections.integrations import Integration
 from oc8.credentials.enablement import (
     chosen_credentials,
@@ -109,7 +110,12 @@ async def asker_with_own_login(
     if run is None or run.source not in _BEGINS | _GOES_ON:
         return None
     # Deferred: all of them reach modules that import this one.
-    from oc8.connections.causal import LIVE_ORIGIN_MAX_AGE, causal_root, has_causal_link
+    from oc8.connections.causal import (
+        LIVE_ORIGIN_MAX_AGE,
+        causal_root,
+        has_causal_link,
+        words_came_by_messenger,
+    )
     from oc8.copilot.agent_match import member_may_run_agent
     from oc8.data_rights.asker import ASKER_KEY, resolve_asker
     from oc8.runtime.person import claimed_role, person_context
@@ -132,7 +138,8 @@ async def asker_with_own_login(
             return None
         if not await _consented(db, root, asker.member_id):
             return None
-        claim = claimed_role(root, asker.member_id)
+        if not await words_came_by_messenger(db, run):
+            claim = await claimed_role(db, root, asker.member_id)
         if run.source not in _GOES_ON:
             started_with = root.agent_id  # it goes on with its own work
     elif run.source in _GOES_ON:
@@ -171,10 +178,33 @@ async def live_member_for(db: AsyncSession, run: m.AgentRun | None) -> uuid.UUID
     return await asker_with_own_login(db, run)
 
 
+async def _own_is_blocked(
+    db: AsyncSession, integration: Integration, conn: m.McpConnection, blocks: Blocks | None
+) -> bool:
+    """Whether an own login would be refused in the system, by either rule: the one
+    `own_login` asks and the one of the connection the call takes (`access.blocked_login`)."""
+    blocks = blocks or await load_blocks(db, conn.tenant_id)
+    return bool(blocks.of_integration(integration) or blocks.of(conn))
+
+
 async def own_login(
-    db: AsyncSession, integration: Integration, member_id: uuid.UUID
+    db: AsyncSession,
+    integration: Integration,
+    member_id: uuid.UUID,
+    *,
+    blocks: Blocks | None = None,
 ) -> LoginChoice | None:
-    """The member's own newest login of the type (or active sign-in), if any."""
+    """The member's own newest login of the type (or active sign-in), if any. None as well
+    while an administrator blocks the system for people's own logins. `blocks`: read already
+    for this very check."""
+    if blocks is None:
+        member = m.OrgMember
+        tenant_id = await db.scalar(select(member.tenant_id).where(member.id == member_id))
+        if tenant_id is None:
+            return None
+        blocks = await load_blocks(db, tenant_id)
+    if blocks.of_integration(integration):
+        return None
     if integration.kind == "oauth":
         active = await db.scalar(
             select(m.OAuthConnection)
@@ -320,6 +350,7 @@ async def resolve_login(
     right: Literal["read", "modify"],
     run: m.AgentRun | None = None,
     acting: ActingPerson | None = None,
+    blocks: Blocks | None = None,
 ) -> LoginChoice:
     """The login a call through `conn` uses (module docstring for the order).
 
@@ -329,8 +360,12 @@ async def resolve_login(
     login, only the person's own may be used). `run`: the agent run, for the
     agent's explicit choice and its consent rules; None for a Copilot direct
     access call, which has no choice of its own (step 2 is skipped); `agent`
-    may then be None."""
-    own = await own_login(db, integration, live_member_id) if live_member_id is not None else None
+    may then be None. `blocks`: as for `own_login`."""
+    own = (
+        await own_login(db, integration, live_member_id, blocks=blocks)
+        if live_member_id is not None
+        else None
+    )
     if run is not None:
         assert agent is not None
         if (
@@ -340,9 +375,22 @@ async def resolve_login(
         ):
             return own
         acting = acting if acting is not None else await resolve_acting_person(db, run)
-        chosen = await _agent_choice(
-            db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
-        )
+        try:
+            chosen = await _agent_choice(
+                db, run=run, agent=agent, integration=integration, conn=conn, acting=acting
+            )
+        except ConnectionRequired as exc:
+            if (
+                exc.reason == "login_unusable"
+                and integration.kind == "oauth"
+                and live_member_id is not None
+                and not await _own_is_blocked(db, integration, conn, blocks)
+                and not await _released_to(db, agent, conn, live_member_id)
+            ):
+                # The account chosen for the agent is gone, but whoever asks can
+                # connect their own, which comes first (step 1).
+                raise ConnectionRequired(integration, "not_connected") from None
+            raise
         if chosen is not None:
             return chosen
     if own is not None:

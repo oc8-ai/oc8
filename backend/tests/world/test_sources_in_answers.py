@@ -769,7 +769,7 @@ async def test_the_next_turn_reads_the_link_and_no_number_of_the_last(desk: Citi
         told = await told_to(db, path, writer=desk.anna, owner=desk.anna)
         [turn] = await message_turns(db, path, model_locality="cloud", told=told)
         [plain] = await message_turns(db, path, model_locality="cloud", told=AS_STORED)
-        [line] = transcript_lines(path, told=told)
+        [line] = transcript_lines(path, told=told, model_locality="local")
     linked = f"It is a customer ([odoo]({SOLAR})), they say [9]."
     assert str(turn.content).startswith(linked) and line.endswith(linked)
     assert "Solar21" not in line and "oc8_cite" not in str(turn.content)
@@ -786,7 +786,7 @@ async def test_the_next_turn_reads_nothing_of_what_its_writer_may_not_see(desk: 
     async with desk.world.app_session(desk.world.tenant) as db:
         path = list(await db.scalars(select(m.ChatMessage)))
         told = await told_to(db, path, writer=desk.anna, owner=desk.anna)
-        [line] = transcript_lines(path, told=told)
+        [line] = transcript_lines(path, told=told, model_locality="local")
     assert line.endswith("It is a customer.") and HOST not in line
 
 

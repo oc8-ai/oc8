@@ -21,6 +21,7 @@ from sqlalchemy.pool import Pool
 
 from oc8 import models as m
 from oc8.agent.engine import RunResult
+from oc8.agent.harness.wrap_up import fallback_terms, person_language
 from oc8.agent.preamble import Resume
 from oc8.agent.rehearsal import (
     REHEARSAL_SOURCE,
@@ -62,6 +63,11 @@ from oc8.connections.tool_connection import (
 from oc8.data_rights.asker import member_asker, record_text_author
 from oc8.data_rights.touched import hand_up, inherit_areas
 from oc8.db.session import tenant_session
+from oc8.modelrouter.router import (
+    LOCAL_MODEL_NEEDED,
+    LOCAL_MODEL_NEEDED_DE,
+    ClassificationViolation,
+)
 from oc8.observability import get_tracer, record_run_outcome
 from oc8.realtime.emit import (
     keep_off_the_feed,
@@ -91,6 +97,7 @@ from oc8.runtime.cancellation import (
 )
 from oc8.runtime.chat_turn import CHAT_TURN_KEY, wake_context
 from oc8.runtime.intake import publish_run
+from oc8.runtime.internal_text import answer_only
 from oc8.runtime.person import (
     FOR_MEMBER,
     FOR_PERSON,
@@ -102,11 +109,12 @@ from oc8.runtime.person import (
     person_behind,
     run_columns,
 )
+from oc8.runtime.person_mark import marks_of, only_own_marks
 from oc8.runtime.queue import RunMessage
 from oc8.runtime.reconcile import ABANDONED_AFTER, heartbeat
 from oc8.runtime.registry import resolve_runtime, runtime_supports_rehearsal
 from oc8.runtime.repository import RunRepository
-from oc8.runtime.run_context import merge_context
+from oc8.runtime.run_context import LOCAL_MODEL_NEEDED_KEY, merge_context
 from oc8.runtime.run_inputs import has_pending_run_inputs, lock_run_inputs
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.runtime.workspace import sync_run_output
@@ -810,13 +818,75 @@ _CHAT_WAITING_FOR_APPROVAL = "This needs an approval before I can continue -- se
 #: where an operator can read it, and a chat transcript is the one place it
 #: would be shown to whoever happens to be in the conversation.
 _CHAT_RUN_FAILED = "That didn't work out \u2013 see the run in oc8 for what happened."
+_CHAT_RUN_FAILED_DE = "Das hat nicht geklappt \u2013 im Lauf in oc8 steht, was passiert ist."
 
 
-def _chat_run_failed_answer(run_id: uuid.UUID) -> str:
-    """The same sentence for the chat transcript, with the run as an object
-    link (`oc8://run/<id>`) the web chat opens in place. Channels get the
-    plain `_CHAT_RUN_FAILED`: they cannot open an oc8 link."""
-    return f"That didn't work out \u2013 [see the run](oc8://run/{run_id}) for what happened."
+def _reads_german(run: m.AgentRun) -> bool:
+    """By the person's own words of the turn, as every line a turn ends with."""
+    return person_language(fallback_terms(run.context)[0]) == "de"
+
+
+def _needs_local_model(run: m.AgentRun) -> bool:
+    return bool((run.context or {}).get(LOCAL_MODEL_NEEDED_KEY))
+
+
+def _chat_run_failed_line(run: m.AgentRun) -> str:
+    """What a channel sender is told of a crashed chat run: the one cause the
+    person can end themselves by name, else `_CHAT_RUN_FAILED`. A follow-up is not named:
+    its title may be restricted itself, and any channel shows this line."""
+    german = _reads_german(run)
+    if not _needs_local_model(run):
+        return _CHAT_RUN_FAILED_DE if german else _CHAT_RUN_FAILED
+    if isinstance((run.context or {}).get("followup"), dict):
+        where = (
+            " Welche, steht in Oscars Arbeitsbereich."
+            if german
+            else " Oscar's work panel shows which one."
+        )
+        return _followup_refused(None, german=german) + where
+    return LOCAL_MODEL_NEEDED_DE if german else LOCAL_MODEL_NEEDED
+
+
+def _followup_refused(title: str | None, *, german: bool) -> str:
+    if german:
+        which = f"Die Wiedervorlage „{title}“" if title else "Eine geplante Wiedervorlage"
+        return (
+            f"{which} wurde nicht erledigt: Es geht um eingeschränkte Inhalte, die nur ein "
+            "lokales Modell lesen darf, und es war keines verfügbar. Wähle in oc8 ein lokales "
+            "Modell für diesen Chat oder lass sie ohne diese Inhalte neu planen."
+        )
+    which = f"The follow-up “{title}”" if title else "A planned follow-up"
+    return (
+        f"{which} was not done: it involves restricted content that only a local model may "
+        "read, and none was available. Choose a local model for this chat in oc8, or have it "
+        "planned anew without that content."
+    )
+
+
+async def _refused_in_chat(db: AsyncSession, run: m.AgentRun) -> str:
+    """The refusal of restricted content in the chat itself, where the person may read
+    which follow-up it was: the answer counts as restricted like its run."""
+    from oc8.copilot.followups import load_responsibility_for_run
+    from oc8.runtime.fencing import one_line
+
+    if not isinstance((run.context or {}).get("followup"), dict):
+        return LOCAL_MODEL_NEEDED_DE if _reads_german(run) else LOCAL_MODEL_NEEDED
+    duty = await load_responsibility_for_run(db, run=run)
+    title = one_line(duty.title, 120) if duty is not None else None
+    return _followup_refused(title, german=_reads_german(run))
+
+
+async def _chat_run_failed_answer(db: AsyncSession, run: m.AgentRun) -> str:
+    """The same for the chat transcript, with the run as an object link
+    (`oc8://run/<id>`) the web chat opens in place. Channels get the plain
+    `_CHAT_RUN_FAILED`: they cannot open an oc8 link."""
+    if _needs_local_model(run):
+        return await _refused_in_chat(db, run)
+    if _reads_german(run):
+        return (
+            f"Das hat nicht geklappt \u2013 [im Lauf](oc8://run/{run.id}) steht, was passiert ist."
+        )
+    return f"That didn't work out \u2013 [see the run](oc8://run/{run.id}) for what happened."
 
 
 def _leg_model(result: Any) -> dict[str, Any]:
@@ -893,7 +963,7 @@ async def answer_failed_chat_end(db: AsyncSession, run: m.AgentRun) -> None:
     from oc8.chat.carry_over import end_queued_inputs
     from oc8.chat.service import record_assistant_reply
 
-    await record_assistant_reply(db, run=run, output=_chat_run_failed_answer(run.id))
+    await record_assistant_reply(db, run=run, output=await _chat_run_failed_answer(db, run))
     await end_queued_inputs(db, run=run, carry_over=True)
 
 
@@ -918,7 +988,7 @@ async def _answer_failed_chat_run(
         return
     if ended_here:
         await answer_failed_chat_end(db, run)
-    await _reply_on_channel(db, run, channel_replies, _CHAT_RUN_FAILED)
+    await _reply_on_channel(db, run, channel_replies, _chat_run_failed_line(run))
     await _tell_unread_inputs(db, run, channel_replies)
 
 
@@ -1931,7 +2001,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
     #: a redelivery would then send it a second time.
     channel_replies: list[_ChannelReply] = []
 
-    with get_tracer().start_as_current_span("run.execute") as span:
+    with get_tracer().start_as_current_span("run.execute") as span, marks_of(run_id):
         span.set_attribute("run_id", str(run_id))
         span.set_attribute("tenant_id", str(tenant_id))
         # The guard is entered first, so it exits after the session has rolled
@@ -2294,7 +2364,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 live_decisions,
                 pre_decided_map,
                 resume_told,
-                with_actions_run,
+                with_decisions,
             )
 
             if approvals:
@@ -2306,7 +2376,14 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             # What is left to do of them, None when nothing is: told now, before
             # this leg uses any up.
             decided_text = resume_told(pre_decided) if pre_decided is not None else None
-            actions_run = with_actions_run("", pre_decided)
+            decided_so_far = with_decisions("", pre_decided)
+            # A person's answer woke this leg: it goes on with the task and the
+            # answer, and the decisions stand beside them.
+            answered = False
+            if decided_text is not None and clarifications:
+                from oc8.runtime.clarification import woken_by_an_answer
+
+                answered = await woken_by_an_answer(db, run.id)
             # The calls the legs before this one recorded: this leg's final
             # write replaces `toolCalls` with its own, so a resumed run would
             # lose the reads that led up to its held write (E2E F10).
@@ -2359,14 +2436,16 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
 
             def _with_resume(task_text: str) -> str:
                 """The task as this leg tells it: clarifications answered so
-                far, then the answer that woke it -- a held call's decision
-                in place of the task."""
+                far, then what woke it -- a held call's decision in place of
+                the task, unless it was an answer."""
                 task_text = _with_clarifications(task_text)
                 if isinstance(resolved_access, dict):
                     from oc8.copilot.direct_access import direct_access_resume_text
 
                     return direct_access_resume_text(task_text, resolved_access)
-                return decided_text if decided_text is not None else f"{task_text}{actions_run}"
+                if decided_text is not None and not answered:
+                    return decided_text
+                return f"{task_text}{decided_so_far}"
 
             def _chat_resume(context: dict[str, Any]) -> Resume | None:
                 """A chat turn's leg woken by a decision, as the in-process
@@ -2489,6 +2568,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 return bodies
 
             run_error: str | None = None
+            local_model_needed = False
             #: The answer with its numbers.
             chat_answer = ""
             try:
@@ -2501,10 +2581,19 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                 if not runs_in_process(runtime_adapter):
                     # A chat run carries its turn, not its transcript: the
                     # in-process engine reads the conversation itself, every
-                    # other runtime gets it as one text, as it always did.
-                    from oc8.chat.turn_context import flattened_task_text
+                    # other runtime gets it as one text -- by the same rule:
+                    # what is restricted goes to a local model only.
+                    from oc8.agent.control_tools import pinned_model_locality
+                    from oc8.chat.turn_context import flattened_task_text_for_model
 
-                    task_text = _with_resume(await flattened_task_text(db, run))
+                    flattened, restricted = await flattened_task_text_for_model(
+                        db, run, model_locality=await pinned_model_locality(db, agent, pinned)
+                    )
+                    if restricted:
+                        # Before its first model call, and so that its answer
+                        # is stored as restricted.
+                        await merge_context(db, run, {"contains_restricted": True})
+                    task_text = _with_resume(only_own_marks(flattened))
                 # Only the in-process engine reads a conversation, so only it
                 # is told a resume after one; its signature alone takes it.
                 in_process_only: dict[str, Any] = (
@@ -2586,6 +2675,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     )
                 else:
                     result = outcome
+                    # An outside runtime's answer passed no gate of oc8's yet.
+                    result.output = answer_only(result.output)
                     # One check for every runtime and every destination: the
                     # saved run output, the chat message, messenger doors and a
                     # parent's wake all read `result.output` after this line
@@ -2608,6 +2699,7 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                     )
             except Exception as exc:  # persist failure, never crash the worker
                 run_error = repr(exc)
+                local_model_needed = isinstance(exc, ClassificationViolation)
 
             # The isolated runtime commits this session while its container runs
             # (to release the agent_run row lock), which expires `run`. Re-fetch a
@@ -2619,7 +2711,8 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
             if run_error is not None:
                 # A runtime that broke before it told the run which task it opened.
                 run.task_id = await _leg_task(db, run, agent.id)
-                await merge_context(db, run, {"error": run_error})
+                noted = {LOCAL_MODEL_NEEDED_KEY: True} if local_model_needed else {}
+                await merge_context(db, run, {"error": run_error, **noted})
                 await settle_agent_status(db, agent, "idle")
                 # Failure-reassignment (§7): a genuinely failed sub-task (an
                 # exception in run_agent -- the first-party runtime signals failure
@@ -3060,6 +3153,11 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                             load_responsibility_for_run,
                         )
 
+                        refused = new_state is RunState.FAILED and _needs_local_model(run)
+                        if refused:
+                            # In place of a harness's words for the refusal.
+                            chat_answer = await _refused_in_chat(db, run)
+                            result.output = _chat_run_failed_line(run)
                         await record_assistant_reply(
                             db, run=run, output=chat_answer or result.output
                         )
@@ -3073,17 +3171,24 @@ async def execute_run(message: RunMessage, *, runtime: RuntimeAdapter | None = N
                         if done_sender is not None:
                             done_channel = done_sender[0]
                             answer = result.output
-                            if answer != chat_answer and not await reaches_one_person(
-                                db, run.tenant_id, done_channel
+                            if (
+                                not refused
+                                and answer != chat_answer
+                                and not await reaches_one_person(db, run.tenant_id, done_channel)
                             ):
                                 answer = await without_sources(db, run, chat_answer)
-                            await _reply_on_channel(db, run, channel_replies, answer, quotes=True)
+                            # The refusal is oc8's own sentence: any channel may show it.
+                            await _reply_on_channel(
+                                db, run, channel_replies, answer, quotes=not refused
+                            )
                     elif run.source == "chat" and new_state in (RunState.DONE, RunState.FAILED):
                         # Ended elsewhere (the reconciler, a reclaim) while the
                         # runtime worked: that end answered the transcript but
                         # tells no messenger, so the sender hears it failed
                         # here, as on the crash path.
-                        await _reply_on_channel(db, run, channel_replies, _CHAT_RUN_FAILED)
+                        await _reply_on_channel(
+                            db, run, channel_replies, _chat_run_failed_line(run)
+                        )
                     if carry_over:
                         from oc8.chat.carry_over import stage_carried_over_turn
 

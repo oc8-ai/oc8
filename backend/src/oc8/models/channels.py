@@ -51,6 +51,9 @@ class ApprovalChannelBinding(Base, PkMixin, TenantMixin, TimestampMixin):
     code: Mapped[str | None] = mapped_column(Text)
     code_expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The last message or tap accepted from this account, linking it included
+    #: (`channels.binding.note_use`).
+    last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ChannelPollCursor(Base, PkMixin, TenantMixin, TimestampMixin):

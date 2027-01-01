@@ -41,6 +41,7 @@ from oc8.chat.service import get_session
 from oc8.connections.direct_access import active_grants, revoke_grant
 from oc8.connections.usable import tool_key_label
 from oc8.db.lists import one_of
+from oc8.models.direct_access import grant_counts
 from oc8.runtime.intake import publish_run
 from oc8.schemas.dto import ApprovalDTO, DirectAccessGrantDTO
 from oc8.schemas.requests import ApprovalDecisionRequest
@@ -68,13 +69,31 @@ async def my_direct_access_approvals(
     session_id: Annotated[uuid.UUID | None, Query(alias="sessionId")] = None,
 ) -> list[ApprovalDTO]:
     rows = await member_direct_access_cards(db, member_id=actor.member.id, session_id=session_id)
+    return await _as_they_stand(db, actor, rows)
+
+
+@router.get("/chat/direct-access/approvals/{approval_id}", response_model=ApprovalDTO)
+async def my_direct_access_approval(
+    approval_id: uuid.UUID, db: DbSession, actor: _ChatActor
+) -> ApprovalDTO:
+    """One of the caller's own cards, also once it left the list: decided on their phone,
+    expired or called off. An open page learns here how it ended."""
+    row = await load_direct_access_card(db, approval_id, member_id=actor.member.id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "approval not found")
+    return (await _as_they_stand(db, actor, [row]))[0]
+
+
+async def _as_they_stand(
+    db: DbSession, actor: HumanActor, rows: list[m.ApprovalRequest]
+) -> list[ApprovalDTO]:
     grants = {
         g.approval_id: g
         for g in (
             await db.execute(
                 select(m.DirectAccessGrant).where(
                     one_of(m.DirectAccessGrant.approval_id, [r.id for r in rows]),
-                    m.DirectAccessGrant.revoked_at.is_(None),
+                    grant_counts(),
                 )
             )
         ).scalars()
@@ -84,6 +103,9 @@ async def my_direct_access_approvals(
     out: list[ApprovalDTO] = []
     for row in rows:
         dto = approval_to_dto(row, names)
+        if dto.content_hidden:
+            out.append(dto)
+            continue
         if dto.direct_access is not None and row.id in grants:
             dto.direct_access.grant_id = str(grants[row.id].id)
             dto.direct_access.grant_active = True
@@ -155,6 +177,7 @@ async def decide_direct_access(
     dto.resumed = result.resumed_run_id is not None
     if (
         dto.direct_access is not None
+        and not dto.content_hidden
         and result.approval.status == "approved"
         and department_after_person(result.approval) is not None
     ):
@@ -183,6 +206,7 @@ async def session_direct_access(
             label=await tool_key_label(db, g.tool_key),
             approval_id=str(g.approval_id),
             granted_at=g.granted_at.isoformat(),
+            expires_at=g.expires_at.isoformat() if g.expires_at else None,
         )
         for g in await active_grants(db, session_id=session.id)
     ]
@@ -197,6 +221,8 @@ async def revoke_direct_access(
 ) -> None:
     session = await _own_session(db, actor, session_id)
     grant = await db.get(m.DirectAccessGrant, grant_id)
+    # One that ended meanwhile can still be taken back: a change approved under it may be
+    # about to be made (`connections.direct_access.on_a_yes`).
     if grant is None or grant.chat_session_id != session.id or grant.revoked_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "grant not found")
     await revoke_grant(db, grant=grant, member_id=actor.member.id)

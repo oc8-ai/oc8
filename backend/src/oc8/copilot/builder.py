@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -47,6 +47,7 @@ from oc8.authz.scope import (
 )
 from oc8.boards.lifecycle import lock_live_board
 from oc8.boards.spec import BoardSpecInvalid, parse_board_spec, uses_artifact
+from oc8.channels.replies import class_of_run
 from oc8.chat.model_choice import chat_enabled_model_ids
 from oc8.connections.usable import department_systems
 from oc8.copilot.builder_ops import (
@@ -91,11 +92,11 @@ from oc8.copilot.guardrail_rules import (
 )
 from oc8.copilot.models import CopilotOperation, CopilotProposal
 from oc8.copilot.privacy import agent_of_chat
-from oc8.copilot.redaction import carries_secret_value
+from oc8.copilot.redaction import carries_secret_value, leaf_texts
 from oc8.departments.repo import visible_department
 from oc8.edition.tools import tenant_has_capability
 from oc8.guardrails.catalog import internal_domains
-from oc8.guardrails.model import OwnAction
+from oc8.guardrails.model import OwnAction, is_text_only
 from oc8.guardrails.validate import RuleRefused
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS
 from oc8.runtime.fencing import one_line
@@ -252,7 +253,7 @@ def operation_texts(operation: Operation) -> list[str]:
                 operation.taskText,
                 operation.eventSource,
                 operation.eventType,
-                *(operation.eventConfig or {}).values(),
+                *leaf_texts(operation.eventConfig or {}),
                 operation.precondition,
             )
             if text is not None
@@ -271,21 +272,55 @@ def operation_texts(operation: Operation) -> list[str]:
     return []
 
 
-def leaf_texts(value: object, key: str | None = None) -> Iterator[str]:
-    """Every key and every leaf of a JSON-shaped value, and `key=value` for a
-    keyed leaf -- so `{"password": "x"}` reads as `password=x` to the secret
-    gate, at any depth (Ruling A20)."""
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield str(k)
-            yield from leaf_texts(v, str(k))
-    elif isinstance(value, list | tuple):
-        for item in value:
-            yield from leaf_texts(item, key)
-    elif value is not None:
-        yield str(value)
-        if key is not None:
-            yield f"{key}={value}"
+#: All a proposed step says of a system: that the agent gets it. Which login it uses, a
+#: person chooses in the agent's settings, never a model.
+_SYSTEM_ENTRY: Final = frozenset({"enabled", "read", "modify"})
+
+
+def is_system_entry(entry: object, *, may_be_off: bool = False) -> bool:
+    """Whether a proposed system entry says that the agent has the system, and no more: what
+    it may do there is its rules, and a person chooses the login. With `may_be_off`, for an
+    agent that exists, also that it has it no longer."""
+    if not isinstance(entry, dict) or not entry.keys() <= _SYSTEM_ENTRY:
+        return False
+    if may_be_off and entry.get("enabled") is False:
+        return all(isinstance(value, bool) for value in entry.values())
+    return entry.get("enabled") is True and all(value is True for value in entry.values())
+
+
+def _rule_is_shown(rule: RuleInput) -> bool:
+    """A rule still in the person's words is shown with those and its system, one that is read
+    in oc8's words, which name one place for each condition, and the kind beside an action
+    (`instant.understood_as`)."""
+    unread = is_text_only(rule.rule(accepted=False))
+    if unread and (rule.scope.except_tools or (rule.scope.tool and rule.scope.kind)):
+        return False
+    return all(
+        not (where.source == "arg" and where.key is not None)
+        and not (where.source == "capa" and where.path is not None)
+        for where in (condition.field for condition in rule.conditions)
+    )
+
+
+def is_shown(operation: Operation) -> bool:
+    """Whether the card has a place for all the step carries. What it has none for would reach
+    the agent, or who decides, without anybody having been told of it."""
+    if isinstance(operation, AgentNarrowingSet):
+        tools = operation.narrowing.get("tools", {})
+        return isinstance(tools, dict) and all(map(is_system_entry, tools.values()))
+    if isinstance(operation, TriggerCreate):
+        if operation.kind == "cron":
+            others = (operation.eventSource, operation.eventType, operation.eventConfig)
+        else:
+            others = (operation.cronExpression, operation.timezone, None)
+        return not any(others)
+    return all(map(_rule_is_shown, _step_rules(operation)))
+
+
+def check_shown(steps: list[BuilderStep]) -> None:
+    for index, step in enumerate(steps):
+        if not is_shown(step.operation):
+            raise BuilderInvalid("not_shown", index)
 
 
 def _create_index(steps: list[BuilderStep]) -> int:
@@ -529,12 +564,14 @@ async def check_selections(
 ) -> None:
     """Only what the member may use (spec §3.5): chat-enabled models (U1),
     current skill versions, usable systems (A12), no credential value in stored
-    text (A20), and a name nobody else has. Run when the proposal is made and
-    again when it is applied -- the world may have moved."""
+    text (A20), nothing its card does not show (`is_shown`), and a name nobody
+    else has. Run when the proposal is made and again when it is applied -- the
+    world may have moved."""
     create = create_step(steps)
     for index, step in enumerate(steps):
         if any(carries_secret_value(text) for text in operation_texts(step.operation)):
             raise BuilderInvalid("secret_value", index)
+    check_shown(steps)
     taken = await db.scalar(
         select(func.count())
         .select_from(m.Agent)
@@ -877,6 +914,7 @@ async def create_builder_proposal(
         created_by=member.subject,
         kind=BUILDER_KIND,
         session_id=session_id,
+        run_id=run_id,
         expires_at=now + PROPOSAL_LIFETIME,
         status="draft",
         # Each rule's ⏳ / ✅ / ⚠️ and its "Verstanden als …", and each own
@@ -1224,6 +1262,8 @@ async def apply_builder_proposal(
         raise BuilderInvalid("already_applied")
     if proposal.status != expect_status:
         raise BuilderInvalid("not_open")
+    if await is_blocked(db, proposal):
+        raise BuilderInvalid("system_blocked")
     try:
         steps = await load_steps(db, proposal)
     except BuilderInvalid as refused:
@@ -1473,6 +1513,25 @@ async def owned_by(db: AsyncSession, proposal: CopilotProposal, member: m.OrgMem
     return session is not None and session.member_id == member.id
 
 
+async def closed_proposals(
+    db: AsyncSession, proposals: Collection[CopilotProposal]
+) -> frozenset[uuid.UUID]:
+    """Those of one organisation's proposals worded from a system an administrator blocks: until
+    the block ends nobody reads them, and they are neither sent nor applied, only rejected."""
+    # Deferred: `data_rights` imports the connections, which import this package.
+    from oc8.data_rights.results import closed_runs
+
+    if not proposals:
+        return frozenset()
+    [tenant_id] = {proposal.tenant_id for proposal in proposals}
+    runs = await closed_runs(db, [p.run_id for p in proposals], tenant_id=tenant_id)
+    return frozenset(p.id for p in proposals if p.run_id in runs)
+
+
+async def is_blocked(db: AsyncSession, proposal: CopilotProposal) -> bool:
+    return bool(await closed_proposals(db, [proposal]))
+
+
 async def request_builder_approval(
     db: AsyncSession,
     *,
@@ -1481,13 +1540,18 @@ async def request_builder_approval(
     scope: DepartmentScope,
     tenant_wide: bool,
     now: dt.datetime,
+    shown: int | None,
     boards_tenant_wide: bool | None = None,
 ) -> m.ApprovalRequest:
     """Zur Freigabe senden: one ApprovalRequest in the agent's target
     department, raised by the Copilot (an approval needs an agent; the agent
     being proposed does not exist yet). Only the proposal's owner may send it;
     for anybody else it does not exist. The approval carries ids, the name and
-    the role title -- never the mission (the queue and a messenger show it)."""
+    the role title -- never the mission (the queue and a messenger show it).
+
+    `shown`: the revision the owner has before them. Whoever decides reads all of the
+    proposal (`approvals.repo.SENT_BY_ITS_PERSON`), so only what its person was shown goes:
+    not another state, nor a change to a dashboard that is no longer the one it was for."""
     from oc8.agent.assistant import get_or_create_assistant
     from oc8.approvals import raise_approval
 
@@ -1499,7 +1563,12 @@ async def request_builder_approval(
         raise BuilderInvalid("expired")
     if proposal.status != "draft":
         raise BuilderInvalid("not_open")
+    if shown != proposal.revision:
+        raise BuilderInvalid("changed")
+    if await is_blocked(db, proposal):
+        raise BuilderInvalid("system_blocked")
     steps = await load_steps(db, proposal)
+    check_shown(steps)
     if is_board_only(steps):
         # The queue of the department the board lives in (or its new agent's),
         # read live; still within the requester's reach, as at propose time.
@@ -1533,7 +1602,14 @@ async def request_builder_approval(
         name = one_line(create.name, 120)
         title, title_de = f"Create agent: {name}", f"Agent anlegen: {name}"
         detail = one_line(create.roleTitle, 200)
+    bases = await _board_bases(db, proposal)
+    for index, step in enumerate(steps):
+        try:
+            await _check_board_base(db, step.operation, bases.get(index))
+        except InvalidOperation as exc:
+            raise BuilderInvalid(exc.reason or "invalid", index) from exc
     assistant = await get_or_create_assistant(db, tenant_id=proposal.tenant_id)
+    drafted_in = await db.get(m.AgentRun, proposal.run_id) if proposal.run_id else None
     approval = await raise_approval(
         db,
         tenant_id=proposal.tenant_id,
@@ -1545,6 +1621,7 @@ async def request_builder_approval(
             "proposal_id": str(proposal.id),
             "requested_by": str(requester.id),
             "i18n": {"de": {"title": title_de}},
+            **(await class_of_run(db, drafted_in)),
         },
         expires_at=proposal.expires_at,
         department_id=department_id,

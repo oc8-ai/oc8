@@ -58,6 +58,7 @@ from oc8.auth.principal import Principal
 from oc8.authz.authority import authority_for_member
 from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import HumanActor, scope_for_member
+from oc8.connections.causal import words_came_by_messenger
 from oc8.db.base import uuid7
 from oc8.guardrails.card_rule import ELIGIBLE_SOURCES, WEB_SOURCE, card_source
 from oc8.runtime.person import claimed_role
@@ -111,9 +112,16 @@ def rule_eligible(approval: m.ApprovalRequest) -> bool:
     connection it could not resolve -- which must not share a core tool's
     rule key. And only a plain hold: a card whose stored `guardrail` names
     a source in `ELIGIBLE_SOURCES`, or the gate's ask for a web host (which
-    names its host); a card that names no source is never eligible."""
+    names its host); a card that names no source is never eligible. Nor is a
+    change on the person's own login: each asks them, and no rule of theirs
+    from another time answers it. A call to a connection whose card does not say
+    whose login it is about counts as one; a core tool or the web has none."""
     payload = approval.payload or {}
     source = card_source(approval)
+    direct = payload.get("direct_access")
+    account = direct.get("account") if isinstance(direct, dict) else None
+    if payload.get("connection_id") is not None and account != "organisation":
+        return False
     return (
         approval.action_type == "tool_send"
         # A rule is keyed by the agent; a card no agent raised (a flow
@@ -240,7 +248,7 @@ async def _deciding_member(
     member = await db.get(m.OrgMember, rule.member_id, populate_existing=True)
     if member is None or member.deleted_at is not None or member.tenant_id != run.tenant_id:
         return None
-    token_role = claimed_role(run, member.id)
+    token_role = await claimed_role(db, run, member.id)
     authority = await authority_for_member(db, member, token_role=token_role)
     scope = await scope_for_member(db, member, token_role=token_role)
     if not (
@@ -266,8 +274,10 @@ async def auto_decide_by_rules(db: AsyncSession, *, run: m.AgentRun) -> list[uui
 
     Each card in its own savepoint: one that cannot be decided stays pending
     and the others are still answered. A department's stage raised by the
-    person's approval is not a member card and is never answered here."""
-    if run.task_id is None:
+    person's approval is not a member card and is never answered here. None for
+    a run that words from a messenger went into: a standing yes was given for
+    what the person asks for on the web."""
+    if run.task_id is None or await words_came_by_messenger(db, run):
         return []
     resumed: list[uuid.UUID] = []
     for approval in await pending_member_cards_of_run(db, task_id=run.task_id, run_id=run.id):

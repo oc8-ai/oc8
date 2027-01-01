@@ -112,7 +112,11 @@ async def _card(
         },
     }
     if member_owned:
-        payload["direct_access"] = {"member_id": str(decided_by), "decider": "member"}
+        payload["direct_access"] = {
+            "member_id": str(decided_by),
+            "decider": "member",
+            "account": "organisation",
+        }
     row = m.ApprovalRequest(
         tenant_id=office.tenant,
         agent_id=office.agent.id,

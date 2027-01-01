@@ -361,7 +361,7 @@ describe("AgentToolAccessPanel", () => {
       "Nutzt Vertrieb – für die Abteilung freigegeben",
     );
     expect(screen.getByTestId("effective-login-microsoft365")).toHaveTextContent(
-      "Nutzt in deinen Chats deinen eigenen Zugang me@acme.de",
+      "Nutzt in deinen Chats deinen eigenen Login me@acme.de",
     );
     expect(effective).toHaveBeenCalledWith("a1", "odoo");
   });
@@ -400,7 +400,7 @@ describe("AgentToolAccessPanel", () => {
       "Vertrieb ist unvollständig: Adresse fehlt",
     );
     expect(screen.getByTestId("effective-login-microsoft365")).toHaveTextContent(
-      "Mehrere Zugänge freigegeben – wähle einen für diesen Agenten",
+      "Mehrere Logins freigegeben – wähle einen für diesen Agenten",
     );
   });
 
@@ -418,6 +418,23 @@ describe("AgentToolAccessPanel", () => {
     renderPanel(true, ["odoo"]);
     expect(await screen.findByTestId("effective-login-odoo")).toHaveTextContent(
       "Vertrieb braucht die neue Version dieser Capa – bitte unter Capas aktualisieren, oder den von Hand gesetzten Startbefehl ändern",
+    );
+  });
+
+  it("says that the chosen login is gone or a person's own", async () => {
+    window.localStorage.setItem("oc8-lang", "de");
+    effective.mockImplementation(() => ({
+      data: {
+        credentialId: null,
+        credentialName: null,
+        source: null,
+        reason: "login_unusable",
+        missing: [],
+      },
+    }));
+    renderPanel(true, ["odoo"]);
+    expect(await screen.findByTestId("effective-login-odoo")).toHaveTextContent(
+      "Der gewählte Login ist gelöscht oder gehört einer Person – wähle einen anderen",
     );
   });
 
@@ -462,7 +479,7 @@ describe("AgentToolAccessPanel", () => {
     });
     renderPanel(true, ["odoo"]);
     expect(await screen.findByTestId("effective-login-odoo")).toHaveTextContent(
-      "Der für diesen Agenten gewählte Zugang ist nicht bestätigt – Läufe lehnen ihn ab",
+      "Der für diesen Agenten gewählte Login ist nicht bestätigt – Läufe lehnen ihn ab",
     );
   });
 });

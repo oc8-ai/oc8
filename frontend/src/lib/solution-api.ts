@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiError, retryUnlessRefused } from "@/lib/api";
 import type { BuilderTriggerDTO } from "@/lib/agent-builder-api";
+import type { ChangeDTO } from "@/lib/change-lines";
 import { describeSchedule } from "@/lib/describe-cron";
 import type { Translate } from "@/lib/tool-labels";
 
@@ -77,6 +78,8 @@ export interface SolutionPartDTO {
   model: string | null;
   skills: string[];
   triggers: BuilderTriggerDTO[];
+  /** All that a department, agent or change part does, step by step. */
+  changes?: ChangeDTO[];
   /** What applying a new agent will leave to do (`solutionWarningText`). */
   warnings: string[];
   /** The flow part edits an existing flow. */
@@ -135,6 +138,8 @@ export interface SolutionDTO {
   issues: SolutionIssueDTO[];
   /** Fixed codes per part for what apply left to do. */
   notices: Record<string, string[]>;
+  /** Set, with nothing of its content beside it, while its system is blocked. */
+  hiddenBecause?: "blocked" | null;
 }
 
 export const solutionKeys = {
@@ -347,7 +352,7 @@ export function solutionWarningText(code: string, t: Translate): string | null {
     case "trigger_needs_login":
       return t(
         "Its email trigger needs a login first: the agent is created without it, then you pick its mailbox and add the trigger.",
-        "Sein E-Mail-Auslöser braucht erst ein Login: Der Agent wird ohne ihn angelegt, danach wählst du sein Postfach und legst den Auslöser an.",
+        "Sein E-Mail-Auslöser braucht erst einen Login: Der Agent wird ohne ihn angelegt, danach wählst du sein Postfach und legst den Auslöser an.",
       );
     default:
       return null;

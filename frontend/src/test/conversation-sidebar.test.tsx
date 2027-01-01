@@ -125,6 +125,20 @@ describe("groupSessions", () => {
     expect(groups.byProject.get("p1")?.map((s) => s.id)).toEqual(["e"]);
   });
 
+  it("has the main conversation first, with its fixed name, and nothing that changes it", () => {
+    m.sessions = [
+      ...m.sessions,
+      session("main", { title: "Oscar", main: true, pinned: true, projectId: "p1" }),
+    ];
+    mount();
+    const rows = screen.getAllByRole("listitem");
+    expect(within(rows[0]).getByRole("button", { name: "Main conversation" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Main conversation" })).toHaveLength(1);
+    openMenu("More: Main conversation");
+    const offered = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(offered).toEqual(["Export as Markdown", "Export as JSON"]);
+  });
+
   it("splits Today from Previous 7 days at local midnight", () => {
     const at = (h: number, min: number, day = 8) => new Date(2026, 10, day, h, min).toISOString();
     const sessions = [

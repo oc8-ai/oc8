@@ -53,6 +53,7 @@ from typing import Any
 from oc8.backup.archive import FORMAT_VERSION
 from oc8.backup.errors import BackupError
 from oc8.backup.tables import exported_tables
+from oc8.connections.blocked import damaged_in_backup
 
 #: Hard ceiling on the decompressed size of an uploaded archive. Generous for
 #: a pilot-sized company's backup (design doc §6 -- whole-archive-in-memory
@@ -169,6 +170,9 @@ def parse_archive(
                 f"is at {current_revision!r}; there is no migration path for an "
                 "archived tenant -- upgrade the source instance and re-export"
             )
+
+        # Passed over, a block would end without a word.
+        problems += [f"malformed {key!r} in manifest.json" for key in damaged_in_backup(manifest)]
 
         manifest_tables = manifest.get("tables", {})
         if not isinstance(manifest_tables, dict):

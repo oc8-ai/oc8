@@ -22,6 +22,7 @@ from oc8.sandbox.provisioner_models import (
     FileReadRequestDTO,
     FileReadResponseDTO,
     FileWriteRequestDTO,
+    LeftoversRequestDTO,
     LogsResponseDTO,
     ReapResponseDTO,
     SandboxHandleDTO,
@@ -204,6 +205,10 @@ class ProvisionerSandboxDriver:
         except httpx.HTTPError as exc:
             raise SandboxError("provisioner request failed") from exc
         return bytes(body)
+
+    async def remove_leftovers(self, run_id: str, folder: str) -> None:
+        request = LeftoversRequestDTO(run_id=run_id, folder=folder)
+        await self._request("POST", "/v1/remove-leftovers", json=request.model_dump(mode="json"))
 
     async def teardown(self, handle: SandboxHandle) -> None:
         await self._request("DELETE", f"/v1/sandboxes/{handle.container_id}")

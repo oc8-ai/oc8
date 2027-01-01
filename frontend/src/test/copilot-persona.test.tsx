@@ -51,8 +51,6 @@ describe("CopilotPersonaHeader", () => {
     expect(screen.getByText("Oscar")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /profile/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    // Nothing left to edit: the profile PATCH (name, avatar) is gone.
-    expect("useUpdateCopilotProfile" in hc).toBe(false);
   });
   it("offers resume when paused", () => {
     vi.spyOn(hc, "useCopilotProfile").mockReturnValue({

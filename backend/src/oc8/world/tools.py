@@ -38,7 +38,17 @@ from oc8.records.sources import (
 from oc8.runtime.fencing import fence, one_line
 from oc8.world import colleagues, notes, read, ways
 from oc8.world.asking import AsAsked, Asked, ask_map
-from oc8.world.calls import MOST_CHARS, Refused, Told, ref_of, time_of, words_of, zone_of
+from oc8.world.calls import (
+    MOST_CHARS,
+    Refused,
+    Told,
+    ref_of,
+    time_of,
+    told_in,
+    told_time,
+    words_of,
+    zone_of,
+)
 from oc8.world.contract import CoreKind, LinkKind
 from oc8.world.looks import Fact
 from oc8.world.own import sources as own_sources
@@ -50,6 +60,7 @@ from oc8.world.telling import NOTHING, as_json, clean, filled, shared_out_of
 from oc8.world.tool_schemas import (
     COLLEAGUE_FIND,
     NO_NOTES,
+    OWN_CHATS,
     OWN_FIND,
     OWN_TOOL_NAMES,
     WORLD_ASK,
@@ -98,6 +109,7 @@ async def world_tools_for(
     return (
         await _of_the_map(db, run, agent, asker)
         | await _of_ones_own(db, run, agent, asker)
+        | await _of_old_chats(db, run, agent, asker)
         | await _of_watches(db, run, agent, asker)
         | await _of_colleagues(db, run)
     )
@@ -118,6 +130,19 @@ async def _of_ones_own(
         return frozenset()
     has_any = await own_sources.has_any(db, tenant_id=run.tenant_id, member_id=member_id)
     return OWN_TOOL_NAMES if has_any else frozenset()
+
+
+async def _of_old_chats(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, asker: Asker
+) -> frozenset[str]:
+    """That for the asker's own conversations with Oscar: nothing to do with the map."""
+    from oc8.copilot import old_chats  # it reaches modules that import the map
+
+    member_id = await whose.whose_own(db, run, agent, asker)
+    if member_id is None:
+        return frozenset()
+    asking = await old_chats.asking_for(db, run, agent, member_id)
+    return frozenset({OWN_CHATS.name}) if await old_chats.has_chats(db, asking) else frozenset()
 
 
 async def _of_watches(
@@ -188,8 +213,11 @@ async def execute_world_tool(
     if tc.name == WORLD_NOTE.name and await holds_private_words(db, run):
         return f"ERROR: {NO_NOTES}"
     about = _ABOUT.get(tc.name, "the company overview")
+    # The person's own clock where Oscar answers them; any other agent is told in UTC.
+    zone = await zone_of(db, run) if agent.is_tenant_assistant else None
     try:
-        asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
+        with told_in(zone):
+            asked = await _CALLS[tc.name](db, run, agent, tc.arguments)
     except Refused as exc:
         return f"ERROR: {exc}"
     except Exception as exc:
@@ -222,6 +250,8 @@ async def _may_call(db: AsyncSession, run: m.AgentRun, agent: m.Agent, name: str
     asker = await _asker_of(db, run)
     if name in OWN_TOOL_NAMES:
         return name in await _of_ones_own(db, run, agent, asker)
+    if name == OWN_CHATS.name:
+        return name in await _of_old_chats(db, run, agent, asker)
     if name == WORLD_WATCH.name:
         return name in await _of_watches(db, run, agent, asker)
     return name in await _open_to(db, run, asker)
@@ -358,7 +388,7 @@ async def _look(
         said = _unread(found)
         if found.notes:
             said.append("Notes are the words of people and agents, no facts of a system.")
-        if agent.is_tenant_assistant and not grant.granted:
+        if agent.is_tenant_assistant and not grant.reached:
             said.append("No queries: the person has let you use no system in this conversation.")
         return Told(
             made_from,
@@ -478,7 +508,7 @@ async def _ask(
     if not key:
         raise Refused("world_ask needs the `query` that world_look names")
     grant = await _grant(db, run, agent)
-    if agent.is_tenant_assistant and not grant.granted:
+    if agent.is_tenant_assistant and not grant.reached:
         # Before anything is counted or looked up, so that it says nothing of the record.
         raise Refused(
             "no query can be sent, as the person has let you use no system in this "
@@ -503,7 +533,7 @@ async def _ask(
                 query=key,
                 system=clean(found.system),
                 kind=found.kind,
-                asked_at=_time(dt.datetime.now(dt.UTC)),
+                asked_at=told_time(dt.datetime.now(dt.UTC)),
             ),
             parts={
                 "records": [
@@ -562,6 +592,14 @@ async def _find_own(
     return await own_tools.find(db, run, agent, arguments, with_map=with_map)
 
 
+async def _old_chats(
+    db: AsyncSession, run: m.AgentRun, agent: m.Agent, arguments: Mapping[str, Any]
+) -> Asked[Told | None]:
+    from oc8.copilot import old_chats
+
+    return await old_chats.answer(db, run, agent, arguments)
+
+
 _Call = Callable[
     [AsyncSession, m.AgentRun, m.Agent, Mapping[str, Any]], Awaitable[Asked[Told | None]]
 ]
@@ -572,20 +610,25 @@ _CALLS: Final[Mapping[str, _Call]] = {
     WORLD_ASK.name: _ask,
     WORLD_NOTE.name: _write_note,
     OWN_FIND.name: _find_own,
+    OWN_CHATS.name: _old_chats,
     WORLD_WATCH.name: watch_tools.answer,
     COLLEAGUE_FIND.name: colleagues.find,
 }
 #: What could not be read, or is busy. Else the company overview.
 _ABOUT: Final[Mapping[str, str]] = {
     OWN_FIND.name: "what is the person's own",
+    OWN_CHATS.name: "the list of earlier conversations",
     COLLEAGUE_FIND.name: "the directory of colleagues",
 }
 
 
 async def _grant(db: AsyncSession, run: m.AgentRun, agent: m.Agent) -> DirectAccessView:
+    """Without what would ask the person first: the map raises no card."""
     from oc8.connections.direct_access import load_direct_access
 
-    return await load_direct_access(db, run=run, agent=agent)
+    view = await load_direct_access(db, run=run, agent=agent)
+    silent = {key: lent for key, lent in view.granted.items() if key not in view.asks}
+    return replace(view, granted=silent)
 
 
 # ------------------------------------------------------------------------ what is asked
@@ -651,14 +694,14 @@ def _entry(card: Card, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
         open=card.is_open,
         archived=card.archived or None,
         due=clean(card.due_on),
-        changed=_time(card.changed_at),
+        changed=told_time(card.changed_at),
     )
 
 
 def _record(one: Record, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
     found = at.get(one.ref_id)
     return _entry(one, at) | filled(
-        created=_time(one.created_at) if one.created_at else None,
+        created=told_time(one.created_at) if one.created_at else None,
         facts=_within({fact.label: _told(fact) for fact in one.facts}, _MOST_FACTS),
         read_with={"tool": found.tool, "arguments": found.arguments}
         if found and found.tool
@@ -692,7 +735,7 @@ def _live(record: Mapping[str, Any], row: ways.Row, found: ways.QueryResult) -> 
 def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any]:
     by = clean(line.agent) or "an agent" if line.by_agent else None
     return filled(
-        at=_time(line.at),
+        at=told_time(line.at),
         what=line.what,
         field=clean(line.field),
         old=clean(line.old),
@@ -707,7 +750,7 @@ def _happened(line: Line, at: Mapping[uuid.UUID, ways.Pointer]) -> dict[str, Any
 def _noted(one: read.Note) -> dict[str, Any]:
     return filled(
         note=one_line(one.text, _MOST_NOTE),
-        at=_time(one.at),
+        at=told_time(one.at),
         by_agent=clean(one.agent) or "an agent" if one.by_agent else None,
         by_person=None if one.by_agent else clean(one.person) or "a person",
         shared_out_of=shared_out_of(one.shared_from),
@@ -729,10 +772,6 @@ def _within(fields: Mapping[str, Any], most: int) -> dict[str, Any]:
             return kept | {"more_fields": True}
         kept |= one
     return kept
-
-
-def _time(at: dt.datetime) -> str:
-    return at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%MZ")
 
 
 def _seconds(card: Card) -> float:

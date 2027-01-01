@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter
+from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -26,11 +27,13 @@ from pydantic import (
 
 from oc8.capas.manifest import SCOPE_OPTION_KEY_PATTERN
 from oc8.chat.context.manifest import MAX_MESSAGE_REFS, MAX_PINNED_REFS
+from oc8.connections.names import SystemName
 from oc8.directory.texts import has_address, one_line
 from oc8.guardrails.model import ENTITY_PATTERN
 from oc8.modelrouter.types import ReasoningLevel
 from oc8.schemas.base import CamelModel
 from oc8.schemas.dto import WidgetInstanceDTO
+from oc8.triggers.zones import valid_timezone
 
 
 def _normalized_address(value: str) -> str:
@@ -259,6 +262,37 @@ class MemoryRecordUpdateRequest(CamelModel):
     @classmethod
     def _not_blank(cls, value: str) -> str:
         value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+
+class _CopilotNoteFields(CamelModel):
+    kind: Literal["always", "lookup"] | None = None
+    #: None or blank: the first line of the content.
+    title: str | None = Field(default=None, max_length=80)
+    #: The last day it holds, where the organisation is. None: no end.
+    last_day: date | None = None
+
+
+class CopilotNoteCreateRequest(_CopilotNoteFields, MemoryRecordUpdateRequest):
+    """A note the member writes in Oscar's memory of them."""
+
+    #: Notes of theirs it takes the place of.
+    replaces: list[uuid.UUID] = Field(default=[], max_length=50)
+    #: Save it although there are similar ones.
+    keep_both: bool = False
+
+
+class CopilotNoteUpdateRequest(_CopilotNoteFields):
+    """What the member changes about a note of theirs; a field not sent stays."""
+
+    content: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
         if not value:
             raise ValueError("must not be blank")
         return value
@@ -578,7 +612,7 @@ class CreateMcpLoginRequest(CamelModel):
 
 
 class CreateMcpConnectionRequest(CamelModel):
-    name: str
+    name: SystemName
     transport: str = "stdio"  # stdio | sse | http
     server_url: str = ""
     command: str = ""
@@ -602,7 +636,7 @@ class UpdateMcpConnectionRequest(CamelModel):
     later complete it in a guided setup without creating a duplicate.
     """
 
-    name: str | None = None
+    name: SystemName | None = None
     command: str | None = None
     args: list[str] | None = None
     department_id: uuid.UUID | None = None
@@ -992,6 +1026,9 @@ class CreateMemberRequest(CamelModel):
     #: administrator who types a password here does not need a second call
     #: to `PUT /members/{id}/password` before the person can sign in.
     password: str | None = Field(default=None, min_length=8, max_length=1024)
+    #: Whether somebody without a password gets an invite link. Left out: whoever is new
+    #: here, and whoever is named again with nothing about them changed.
+    invite: bool | None = None
 
 
 class SetMemberPasswordRequest(CamelModel):
@@ -1323,11 +1360,21 @@ class CreateDashboardPresetRequest(CamelModel):
 
 
 class UpdateCopilotProfileRequest(CamelModel):
-    """Nothing of the profile is editable any more: Oscar's name and look are
-    fixed. A client still sending `displayName` or `avatar` gets a 422 for the
-    unknown field instead of a 200 that silently changed nothing."""
+    """What a member sets of their own. What is not sent stays; null takes it back.
+    Oscar's name and look are fixed: a client still sending `displayName` or `avatar`
+    gets a 422 for the unknown field instead of a 200 that silently changed nothing."""
 
     model_config = ConfigDict(extra="forbid")
+
+    #: Where notices and approvals go: a messenger the member has linked. Null: the last used.
+    channel: str | None = Field(default=None, max_length=200)
+    #: An IANA name. Null: the organisation's.
+    timezone: str | None = Field(default=None, max_length=64)
+
+    @field_validator("timezone")
+    @classmethod
+    def _a_known_zone(cls, value: str | None) -> str | None:
+        return valid_timezone(value) if value is not None else None
 
 
 class CopilotSkillChoiceRequest(CamelModel):

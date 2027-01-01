@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,7 +43,7 @@ def test_ask_user_offered_per_door() -> None:
     common: dict[str, Any] = {"assigned_skills": [], "active_skills": [], "mcp_tools": []}
     assert ASK_USER.name in _names(offered_tools(a, copilot_door="web", **common))
     assert ASK_USER.name in _names(offered_tools(a, copilot_door="followup", **common))
-    assert ASK_USER.name not in _names(offered_tools(a, copilot_door="telegram", **common))
+    assert ASK_USER.name not in _names(offered_tools(a, copilot_door="messenger", **common))
     assert ASK_USER.name not in _names(offered_tools(a, copilot_door=None, **common))
 
 
@@ -167,7 +168,7 @@ async def test_open_then_schedule_renders_cards(app_session: AppSessionFactory) 
         )
         assert len(triggers) == 1
 
-        no_zone = await execute_copilot_tool(
+        wrong_zone = await execute_copilot_tool(
             db,
             tenant_id=tenant,
             agent=cop,
@@ -179,13 +180,14 @@ async def test_open_then_schedule_renders_cards(app_session: AppSessionFactory) 
                 arguments={
                     "responsibility_id": str(r.id),
                     "kind": "once",
+                    "timezone": "Mars/Olympus",
                     "run_at": "2030-01-01T09:00:00+01:00",
                     "prompt": "x",
                 },
             ),
         )
-        assert no_zone is not None and no_zone.output.startswith("ERROR:")
-        assert "time zone" in no_zone.output
+        assert wrong_zone is not None and wrong_zone.output.startswith("ERROR:")
+        assert "time zone" in wrong_zone.output
 
         foreign = await execute_copilot_tool(
             db,
@@ -217,7 +219,7 @@ async def test_messenger_turn_records_origin_channel(app_session: AppSessionFact
             tenant,
             cop,
             lisa,
-            door="telegram",
+            door="messenger",
             chat_channel="telegram",
             chat_channel_external_id="4711",
         )
@@ -407,7 +409,7 @@ async def test_ask_user_refused_on_a_messenger_door(app_session: AppSessionFacto
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         cop, _seat, task, run = await _setup(
-            db, tenant, door="telegram", chat_channel="telegram", chat_channel_external_id="1"
+            db, tenant, door="messenger", chat_channel="telegram", chat_channel_external_id="1"
         )
         web = await _chat_run(db, tenant, cop, _seat, door="web")
         for r, suspended in ((run, False), (web, True)):
@@ -423,6 +425,56 @@ async def test_ask_user_refused_on_a_messenger_door(app_session: AppSessionFacto
                 assert out.output.startswith("ERROR: you cannot ask a question")
                 # The model must still be able to tell the person what is missing.
                 assert "which?" in out.output
+
+
+@pytest.mark.parametrize("restricted", [True, False])
+async def test_an_update_does_not_repeat_a_restricted_next_step(
+    app_session: AppSessionFactory, restricted: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cop, seat, task, wrote = await _setup(db, tenant, door="web")
+        await _call(db, tenant, cop, task, wrote, "responsibility_open", title="a", goal="g")
+        duty = (await db.execute(select(m.Responsibility))).scalar_one()
+        step = {"responsibility_id": str(duty.id), "next_step": "ask how Anna is"}
+        await _call(db, tenant, cop, task, wrote, "responsibility_update", **step)
+        wrote.context = {**wrote.context, "contains_restricted": restricted}
+        await db.flush()
+        later = await _chat_run(db, tenant, cop, seat, door="web")
+        said = await _call(
+            db, tenant, cop, task, later, "responsibility_update", responsibility_id=str(duty.id)
+        )
+        assert said is not None and said.output.startswith("Updated.")
+        assert ("Anna" in said.output) is not restricted
+
+
+async def test_an_update_does_not_repeat_a_next_step_of_a_deleted_restricted_run(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        cop, seat, task, wrote = await _setup(db, tenant, door="web")
+        await _call(db, tenant, cop, task, wrote, "responsibility_open", title="a", goal="g")
+        duty = (await db.execute(select(m.Responsibility))).scalar_one()
+        step = {"responsibility_id": str(duty.id), "next_step": "ask how Anna is"}
+        await _call(db, tenant, cop, task, wrote, "responsibility_update", **step)
+        duty.next_step_run_id = uuid.uuid4()
+        db.add(
+            m.ChatMessage(
+                tenant_id=tenant,
+                session_id=duty.chat_session_id,
+                role="assistant",
+                content="She is ill.",
+                restricted=True,
+            )
+        )
+        await db.flush()
+        later = await _chat_run(db, tenant, cop, seat, door="web")
+        said = await _call(
+            db, tenant, cop, task, later, "responsibility_update", responsibility_id=str(duty.id)
+        )
+        assert said is not None and said.output.startswith("Updated.")
+        assert "Anna" not in said.output
 
 
 async def test_followup_door_siblings_are_confined_to_its_responsibility(
@@ -492,7 +544,7 @@ async def test_stamped_telegram_door_without_a_channel_does_not_raise(
 ) -> None:
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
-        cop, _seat, task, run = await _setup(db, tenant, door="telegram")
+        cop, _seat, task, run = await _setup(db, tenant, door="messenger")
         out = await _call(db, tenant, cop, task, run, "responsibility_open", title="t", goal="g")
         assert out is not None and not out.output.startswith("ERROR")
         r = (await db.execute(select(m.Responsibility))).scalar_one()

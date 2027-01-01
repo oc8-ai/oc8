@@ -173,7 +173,7 @@ export function MemberDetailForm({ member }: { member: Member }) {
 
   const saveDisplayName = () => {
     updateMember.mutate(
-      { subject: member.subject, displayName: displayName.trim() },
+      { subject: member.subject, displayName: displayName.trim(), invite: false },
       {
         onSuccess: () => toast.success(t("Saved", "Gespeichert")),
         onError: (err) =>

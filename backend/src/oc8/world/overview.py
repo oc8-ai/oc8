@@ -18,7 +18,6 @@ run has it.
 
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import logging
 import math
@@ -27,6 +26,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -184,6 +184,7 @@ async def _said(
     """And what it was made from."""
     # Deferred, here and below: they reach the runtimes, which import this module.
     from oc8.data_rights.asker import resolve_asker
+    from oc8.triggers.zones import zone_of_run
     from oc8.world import ways
     from oc8.world.sight import world_sight
 
@@ -200,7 +201,11 @@ async def _said(
     found = await ways.glance(db, sight, record)
     if found is None or not found.made_from <= may_tell:
         return None, frozenset()
-    return _text(found), found.made_from
+    # Oscar tells the time by the clock of the person he answers, any other agent in UTC.
+    zone = None
+    if agent.is_tenant_assistant and found.last is not None:
+        zone = await zone_of_run(db, tenant_id=run.tenant_id, run=run)
+    return _text(found, zone), found.made_from
 
 
 async def _is_inside(db: AsyncSession, run: m.AgentRun, asker: Asker) -> bool:
@@ -238,12 +243,14 @@ def _within(sight: WorldSight, entries: Marks) -> WorldSight:
 # ------------------------------------------------------------------------ how it is told
 
 
-def _text(found: Glance) -> str | None:
-    """None: there is nothing to say."""
+def _text(found: Glance, zone: ZoneInfo | None) -> str | None:
+    """None: there is nothing to say. `zone`: of its times, UTC without one."""
     said = (
         f"Company overview of this record (ref {found.ref_id}), only of the areas this run "
         "has read so far; world_look may show more."
     )
+    if zone is not None:
+        said += f" Times are in {zone.key}."
     names = [{"kind": kind, "name": one_line(name, _NAME_CHARS)} for kind, name in found.belongs_to]
     told = {
         "open": {
@@ -251,7 +258,7 @@ def _text(found: Glance) -> str | None:
             for kind, many in found.open.items()
         },
         "belongs_to": names,
-        "last": _happened(found.last) if found.last else None,
+        "last": _happened(found.last, zone) if found.last else None,
     }
     while len(inside := as_json(filled(**told))) > MOST_CHARS - len(said):
         # The least important first.
@@ -264,9 +271,13 @@ def _text(found: Glance) -> str | None:
     return f"{said}\n{fence(inside, tag='tool_output')}"
 
 
-def _happened(last: Last) -> dict[str, Any]:
+def _happened(last: Last, zone: ZoneInfo | None) -> dict[str, Any]:
+    from oc8.world.calls import told_in, told_time
+
+    with told_in(zone):
+        at = told_time(last.at)
     return filled(
-        at=last.at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%MZ"),
+        at=at,
         what=clean(last.what, _NAME_CHARS),
         kind=clean(last.kind, _NAME_CHARS),
         name=clean(last.name, _NAME_CHARS),

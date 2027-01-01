@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
 from oc8.config import get_settings
 from oc8.runtime_provisioner.app import _default_policy
 from oc8.runtime_provisioner.policy import ProvisionerPolicy
+from oc8.sandbox.reaper import RUN_LABEL
 from oc8.sandbox.types import BindMount, SandboxError, SandboxSpec
 
 
@@ -41,7 +45,25 @@ def test_policy_rejects_a_mount_outside_allowed_roots() -> None:
         )
 
 
-def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_root() -> None:
+AGENT = "0198c0de-0000-7000-8000-00000000000a"
+RUN = "0198c0de-0000-7000-8000-000000000001"
+OTHER = "0198c0de-0000-7000-8000-000000000002"
+
+
+def _asks(tmp_path: Path, source: str, *, run: str | None = RUN) -> SandboxSpec:
+    policy = replace(_policy(), session_root=str(tmp_path))
+    return policy.validate(
+        SandboxSpec(
+            image="oc8-runtime:1",
+            labels={} if run is None else {RUN_LABEL: run},
+            mounts=[BindMount(f"{tmp_path}/{source}", "/workspace", readonly=False)],
+        )
+    )
+
+
+def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_root(
+    tmp_path: Path,
+) -> None:
     """The session root's boundary is the per-run path, not the mount's mode.
 
     The headless-CLI runtimes generate a config file per run (a run-scoped
@@ -49,20 +71,56 @@ def test_policy_allows_both_writable_and_read_only_mounts_inside_the_session_roo
     agent's own file tools cannot rewrite how it is governed. Such a file cannot
     be registered in `platform_mounts`, which is fixed at startup.
     """
-    normalized = _policy().validate(
+    session = tmp_path / "sessions" / AGENT / RUN
+    normalized = replace(_policy(), session_root=str(tmp_path)).validate(
         SandboxSpec(
             image="oc8-runtime:1",
+            labels={RUN_LABEL: RUN},
             mounts=[
-                BindMount("/var/lib/oc8/sessions/run-1/workspace", "/workspace", readonly=False),
-                BindMount(
-                    "/var/lib/oc8/sessions/run-1/config.toml",
-                    "/etc/agent/config.toml",
-                    readonly=True,
-                ),
+                BindMount(str(session), "/workspace", readonly=False),
+                BindMount(str(session / "agent"), "/workspace/agent", readonly=False),
+                BindMount(str(session / "agent/CLAUDE.md"), "/etc/agent/x.md", readonly=True),
+                BindMount(f"{tmp_path}/{RUN}", "/data", readonly=False),
             ],
         )
     )
-    assert [m.readonly for m in normalized.mounts] == [False, True]
+    assert [m.readonly for m in normalized.mounts] == [False, False, True, False]
+
+
+@pytest.mark.parametrize("below", ["", "/output", "/a/b/config.toml"])
+@pytest.mark.parametrize("folder", [RUN, f"sessions/{AGENT}/{RUN}"])
+def test_a_run_may_mount_what_lies_in_its_own_folder(
+    tmp_path: Path, folder: str, below: str
+) -> None:
+    """Both places a runtime may keep it: `oc8.runtime.workspace.workspace_root`, and a
+    folder of the agent's."""
+    assert _asks(tmp_path, f"{folder}{below}").mounts
+
+
+@pytest.mark.parametrize(
+    ("source", "run"),
+    [
+        (f"sessions/{AGENT}/{OTHER}", RUN),
+        (f"sessions/{AGENT}/{RUN}/../{OTHER}", RUN),
+        (f"sessions/{AGENT}/{OTHER}/{RUN}", RUN),
+        (f"sessions/{RUN}/{OTHER}", RUN),
+        (f"sessions/{RUN}/{RUN}", RUN),
+        (f"{OTHER}/{RUN}", RUN),
+        (f"archive/{AGENT}/{RUN}", RUN),
+        (f"sessions/{AGENT}", RUN),
+        (f"sessions/{AGENT}", AGENT),
+        ("sessions", "sessions"),
+        ("", RUN),
+        ("", ""),
+        (f"sessions/{AGENT}/{RUN}", None),
+        (f"sessions/{AGENT}/{RUN}", ""),
+    ],
+)
+def test_a_mount_belongs_to_the_run_the_sandbox_is_for(
+    tmp_path: Path, source: str, run: str | None
+) -> None:
+    with pytest.raises(SandboxError, match="mount"):
+        _asks(tmp_path, source, run=run)
 
 
 def test_default_policy_allows_the_three_cli_runtime_images_on_the_agent_network() -> None:

@@ -14,12 +14,15 @@ within the sandbox.
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import stat
 import uuid
 from collections.abc import Callable
 
 from oc8.sandbox.types import SandboxError
+
+logger = logging.getLogger(__name__)
 
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 #: What opening a link, or something else than was asked for, says.
@@ -132,8 +135,11 @@ def replace_file(
 
 def list_files(root: str, path: str) -> list[tuple[str, os.stat_result]]:
     """The regular files in the folder `path` below `root` and in its folders, by their paths
-    below `root`. No link is followed. Of a tree too deep or too large, only a part."""
+    below `root`. No link is followed. Of a tree too deep or too large, only a part. What can
+    not be read is left out, unless it is the folder itself. All of it is logged."""
     found: list[tuple[str, os.stat_result]] = []
+    unread: list[str] = []
+    too_deep: list[str] = []
     left = _MAX_ENTRIES
     folders = [path]
     while folders:
@@ -142,21 +148,36 @@ def list_files(root: str, path: str) -> list[tuple[str, os.stat_result]]:
             fd = open_folder(root, folder)
         except (FileNotFoundError, NotPlainError):
             continue
+        except OSError:
+            if folder == path:
+                raise
+            unread.append(folder)
+            continue
         try:
             with os.scandir(fd) as entries:
                 for entry in entries:
                     if left == 0:
-                        return found
+                        folders.clear()
+                        logger.warning("%s: more than %d entries in %r", root, _MAX_ENTRIES, path)
+                        break
                     left -= 1
                     inner = f"{folder}/{entry.name}"
                     try:
                         info = entry.stat(follow_symlinks=False)
                     except FileNotFoundError:
                         continue
+                    except OSError:
+                        unread.append(inner)
+                        continue
                     if stat.S_ISREG(info.st_mode):
                         found.append((inner, info))
-                    elif stat.S_ISDIR(info.st_mode) and inner.count("/") < _MAX_DEPTH:
-                        folders.append(inner)
+                    elif stat.S_ISDIR(info.st_mode):
+                        (folders if inner.count("/") < _MAX_DEPTH else too_deep).append(inner)
         finally:
             os.close(fd)
+    for what, paths in (("could not be read", unread), ("lie too deep", too_deep)):
+        if paths:
+            logger.warning(
+                "%s: %d entries %s and are left out, one is %r", root, len(paths), what, paths[0]
+            )
     return found

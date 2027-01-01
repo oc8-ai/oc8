@@ -9,7 +9,7 @@ publishes the run after its commit.
 A carried-over turn is a turn the person did not send just now, so every
 check the door would make NOW is made again first (the person is still a
 member, still owns the chat, can still reach the agent, may still start
-runs there; on a messenger, still has a live binding and `copilot:manage`;
+runs there; on a messenger, still has a live binding and may chat from it;
 the secret gate). If any refuses, nothing is started and the inputs stay
 unread -- "the run finished before it read this", never "answered as a new
 message" without a turn behind it.
@@ -28,9 +28,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.connections.causal import words_came_by_messenger
 from oc8.db.session import tenant_session
 from oc8.runtime import run_inputs
-from oc8.runtime.person import whose_run
+from oc8.runtime.person import SIGN_IN_ROLE_ENDED, claimed_role, whose_run
 from oc8.runtime.run_inputs import (
     CARRIED_OVER_STEP,
     ConsumedInput,
@@ -50,6 +51,8 @@ class _Door:
     for_person: str | None
     chat_channel: str | None
     chat_channel_external_id: str | None
+    #: What the person may read with on a messenger (`authz.off_request`).
+    read_role: str | None = None
 
 
 async def run_still_open(db: AsyncSession, *, run_id: uuid.UUID) -> bool:
@@ -126,6 +129,7 @@ async def stage_carried_over_turn(
         # may search. Availability and restricted material are checked again
         # when it does (`web_search`).
         web_search=any(row.web and row.delivery == "next_turn" for row in rows),
+        from_messenger=await words_came_by_messenger(db, run),
     )
     now = dt.datetime.now(tz=dt.UTC)
     for row in rows:
@@ -213,8 +217,9 @@ async def _refusal(
     """The door's checks, made now, in `db` -- a session of their own, so
     every row is read as it is now. A reason when refused, else the owner's
     member id and the door the turn goes through."""
-    from oc8.authz.authority import authority_for_member, member_holds_assigned_permission
-    from oc8.authz.permissions import COPILOT, MANAGE, RUN_START, perm
+    from oc8.authz.authority import authority_for_member
+    from oc8.authz.off_request import off_request_rights
+    from oc8.authz.permissions import RUN_START
     from oc8.channels.binding import account_of
     from oc8.chat.reach import member_can_reach_agent
     from oc8.copilot.redaction import carries_secret_value
@@ -243,18 +248,17 @@ async def _refusal(
         return "the secret gate"
     channel = ctx.get("chat_channel")
     if channel and ctx.get("chat_channel_external_id"):
-        # The messenger door (`bind_from_free_text`): a live binding of THIS
+        # The messenger door (`dispatch.authorized_member`): a live binding of THIS
         # member on that channel -- whose current external id is where the
-        # turn goes, never the one stored on the run -- and copilot:manage.
+        # turn goes, never the one stored on the run -- and the right to chat.
         external_id = await account_of(
             db, tenant_id=run.tenant_id, member_id=member.id, channel=str(channel)
         )
         if not external_id:
             return "no live binding on the channel"
-        if not await member_holds_assigned_permission(
-            db, member=member, permission=perm(COPILOT, MANAGE)
-        ):
-            return "no copilot:manage"
+        rights = await off_request_rights(db, member)
+        if not rights.may_chat:
+            return "the owner may not talk to Oscar from there"
         return (
             member.id,
             _Door(
@@ -262,14 +266,14 @@ async def _refusal(
                 for_person=member.subject,
                 chat_channel=str(channel),
                 chat_channel_external_id=external_id,
+                read_role=rights.read_role,
             ),
         )
     # The web door (POST /chat/sessions/{id}/messages): reach the agent, and
     # RUN_START unless it is the Assistant -- under the member's stored rights
     # and the token role only if this run recorded HER live one (Ruling 33),
     # else none: fail closed.
-    raw_role = ctx.get("acting_token_role")
-    token_role = str(raw_role) if isinstance(raw_role, str) and raw_role else None
+    token_role = await claimed_role(db, run, member.id, "acting_token_role")
     if not await member_can_reach_agent(
         db, member=member, agent_id=agent.id, token_role=token_role
     ):
@@ -299,21 +303,44 @@ async def _stage_turn(
     text: str,
     anchor_id: uuid.UUID | None,
     web_search: bool = False,
+    from_messenger: bool,
 ) -> uuid.UUID:
     """`send_message`'s turn, without its commit: the user message, the run
-    answering it (queued, unpublished) and its announcement after commit. No
-    context manifest: that needs the member's live token role.
+    answering it (queued, unpublished) and its announcement after commit. What
+    is pinned goes with it on a messenger only: on the web that needs the
+    member's live token role. No words from a phone open Agent mode.
 
     Placed as the ended run's write (`chat.tree.append_run_write`), anchored on
     the turn that run answered: it follows that run's answer, and moves the
     leaf only while the person is still on that branch."""
     from oc8.chat import tree
     from oc8.chat.modes import parse_command
-    from oc8.chat.service import WEB_SEARCH_CONTEXT_KEY, _build_turn_context, _kb_reference_text
+    from oc8.chat.service import (
+        WEB_SEARCH_CONTEXT_KEY,
+        _build_turn_context,
+        _kb_reference_text,
+        _turn_manifest,
+    )
     from oc8.realtime.emit import publish_chat_message_created
     from oc8.runtime.repository import RunRepository
 
     mode, body = parse_command(text)
+    if (
+        mode is not None
+        and mode.assistant_only
+        and (from_messenger or door.chat_channel is not None or not agent.is_tenant_assistant)
+    ):
+        mode, body = None, text
+    manifest = None
+    if door.chat_channel is not None:
+        member = await db.get(m.OrgMember, member_id, populate_existing=True)
+        manifest = await _turn_manifest(
+            db,
+            session=session,
+            acting_member=member,
+            token_role=door.read_role,
+            message_refs=[],
+        )
     message = m.ChatMessage(
         tenant_id=session.tenant_id,
         session_id=session.id,
@@ -328,7 +355,7 @@ async def _stage_turn(
     context = _build_turn_context(
         session=session,
         turn_message=body,
-        turn_text=body + _kb_reference_text([], mode, None),
+        turn_text=body + _kb_reference_text([], mode, manifest),
         turn_role="user",
         transcript_until=history[-1].id if history else None,
         reply_to_message_id=message.id,
@@ -343,10 +370,13 @@ async def _stage_turn(
         sender_id=member_id,
         resolved_refs=[],
         extra_context=None,
+        manifest=manifest,
     )
     if web_search:
         # As `send_message` sets it: never through `extra_context`.
         context[WEB_SEARCH_CONTEXT_KEY] = True
+    if from_messenger:
+        context[SIGN_IN_ROLE_ENDED] = True
     if session.task_id is None:
         from oc8.agent.engine import open_run_task
 

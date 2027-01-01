@@ -14,7 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.channels.notice import CLASSIFICATIONS
 from oc8.config import get_settings
+from oc8.data_rights.results import closed_runs
 from oc8.data_rights.touched import (
     CONFIDENTIAL_KNOWLEDGE,
     RESTRICTED_KNOWLEDGE,
@@ -40,7 +42,19 @@ _NEVER_LEAVES: Final = "restricted"
 async def classification_of(db: AsyncSession, run: m.AgentRun) -> str:
     """How sensitive what `run` says is, by what it read and was told: the earlier
     answers in its chat and those of the work it handed on are on it too
-    (`data_rights.touched`). `restricted` also when that cannot be found out."""
+    (`data_rights.touched`). `restricted` also when that cannot be found out, and while an
+    administrator blocks a system it holds something of (`results.closed_runs`)."""
+    try:
+        async with contained(db):
+            if await closed_runs(db, [run.id], tenant_id=run.tenant_id):
+                return _NEVER_LEAVES
+    except Exception:
+        logger.warning("run %s: could not tell what is blocked", run.id, exc_info=True)
+        return _NEVER_LEAVES
+    return await _class_by_reads(db, run)
+
+
+async def _class_by_reads(db: AsyncSession, run: m.AgentRun) -> str:
     if (run.context or {}).get("contains_restricted"):
         return _NEVER_LEAVES
     try:
@@ -73,6 +87,41 @@ async def classification_of_flow(db: AsyncSession, flow_run: m.FlowRun) -> str:
     return _class_of(entries) if told_restricted is None else _NEVER_LEAVES
 
 
+async def class_of_run(db: AsyncSession, run: m.AgentRun | None) -> dict[str, str]:
+    """For the payload of such a card. It outlasts a block, which is asked when it is sent."""
+    from oc8.approvals.repo import SAID_BY_RUN
+
+    if run is None:
+        return {}
+    return {"classification": await _class_by_reads(db, run), SAID_BY_RUN: str(run.id)}
+
+
+async def classification_of_card(db: AsyncSession, card: m.ApprovalRequest) -> str:
+    """How sensitive what an approval says is: by what the run or the flow that raised it
+    read, as it is now and never below what was stated when it was raised
+    (`payload.classification`, which one that names neither has to have). A
+    person's own card is confidential at least, and so is every one about a call for them,
+    whoever decides it. `restricted` when it cannot be told."""
+    from oc8.approvals.content import work_of
+    from oc8.approvals.repo import is_member_owned
+
+    stated = (card.payload or {}).get("classification")
+    found = [stated if stated in CLASSIFICATIONS else _NEVER_LEAVES] if stated else []
+    try:
+        async with contained(db):
+            runs, flow_runs, lost = await work_of(db, card)
+            if lost or not (stated or runs or flow_runs):
+                return _NEVER_LEAVES
+            found += [await classification_of(db, run) for run in runs]
+            found += [await classification_of_flow(db, flow_run) for flow_run in flow_runs]
+    except Exception:
+        logger.warning("card %s: could not tell what it was raised for", card.id, exc_info=True)
+        return _NEVER_LEAVES
+    if is_member_owned(card) or (card.payload or {}).get("direct_access") is not None:
+        found.append(_BY_RIGHT)
+    return max(found, key=CLASSIFICATIONS.index)
+
+
 def _class_of(entries: frozenset[str]) -> str:
     if RESTRICTED_KNOWLEDGE in entries:
         return _NEVER_LEAVES
@@ -84,10 +133,16 @@ def _class_of(entries: frozenset[str]) -> str:
 def withheld(run: m.AgentRun, *, question: bool = False) -> str:
     """Said in place of what a channel may not carry: that there is something, and where."""
     what = "a question" if question else "a reply"
+    return (
+        f"I have {what} for you that this channel may not show. Open the chat: {link_to_chat(run)}"
+    )
+
+
+def link_to_chat(run: m.AgentRun) -> str:
+    """Where the conversation `run` answers in is read in oc8."""
     base = get_settings().frontend_base_url.rstrip("/")
     session_id = uuid_or_none((run.context or {}).get("chat_session_id"))
-    path = f"/oscar?session={session_id}" if session_id is not None else "/oscar"
-    return f"I have {what} for you that this channel may not show. Open the chat: {base}{path}"
+    return f"{base}/oscar" + (f"?session={session_id}" if session_id is not None else "")
 
 
 async def member_of_chat(db: AsyncSession, run: m.AgentRun) -> uuid.UUID | None:

@@ -15,7 +15,7 @@ import { useT } from "@/lib/i18n";
 import { CredentialAssistant } from "./credential-assistant";
 import { IntegrationIcon } from "./integration-icon";
 import { OAuthAssistant } from "./oauth-assistant";
-import { oneLineBenefit } from "./texts";
+import { blockedText, oneLineBenefit } from "./texts";
 
 export interface ConnectDialogProps {
   /** The integration's name (the plugin name, e.g. "microsoft365", "odoo_mcp"). */
@@ -56,6 +56,8 @@ export function ConnectDialog({
   const setOwner = setChosen;
   const { data: integrations = [], isLoading, isError } = useIntegrations();
   const integration = integrations.find((i) => i.name === name);
+  // The organisation's login goes on: agents use it.
+  const blocked = owner === "me" && !!integration?.blocked;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -117,7 +119,19 @@ export function ConnectDialog({
                 </label>
               </fieldset>
             )}
-            {integration.kind === "oauth" ? (
+            {owner === "me" && !blocked && (
+              <p className="text-sm text-muted-foreground">
+                {t(
+                  "From now on Oscar may read through this access for you, and he changes nothing without your yes.",
+                  "Oscar darf ab jetzt über diesen Login für dich lesen und ändert nichts ohne dein Ja.",
+                )}
+              </p>
+            )}
+            {blocked ? (
+              <p role="alert" className="text-sm">
+                {blockedText(integration.label, t, integration.blockedAs)}
+              </p>
+            ) : integration.kind === "oauth" ? (
               <OAuthAssistant
                 integration={integration}
                 owner={owner}

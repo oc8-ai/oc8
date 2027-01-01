@@ -34,6 +34,7 @@ from oc8.models.copilot import (
 )
 from oc8.skills.runtime import SKILL_TOOL_PREFIX, LoadedSkill, load_assigned_skills, slugify
 from oc8.skills.schema import SkillDefinitionError, parse_definition
+from oc8.tenants.settings import change_settings, locked_organization
 
 #: How many skills of their own one person may keep. Each enabled one is a
 #: line in every prompt of their Copilot.
@@ -86,10 +87,7 @@ async def choosable_skill_ids(db: AsyncSession, *, tenant_id: uuid.UUID) -> set[
 async def set_personal_choice(
     db: AsyncSession, *, tenant_id: uuid.UUID, choice: PersonalChoice
 ) -> None:
-    org = await db.get(m.Organization, tenant_id)
-    if org is not None:
-        org.settings = {**org.settings, PERSONAL_CHOICE_KEY: choice}
-        await db.flush()
+    await change_settings(db, tenant_id, {PERSONAL_CHOICE_KEY: choice})
 
 
 async def release_skill(
@@ -98,13 +96,14 @@ async def release_skill(
     """Release an organisation skill for personal choice, or take that back.
     False for a skill the organisation does not have."""
     skill = await db.get(m.Skill, skill_id)
-    org = await db.get(m.Organization, tenant_id)
-    if org is None or skill is None or skill.tenant_id != tenant_id or skill.deleted_at is not None:
+    if skill is None or skill.tenant_id != tenant_id or skill.deleted_at is not None:
+        return False
+    # Before the list is read: another skill may be released at this moment.
+    if await locked_organization(db, tenant_id) is None:
         return False
     ids = await released_skill_ids(db, tenant_id=tenant_id)
     ids = ids | {skill_id} if released else ids - {skill_id}
-    org.settings = {**org.settings, RELEASED_IDS_KEY: sorted(str(i) for i in ids)}
-    await db.flush()
+    await change_settings(db, tenant_id, {RELEASED_IDS_KEY: sorted(str(i) for i in ids)})
     return True
 
 

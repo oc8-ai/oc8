@@ -129,9 +129,9 @@ class Harness:
         web_refusal: str | None = None,
         identities: Sequence[tuple[str, str]] = (),
     ) -> GateVerdict:
-        """`web_consent`: web scopes the person approved themselves on this
-        turn (`control_tools.person_web_consent`), on top of the run's
-        recorded ones. `web_core`: the call is the core tool of its name
+        """`web_consent`: the web scopes that hold at this call
+        (`control_tools.web_consent_now`), the run's recorded ones among
+        them: without it every web call asks. `web_core`: the call is the core tool of its name
         (`is_core_call`) -- only the core `fetch_url` / `web_search` reach
         the web through oc8, so a connection's own tool of the same name is
         never asked about here. `web_refusal`: the tool's own refusal of this
@@ -190,7 +190,7 @@ class Harness:
             web_access_verdict(
                 tc.name,
                 tc.arguments,
-                approved=frozenset(self.state.web_scopes) | web_consent,
+                approved=web_consent,
                 refusal=web_refusal,
             )
             if web_core

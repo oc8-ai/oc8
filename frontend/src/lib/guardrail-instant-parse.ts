@@ -21,6 +21,7 @@
 import {
   checkRule,
   draftHints,
+  kindsOf,
   scopeActions,
   scopeFields,
   STATE_RANK,
@@ -601,7 +602,10 @@ function limitScope(
   if (hint.tool != null) return [scope, [hint.tool]];
   if (hint.kind == null && (hint.exceptTools ?? []).length === 0) return [scope, null];
   const conn = catalog.find((c) => c.connection === hint.connection);
-  const tools = conn ? scopeActions(hint, conn).map((a) => a.tool) : [];
+  // A limit counts every call of a tool (`instant._limit_scope`).
+  const tools = (conn ? scopeActions(hint, conn) : [])
+    .filter((a) => hint.kind == null || kindsOf(a.tier, a.right).has(hint.kind))
+    .map((a) => a.tool);
   return tools.length > 0 ? [scope, tools] : null;
 }
 

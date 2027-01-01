@@ -128,7 +128,7 @@ _MARKED: dict[str, tuple[str, ...]] = {
     "kb_chunk": ("content", "source_uri", "metadata"),
     "kb_document_access": ("source_uri",),
     "knowledge_base": ("name", "description"),
-    "memory_record": ("content", "reason"),
+    "memory_record": ("content", "reason", "title"),
     "record_claim": ("entity", "record_ref"),
     "record_link": ("url",),
     "responsibility": ("title", "goal", "next_step", "close_reason"),
@@ -1133,11 +1133,15 @@ async def test_the_other_turns_of_that_chat_stay(
             )
 
         hers, nobodys = await card({"run_id": str(run)}), await card({})
+        # One that says a run's words and goes on with none (`replies.class_of_run`).
+        says = await card({"said_by_run": str(run)})
+        oscars = await card({"said_by_run": str(turn.run)})
         await add("tool_invocation", task_id=turn.task, tool="t", args_hash="y")
     _, tables = _read(await _export(app_session, world.tenant))
     assert _by_id(tables, "agent_run")[str(run)]["task_id"] == str(turn.task)
     cards = _by_id(tables, "approval_request")
     assert str(hers) in cards and str(nobodys) not in cards
+    assert str(says) in cards and str(oscars) not in cards
     assert str(turn.task) not in {r["task_id"] for r in tables["tool_invocation"]}
 
 
@@ -1282,6 +1286,9 @@ async def test_the_card_that_lifts_a_budget_pause_stays(
     data = await _export(app_session, world.tenant)
     _, tables = _read(data)
     kept = _by_id(tables, "approval_request")[str(card_id)]
+    # Which messengers were told: none, and every card says so.
+    assert kept["payload"].pop("channel_handles") == {}
+    assert kept["payload"].pop("classification") == "internal"
     assert set(kept["payload"]) == {"scope", "department_id", "usage_tokens", "hard_limit_tokens"}
     assert kept["task_id"] is None and kept["reason_context"] is None
     assert kept["related_links"] == [] and kept["record_url"] is None
@@ -1513,3 +1520,54 @@ async def test_every_json_column_is_decided() -> None:
     for name, cols in _JSON_COLUMNS.items():
         if name in oscar.KEPT:
             assert not any(_WITH_ROW in why for why in cols.values()), name
+
+
+async def test_when_a_member_was_last_here_is_not_in_the_archive(
+    app_session: AppSessionFactory,
+) -> None:
+    """Otherwise a restore would bring a role from sign-in back to life."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T", settings={}))
+        db.add(
+            m.OrgMember(
+                tenant_id=tenant,
+                subject="pat",
+                subject_uuid=uuid.uuid4(),
+                last_token_role="member",
+                last_seen_at=dt.datetime.now(dt.UTC),
+            )
+        )
+    _manifest, tables = _read(await _export(app_session, tenant))
+    (pat,) = tables["org_member"]
+    assert (pat["last_token_role"], pat["last_seen_at"]) == ("member", None)
+    for name, columns in oscar.EMPTIED.items():
+        assert all(table_by_name(name).c[col].nullable for col in columns)
+
+
+async def test_a_chosen_messenger_and_zone_are_kept_when_a_link_was_used_is_not(
+    app_session: AppSessionFactory,
+) -> None:
+    tenant, member = uuid.uuid4(), uuid.uuid4()
+    async with app_session(tenant) as db:
+        db.add(m.Organization(id=tenant, slug=f"t-{tenant.hex[:8]}", name="T", settings={}))
+        db.add(
+            m.CopilotProfile(
+                tenant_id=tenant, member_id=member, channel="zz_unknown", timezone="Europe/Lisbon"
+            )
+        )
+        db.add(
+            m.ApprovalChannelBinding(
+                tenant_id=tenant,
+                channel="zz_unknown",
+                user_id=uuid.uuid4(),
+                member_id=member,
+                external_id="phone",
+                last_used_at=dt.datetime.now(dt.UTC),
+            )
+        )
+    _manifest, tables = _read(await _export(app_session, tenant))
+    (profile,) = tables["copilot_profile"]
+    assert (profile["channel"], profile["timezone"]) == ("zz_unknown", "Europe/Lisbon")
+    (link,) = tables["approval_channel_binding"]
+    assert (link["external_id"], link["last_used_at"]) == ("phone", None)

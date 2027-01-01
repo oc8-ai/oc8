@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.authz.permissions import SEAT_VIEWER
 from oc8.chat.context.base import Viewer, viewer_for_member
+from oc8.chat.context.manifest import is_restricted
 from oc8.chat.context.objects import SUMMARY_CHARS
 from oc8.chat.context.registry import RESOLVERS, resolve_ref, resolve_refs
 from tests.conftest import AppSessionFactory
@@ -504,6 +505,74 @@ async def test_a_responsibility_is_its_owners_alone(app_session: AppSessionFacto
         found = await RESOLVERS["responsibility"].search(db, w.emp, "acme", 5)
         assert [r.id for r in found] == [mine.id]
         assert await RESOLVERS["responsibility"].search(db, w.admin, "acme", 5) == []
+
+
+@pytest.mark.parametrize("whose", ["created_by_run_id", "next_step_run_id", None])
+async def test_a_responsibility_a_restricted_run_wrote_is_restricted(
+    app_session: AppSessionFactory, whose: str | None
+) -> None:
+    """Pinned, it is told to whatever model the chat has."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        session = m.ChatSession(tenant_id=tenant, agent_id=w.seller.id, member_id=w.emp.member.id)
+        run = m.AgentRun(
+            tenant_id=tenant,
+            agent_id=w.seller.id,
+            source="chat",
+            state="done",
+            context={"contains_restricted": True},
+        )
+        db.add_all([session, run])
+        await db.flush()
+        duty = m.Responsibility(
+            tenant_id=tenant,
+            member_id=w.emp.member.id,
+            chat_session_id=session.id,
+            title="Anna",
+            goal="Ask how she is",
+            next_step="Call on Monday",
+            **({whose: run.id} if whose else {}),
+        )
+        db.add(duty)
+        await db.flush()
+        said = await RESOLVERS["responsibility"].classification(db, duty)
+        assert is_restricted(said) is (whose is not None)
+
+
+@pytest.mark.parametrize("near", [True, False])
+@pytest.mark.parametrize("whose", ["created_by_run_id", "next_step_run_id"])
+async def test_a_responsibility_a_deleted_run_wrote_goes_by_what_the_chat_held(
+    app_session: AppSessionFactory, whose: str, near: bool
+) -> None:
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        w = await _world(db, tenant)
+        session = m.ChatSession(tenant_id=tenant, agent_id=w.seller.id, member_id=w.emp.member.id)
+        run = m.AgentRun(tenant_id=tenant, agent_id=w.seller.id, source="chat", state="done")
+        db.add_all([session, run])
+        await db.flush()
+        said = m.ChatMessage(
+            tenant_id=tenant,
+            session_id=session.id,
+            role="assistant",
+            content="She is ill.",
+            restricted=near,
+        )
+        wrote = {"created_by_run_id": run.id, "next_step_run_id": run.id, whose: uuid.uuid4()}
+        duty = m.Responsibility(
+            tenant_id=tenant,
+            member_id=w.emp.member.id,
+            chat_session_id=session.id,
+            title="Anna",
+            goal="Ask how she is",
+            next_step="Call on Monday",
+            **wrote,
+        )
+        db.add_all([said, duty])
+        await db.flush()
+        judged = await RESOLVERS["responsibility"].classification(db, duty)
+        assert is_restricted(judged) is near
 
 
 # ---------------------------------------------------------------- chat session

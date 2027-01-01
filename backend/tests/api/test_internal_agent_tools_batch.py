@@ -67,6 +67,17 @@ async def _seed_mcp_run(
     )
     db.add(agent)
     await db.flush()
+    # The organisation's sign-in: one that is not stored is refused.
+    signed_in = m.OAuthConnection(
+        tenant_id=tenant,
+        provider="microsoft",
+        account_label="Ours",
+        scopes=[],
+        access_secret_ref="none",
+        client_source="tenant",
+    )
+    db.add(signed_in)
+    await db.flush()
     conn = m.McpConnection(
         tenant_id=tenant,
         department_id=dept.id,
@@ -80,7 +91,7 @@ async def _seed_mcp_run(
             "command": "x",
             "args": [],
             "secret_env": {"GRAPH_ACCESS_TOKEN": "oauth:graph_access_token"},
-            "oauth_connection_id": str(uuid.uuid4()),
+            "oauth_connection_id": str(signed_in.id),
         },
         scopes={"read": ["search_records"], "write": ["create_record"]},
     )

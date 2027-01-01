@@ -866,7 +866,7 @@ DOORED = EditionTool(
     execute=_web_only,
     capability="enterprise.canvas",
     writes=False,
-    door_ok=frozenset({"web", "telegram"}),
+    door_ok=frozenset({"web", "messenger"}),
 )
 
 
@@ -881,7 +881,7 @@ DOORED = EditionTool(
             "delegation",
             {
                 "task": "sub",
-                "door": "telegram",
+                "door": "messenger",
                 "chat_channel": "telegram",
                 "chat_channel_external_id": "42",
             },
@@ -934,7 +934,7 @@ async def test_the_engine_hides_a_door_restricted_tool_from_a_non_chat_run(
 
 
 async def test_a_chat_run_gets_its_stamped_door() -> None:
-    assert chat_door("chat", {"door": "telegram"}) == "telegram"
+    assert chat_door("chat", {"door": "messenger"}) == "messenger"
     assert chat_door("chat", {"door": "web"}) == "web"
     # No stamp, or an unknown one: no door -- never door_of's guesses.
     assert chat_door("chat", {"chat_channel": "telegram", "chat_channel_external_id": "1"}) is None

@@ -271,7 +271,8 @@ deadline lines to the mission. Or hire the assistant again.
 
 An agent can tell you something that cannot wait for you to open it: a
 deadline today, a draft that is ready. It appears under the bell and as a
-push notification, and on every messenger you have connected (your profile,
+push notification, and on the [one messenger](../governance-and-approvals.md#approval-channels)
+your notices go to (your profile,
 "Messages from your agents" switches push and messenger off).
 
 - **Who gets it.** oc8 decides, never the agent: the owner of a personal
@@ -282,7 +283,7 @@ push notification, and on every messenger you have connected (your profile,
 - **Without access to the data.** Whoever may not see what the agent read in
   that run is told only that the agent wrote to them and that they don't have
   access to the data behind the message: no title, no text, no link of the
-  agent's, under the bell, by push and on every messenger alike. Of several
+  agent's, under the bell, by push and on the messenger alike. Of several
   agent managers each gets what they may see. The agent is told that the
   message went out without its content, not to whom.
 - **Links.** A link opens oc8, or exactly a record the agent opened in that

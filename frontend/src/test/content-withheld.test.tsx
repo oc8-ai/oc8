@@ -133,6 +133,13 @@ describe("a withheld answer in a chat", () => {
     expect(screen.queryByText(NO_ANSWER)).toBeNull();
   });
 
+  it("says that a block hides it, where the server says so", () => {
+    turn({ hiddenBecause: "blocked" });
+    expect(screen.getByText(/stammt aus einem System, das.*gesperrt/)).toBeInTheDocument();
+    expect(screen.queryByText(LINE)).toBeNull();
+    expect(screen.queryByRole("button", { name: /kopieren/i })).toBeNull();
+  });
+
   it("offers no copy, read-aloud or rating", () => {
     turn();
     for (const name of [/kopieren/i, /vorlesen/i, /Gute Antwort/, /Schlechte Antwort/]) {

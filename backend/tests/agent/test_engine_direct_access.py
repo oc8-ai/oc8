@@ -301,7 +301,7 @@ async def test_two_direct_actions_are_counted_and_a_failing_call_keeps_the_grant
     assert DIRECT_ACTION_NUDGE in stream.sent[3]
 
 
-@pytest.mark.parametrize("lost", ["revoked", "seat"])
+@pytest.mark.parametrize("lost", ["revoked", "ended", "seat"])
 async def test_access_lost_between_two_calls_blocks_the_very_next_call(
     app_session: AppSessionFactory, monkeypatch: pytest.MonkeyPatch, lost: str
 ) -> None:
@@ -316,6 +316,8 @@ async def test_access_lost_between_two_calls_blocks_the_very_next_call(
             if lost == "revoked":
                 row: m.DirectAccessGrant = holder["grant"]
                 row.revoked_at = dt.datetime.now(dt.UTC)
+            elif lost == "ended":
+                holder["grant"].expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)
             else:
                 await db.execute(
                     delete(m.OrgMemberDepartment).where(

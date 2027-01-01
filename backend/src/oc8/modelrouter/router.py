@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
@@ -29,6 +29,9 @@ from oc8.modelrouter.types import (
     CompletionRequest,
     CompletionResult,
     ModelAdapter,
+    NeutralMessage,
+    NeutralTool,
+    TextPart,
 )
 from oc8.net.outbound import (
     OutboundBlocked,
@@ -37,6 +40,7 @@ from oc8.net.outbound import (
     local_decision_ip,
 )
 from oc8.observability import record_model_latency
+from oc8.runtime.person_mark import only_own_marks, without_marks
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,6 +127,19 @@ class EmbeddingMustStayLocal(EmbeddingUnavailable):
     cloud one: the caller can say why a knowledge base gave nothing."""
 
 
+#: What the person reads when a request was refused with a `ClassificationViolation`.
+LOCAL_MODEL_NEEDED: Final = (
+    "I could not answer this: it involves restricted content that only a local model may "
+    "read, and none was available. Choose a local model for this chat in oc8, or ask your "
+    "administrator. You can go on with other questions here."
+)
+LOCAL_MODEL_NEEDED_DE: Final = (
+    "Das konnte ich nicht beantworten: Es geht um eingeschränkte Inhalte, die nur ein lokales "
+    "Modell lesen darf, und es war keines verfügbar. Wähle in oc8 ein lokales Modell für "
+    "diesen Chat oder frag deinen Administrator. Mit anderen Fragen kannst du hier weitermachen."
+)
+
+
 class ClassificationViolation(RuntimeError):
     """Raised by ModelRouter.complete() when a request carrying
     restricted-classified content would dispatch to a non-local provider
@@ -145,6 +162,40 @@ LOCAL_DECISION_NOT_APPROVED = (
     "local decision models need an endpoint the platform operator has approved "
     "(OC8_DECISION_LOCAL_ENDPOINTS)"
 )
+
+
+def _with_own_marks(messages: list[NeutralMessage]) -> list[NeutralMessage]:
+    """The messages with the marks of a person's words only where oc8 put them
+    (`runtime.person_mark`). New ones where something changed: a run keeps its own."""
+    out: list[NeutralMessage] = []
+    for message in messages:
+        content = message.content
+        kept = (
+            only_own_marks(content)
+            if isinstance(content, str)
+            else [
+                TextPart(text=only_own_marks(part.text)) if isinstance(part, TextPart) else part
+                for part in content
+            ]
+        )
+        # What the model called a tool with may quote anybody.
+        called = [
+            replace(call, arguments=arguments)
+            if (arguments := without_marks(call.arguments)) is not call.arguments
+            else call
+            for call in message.tool_calls
+        ]
+        same = kept == content and called == message.tool_calls
+        out.append(message if same else replace(message, content=kept, tool_calls=called))
+    return out
+
+
+def _without_marks(tool: NeutralTool) -> NeutralTool:
+    """A connected system describes its tools itself."""
+    description, parameters = without_marks(tool.description), without_marks(tool.parameters)
+    if description is tool.description and parameters is tool.parameters:
+        return tool
+    return replace(tool, description=description, parameters=parameters)
 
 
 class ModelRouter:
@@ -177,7 +228,8 @@ class ModelRouter:
         Shared by complete() and stream() on purpose: a streaming path that
         re-implemented these would eventually drift, and both guards are
         security-relevant -- asking for a stream must never become a way around
-        strict BYOK or the classification refusal.
+        strict BYOK or the classification refusal. The same for the marks of a
+        person's words: every text a model is sent passes here, whoever wrote it.
         """
         # Strict BYOK: refuse a cloud request with no tenant key BEFORE the
         # availability downgrade can silently route it to ollama or the platform
@@ -201,8 +253,8 @@ class ModelRouter:
         resolved = CompletionRequest(
             provider=canonical,
             model=model,
-            messages=req.messages,
-            tools=req.tools,
+            messages=_with_own_marks(req.messages),
+            tools=[_without_marks(tool) for tool in req.tools],
             params=req.params,
             tenant_id=req.tenant_id,
             agent_id=req.agent_id,

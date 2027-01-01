@@ -20,7 +20,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -30,6 +30,7 @@ from oc8 import models as m
 from oc8.config import get_settings
 from oc8.records.citations import cited_numbers
 from oc8.secrets.service import SecretNotFound, delete_secret, resolve_secret, store_secret
+from oc8.tenants.settings import change_settings
 from oc8.websearch.providers import (
     KEYED_PROVIDERS,
     PROVIDERS,
@@ -144,18 +145,12 @@ async def save_tenant_setting(
 ) -> None:
     """Store the tenant's choice. The caller has validated it. A new key
     replaces the stored one; a provider that needs none drops it."""
-    org = await db.get(m.Organization, tenant_id)
-    if org is None:
+    entry: dict[str, Any] = {"provider": provider}
+    if provider == "searxng" and base_url:
+        entry["base_url"] = base_url
+    changed = {SETTINGS_KEY: entry} if provider is not None else {}
+    if await change_settings(db, tenant_id, changed, without=[SETTINGS_KEY]) is None:
         raise LookupError("organization not found")
-    settings = dict(org.settings or {})
-    if provider is None:
-        settings.pop(SETTINGS_KEY, None)
-    else:
-        entry: dict[str, Any] = {"provider": provider}
-        if provider == "searxng" and base_url:
-            entry["base_url"] = base_url
-        settings[SETTINGS_KEY] = entry
-    org.settings = settings
     if provider in KEYED_PROVIDERS and api_key:
         await store_secret(
             db, tenant_id=tenant_id, name=API_KEY_SECRET, value=api_key, kind="credential"
@@ -244,6 +239,35 @@ async def offered(
     if not agent.is_tenant_assistant and (restricted or (context or {}).get("contains_restricted")):
         return False
     return await is_available(db, tenant_id=tenant_id)
+
+
+#: No follow-up carries the message's Web switch (`requested`), whatever the turn has.
+FOLLOWUPS_DO_NOT_SEARCH: Final = (
+    "A follow-up cannot search the web: never promise or schedule one in which you would have to."
+)
+
+
+async def assistant_facts(
+    db: AsyncSession, *, tenant_id: uuid.UUID, on: bool, restricted: bool = False
+) -> str:
+    """What the Assistant is told of the searches it cannot make, so that it promises
+    none. `on` is what `offered` said of this turn, `restricted` that it holds such content:
+    then each search is refused, whatever is switched on."""
+    if on:
+        return FOLLOWUPS_DO_NOT_SEARCH
+    if not await is_available(db, tenant_id=tenant_id):
+        off = "WEB: you cannot search the web: this organisation has no web search."
+    elif restricted:
+        off = (
+            "WEB: you cannot search the web in this conversation, whatever is switched on: it "
+            "contains restricted material, and a search query leaves the organisation."
+        )
+    else:
+        off = (
+            "WEB: you cannot search the web in this turn. If the person needs a search, tell "
+            "them to ask in oc8 in the browser with Web switched on."
+        )
+    return f"{off} {FOLLOWUPS_DO_NOT_SEARCH}"
 
 
 def cited_sources(hits: object, *texts: str) -> list[dict[str, Any]]:

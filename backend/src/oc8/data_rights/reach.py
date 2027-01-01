@@ -27,7 +27,7 @@ from oc8.authz.permissions import AGENT, COPILOT_USE, VIEW, perm
 from oc8.authz.scope import scope_for_member
 from oc8.data_rights.areas import declared_areas, is_data_system
 from oc8.data_rights.asker import UNIDENTIFIED, Asker
-from oc8.data_rights.decide import judge, login_behind
+from oc8.data_rights.decide import LoginGone, judge, login_behind
 from oc8.data_rights.releases import (
     ALL_AREAS,
     Released,
@@ -44,6 +44,7 @@ from oc8.models.core import DEPARTMENT_KIND_PERSONAL
 
 if TYPE_CHECKING:
     from oc8.connections.access import ToolAccess
+    from oc8.connections.blocked import Blocks
 
 #: The reasons an agent shows somebody more than their own departments and
 #: login do.
@@ -201,6 +202,8 @@ async def member_reach(
         for key, system in (await data_systems(db, member.tenant_id)).items()
         if await _in_use(db, system)
     }
+    from oc8.connections.blocked import load_blocks
+
     seats = await member_departments(db, member=member, seats_only=True)
     teams = {team.id: team for team in seats}
     agents = await askable_agents(db, member, for_themselves=for_themselves)
@@ -211,6 +214,7 @@ async def member_reach(
     )
     in_review = await agents_in_review(db, ids)
     asker = Asker("person", member.id)
+    blocks = await load_blocks(db, member.tenant_id)
 
     found: dict[str, SystemReach] = {}
     for key, system in systems.items():
@@ -222,7 +226,8 @@ async def member_reach(
             ]
             for area in system.areas
         }
-        found[key] = SystemReach(system, await _has_own_login(db, system, member), released_by)
+        own = await _has_own_login(db, system, member, blocks)
+        found[key] = SystemReach(system, own, released_by)
 
     for agent in agents:
         for conn, owner in await _logins(db, agent, systems, member):
@@ -292,7 +297,9 @@ async def _in_use(db: AsyncSession, system: System) -> bool:
     return False
 
 
-async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) -> bool:
+async def _has_own_login(
+    db: AsyncSession, system: System, member: m.OrgMember, blocks: Blocks
+) -> bool:
     """Whether calls the member asks for can run on a login of their own: one
     they connected, or the one the system's connection is pinned to."""
     from oc8.connections.access import ToolAccess
@@ -304,10 +311,13 @@ async def _has_own_login(db: AsyncSession, system: System, member: m.OrgMember) 
             continue
         integration = integration_for_connection(row)
         if integration is not None:
-            if await own_login(db, integration, member.id) is not None:
+            if await own_login(db, integration, member.id, blocks=blocks) is not None:
                 return True
         else:
-            _, owner = await login_behind(db, row, ToolAccess("legacy", None, member.id))
+            try:
+                _, owner = await login_behind(db, row, ToolAccess("legacy", None, member.id))
+            except LoginGone:
+                continue
             if owner == member.id:
                 return True
     return False
@@ -366,9 +376,9 @@ async def _login(
 
     try:
         access = await resolve(db, conn=conn, **who)
+        _, owner = await login_behind(db, conn, access)
     except (ConnectionRequired, PermissionError):
         return None
-    _, owner = await login_behind(db, conn, access)
     return conn, owner
 
 
@@ -491,28 +501,41 @@ async def _connections(
 async def _direct_connections(
     db: AsyncSession, oscar: m.Agent, systems: dict[str, System], person: m.OrgMember
 ) -> list[m.McpConnection]:
-    """The connections Oscar can ask the person to let him use: he reaches a
-    system for them only by direct access, never by his own department."""
+    """The connections Oscar can use for the person: those of their own logins, and
+    what he can ask them to let him use. Never by his own department."""
+    from oc8.connections.blocked import load_blocks
     from oc8.connections.direct_access import DirectAccessRun
-    from oc8.connections.usable import direct_connection, member_departments_for
+    from oc8.connections.usable import (
+        direct_connection,
+        member_departments_for,
+        own_connection,
+        own_login_keys,
+    )
     from oc8.copilot.direct_access import copilot_may_read
 
     narrowing = (await resolve_version(db, None, oscar))["narrowing"] or {}
     # He may offer it in any conversation of theirs; no stored one is looked at.
-    direct = DirectAccessRun(member_id=person.id, session_id=uuid.uuid4())
+    direct = DirectAccessRun(member_id=person.id, session_id=uuid.uuid4(), door="web")
+    blocks = await load_blocks(db, person.tenant_id)
+    own = await own_login_keys(db, member_id=person.id, blocks=blocks)
     found = []
     for key in systems:
-        conn = await direct_connection(
-            db,
-            tenant_id=person.tenant_id,
-            tool_key=key,
-            departments=await member_departments_for(db, member_id=person.id, tool_key=key),
-            right="read",
-            store=False,
+        conn = (
+            await own_connection(db, tenant_id=person.tenant_id, tool_key=key, store=False)
+            if key in own
+            else await direct_connection(
+                db,
+                tenant_id=person.tenant_id,
+                tool_key=key,
+                departments=await member_departments_for(db, member_id=person.id, tool_key=key),
+                right="read",
+                store=False,
+            )
         )
         if (
             conn is not None
             and is_data_system(conn)
+            and not blocks.of(conn)
             and await copilot_may_read(
                 db,
                 direct=direct,

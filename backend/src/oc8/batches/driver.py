@@ -41,6 +41,7 @@ from oc8.notifications.service import notify
 from oc8.realtime.bus import get_event_bus
 from oc8.realtime.emit import call_after_commit
 from oc8.runtime.intake import enqueue_run
+from oc8.runtime.person import starter_role
 from oc8.runtime.registry import runtime_supports_rehearsal
 from oc8.runtime.states import TERMINAL, RunState
 from oc8.tenants.activity import TenantInactive
@@ -461,15 +462,13 @@ async def _flow_reach_refusal(db: AsyncSession, batch: m.AgentBatch) -> str | No
     never runs an item on a personal ChatGPT subscription, however late the
     model was bound (`flow_agent_stage.trigger_refusal`)."""
     from oc8.collab.flow_agent_stage import check_start_reach, trigger_refusal
-    from oc8.collab.flow_context import STARTER_TOKEN_ROLE_KEY
 
     flow_run = await db.get(m.FlowRun, batch.flow_run_id) if batch.flow_run_id else None
-    token_role = (flow_run.context or {}).get(STARTER_TOKEN_ROLE_KEY) if flow_run else None
     reasons = await check_start_reach(
         db,
         member_id=batch.created_by,
         agent_ids=[batch.agent_id],
-        token_role=token_role if isinstance(token_role, str) else None,
+        token_role=await starter_role(db, flow_run) if flow_run is not None else None,
     )
     if reasons:
         return reasons[0]

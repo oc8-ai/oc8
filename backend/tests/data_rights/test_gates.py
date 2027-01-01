@@ -443,15 +443,17 @@ async def test_the_same_write_approved_for_two_systems_reaches_both_once(gate: G
             gate, conn, "create_record", WRITE_INVOICE
         )
     assert gate.bridge.systems == ["odoo", "odoo_b"]
-    # A repeat of either is still answered from the first.
+    # A repeat of either is asked about anew, and each yes is one action on its own system.
+    made = ["odoo", "odoo_b"]
     for conn in (gate.conn, second):
         await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
-        if (await gate.cards())[-1].status == "pending":
-            await gate.decided_by(_BEN, "approve")
-            again = await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
-            assert "NO second action" in again.text
+        assert gate.bridge.systems == made
+        assert (await gate.cards())[-1].status == "pending"
+        await gate.decided_by(_BEN, "approve")
+        await gate.call(gate.named(conn, "create_record"), WRITE_INVOICE)
+        made.append(conn.name)
+        assert gate.bridge.systems == made
         await gate.goes_on()
-    assert gate.bridge.systems == ["odoo", "odoo_b"]
 
 
 async def test_the_same_record_on_another_system_is_another_recipient(gate: Gate) -> None:
@@ -1320,6 +1322,29 @@ async def test_an_approval_is_kept_when_there_is_no_login(engine: Gate) -> None:
     assert left.available(HeldCall(sig, str(engine.conn.id), alone=True)) == 1
 
 
+@pytest.mark.parametrize(
+    ("name", "told"),
+    [
+        ("made_up", "connection_required"),
+        ("odoo__made_up", "connection_required"),
+        # As a tool it does have: the answer does not tell which those are.
+        ("create_record", "connection_required"),
+        ("other__made_up", "unknown tool 'other__made_up'"),
+    ],
+)
+async def test_a_made_up_tool_of_a_system_without_a_login_opens_no_card(
+    engine: Gate, name: str, told: str
+) -> None:
+    """The system could not be listed, so nobody knows what it has. Every change is held here."""
+    await engine.office(frame={"approval_actions": ["modify"]})
+    async with engine.world.app_session(engine.world.tenant) as db:
+        await db.delete(await db.get_one(m.Credential, engine.org_login))
+    result = await engine.call(name, WRITE_INVOICE)
+    assert told in result.text
+    assert ("unknown tool" in result.text) == (name == "other__made_up")
+    assert (result.approvals, engine.bridge.calls) == (0, [])
+
+
 async def _answer_held(gate: Gate, **pending: Any) -> None:
     """A person answered what the bridge asked about the call."""
     held = {
@@ -1568,7 +1593,7 @@ async def test_a_full_release_answers_with_the_fixed_login(gate: Gate) -> None:
 
 async def test_a_member_on_a_messenger_is_held_like_on_the_web(gate: Gate) -> None:
     await gate.office()
-    gate.run_id = await gate.asked_by(gate.anna, door="telegram")
+    gate.run_id = await gate.asked_by(gate.anna, door="messenger")
     result = await gate.call("search_records", READ_INVOICES)
     assert gate.bridge.calls == []
     assert REFUSAL in result.text

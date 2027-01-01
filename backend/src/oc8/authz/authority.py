@@ -59,15 +59,17 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, Literal
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, or_, select
 
 from oc8.authz.permissions import (
     ALL_PERMISSIONS,
     APPROVAL_DECIDE_ANY,
     APPROVAL_VIEW_ANY,
+    BUILTIN_ROLE_PERMISSIONS,
     DELEGATABLE_PERMISSIONS,
     permissions_for,
 )
+from oc8.authz.sign_in import admitted
 from oc8.models.core import Role, RolePermission
 from oc8.models.identity import OrgMember
 
@@ -267,10 +269,8 @@ async def granted_for_member(
     """The override rule for a member somebody else has already resolved.
 
     `authz/scope.py` needs this answer for a member it may have just minted, and
-    `POST /channels/{channel}/link` needs it for the member it is about to write
-    a durable grant onto. Both would otherwise reach for
-    `role_has(principal.role, ...)` -- which is the token, i.e. the thing the
-    assignment was supposed to replace.
+    would otherwise reach for `role_has(principal.role, ...)` -- which is the
+    token, i.e. the thing the assignment was supposed to replace.
     """
     granted, source, _role = await _authority_of_member(db, principal, member)
     return granted, source
@@ -299,26 +299,7 @@ async def resolve_authority(db: AsyncSession, principal: Principal) -> Authority
     if principal.kind != "operator":
         return _EMPTY
 
-    member = (
-        (
-            await db.execute(
-                select(OrgMember).where(
-                    OrgMember.tenant_id == principal.tenant_id,
-                    OrgMember.subject == principal.subject,
-                    # `deleted_at IS NULL`, matching `scope._member_by_subject`
-                    # exactly. The two must agree: `scope_for_principal(upsert=True)`
-                    # MINTS a fresh row for a subject whose row is soft-deleted, so
-                    # a resolver that read the deleted row instead would answer one
-                    # thing at `require_permission` and another at
-                    # `require_departmental`. See the design's residual list, item
-                    # 9 -- offboarding has to decide both in one place.
-                    OrgMember.deleted_at.is_(None),
-                )
-            )
-        )
-        .scalars()
-        .first()
-    )
+    member = await admitted(db, principal)
 
     granted, source, role = await _authority_of_member(db, principal, member)
 
@@ -454,3 +435,33 @@ async def member_holds_assigned_permission(
         return False
     _role, granted = await _role_and_permissions(db, member.role_id)
     return permission in granted
+
+
+def assigned_role_holds(*permissions: str) -> ColumnElement[bool]:
+    """`member_holds_assigned_permission` for a query over `org_member`: whether the
+    assigned role holds one of `permissions`, by the rule of `_role_and_permissions`."""
+    names = [n for n in BUILTIN_ROLE_PERMISSIONS if permissions_for(n) & set(permissions)]
+    delegable = ALL_PERMISSIONS & DELEGATABLE_PERMISSIONS & set(permissions)
+    ticked = (
+        select(RolePermission.id)
+        .where(
+            RolePermission.role_id == Role.id,
+            RolePermission.tenant_id == Role.tenant_id,
+            RolePermission.permission.in_(delegable),
+        )
+        .exists()
+    )
+    return (
+        select(Role.id)
+        .where(
+            Role.id == OrgMember.role_id,
+            Role.tenant_id == OrgMember.tenant_id,
+            Role.deleted_at.is_(None),
+            Role.kind == HUMAN,
+            or_(
+                and_(Role.builtin.is_(True), Role.name.in_(names)),
+                and_(Role.builtin.is_(False), ticked),
+            ),
+        )
+        .exists()
+    )

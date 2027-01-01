@@ -12,7 +12,8 @@ An id stored before the check may name another department's connection. It may
 be meant (two departments sharing a server), so nothing is changed: it is
 listed for the administrator (`foreign_connections`, `oc8
 foreign-connections`; a worker logs the count when it starts), and so is a
-login that is gone or a person's own, which no run uses.
+login that is gone or a person's own, which no run uses: one a connection
+names, and one chosen for an agent (`AgentToolAccess`) and deleted since.
 """
 
 from __future__ import annotations
@@ -244,6 +245,31 @@ async def foreign_connections(db: AsyncSession, tenant_id: uuid.UUID) -> list[Fo
                         keeps_working=not refused,
                     )
                 ] = None
+    # A fixed choice is only ever saved with its login, so one that names none
+    # had it deleted. "The person's own" (mode `user`) never named one.
+    deleted = await db.execute(
+        select(m.Agent, m.AgentToolAccess.tool_key)
+        .join(m.AgentToolAccess, m.AgentToolAccess.agent_id == m.Agent.id)
+        .where(
+            m.Agent.tenant_id == tenant_id,
+            m.Agent.deleted_at.is_(None),
+            m.AgentToolAccess.mode == "fixed",
+            m.AgentToolAccess.credential_id.is_(None),
+            m.AgentToolAccess.oauth_connection_id.is_(None),
+        )
+        .order_by(m.Agent.name, m.Agent.id, m.AgentToolAccess.tool_key)
+    )
+    for agent, tool in deleted.tuples():
+        own = departments.get(agent.department_id) if agent.department_id is not None else None
+        found[
+            ForeignConnection(
+                department=own.name if own is not None else None,
+                agent=agent.name,
+                system=tool,
+                belongs_to=None,
+                keeps_working=False,
+            )
+        ] = None
     return list(found)
 
 

@@ -223,6 +223,7 @@ async def mint_full_session(
     member = await db.get(m.OrgMember, member_id)
     token = mint_password_session(
         tenant_id=principal.tenant_id,
+        member_id=member_id,
         subject=principal.subject,
         role=principal.role,
         password_hash=member.password_hash if member is not None else None,

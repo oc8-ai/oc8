@@ -181,6 +181,8 @@ class DirectAccessInfoDTO(CamelModel):
     #: The person approved; the department whose own policy holds the write
     #: still has to (person first, then the department -- spec §1).
     awaiting_department: bool = False
+    #: An offer whose yes ends by itself: after so many hours. None: with its chat.
+    grant_hours: int | None = None
     #: Fitting agents the person may run instead, best first (may be empty).
     agents: list[DirectAccessAgentDTO] = []
     #: The login the direct path would use ("Do it myself with {login}").
@@ -198,6 +200,8 @@ class DirectAccessGrantDTO(CamelModel):
     label: str
     approval_id: str
     granted_at: str
+    #: When it ends by itself; None: with its chat.
+    expires_at: str | None = None
 
 
 class HeldFileDTO(CamelModel):
@@ -377,6 +381,9 @@ class ApprovalDTO(CamelModel):
     #: `None` for every approval not raised that way -- `detail` remains the
     #: only "why" for those.
     reason_context: dict[str, Any] | None = None
+    #: The person's own "always allow" rule left the card to them, because the
+    #: run makes the same call again and again. The page says it in words.
+    rule_limit_reached: bool = False
     #: The record in the source system, when the held call names one.
     record_url: str | None = None
     #: The builder proposal a `copilot.agent_builder` approval decides, so the
@@ -426,8 +433,11 @@ class ApprovalDTO(CamelModel):
     #: waits for it are filled in.
     content_hidden: bool = False
     #: `content_hidden`, and the reader decides it all the same: a part of it is meant for
-    #: another person alone. The page has to say so.
+    #: another person alone, or `hidden_because` says why. The page has to say so.
     part_withheld: bool = False
+    #: Of `content_hidden`: "blocked" while an administrator blocks a system it was worded from.
+    #: Then nobody reads it, and who decides it can only reject it.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class ToolAllowRuleDTO(CamelModel):
@@ -618,6 +628,10 @@ class MemberDTO(CamelModel):
     #: by hand; a failed or skipped send never fails the request that created
     #: the member.
     invite_sent: bool = False
+    #: `all_departments` was set by linking a messenger (before 0.92.0), not by an
+    #: administrator. Linking gives no right any more; who still has this one keeps it
+    #: until an administrator takes it back or confirms it (`POST /members`).
+    all_departments_by_linking: bool = False
 
 
 class MemberPasswordResetDTO(CamelModel):
@@ -1410,7 +1424,8 @@ class MemoryRecordDTO(CamelModel):
     ("agent", "learned", "manual"); a learned one carries why (`reason`) and
     the run it came from (`source_run_id`). `archived`: retired -- shown
     under "Archiviert", recalled by no run, restorable. `edited`: a person
-    changed its wording."""
+    changed its wording. `local_model_only`: it may hold restricted content, and the agent
+    is not set to a local model: only a run on one is given it."""
 
     id: str
     content: str
@@ -1426,6 +1441,7 @@ class MemoryRecordDTO(CamelModel):
     use_count: int = 0
     edited: bool = False
     edited_at: str | None = None
+    local_model_only: bool = False
 
 
 class MemoryListDTO(CamelModel):
@@ -2022,6 +2038,9 @@ class ChatSessionDTO(CamelModel):
     #: A chat that is not kept (spec §5.6): no feedback, pin, project or
     #: export, deleted when the person leaves it.
     temporary: bool = False
+    #: The member's one lasting conversation with Oscar: first in the list,
+    #: never deleted or renamed.
+    main: bool = False
 
 
 class BuilderChoiceDTO(CamelModel):
@@ -2121,11 +2140,30 @@ class BuilderAgentDTO(CamelModel):
     status: str
 
 
+class BuilderFieldDTO(CamelModel):
+    key: str
+    label: str
+    type: str
+    currency: str | None = None
+
+
 class BuilderDatasetDTO(CamelModel):
     key: str
     label: str
     grain: str
     field_count: int
+    fields: list[BuilderFieldDTO] = []
+
+
+class BuilderBlockDTO(CamelModel):
+    """One block of a proposed dashboard."""
+
+    type: str
+    title: str | None = None
+    #: The datasets and fields it is made of, as "dataset.field" or "dataset".
+    shows: list[str] = []
+    #: What an artifact block shows.
+    artifact_ref: str | None = None
 
 
 class BuilderBoardDTO(CamelModel):
@@ -2135,16 +2173,34 @@ class BuilderBoardDTO(CamelModel):
     board_id: str | None = None
     mode: Literal["create", "update"]
     title: str = ""
+    #: None where the proposal leaves it as it is. Free text, like the mission.
+    description: str | None = None
     datasets: list[BuilderDatasetDTO] = []
     block_count: int = 0
+    #: Empty for a reader who does not get the words.
+    blocks: list[BuilderBlockDTO] = []
+    #: The earlier version a change brings back.
+    restores_version: int | None = None
+
+
+class BuilderNarrowedDTO(CamelModel):
+    """Something of what the new agent may use, beside its systems."""
+
+    key: str
+    value: str
 
 
 class AgentBuilderDTO(CamelModel):
     """One "Agent anlegen" card (Copilot Agent Builder §3.3). The mission is
     the member's own content in their own chat: the owner and the approver
-    deciding about exactly that text read it; any other reader gets it blank."""
+    deciding about exactly that text read it; any other reader gets it blank.
+
+    The owner sends it to that approver, so the card has a place for every text of the
+    proposal (`tests/copilot/test_builder_shown.py`), and is sent as `revision` shows it."""
 
     id: str
+    #: What is shown, for `POST /copilot/builder/{id}/request`.
+    revision: int
     status: str  # draft | awaiting_approval | applied | rejected | expired | superseded
     session_id: str | None = None
     #: None while the agent goes into a department the proposal creates
@@ -2153,13 +2209,19 @@ class AgentBuilderDTO(CamelModel):
     department_name: str = ""
     #: The proposal creates `department_name` for its agent.
     new_department: bool = False
+    #: Of the department it creates.
+    department_goal: str = ""
+    department_icon: str = ""
     name: str
     role_title: str = ""
     mission: str = ""
+    #: Missions the same proposal sets before that one.
+    earlier_missions: list[str] = []
     model: BuilderChoiceDTO | None = None
     skills: list[BuilderChoiceDTO] = []
     triggers: list[BuilderTriggerDTO] = []
     systems: list[str] = []
+    narrowed: list[BuilderNarrowedDTO] = []
     #: The agent's basic setting, when the proposal sets one.
     basic: str | None = None
     rules: list[BuilderRuleDTO] = []
@@ -2190,6 +2252,17 @@ class AgentBuilderDTO(CamelModel):
     #: because the new agent had no login to listen on yet.
     notices: list[str] = []
     board: BuilderBoardDTO | None = None
+    #: The others, where the proposal has more than one.
+    more_boards: list[BuilderBoardDTO] = []
+    #: "blocked" while an administrator blocks a system the proposal was worded from: none of
+    #: its words are here, for nobody, and it is neither sent nor applied.
+    hidden_because: Literal["blocked"] | None = None
+
+
+class BuilderRequestDTO(CamelModel):
+    """ "Zur Freigabe senden": the `revision` of the card the person has before them."""
+
+    revision: int | None = None
 
 
 class ContextSearchItemDTO(CamelModel):
@@ -2314,6 +2387,9 @@ class ChatMessageDTO(CamelModel):
     #: The reader may not see what the answer was made from (`chat.told`): its
     #: content, parts, components and suggestions are left out.
     content_hidden: bool = False
+    #: Why, in the reader's own chat: `"blocked"`, from a system an administrator blocked.
+    #: None: nothing is hidden, or there is another reason, which is not told.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class ReportDTO(CamelModel):
@@ -2692,6 +2768,10 @@ class ConnectableIntegrationDTO(CamelModel):
     #: Opt-in permissions a person may switch on when connecting their own
     #: account: `{key, label, help, scopes}` (`StartOAuthRequest.scope_options`).
     scope_options: list[dict[str, Any]] = []
+    #: An administrator allows no login of a person's own to it (`connections.blocked`).
+    blocked: bool = False
+    #: The names in the administrators' list that block it, where they are not its own.
+    blocked_as: list[str] = []
 
 
 class SystemDTO(CamelModel):
@@ -2814,6 +2894,7 @@ class EffectiveLoginDTO(CamelModel):
     #: "agent" | "own" | "department" | "organisation" | "legacy"
     source: str | None = None
     #: None | "not_configured" | "ambiguous" | "incomplete" | "not_connected"
+    #: | "login_unusable"
     reason: str | None = None
     #: `incomplete`: the required field keys the login leaves empty.
     missing: list[str] = []
@@ -3029,6 +3110,12 @@ class CopilotProfileDTO(CamelModel):
     status: str
     active_count: int
     agent_id: str
+    #: The messenger chosen for notices and approvals; None: the last used.
+    channel: str | None = None
+    #: What its capa calls it, also when it is no longer linked.
+    channel_label: str | None = None
+    #: The member's own time zone; None: the organisation's.
+    timezone: str | None = None
 
 
 class CopilotOrganisationSkillDTO(CamelModel):
@@ -3082,6 +3169,8 @@ class ResponsibilityDTO(CamelModel):
     last_update_at: datetime | None = None
     created_at: datetime
     chat_session_id: str
+    #: Set, with its words left out, while a system they come from is blocked.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class FollowupDTO(CamelModel):
@@ -3095,6 +3184,8 @@ class FollowupDTO(CamelModel):
     ends_at: datetime | None = None
     enabled: bool
     last_skip_reason: str | None = None
+    #: As of its responsibility, whose title it bears.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class CopilotNoteDTO(CamelModel):
@@ -3108,6 +3199,26 @@ class CopilotNoteDTO(CamelModel):
     origin: str = "agent"
     #: Retired: recalled by no run, restorable (`POST .../restore`).
     archived: bool = False
+    #: "always": Oscar has it in full in every conversation; "lookup": its title.
+    kind: str = "lookup"
+    #: The first line of a note without a title of its own.
+    title: str = ""
+    #: From then on Oscar is no longer given it, and the last day before it where the
+    #: organisation is.
+    expires_at: datetime | None = None
+    last_day: str | None = None
+    #: Written or reworded by the member: Oscar replaces it only when they agree.
+    written_by_me: bool = False
+    #: From protected knowledge: no conversation starts with it, whatever `kind` says;
+    #: Oscar reads it when a question fits it.
+    only_when_needed: bool = False
+    #: It may hold restricted content, and Oscar is not set to a local model: only a turn on
+    #: one is given it, whatever `kind` says.
+    local_model_only: bool = False
+    #: Why its text is kept back (`title` and `content` are empty then). "blocked": it is
+    #: from a system an administrator has blocked for people's own logins since. It can
+    #: still be deleted.
+    hidden: str | None = None
 
 
 class RunInputDTO(CamelModel):
@@ -3318,6 +3429,25 @@ class SolutionFlowTriggerDTO(CamelModel):
     reason: str | None = None
 
 
+class ChangeLineDTO(CamelModel):
+    """One field of a proposed change: which (a code the page words) and its new value in full."""
+
+    field: str
+    value: str
+
+
+class ChangeDTO(CamelModel):
+    """What one operation of a proposal changes, for who confirms it (`api.v1._changes`)."""
+
+    #: None for a kind no list was made for: the card says that it does not show it.
+    lines: list[ChangeLineDTO] | None = None
+    #: The rules it sets, each with its status and "Verstanden als ..." (and what it
+    #: replaces), every rule it removes, as read, and the own actions it adds.
+    rules: list[BuilderRuleDTO] = []
+    removed: list[BuilderRuleDTO] = []
+    own_actions: list[BuilderOwnActionDTO] = []
+
+
 class SolutionPartDTO(CamelModel):
     """One part of a Copilot solution card, with the reader's verdict: may
     they apply it, and if not, what it needs."""
@@ -3345,6 +3475,8 @@ class SolutionPartDTO(CamelModel):
     model: str | None = None
     skills: list[str] = []
     triggers: list[BuilderTriggerDTO] = []
+    #: All that a department, agent or change part does, step by step.
+    changes: list[ChangeDTO] = []
     #: What applying a new agent will leave to do, as fixed codes:
     #: "hire_approval" (the hire gate holds it), "trigger_needs_login" (a
     #: trigger on a polled event is left out until it has a login).
@@ -3422,6 +3554,8 @@ class SolutionDTO(CamelModel):
     #: Fixed codes per part for what apply left to do, e.g.
     #: `{"flow": ["flow_agent_awaiting_hire"]}`.
     notices: dict[str, list[str]] = {}
+    #: Set, with nothing of its content beside it, while a system it was worded from is blocked.
+    hidden_because: Literal["blocked"] | None = None
 
 
 class FlowDraftDTO(CamelModel):
@@ -3710,7 +3844,8 @@ class ActionDTO(CamelModel):
     `basic`, `row`, `rule`, `admin`, `strict`, or `shared_name` (a rule allows
     it, but another system has the connection's name too). An own action's row carries
     its id (`own_action_id`) and label, with its tool's kind, tier and
-    right."""
+    right. `skipped_tier`: the tier some calls of it have instead of `tier`
+    (`guardrails.catalog.ActionEntry`)."""
 
     tool: str
     label: str
@@ -3723,6 +3858,7 @@ class ActionDTO(CamelModel):
     locked: bool = False
     fields: list[FieldOptionDTO] = []
     own_action_id: str | None = None
+    skipped_tier: str | None = None
 
 
 class SuggestionDTO(CamelModel):

@@ -184,7 +184,7 @@ LIVE_CHAT = {
 }
 TELEGRAM_CHAT = {
     **LIVE_CHAT,
-    "door": "telegram",
+    "door": "messenger",
     "chat_channel": "telegram",
     "chat_channel_external_id": "4711",
 }
@@ -1535,3 +1535,33 @@ async def test_copilot_engine_wraps_a_read_resolved_session_read_only(
     assert refused.value.reason == "read_only"
     assert inner.calls == ["look"]
     assert opened and opened[0]["LOGIN_URL"] == "https://svc.acme.test"
+
+
+async def test_a_removed_login_does_not_keep_the_run_from_its_other_tools(
+    app_session: AppSessionFactory,
+) -> None:
+    """A connection that still names a login which was removed offers nothing. The handshake
+    of the gateway goes on and says why: without it the run would have no tool at all."""
+    from oc8.api.mcp_gateway import _initialize_result, _list_tools
+    from oc8.api.v1.internal_agent import _discover_connection_tools
+
+    agent, _anna, conn, run = await _world(app_session)
+    async with app_session(agent.tenant_id) as db:
+        dept = await db.get_one(m.Department, agent.department_id)
+        dept.frame = FRAME
+        (await db.get_one(m.McpConnection, conn)).credential_id = uuid.uuid4()
+    async with app_session(agent.tenant_id) as db:
+        run_row, conn_row = (
+            await db.get_one(m.AgentRun, run),
+            await db.get_one(m.McpConnection, conn),
+        )
+        live = await db.get_one(m.Agent, agent.id)
+        dept = await db.get_one(m.Department, agent.department_id)
+        with pytest.raises(ConnectionRequired) as refused:
+            await run_mcp_env(db, run=run_row, conn=conn_row, listing=True)
+        assert refused.value.reason == "login_unusable"
+        about = {"run": run_row, "agent": live, "dept": dept, "conns": [conn_row]}
+        assert (await _initialize_result(db, **about))["instructions"] == str(refused.value)
+        assert KEY not in str(await _list_tools(db, **about))
+        found = await _discover_connection_tools(db, **about, pinned={"narrowing": {}})
+        assert found[0] == []

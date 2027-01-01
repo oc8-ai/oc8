@@ -158,6 +158,7 @@ describe("the tools of the company overview", () => {
       "world_note",
       "world_watch",
       "own_find",
+      "own_chats",
       "colleague_find",
     ]) {
       for (const running of [true, false]) {

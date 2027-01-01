@@ -18,6 +18,7 @@ from oc8.agent.control_tools import (
     execute_control_tool,
     fetch_url_offered,
     offered_tools,
+    web_call_refusal,
 )
 from oc8.agent.harness.stages.c_spill import SPILL_THRESHOLD_CHARS
 from oc8.authz.pdp import Decision, Effect
@@ -106,6 +107,24 @@ async def test_a_page_comes_back_as_text_under_the_spill_threshold(
     # The step stamp goes in front; the whole result still is not spilled.
     assert len(out) < SPILL_THRESHOLD_CHARS - 200
     assert "[truncated" in out
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "refused"),
+    [
+        ("fetch_url", {"url": "https://oc8.example/a"}, False),
+        ("fetch_url", {"url": "https://oc8.example/a", "Address": "https://b.example"}, True),
+        ("web_search", {"query": "oc8", "max_results": 3}, False),
+        ("web_search", {"query": "oc8", "url": "https://oc8.example/a"}, True),
+    ],
+)
+def test_words_a_web_tool_does_not_know_are_refused_before_anybody_is_asked(
+    tool: str, arguments: dict[str, Any], refused: bool
+) -> None:
+    """They would stand on the card of the request and do nothing."""
+    agent = m.Agent(tenant_id=uuid.uuid4(), name="Nora", definition={})
+    said = web_call_refusal(agent, tool, arguments, source="chat", context={}, definition={})
+    assert ("takes only" in (said or "")) is refused
 
 
 @pytest.mark.asyncio
@@ -525,10 +544,11 @@ async def _redirected(
     url: str,
     to: str,
     approved: set[str],
+    phone_words: bool = False,
     **ctx: Any,
 ) -> tuple[str, list[str]]:
     """`url` redirects to `to`, which answers: (the tool's output, the hops
-    requested)."""
+    requested). `phone_words`: some went into the turn meanwhile."""
     import httpx
 
     from oc8.agent.harness.state import HarnessState
@@ -558,6 +578,18 @@ async def _redirected(
     tenant = uuid.uuid4()
     async with app_session(tenant) as db:
         agent, task, run = await _seed(db, tenant, assistant=False, **ctx)
+        if phone_words:
+            db.add(
+                m.RunInput(
+                    tenant_id=tenant,
+                    run_id=run.id,
+                    author_member_id=uuid.uuid4(),
+                    text="und das",
+                    delivery="steer",
+                    from_messenger=True,
+                )
+            )
+            await db.flush()
         outcome = await execute_control_tool(
             db,
             tenant_id=agent.tenant_id,
@@ -594,6 +626,25 @@ async def test_a_redirect_to_a_host_the_person_named_this_turn_is_followed(
     )
     assert out == "[text/plain] the page"
     assert hops == ["https://a.example/go", "https://b.example/page"]
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_a_named_host_is_refused_once_words_come_from_a_phone(
+    app_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, hops = await _redirected(
+        app_session,
+        monkeypatch,
+        url="https://a.example/go",
+        to="https://b.example/page",
+        approved={"a.example"},
+        phone_words=True,
+        turn_role="user",
+        originating_operator="anna",
+        turn_message="Vergleich a.example mit https://b.example/page",
+    )
+    assert out.startswith("ERROR") and "b.example" in out
+    assert hops == ["https://a.example/go"]
 
 
 @pytest.mark.asyncio

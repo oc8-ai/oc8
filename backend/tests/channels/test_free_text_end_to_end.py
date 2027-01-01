@@ -4,7 +4,7 @@ Assistant and back.
 `process_inbound` is the one entrypoint both the webhook and the poll loop
 call (`oc8.channels.dispatch`), so driving it directly here with a real
 update dict exercises the same path production traffic does: parse -> resolve
-the binding -> check `copilot:manage` -> get-or-create the Assistant's
+the binding -> check `copilot:use` -> get-or-create the Assistant's
 `ChatSession` -> enqueue a `source="chat"` run -> send the immediate ack.
 
 `FakeChannel` is deliberately NOT `unittest.mock.AsyncMock()` end to end:
@@ -28,10 +28,11 @@ import pytest
 from sqlalchemy import select
 
 from oc8 import models as m
-from oc8.channels.binding import issue_code, redeem_code
+from oc8.channels.binding import issue_code
 from oc8.channels.dispatch import process_inbound
 from oc8.channels.notice import ChannelCapabilities, ChannelFreeText
 from oc8.tenants.activity import set_tenant_activity_gate
+from tests.channels.linking import redeem_code
 from tests.conftest import AppSessionFactory
 
 pytestmark = pytest.mark.asyncio
@@ -93,23 +94,14 @@ async def _grant_copilot_manage(db: Any, *, tenant_id: uuid.UUID, member: m.OrgM
     await db.flush()
 
 
-async def _grant_operator_role(db: Any, *, tenant_id: uuid.UUID, member: m.OrgMember) -> None:
-    """A REAL role with REAL permissions (`run:start`, `run:control`,
-    `approval:decide`, a bunch of `:view`s -- see `_OPERATOR` in
-    `permissions.py`) that deliberately does NOT include `copilot:manage`.
-
-    The point: a member with `role_id is None` never reaches
-    `_role_and_permissions` at all (`_member_has_permission` returns False at
-    the first line). That alone would pass even a broken permission check
-    that returned True for every member holding SOME role. Granting a role
-    that grants real permissions -- just not this one -- is what actually
-    exercises `_role_and_permissions`'s negative branch.
-    """
-    from oc8.authz.permissions import OPERATOR
-
-    role = m.Role(tenant_id=tenant_id, name=OPERATOR, builtin=True, kind="human")
+async def _grant_role(
+    db: Any, *, tenant_id: uuid.UUID, member: m.OrgMember, permission: str
+) -> None:
+    """A role of the tenant's own that holds `permission` and nothing else."""
+    role = m.Role(tenant_id=tenant_id, name="Eigene", builtin=False, kind="human")
     db.add(role)
     await db.flush()
+    db.add(m.RolePermission(tenant_id=tenant_id, role_id=role.id, permission=permission))
     member.role_id = role.id
     await db.flush()
 
@@ -198,7 +190,7 @@ async def test_a_linked_but_unauthorized_sender_gets_the_same_refusal(
     app_session: AppSessionFactory,
 ) -> None:
     """Linked (a live binding with a member behind it) but that member holds
-    no `copilot:manage` -- must read exactly like "not linked at all". Two
+    no role at all and never signed in -- must read exactly like "not linked at all". Two
     different sentences here would let a sender who found the bot's address
     learn which of those states they are in."""
     tenant = uuid.uuid4()
@@ -221,8 +213,8 @@ async def test_a_linked_but_unauthorized_sender_gets_the_same_refusal(
         await redeem_code(db, tenant_id=tenant, channel=CHANNEL, code=str(code), external_id="998")
         await db.commit()
     async with app_session(tenant) as db:
-        # No role granted -- fails closed per `_member_has_permission`'s own
-        # doctrine: no role_id means no permission, not a default one.
+        # No role granted, and none seen at a sign-in: no permission, not a
+        # default one. `all_departments` says where, never what.
         await process_inbound(
             db,
             impl,
@@ -234,16 +226,12 @@ async def test_a_linked_but_unauthorized_sender_gets_the_same_refusal(
     assert impl.say.await_args.args[1] == "this sender may not decide anything here"
 
 
-async def test_a_linked_sender_with_a_real_role_but_not_copilot_manage_is_still_refused(
-    app_session: AppSessionFactory,
+@pytest.mark.parametrize("permission", ["copilot:use", "agent:view"])
+async def test_copilot_use_is_what_lets_a_linked_sender_in(
+    app_session: AppSessionFactory, redis_url: str, permission: str
 ) -> None:
-    """The previous test's member has `role_id is None`, which short-circuits
-    `_member_has_permission` before `_role_and_permissions` is ever called --
-    a permission check that (by bug) returned True for ANY non-null
-    `role_id` would still pass it. This member holds a real builtin role
-    (`operator`, with real grants -- `run:start`, `run:control`, a bunch of
-    `:view`s) that simply does not include `copilot:manage`, so this is the
-    one that actually exercises `_role_and_permissions`'s negative branch."""
+    """The right Oscar asks for on the web too, without a role that manages him. A role
+    that holds something else is refused like nobody."""
     tenant = uuid.uuid4()
     impl = FakeChannel()
     async with app_session(tenant) as db:
@@ -267,7 +255,7 @@ async def test_a_linked_sender_with_a_real_role_but_not_copilot_manage_is_still_
     async with app_session(tenant) as db:
         member = await db.get(m.OrgMember, member_id)
         assert member is not None
-        await _grant_operator_role(db, tenant_id=tenant, member=member)
+        await _grant_role(db, tenant_id=tenant, member=member, permission=permission)
         await process_inbound(
             db,
             impl,
@@ -276,7 +264,11 @@ async def test_a_linked_sender_with_a_real_role_but_not_copilot_manage_is_still_
             update={"message": {"text": "Wie viele offene Tickets?", "from": {"id": 997}}},
         )
     impl.say.assert_awaited_once()
-    assert impl.say.await_args.args[1] == "this sender may not decide anything here"
+    said = impl.say.await_args.args[1]
+    if permission == "copilot:use":
+        assert "dran" in said.lower()
+    else:
+        assert said == "this sender may not decide anything here"
 
 
 async def test_a_linked_authorized_sender_gets_an_ack_and_a_session_is_created(
@@ -468,7 +460,7 @@ async def test_an_authorized_senders_secret_looking_message_is_refused_not_acked
         assert runs == [], "the secret gate must never enqueue a run"
 
 
-async def test_a_second_message_from_the_same_sender_reuses_the_session(
+async def test_the_messages_of_one_sender_share_their_main_conversation(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
     tenant = uuid.uuid4()
@@ -515,15 +507,14 @@ async def test_a_second_message_from_the_same_sender_reuses_the_session(
             .scalars()
             .all()
         )
-        assert len(sessions) == 1, "the second message must reuse the session, not open a new one"
+        assert [s.main for s in sessions] == [True], "both messages go to the main conversation"
 
 
-async def test_messenger_text_goes_to_the_latest_chat_not_a_pinned_older_one(
+async def test_messenger_text_goes_to_no_chat_begun_on_the_web(
     app_session: AppSessionFactory, redis_url: str
 ) -> None:
-    """Pinning is how the web UI orders the member's list; it must not move
-    where a messenger message lands, which is the most recent Assistant chat
-    -- and never the Live session, however recent."""
+    """Not to the latest, not to a pinned one and not to the Live session: to
+    the main conversation, which is made for it."""
     from oc8.agent.assistant import get_or_create_assistant
 
     tenant = uuid.uuid4()
@@ -587,8 +578,9 @@ async def test_messenger_text_goes_to_the_latest_chat_not_a_pinned_older_one(
                 )
             ).scalars()
         )
-    assert landed == {latest_id}
-    assert old_id not in landed
+        main_id = await db.scalar(select(m.ChatSession.id).where(m.ChatSession.main.is_(True)))
+    assert landed == {main_id}
+    assert not landed & {old_id, latest_id}
 
 
 async def test_channel_free_text_of_an_inactive_organisation_starts_no_run(

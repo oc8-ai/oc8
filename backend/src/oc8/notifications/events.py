@@ -16,14 +16,14 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
-from sqlalchemy import ColumnElement, and_, desc, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, and_, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oc8 import models as m
+from oc8.authz.authority import assigned_role_holds
 from oc8.authz.permissions import (
     APPROVAL_DECIDE_ANY,
     BUILTIN_ROLE_PERMISSIONS,
-    DELEGATABLE_PERMISSIONS,
     DEPARTMENT,
     MANAGE,
     MEMBER,
@@ -292,12 +292,21 @@ async def _of_a_chat_with_oscar(db: AsyncSession, run: m.AgentRun) -> list[uuid.
     return list(found.all())
 
 
+def _of_a_card(text: str) -> str:
+    """The words of a card as every notice may quote them: like the card on a messenger
+    (`channels.content`), without credentials and with nothing hidden in them."""
+    from oc8.channels.secrets_shown import safe_text
+    from oc8.channels.shown import one_line
+
+    return one_line(safe_text(text))
+
+
 async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> None:
     """Tell the person behind the run that raised it, unless they decided it."""
 
     async def _hook() -> None:
         from oc8.approvals.content import read_data, withheld_from, yes_if_unknown
-        from oc8.channels.dispatch import _classification_of
+        from oc8.channels.replies import classification_of_card
 
         if approval.task_id is None:
             return
@@ -321,13 +330,14 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
         decider = await db.get(m.OrgMember, approval.decided_by) if approval.decided_by else None
         name = decider.display_name if decider is not None else ""
         body: Localized = (name, name) if name else ("Someone", "Jemand")
+        asked = _of_a_card(approval.title or "")
         if approval.status == "approved":
-            title: Localized = (f"Approved: {approval.title}", f"Genehmigt: {approval.title}")
+            title: Localized = (f"Approved: {asked}", f"Genehmigt: {asked}")
             # What push and an uncleared messenger get: the request's title
             # can quote whatever the agent wrote.
             neutral = "Genehmigt: eine Anfrage"
         else:
-            title = (f"Rejected: {approval.title}", f"Abgelehnt: {approval.title}")
+            title = (f"Rejected: {asked}", f"Abgelehnt: {asked}")
             neutral = "Abgelehnt: eine Anfrage"
         # Whose run it is need not see all it read: a schedule's, say.
         if await yes_if_unknown(
@@ -346,7 +356,7 @@ async def on_approval_decided(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title=title,
             body=body,
             link=link,
-            classification=_classification_of(approval),
+            classification=await classification_of_card(db, approval),
             neutral_text=neutral,
             quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
         )
@@ -365,6 +375,20 @@ _NEUTRAL_WATCHES = "Es gibt noch mehr Neues bei deinen Beobachtungen."
 WITHHELD: Localized = (
     "This content isn't shared with you.",
     "Dieser Inhalt ist für dich nicht freigegeben.",
+)
+#: Its sentence for what comes from a system an administrator blocks (`useBlockedText`).
+BLOCKED: Localized = (
+    "Hidden: this comes from a system your administrators have blocked for personal logins at "
+    "the moment. It comes back when the block ends.",
+    "Ausgeblendet: Das stammt aus einem System, das die Administration gerade für persönliche "
+    "Logins gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
+)
+#: The same for a message whose run nobody can tell.
+MAYBE_BLOCKED: Localized = (
+    "Hidden: this may come from a system your administrators have blocked for personal logins at "
+    "the moment. It comes back when the block ends.",
+    "Ausgeblendet: Das stammt vielleicht aus einem System, das die Administration gerade für "
+    "persönliche Logins gesperrt hat. Es ist wieder da, wenn die Sperre endet.",
 )
 _BODY_CHARS = 200
 
@@ -411,33 +435,9 @@ async def _candidates(
         token_roles = [
             r for r in BUILTIN_ROLE_PERMISSIONS if APPROVAL_DECIDE_ANY in permissions_for(r)
         ]
-        role = m.Role
-        grants = (
-            select(role.id)
-            .outerjoin(
-                m.RolePermission,
-                (m.RolePermission.role_id == role.id)
-                & (m.RolePermission.tenant_id == role.tenant_id),
-            )
-            .where(
-                role.id == member.role_id,
-                role.deleted_at.is_(None),
-                or_(
-                    and_(role.builtin.is_(True), role.name.in_(token_roles)),
-                    # A tenant-defined role's grant counts only if the permission
-                    # is delegable (`authority._role_and_permissions`).
-                    and_(
-                        role.builtin.is_(False),
-                        m.RolePermission.permission == APPROVAL_DECIDE_ANY,
-                        literal(APPROVAL_DECIDE_ANY in DELEGATABLE_PERMISSIONS),
-                    ),
-                ),
-            )
-            .exists()
-        )
         reach: list[ColumnElement[bool]] = [
             member.all_departments.is_(True),
-            and_(member.role_id.is_not(None), grants),
+            assigned_role_holds(APPROVAL_DECIDE_ANY),
             and_(member.role_id.is_(None), member.last_token_role.in_(token_roles)),
         ]
         if department_id is not None:
@@ -495,13 +495,14 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
 
     async def _hook() -> None:
         from oc8.approvals.content import read_data, yes_if_unknown
-        from oc8.channels.dispatch import _classification_of
+        from oc8.channels.replies import classification_of_card
 
         if approval.status != "pending":
             return
         members = await approval_deciders(db, approval)
-        title = approval.title or "Approval requested"
-        body = _short(approval.detail)
+        title = _of_a_card(approval.title or "") or "Approval requested"
+        # Cut last: what is cut off a credential would no longer be known for one.
+        body = _short(_of_a_card(approval.detail or ""))
         await notify(
             db,
             tenant_id=approval.tenant_id,
@@ -511,7 +512,7 @@ async def on_approval_created(db: AsyncSession, approval: m.ApprovalRequest) -> 
             title=(f"New approval: {title}", f"Neue Freigabe: {title}"),
             body=(body, body),
             link=f"/approvals?approval={quote(str(approval.id), safe='')}",
-            classification=_classification_of(approval),
+            classification=await classification_of_card(db, approval),
             neutral_text=_NEUTRAL_APPROVAL,
             quiet_push=await yes_if_unknown(db, approval, lambda: read_data(db, approval)),
             # `channels.dispatch.announce` already tells each decider's
@@ -836,7 +837,10 @@ async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -
     """Tell the member whose messenger account somebody else linked: not who, as an
     account passed on is no reason to name either to the other. Not contained: the link
     does not move without it."""
+    from oc8.channels.registry import label_of
+
     assert link.member_id is not None
+    messenger = label_of(link.channel)
     await notify(
         db,
         tenant_id=link.tenant_id,
@@ -848,11 +852,11 @@ async def on_link_taken_over(db: AsyncSession, link: m.ApprovalChannelBinding) -
             "Dein Messenger ist nicht mehr verknüpft",
         ),
         body=(
-            f"The account you had linked ({link.channel}) was linked by somebody else in your "
+            f"The account you had linked ({messenger}) was linked by somebody else in your "
             "organisation. Nothing of yours is sent there any more. To link one again, request "
             "a new code in your profile. If you still use this account yourself, tell your "
             "administrator.",
-            f"Das Konto, das du verknüpft hattest ({link.channel}), hat jemand anderes in "
+            f"Das Konto, das du verknüpft hattest ({messenger}), hat jemand anderes in "
             "deiner Organisation verknüpft. Von dir geht nichts mehr dorthin. Um wieder eines "
             "zu verknüpfen, fordere in deinem Profil einen neuen Code an. Wenn du dieses Konto "
             "noch selbst nutzt, sag deiner Administration Bescheid.",

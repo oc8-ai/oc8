@@ -11,7 +11,14 @@ from sqlalchemy import event
 
 from oc8 import models as m
 from oc8.api.v1._serializers import approval_to_dto, resolve_approval_names
-from oc8.approvals.content import hidden_cards, mark_behind, read_data, withheld_from
+from oc8.approvals.content import (
+    hidden_cards,
+    in_part_for_one_alone,
+    mark_behind,
+    read_data,
+    withheld_from,
+)
+from oc8.world.own import OWN_MARK
 from tests.data_rights.test_touched import SECRET, Office, office
 
 __all__ = ["office"]
@@ -134,6 +141,50 @@ async def test_the_card_of_a_run_that_is_gone_is_for_whoever_decides_it(office: 
     async with office.world.app_session(office.world.tenant) as db:
         assert await read_data(db, await db.get_one(m.ApprovalRequest, gone))
         assert not await read_data(db, await db.get_one(m.ApprovalRequest, never))
+
+
+async def _says(o: Office, run_id: uuid.UUID, **fields: Any) -> uuid.UUID:
+    """A card that says a run's words and names none for a decision to go on with."""
+    kind = {"action_type": "memory_write", "payload": {"said_by_run": str(run_id)}}
+    return await _card(o, **{**kind, **fields})
+
+
+async def test_a_note_is_read_like_the_run_whose_words_it_says(office: Office) -> None:
+    """By a colleague who decides it but may not read what the run read."""
+    team = await _decides(office, office.ben)
+    run = await office.left(office.accounting)
+    waits = await _says(office, run, department_id=team)
+    done = await _says(office, run, department_id=team, status="approved")
+    assert await _hidden(office, office.ben, waits, done) == {done}
+    assert await _hidden(office, office.anna, done) == set()
+    reader = await office.world.actor(office.ben)
+    async with office.world.app_session(office.world.tenant) as db:
+        rows = [await db.get_one(m.ApprovalRequest, card) for card in (waits, done)]
+        assert await withheld_from(db, rows, member_id=office.ben) == {waits, done}
+        assert await read_data(db, rows[0])
+        assert (await mark_behind(db, rows)).entries == {office.accounting}
+        told = approval_to_dto(rows[1], await resolve_approval_names(db, rows, reader=reader))
+    assert told.content_hidden and SECRET not in told.model_dump_json()
+
+
+async def test_a_note_with_somebodys_own_is_for_nobody_else_to_decide(office: Office) -> None:
+    team = await _decides(office, office.ben)
+    run = await office.left(OWN_MARK(office.anna))
+    waits = await _says(office, run, department_id=team)
+    assert await _hidden(office, office.ben, waits) == {waits}
+    async with office.world.app_session(office.world.tenant) as db:
+        row = await db.get_one(m.ApprovalRequest, waits)
+        assert await in_part_for_one_alone(db, [row]) == {waits}
+
+
+async def test_a_note_of_a_run_that_is_gone_is_closed_and_not_its_tasks(office: Office) -> None:
+    run_id = await office.left()
+    async with office.world.app_session(office.world.tenant) as db:
+        task_id = (await db.get_one(m.AgentRun, run_id)).task_id
+    gone = await _says(office, uuid.uuid4(), task_id=task_id)
+    assert await _hidden(office, office.anna, gone) == {gone}
+    async with office.world.app_session(office.world.tenant) as db:
+        assert await read_data(db, await db.get_one(m.ApprovalRequest, gone))
 
 
 async def test_a_withheld_card_says_only_that_it_is_there(office: Office) -> None:

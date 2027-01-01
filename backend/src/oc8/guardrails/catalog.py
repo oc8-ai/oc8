@@ -146,6 +146,22 @@ class ActionEntry:
     input_schema: Mapping[str, Any] | None = field(default=None, hash=False)
     #: The single-record tool a bulk tool stands for: its rules hold too.
     single: str | None = None
+    #: The tier of the calls the connection's `outward_skip_spec` takes out
+    #: of the outward tier (`tier`), when it can; None: every call is `tier`.
+    skipped_tier: RiskTier | None = None
+
+    @property
+    def tiers(self) -> tuple[RiskTier, ...]:
+        """Every tier a call of the action can have."""
+        return (self.tier,) if self.skipped_tier is None else (self.tier, self.skipped_tier)
+
+    def has_kind(self, kind: ActionKind) -> bool:
+        """Whether some call of the action is of `kind`."""
+        return any(kind in kinds_of(tier, self.right) for tier in self.tiers)
+
+    def always_has_kind(self, kind: ActionKind) -> bool:
+        """Whether every call is: then the kind says nothing beside the action."""
+        return all(kind in kinds_of(tier, self.right) for tier in self.tiers)
 
 
 @dataclass(frozen=True)
@@ -274,6 +290,22 @@ def _schema_fields(schema: Mapping[str, Any] | None) -> list[FieldOption]:
     return out
 
 
+def _without_skip(config: Mapping[str, Any], tool: str) -> dict[str, Any] | None:
+    """The config a call of `tool` that the `outward_skip_spec` skips is
+    tiered with; None when it skips none (`agent.outward.is_outward_skipped`:
+    the spec's entry for the tool is a mapping)."""
+    skip = config.get("outward_skip_spec")
+    outward = config.get("outward_tools") or []
+    if tool not in outward or not isinstance(skip, Mapping):
+        return None
+    if not isinstance(skip.get(tool), Mapping):
+        return None
+    return {
+        **{k: v for k, v in config.items() if k != "outward_skip_spec"},
+        "outward_tools": [t for t in outward if t != tool],
+    }
+
+
 _PLACEHOLDER = re.compile(r"\{[^}]*\}")
 
 
@@ -329,14 +361,20 @@ def build_connection_actions(
     for tool in sorted(names):
         offered = listed.get(tool)
         annotations = _get(offered, "annotations") if offered is not None else None
-        tier = classify_tier(
-            tool,
-            scopes=dict(scopes) if isinstance(scopes, Mapping) else None,
-            config=dict(config or {}),
-            annotations=dict(annotations) if isinstance(annotations, Mapping) else None,
-            arguments=None,
-            core=False,
-        )
+
+        def _tier(cfg: Mapping[str, Any], tool: str = tool, annotations: Any = annotations) -> Any:
+            return classify_tier(
+                tool,
+                scopes=dict(scopes) if isinstance(scopes, Mapping) else None,
+                config=dict(cfg),
+                annotations=dict(annotations) if isinstance(annotations, Mapping) else None,
+                arguments=None,
+                core=False,
+            )
+
+        tier: RiskTier = _tier(config or {})
+        skipped = _without_skip(config or {}, tool)
+        skipped_tier: RiskTier | None = _tier(skipped) if skipped is not None else None
         fields = [
             f
             for f in capa_fields
@@ -358,6 +396,7 @@ def build_connection_actions(
                 fields=tuple(fields),
                 input_schema=schema,
                 single=stands_for(config, tool),
+                skipped_tier=skipped_tier if skipped_tier != tier else None,
             )
         )
     connection_fields = [f for f in capa_fields if not capa_tools.get(f.ref.key or "")]
@@ -391,14 +430,15 @@ def build_connection_actions(
 
 
 def scope_actions(scope: RuleScope, conn: ConnectionActions) -> list[ActionEntry]:
-    """The actions of `conn` a rule on `scope` covers (pure)."""
+    """The actions of `conn` a rule on `scope` covers, all their calls or
+    those of its kind (pure)."""
     out: list[ActionEntry] = []
     for action in conn.actions:
         if scope.tool is not None and action.tool != scope.tool:
             continue
         if action.tool in scope.except_tools:
             continue
-        if scope.kind is not None and scope.kind not in kinds_of(action.tier, action.right):
+        if scope.kind is not None and not action.has_kind(scope.kind):
             continue
         out.append(action)
     return out
@@ -579,13 +619,10 @@ async def tool_tiers(
             core=False,
         )
 
-    skip = cfg.get("outward_skip_spec")
     # Tiered without the skip: an argument-less call is never "skipped".
     tiers = {_tier({k: v for k, v in cfg.items() if k != "outward_skip_spec"})}
-    outward = cfg.get("outward_tools") or []
-    if tool in outward and isinstance(skip, Mapping) and isinstance(skip.get(tool), Mapping):
-        skipped = {**cfg, "outward_tools": [t for t in outward if t != tool]}
-        skipped.pop("outward_skip_spec", None)
+    skipped = _without_skip(cfg, tool)
+    if skipped is not None:
         tiers.add(_tier(skipped))
     return frozenset(tiers)
 

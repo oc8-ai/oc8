@@ -15,6 +15,7 @@ from oc8.api.deps import CurrentPrincipal, DbSession, require_permission, unguar
 from oc8.audit import append_event
 from oc8.authz.permissions import MANAGE, SETTINGS, perm
 from oc8.schemas.base import CamelModel
+from oc8.tenants.settings import change_settings
 
 router = APIRouter()
 
@@ -60,7 +61,7 @@ async def put_preview_settings(
     body: PreviewSettings, db: DbSession, principal: CurrentPrincipal
 ) -> PreviewSettings:
     organization = await _organization(db, principal)
-    organization.settings = {**(organization.settings or {}), SETTINGS_KEY: body.run_scripts}
+    await change_settings(db, principal.tenant_id, {SETTINGS_KEY: body.run_scripts})
     await append_event(
         db,
         tenant_id=principal.tenant_id,

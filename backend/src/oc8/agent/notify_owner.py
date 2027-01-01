@@ -346,7 +346,12 @@ async def _may_not_read(
 
 
 async def _without_words(
-    db: AsyncSession, *, agent: m.Agent, subject: uuid.UUID, members: list[uuid.UUID]
+    db: AsyncSession,
+    *,
+    agent: m.Agent,
+    run: m.AgentRun | None,
+    subject: uuid.UUID,
+    members: list[uuid.UUID],
 ) -> None:
     """Tell `members` that the agent wrote and that they lack the access to read
     it: nothing the model chose, not even how urgent it is, and the same line on
@@ -371,6 +376,7 @@ async def _without_words(
         classification="internal",
         messenger_text=line,
         neutral_text=line,
+        run_id=run.id if run is not None else None,
     )
 
 
@@ -540,8 +546,9 @@ async def send(
         neutral_text=neutral,
         neutral_link=live_tab,
         push_body=defused(message.text),
+        run_id=run.id if run is not None else None,
     )
-    await _without_words(db, agent=agent, subject=subject, members=unread)
+    await _without_words(db, agent=agent, run=run, subject=subject, members=unread)
     withheld = await withholds_content_from_trail(db, agent.id)
     await append_event(
         db,

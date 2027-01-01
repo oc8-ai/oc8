@@ -38,6 +38,10 @@
       "de": "Die Regel könnte einen anderen Datensatz lesen als den, um den es im Aufruf geht",
       "en": "The rule could read a different record than the one the call is about"
     },
+    "kind_not_of_tool": {
+      "de": "Gilt nie: Die Aktion ist nicht von der Art, die die Regel nennt",
+      "en": "Never applies: the action is not of the kind the rule names"
+    },
     "limit_scope_unsupported": {
       "de": "Eine Höchstzahl geht nur für eine Verbindung oder eine ihrer Aktionen, nicht für eine Art von Aktionen oder eine eigene Aktion",
       "en": "A maximum count only works for a connection or one of its actions, not for a kind of action or an own action"

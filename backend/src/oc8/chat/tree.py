@@ -64,6 +64,7 @@ lock serialises the tenant's audited commits while held.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection, Iterable
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -112,12 +113,12 @@ async def _parents(
 def _ancestry(parents: dict[uuid.UUID, uuid.UUID | None], start: uuid.UUID) -> list[uuid.UUID]:
     """`start` and every message above it, nearest first. Stops at a parent
     that is not in the session (or at a cycle, which no writer creates)."""
-    chain: list[uuid.UUID] = []
+    chain: dict[uuid.UUID, None] = {}  # in order, and quick to look in
     current: uuid.UUID | None = start
     while current is not None and current in parents and current not in chain:
-        chain.append(current)
+        chain[current] = None
         current = parents[current]
-    return chain
+    return list(chain)
 
 
 def _newest_leaf(parents: dict[uuid.UUID, uuid.UUID | None], top: uuid.UUID) -> uuid.UUID:
@@ -176,14 +177,23 @@ async def visible_path(db: AsyncSession, *, session: m.ChatSession) -> list[m.Ch
     Every message in order for a linear session, and -- defensively -- for a
     chat whose leaf is unset or no longer exists."""
     messages = await _all_messages(db, session=session)
-    leaf = session.current_leaf_id
-    if not _has_tree(session) or leaf is None:
-        return messages
     by_id = {msg.id: msg for msg in messages}
-    if leaf not in by_id:
-        return messages
-    chain = _ancestry({msg.id: msg.parent_id for msg in messages}, leaf)
-    return [by_id[message_id] for message_id in reversed(chain)]
+    parents = {msg.id: msg.parent_id for msg in messages}
+    return [by_id[message_id] for message_id in _on_screen(parents, session)]
+
+
+async def visible_ids(db: AsyncSession, *, session: m.ChatSession) -> list[uuid.UUID]:
+    """`visible_path` by id, for a caller that needs few of the messages."""
+    return _on_screen(await _parents(db, session=session), session)
+
+
+def _on_screen(
+    parents: dict[uuid.UUID, uuid.UUID | None], session: m.ChatSession
+) -> list[uuid.UUID]:
+    leaf = session.current_leaf_id
+    if not _has_tree(session) or leaf is None or leaf not in parents:
+        return sorted(parents)
+    return _ancestry(parents, leaf)[::-1]
 
 
 async def path_before(
@@ -214,6 +224,40 @@ async def path_to(
     by_id = {msg.id: msg for msg in messages}
     chain = _ancestry({msg.id: msg.parent_id for msg in messages}, message_id)
     return [by_id[i] for i in reversed(chain)]
+
+
+async def paths_with(
+    db: AsyncSession,
+    *,
+    session: m.ChatSession,
+    ends: Iterable[uuid.UUID],
+    message_ids: Collection[uuid.UUID],
+) -> set[uuid.UUID]:
+    """Those of `ends` whose path (`path_to`) holds one of `message_ids`. The tree is read
+    once, ids only."""
+    if not message_ids:
+        return set()
+    if not _has_tree(session) or session.current_leaf_id is None:
+        return {end for end in ends if min(message_ids) <= end}
+    parents = await _parents(db, session=session)
+    wanted = set(message_ids)
+    return {end for end in ends if not wanted.isdisjoint(_ancestry(parents, end))}
+
+
+async def path_until(
+    db: AsyncSession,
+    *,
+    session: m.ChatSession,
+    until: uuid.UUID,
+    own: uuid.UUID | None,
+) -> list[m.ChatMessage]:
+    """What a turn is given of the conversation: root to `until`, the last message
+    when it was sent. That one may be gone since (the prompt of a follow-up with
+    nothing to report): then what now stands before the turn's `own` message."""
+    path = await path_to(db, session=session, message_id=until)
+    if path or own is None:
+        return path
+    return (await path_to(db, session=session, message_id=own))[:-1]
 
 
 async def append_person_write(
@@ -351,7 +395,8 @@ async def remove_message(
     db: AsyncSession, *, session: m.ChatSession, message_id: uuid.UUID
 ) -> None:
     """Delete one message without breaking the tree: its children move up to
-    its parent, and when it was the leaf, the leaf moves to its parent."""
+    its parent, and when it was the leaf, the leaf moves to its parent. A turn
+    that was to read up to it finds its place by its own message (`path_until`)."""
     if not _has_tree(session):
         await db.execute(
             delete(m.ChatMessage).where(

@@ -52,6 +52,10 @@ class Pace:
     #: Which call, from 0, takes how long instead.
     outliers: dict[int, float] = field(default_factory=dict)
     taken: int = 0
+    #: How long it was waited for until now, by its own times alone: what is asked while
+    #: something else is under way costs nothing more, what is asked after it does. The
+    #: clock would count too what else this computer has to do.
+    waited_s: float = 0.0
     is_open: bool = False
     _opening: asyncio.Lock = field(default_factory=asyncio.Lock)
     _calls: asyncio.Semaphore | None = None
@@ -61,7 +65,9 @@ class Pace:
         async with self._opening:
             if self.is_open:
                 return False
+            until = self.waited_s + self.opens_s
             await asyncio.sleep(self.opens_s)
+            self.waited_s = max(self.waited_s, until)
             self.is_open = True
             return True
 
@@ -72,8 +78,10 @@ class Pace:
         await self.open()
         self._calls = self._calls or asyncio.Semaphore(self.at_once)
         async with self._calls:
+            until = self.waited_s + takes_s
             try:
                 await asyncio.sleep(takes_s)
+                self.waited_s = max(self.waited_s, until)
             except asyncio.CancelledError:
                 self.is_open = False
                 raise

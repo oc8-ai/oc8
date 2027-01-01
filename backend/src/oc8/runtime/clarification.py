@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oc8 import models as m
 from oc8.agent.harness.stages.c_ledger import mark_decision_answered
 from oc8.agent.harness.state import CONTEXT_KEY, HarnessState
+from oc8.authz.last_seen import moves_a_run
 from oc8.chat.questions import (
     Answer,
     Question,
@@ -129,6 +130,20 @@ async def request_clarification(
     return clar
 
 
+async def woken_by_an_answer(db: AsyncSession, run_id: uuid.UUID) -> bool:
+    """Whether the run last waited for an answer, not for a decision. A
+    decision on another of its cards may have come while it waited to go on."""
+    change = m.RunStateTransition
+    waits = (RunState.WAITING_FOR_APPROVAL.value, RunState.WAITING_FOR_INPUT.value)
+    last = await db.scalar(
+        select(change.to_state)
+        .where(change.run_id == run_id, change.to_state.in_(waits))
+        .order_by(change.at.desc())
+        .limit(1)
+    )
+    return last == RunState.WAITING_FOR_INPUT.value
+
+
 async def resolve_clarification(
     db: AsyncSession,
     *,
@@ -155,6 +170,7 @@ async def resolve_clarification(
     Raises `QuestionError` (does not fit) or `AnswerRefused` (the secret gate)
     BEFORE changing anything.
     """
+    moves_a_run(db)
     await _refuse_secret_answer(db, run=run, answer=answer, answers=answers)
     structured: Answer | None = None
     pending = run.context.get("pending_questions")

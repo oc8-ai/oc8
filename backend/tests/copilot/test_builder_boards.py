@@ -37,6 +37,7 @@ from oc8.edition.tools import use_edition_tools
 from oc8.licensing.capabilities import ENTERPRISE_CANVAS, Capability
 from oc8.licensing.contracts import Entitlements
 from oc8.main import create_app
+from tests.api.test_copilot_builder_api import _worded_from
 from tests.audit.helpers import flush_audit
 from tests.conftest import AppSessionFactory
 from tests.copilot.builder_helpers import (
@@ -306,6 +307,7 @@ async def test_employee_without_agent_manage_must_request_approval(
             scope=await scope_for_member(db, member, token_role="member"),
             tenant_wide=False,
             now=NOW,
+            shown=proposal.revision,
         )
         assert approval.action_type == "copilot.agent_builder"
         assert approval.department_id == office.department_id
@@ -352,6 +354,7 @@ async def test_a_board_that_left_the_approvers_department_is_not_applied(
             scope=await scope_for_member(db, member, token_role="member"),
             tenant_wide=False,
             now=NOW,
+            shown=proposal.revision,
         )
         board.department_id = office.other_department_id
         await db.flush()
@@ -391,6 +394,7 @@ async def test_a_change_request_is_titled_after_the_board(
             scope=await scope_for_member(db, member, token_role="member"),
             tenant_wide=False,
             now=NOW,
+            shown=proposal.revision,
         )
         assert approval.title == "Change dashboard: Kasse"
         assert approval.payload["i18n"] == {"de": {"title": "Dashboard ändern: Kasse"}}
@@ -758,9 +762,9 @@ async def test_card_dto_for_a_board_proposal(app_session: AppSessionFactory) -> 
         assert body["mayCreate"] is True
         assert body["board"]["mode"] == "create" and body["board"]["boardId"] is None
         assert body["board"]["title"] == "Umsatz" and body["board"]["blockCount"] == 1
-        assert body["board"]["datasets"] == [
-            {"key": "sales", "label": "Sales", "grain": "day", "fieldCount": 1}
-        ]
+        (dataset,) = body["board"]["datasets"]
+        assert dataset["key"] == "sales" and dataset["label"] == "Sales"
+        assert dataset["grain"] == "day" and dataset["fieldCount"] == 1
 
         applied = await c.post(f"/api/v1/copilot/builder/{pid}/apply", headers=admin)
         assert applied.status_code == 200, applied.text
@@ -814,13 +818,38 @@ async def test_an_employee_requests_a_board_card(app_session: AppSessionFactory)
         assert card["board"]["mode"] == "update" and card["board"]["boardId"] == str(board.id)
         refused = await c.post(f"{url}/apply", headers=emp)
         assert refused.status_code == 403
-        requested = await c.post(f"{url}/request", headers=emp)
+        sent = {"revision": card.get("revision")}
+        requested = await c.post(f"{url}/request", headers=emp, json=sent)
         assert requested.status_code == 200, requested.text
         assert requested.json()["status"] == "awaiting_approval"
         assert requested.json()["kind"] == "board"
         read = await c.get(url, headers=lead)
         assert read.status_code == 200, read.text
         assert read.json()["readOnly"] is True and read.json()["departmentName"] == "Buchhaltung"
+
+
+async def test_a_change_to_a_dashboard_that_changed_since_is_not_sent(
+    app_session: AppSessionFactory,
+) -> None:
+    """What the card fills in from the dashboard is no longer what was proposed for."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        board = await _board(db, office, await _producer(db, office), title="Kasse")
+        change = {"type": "board.update", "boardId": str(board.id), "description": "neu"}
+        pid = (await _propose(db, office, office.employee, [change])).id
+    emp = _headers(tenant, "emp")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        card = (await c.get(url, headers=emp)).json()
+        async with app_session(tenant) as db:
+            now = await db.get_one(m.DataBoard, board.id)
+            now.spec, now.spec_version = _with_cost(SPEC), now.spec_version + 1
+        sent = await c.post(f"{url}/request", headers=emp, json={"revision": card.get("revision")})
+        assert sent.status_code == 422 and sent.json()["detail"] == "agent_builder:board_changed"
+        after = (await c.get(url, headers=emp)).json()
+        assert after["status"] == "draft" and after["board"]["blockCount"] == 2
 
 
 async def test_a_board_card_whose_board_is_gone_still_reads(
@@ -888,6 +917,36 @@ async def test_a_card_stops_showing_a_board_its_owner_can_no_longer_see(
         assert body["departmentId"] is None and body["departmentName"] == ""
         assert body["mayCreate"] is False
         assert "Geheimkasse" not in gone.text and "sales" not in gone.text
+
+
+async def test_a_blocked_card_of_a_board_names_its_department_by_the_same_rule(
+    app_session: AppSessionFactory,
+) -> None:
+    """Only to who may still see the board there, as the card does without the block."""
+    tenant = uuid.uuid4()
+    async with app_session(tenant) as db:
+        office = await builder_office(db, tenant)
+        board = await _board(db, office, await _producer(db, office), title="Geheimkasse")
+        change = {"type": "board.update", "boardId": str(board.id), "description": "neu"}
+        pid = (await _propose(db, office, office.lead, [change])).id
+    await _worded_from(app_session, office, pid, blocked=True)
+    lead = _headers(tenant, "lead")
+    app = create_app()
+    async with LifespanManager(app), _client(app) as c:
+        url = f"/api/v1/copilot/builder/{pid}"
+        seated = (await c.get(url, headers=lead)).json()
+        assert seated["hiddenBecause"] == "blocked" and seated["board"] is None
+        assert seated["departmentId"] == str(office.department_id)
+        assert seated["departmentName"] == "Buchhaltung"
+        async with app_session(tenant) as db:
+            seats = m.OrgMemberDepartment
+            await db.delete(
+                await db.scalar(select(seats).where(seats.member_id == office.lead.member_id))
+            )
+        gone = await c.get(url, headers=lead)
+        assert gone.status_code == 200 and gone.json()["hiddenBecause"] == "blocked"
+        assert gone.json()["departmentId"] is None and gone.json()["departmentName"] == ""
+        assert str(office.department_id) not in gone.text and "Buchhaltung" not in gone.text
 
 
 async def test_board_reach_is_agent_view_not_department_view(

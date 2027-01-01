@@ -139,6 +139,11 @@ ALLOWED: dict[str, str] = {
         "checkpoint.py): the names of the chat's own uploads and the state of the runs "
         "its answers name; no human request reaches it"
     ),
+    "chat/requests.py": (
+        "request_notes: only the state of the runs that answer messages of the chat a turn "
+        "is built from, by its tenant and session; of a message its writer may not see the "
+        "note does not tell the state; no human request reaches it"
+    ),
     "chat/feedback.py": (
         "answer_model reads only the model name the rated answer's own run ended on, for "
         "POST /chat/sessions/{id}/messages/{id}/feedback after session_owned_by_caller: the chat's "

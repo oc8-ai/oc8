@@ -64,6 +64,34 @@ async def test_install_and_list_plugin() -> None:
             assert any(p["name"] == "acme.hooks" for p in lst.json())
 
 
+@pytest.mark.parametrize("wrong", ["long name", "outer blank", "address"])
+async def test_a_refused_manifest_says_why(wrong: str) -> None:
+    """In words, and without what was sent: an address may hold a password."""
+    name = {"long name": "x" * 201, "outer blank": "Tickets "}.get(wrong, "Tickets")
+    connection = {"key": "default", "name": name, "server_url": "", "transport": "stdio"}
+    if wrong == "address":
+        connection["server_url"] = "https://anna:hunter2@tickets.test"
+    manifest = {
+        "name": f"acme.refused-{uuid.uuid4().hex[:8]}",
+        "version": "1.0.0",
+        "type": "tool_pack",
+        "tool_pack": {"connections": [connection]},
+    }
+    if wrong == "address":
+        manifest["version"] = ["hunter2"]
+    app = create_app()
+    headers = {"Authorization": f"Bearer {_token(uuid.uuid4())}"}
+    async with (
+        LifespanManager(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client,
+    ):
+        answer = await client.post("/api/v1/capas", json={"manifest": manifest}, headers=headers)
+    assert answer.status_code == 422, answer.text
+    said = answer.json()["detail"]
+    assert isinstance(said, str) and "hunter2" not in answer.text
+    assert ("version" if wrong == "address" else "1 to 200 characters") in said
+
+
 async def test_declarative_setup_configures_a_tool_pack_without_vendor_code() -> None:
     tenant = uuid.uuid4()
     plugin_name = f"acme.generic-{uuid.uuid4().hex[:8]}"

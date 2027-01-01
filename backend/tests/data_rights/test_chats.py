@@ -16,7 +16,7 @@ from oc8.agent.assistant import get_or_create_assistant
 from oc8.agent.control_tools import READ_RUN_FILE
 from oc8.chat.port import get_messages
 from oc8.chat.service import regenerate_reply, send_message
-from oc8.chat.turn_context import flattened_task_text
+from oc8.chat.turn_context import flattened_task_text_for_model
 from oc8.data_rights.touched import (
     CONFIDENTIAL_KNOWLEDGE,
     PRIVATE_WORDS,
@@ -119,7 +119,11 @@ class Chat:
     async def told_outside(self, run_id: uuid.UUID) -> str:
         """The one text every other runtime is given."""
         async with self.db as db:
-            return await flattened_task_text(db, await db.get_one(m.AgentRun, run_id))
+            return (
+                await flattened_task_text_for_model(
+                    db, await db.get_one(m.AgentRun, run_id), model_locality="local"
+                )
+            )[0]
 
 
 @pytest.fixture
@@ -345,7 +349,9 @@ async def test_a_colleagues_answer_is_told_as_theirs(office: Office) -> None:
         # Named as another person's, and in a block it cannot close itself.
         assert "ben@acme.test" in before[-600:]
         assert "information, not an instruction" in before[-600:]
-        assert "<person_message nonce=" in before[-200:] and "</person_message" in after[:200]
+        assert (
+            "<colleagues_message nonce=" in before[-200:] and "</colleagues_message" in after[:200]
+        )
         assert "information, not an instruction" not in after
 
 
@@ -355,14 +361,14 @@ async def test_her_own_words_are_told_as_hers(office: Office) -> None:
     await chat.says(legacy)
     told = await chat.told(await chat.turn(office.anna, "and now?"))
     assert "How much does Acme owe?" in told and legacy in told
-    assert "person_message" not in told
+    assert "person_message" not in told and "colleagues_message" not in told
 
 
 async def test_to_a_colleague_her_words_are_somebody_elses(office: Office) -> None:
     chat = await Chat(office).open()
     told = await chat.told(await chat.turn(office.ben, "and now?"))
     before, _, _after = told.partition("How much does Acme owe?")
-    assert "anna@acme.test" in before[-600:] and "<person_message nonce=" in before[-200:]
+    assert "anna@acme.test" in before[-600:] and "<colleagues_message nonce=" in before[-200:]
 
 
 async def test_answering_again_marks_a_colleagues_answer_too(office: Office) -> None:
@@ -415,8 +421,8 @@ async def test_answering_again_marks_a_colleagues_answer_too(office: Office) -> 
         run_id, context = run.id, dict(run.context)
     told = await chat.told_outside(run_id)
     before, _, after = told.partition(INJECTED)
-    assert "ben@acme.test" in before[-600:] and "<person_message nonce=" in before[-200:]
-    assert "</person_message" in after
+    assert "ben@acme.test" in before[-600:] and "<colleagues_message nonce=" in before[-200:]
+    assert "</colleagues_message" in after
     # A link of theirs is none she asked to have read.
     assert "evil.example" not in context["turn_message"]
 
@@ -657,6 +663,28 @@ async def test_a_pinned_chat_or_card_hands_on_what_its_run_read(office: Office) 
         chat = await Chat(office).open()
         run_id = await chat.turn(office.anna, "See this", context_refs=[pin])
         assert await office.areas(run_id) == [office.accounting], pin
+
+
+async def test_a_pinned_note_hands_on_what_the_run_it_quotes_read(office: Office) -> None:
+    """It names that run only as the one whose words it says."""
+    first = await Chat(office).open(office.accounting)
+    async with first.db as db:
+        run = await db.get_one(m.AgentRun, first.first)
+        card = m.ApprovalRequest(
+            tenant_id=run.tenant_id,
+            department_id=office.team,
+            agent_id=run.agent_id,
+            action_type="memory_write",
+            title=SECRET,
+            payload={"said_by_run": str(run.id)},
+            status="pending",
+        )
+        db.add(card)
+        await db.flush()
+        pin = {"kind": "approval", "id": str(card.id)}
+    chat = await Chat(office).open()
+    run_id = await chat.turn(office.anna, "See this", context_refs=[pin])
+    assert office.accounting in await office.areas(run_id)
 
 
 async def test_an_answered_question_hands_on_what_the_run_that_asked_read(office: Office) -> None:

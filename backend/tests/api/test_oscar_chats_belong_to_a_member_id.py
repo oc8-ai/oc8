@@ -8,6 +8,7 @@ colleague's text through beside them (`oc8.copilot.privacy`).
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -97,6 +98,11 @@ async def _remove(c: AsyncClient, app_session: AppSessionFactory, chat: _Chat) -
         gone = (await _member(db, chat.tenant, chat.owner)).id
     r = await c.delete(f"/api/v1/members/{gone}", headers=_as(chat.tenant, "boss"))
     assert r.status_code in (200, 204), r.text
+    async with app_session(chat.tenant) as db:
+        # A sign-in counts from the second after the removal.
+        row = await db.get_one(m.OrgMember, gone)
+        assert row.deleted_at is not None
+        row.deleted_at -= dt.timedelta(seconds=2)
 
 
 async def _rename(

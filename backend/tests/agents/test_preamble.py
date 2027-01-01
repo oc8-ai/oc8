@@ -314,7 +314,7 @@ async def test_the_copilot_roster_names_each_agents_tools(
     [
         None,
         {"door": "followup", "followup": {"id": "f1"}},
-        {"door": "telegram", "chat_channel": "telegram", "chat_channel_external_id": "42"},
+        {"door": "messenger", "chat_channel": "telegram", "chat_channel_external_id": "42"},
     ],
     ids=["web", "followup", "telegram"],
 )

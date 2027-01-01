@@ -66,6 +66,8 @@ async def test_fresh_community_install_bootstraps_and_reauthenticates_locally(
                     "memberInvites": "local",
                     "ssoLogoutUrl": None,
                     "accountManagementUrl": None,
+                    # Whether, not for how long: the profile shows its devices only then.
+                    "rememberSessions": True,
                 }
 
                 # Dev helpers stay unavailable; neither request body below has
@@ -101,7 +103,11 @@ async def test_fresh_community_install_bootstraps_and_reauthenticates_locally(
                 assert member.status_code == 201, member.text
                 assert member.json()["subject"] == "teammate@example.com"
 
-                logout = await client.post("/api/v1/auth/logout", headers=admin_headers)
+                # Setup left a remember cookie, so signing out has to come from this site.
+                refused = await client.post("/api/v1/auth/logout", headers=admin_headers)
+                assert refused.status_code == 403
+                same_site = {**admin_headers, "X-OC8-Auth": "1", "Origin": "http://test"}
+                logout = await client.post("/api/v1/auth/logout", headers=same_site)
                 assert logout.status_code == 204
                 assert (await client.get("/api/v1/me")).status_code == 401
 
